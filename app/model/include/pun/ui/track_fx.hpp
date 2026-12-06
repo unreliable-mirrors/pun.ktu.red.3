@@ -18,10 +18,10 @@
 //   move: an empty slot is + ADD (the add strip for that slot).
 // - The channel end: COMP (ON, Thresh, Ratio, Makeup, Attack, Release, AUTO,
 //   the grey GR bar), the output (Level, the stereo meter, the bar's peak and
-//   the CLIP latch), and a full-width Pan with MUTE, SOLO and CUE stacked
-//   under it (no sends since ADR 0245, 0248).
+//   the CLIP latch), and a full-width Pan with MUTE/SOLO (one button, ADR
+//   0332) and CUE stacked under it (no sends since ADR 0245, 0248).
 // - Heights: 64 folded (ON squares, names, meters, COMP ON and GR, a
-//   horizontal Level, MUTE, SOLO, CUE), 220 (every control), 400 (+ a live
+//   horizontal Level, MUTE/SOLO, CUE), 220 (every control), 400 (+ a live
 //   picture per effect, the second-level settings, COMP's Knee and transfer
 //   curve, the peak of the last 8 bars, F4 MASTER).
 // - MIDI learn: app actions that follow the selected track ("trackfx_fx2_drive",
@@ -349,8 +349,9 @@ inline constexpr int comp_knob_max = 60;
 inline constexpr int comp_w = 3 * 44 + 2 * 4 + 4 + 10; // 3 knobs a row and the GR bar
 inline constexpr int out_w = 76;
 inline constexpr int out_min = 64;    // Level and a narrower meter, beside the peek (issue #219)
-// The mix column (ADR 0248, issue #221): a full-width Pan, MUTE, SOLO and
-// CUE stacked under it, 92 px at 1280 and 126 at 1920.
+// The mix column (ADR 0248, issue #221): a full-width Pan, MUTE/SOLO (ADR
+// 0332) and CUE stacked under it, 92 px at 1280 and 126 at 1920. The two
+// buttons share the room of three 48 px buttons (MUTE, SOLO and CUE were).
 inline constexpr int mix_min = 92;
 inline constexpr int mix_max = 126;
 inline constexpr int mix_button_h = 48;
@@ -415,8 +416,7 @@ struct TrackFxLayout {
     Rect meter;       // the stereo meter (at 64: also the CLIP tap)
     Rect clip;        // CLIP / the bar's peak (tap clears)
     Rect history;     // 400: the last 8 bars
-    Rect mute;        // under Pan (64: in the row)
-    Rect solo;        // issue #177 (ADR 0203): under MUTE
+    Rect mute_solo;   // under Pan (64: in the row); ADR 0332: OFF / MUTE / SOLO
     Rect cue;
     Rect master;      // 400: F4 MASTER
 };
@@ -739,6 +739,7 @@ struct TrackFxAction {
     enum class Kind : std::uint8_t {
         bypass, fx_on, fx_control, comp_on, comp_auto, end_knob, mute, cue, clip,
         solo, // issue #177
+        mute_solo, // issue #290 (ADR 0332): cycles OFF -> MUTE -> SOLO, as the button
         page, // issue #219 (ADR 0248): PAGE, a press flips
         view, spectrum_pre, // issue #225 (ADR 0255): VIEW and PRE / POST, a press flips; the tab's
         // Issue #230 (ADR 0266): a press picks slot N (or ends its pick);
@@ -759,7 +760,7 @@ struct TrackFxAction {
 };
 // "trackfx_bypass", "trackfx_fx2_on", "trackfx_fx2_drive", "trackfx_comp_on",
 // "trackfx_comp_auto", "trackfx_comp_thresh", "trackfx_level", "trackfx_pan",
-// "trackfx_mute", "trackfx_solo",
+// "trackfx_mute", "trackfx_solo" (toggles), "trackfx_mute_solo" (the button),
 // "trackfx_cue", "trackfx_clip", "trackfx_page", "trackfx_view",
 // "trackfx_spectrum_pre", "trackfx_fx3_pick", "trackfx_move_left",
 // "trackfx_move_right", "trackfx_move_undo", "trackfx_copy",

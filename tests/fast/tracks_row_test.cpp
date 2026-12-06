@@ -19,6 +19,8 @@
 
 #include <array>
 #include <cmath>
+#include <string>
+#include <utility>
 #include <vector>
 
 using pun::engine::TrackSource;
@@ -118,19 +120,12 @@ TEST_CASE("tracks row: whole 152 x 80 cells beside the fixed + ADD column, at an
         const auto l = pun::ui::layout_tracks_row(c.width);
         REQUIRE(l.visible == c.visible);
         REQUIRE(l.cells.w == c.visible * tracks::pitch - tracks::gap);
-        // Everything inside the row, no overlap, + ADD and MUTE at the right edge.
+        // Everything inside the row, no overlap, + ADD at the right edge: the
+        // whole fixed column, MUTE MODE's and SOLO MODE's room too (ADR 0332).
         REQUIRE(l.cells.right() <= l.add.x - tracks::gap);
-        REQUIRE(l.mute.right() == c.width);
-        REQUIRE(l.add.w + tracks::gap + l.mute.w == tracks::fixed_w);
+        REQUIRE(l.add.right() == c.width);
+        REQUIRE(l.add.w == tracks::fixed_w);
         REQUIRE(l.add.h == tracks::cell_h);
-        REQUIRE(l.mute.w >= pun::ui::min_target_px);
-        // SOLO MODE under MUTE MODE (issue #177): 44 px each, the row's height.
-        REQUIRE(l.mute.h == pun::ui::min_target_px);
-        REQUIRE(l.solo.h == pun::ui::min_target_px);
-        REQUIRE(l.solo.x == l.mute.x);
-        REQUIRE(l.solo.w == l.mute.w);
-        REQUIRE(l.solo.y == l.mute.bottom());
-        REQUIRE(l.solo.bottom() == pun::ui::frame::tracks_row_height);
         REQUIRE(l.position_bar.y == tracks::cell_h);
         REQUIRE(l.position_bar.bottom() == pun::ui::frame::tracks_row_height);
         for (int slot = 0; slot < l.visible; ++slot) {
@@ -392,9 +387,9 @@ TEST_CASE("tracks row: the source choices follow the device's inputs", "[ui][tra
     REQUIRE(pun::ui::next_source(TrackSource::stereo(6), 2) == TrackSource::none()); // a lost one: back to the start
 }
 
-TEST_CASE("tracks row: MUTE MODE is held, or latched by a double tap or the tile", "[ui][tracks]")
+TEST_CASE("tracks row: HoldLatch (SCENES' PUT) is held, or latched by a double tap or the tile", "[ui][tracks]")
 {
-    pun::ui::MuteMode m;
+    pun::ui::HoldLatch m;
     REQUIRE_FALSE(m.active());
     m.key_down(0.0);
     REQUIRE(m.active());
@@ -419,52 +414,68 @@ TEST_CASE("tracks row: MUTE MODE is held, or latched by a double tap or the tile
     m.key_down(6000.0);
     m.key_up(6050.0);
     REQUIRE_FALSE(m.active());
-    // The tile toggles the latch; EXIT leaves it.
+    // The tile toggles the latch; exit leaves it.
     m.toggle_latch();
     REQUIRE(m.latched());
     m.exit();
     REQUIRE_FALSE(m.active());
 }
 
-TEST_CASE("tracks row: SOLO MODE is held by its tile, or latched by a tap or a learned control", "[ui][tracks][solo]")
+TEST_CASE("tracks row: MUTE/SOLO cycles OFF, MUTE, SOLO; both on shows MUTE and goes to SOLO", "[ui][tracks][solo]")
 {
-    pun::ui::SoloMode m;
-    REQUIRE_FALSE(m.active());
-    // Held: on while the tile is down; a long hold's release ends it.
-    m.tile_down();
-    REQUIRE(m.active());
-    REQUIRE(m.held());
-    REQUIRE_FALSE(m.latched());
-    m.tile_up(false);
-    REQUIRE_FALSE(m.active());
-    // A tap latches; the next tap unlatches.
-    m.tile_down();
-    m.tile_up(true);
-    REQUIRE(m.latched());
-    REQUIRE(m.active());
-    m.tile_down();
-    REQUIRE(m.active());
-    m.tile_up(true);
-    REQUIRE_FALSE(m.active());
-    // A hold while latched ends it too.
-    m.tile_down();
-    m.tile_up(true);
-    m.tile_down();
-    m.tile_up(false);
-    REQUIRE_FALSE(m.active());
-    // A release after EXIT (or the other mode) leaves it off.
-    m.tile_down();
-    m.exit();
-    m.tile_up(true);
-    REQUIRE_FALSE(m.active());
-    // A learned control toggles the latch, as MUTE MODE's.
-    m.toggle_latch();
-    REQUIRE(m.latched());
-    m.toggle_latch();
-    REQUIRE_FALSE(m.active());
-}
+    using pun::ui::MuteSolo;
+    // The cycle (ADR 0332).
+    CHECK(pun::ui::next_mute_solo(MuteSolo::off) == MuteSolo::mute);
+    CHECK(pun::ui::next_mute_solo(MuteSolo::mute) == MuteSolo::solo);
+    CHECK(pun::ui::next_mute_solo(MuteSolo::solo) == MuteSolo::off);
+    // What the engine's pair shows: both on shows MUTE.
+    CHECK(pun::ui::mute_solo_of(false, false) == MuteSolo::off);
+    CHECK(pun::ui::mute_solo_of(true, false) == MuteSolo::mute);
+    CHECK(pun::ui::mute_solo_of(false, true) == MuteSolo::solo);
+    CHECK(pun::ui::mute_solo_of(true, true) == MuteSolo::mute);
+    CHECK(std::string(pun::ui::mute_solo_text(MuteSolo::off)) == "OFF");
+    CHECK(std::string(pun::ui::mute_solo_text(MuteSolo::mute)) == "MUTE");
+    CHECK(std::string(pun::ui::mute_solo_text(MuteSolo::solo)) == "SOLO");
 
-TEST_CASE("tracks row: a soloed track shows the S block; the tracks its solo silences dim, never red",
+    // The cell shows it: empty, M, S; both on M.
+    TrackView t;
+    t.has_sound = true;
+    CellContext c;
+    CHECK(pun::ui::cell_look(t, c).button == MuteSolo::off);
+    t.mute = true;
+    CHECK(pun::ui::cell_look(t, c).button == MuteSolo::mute);
+    t.solo = true;
+    CHECK(pun::ui::cell_look(t, c).button == MuteSolo::mute);
+    t.mute = false;
+    CHECK(pun::ui::cell_look(t, c).button == MuteSolo::solo);
+
+    // The view model sets the engine's mute and solo as one.
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& cmd) { return engine.push_command(cmd); });
+    (void)model.update(0.0);
+    const auto pair = [&](std::size_t track) {
+        return std::pair{engine.track_channel(track).mute, engine.track_solo(track)};
+    };
+    REQUIRE(model.cycle_track_mute_solo(2));
+    CHECK(pair(2) == std::pair{true, false}); // MUTE
+    CHECK(model.state().tracks[2].mute);
+    REQUIRE(model.cycle_track_mute_solo(2));
+    CHECK(pair(2) == std::pair{false, true}); // SOLO
+    CHECK(model.state().tracks[2].solo);
+    CHECK_FALSE(model.state().tracks[2].mute);
+    CHECK(model.state().any_solo());
+    REQUIRE(model.cycle_track_mute_solo(2));
+    CHECK(pair(2) == std::pair{false, false}); // OFF
+    CHECK_FALSE(model.state().any_solo());
+    // Both on (MUTE n then SOLO n, an old set): the next press is SOLO.
+    REQUIRE(model.set_track_mute(5, true));
+    REQUIRE(model.set_track_solo(5, true));
+    REQUIRE(model.cycle_track_mute_solo(5));
+    CHECK(pair(5) == std::pair{false, true});
+    CHECK_FALSE(model.cycle_track_mute_solo(16));
+}
+TEST_CASE("tracks row: a soloed track shows S on its button; the tracks its solo silences dim, never red",
           "[ui][tracks][solo]")
 {
     TrackView t;
@@ -484,7 +495,7 @@ TEST_CASE("tracks row: a soloed track shows the S block; the tracks its solo sil
     REQUIRE_FALSE(l.meter_over);
     REQUIRE(l.meter_lit == tracks::meter_segments); // the level still shows, dimmed
 
-    // Soloed itself: the filled S block, heard, not dimmed.
+    // Soloed itself: the filled S, heard, not dimmed.
     t.solo = true;
     l = pun::ui::cell_look(t, c);
     REQUIRE(l.soloed);
@@ -498,7 +509,7 @@ TEST_CASE("tracks row: a soloed track shows the S block; the tracks its solo sil
     REQUIRE(l.muted);
     REQUIRE_FALSE(l.solo_dim);
     REQUIRE(l.meter_hollow);
-    t.solo = true; // muted and soloed: both blocks, still silent
+    t.solo = true; // muted and soloed: still silent (the button shows M)
     l = pun::ui::cell_look(t, c);
     REQUIRE(l.muted);
     REQUIRE(l.soloed);
@@ -554,12 +565,13 @@ TEST_CASE("tracks row: every row action has a name MIDI learn binds, and back", 
         all.push_back({RowActionKind::select, n});
         all.push_back({RowActionKind::mute, n});
         all.push_back({RowActionKind::solo, n});
+        all.push_back({RowActionKind::mute_solo, n}); // ADR 0332
     }
     for (int n = 1; n <= 8; ++n) {
         all.push_back({RowActionKind::slot, n});
     }
     for (const auto k : {RowActionKind::prev, RowActionKind::next, RowActionKind::scroll_left,
-                         RowActionKind::scroll_right, RowActionKind::add, RowActionKind::mute_mode, RowActionKind::solo_mode,
+                         RowActionKind::scroll_right, RowActionKind::add,
                          RowActionKind::mute_selected, RowActionKind::edit, RowActionKind::duplicate}) {
         all.push_back({k, 0});
     }
@@ -572,7 +584,13 @@ TEST_CASE("tracks row: every row action has a name MIDI learn binds, and back", 
     }
     REQUIRE(pun::ui::row_action_name({RowActionKind::select, 3}) == "track_select_3");
     REQUIRE(pun::ui::row_action_name({RowActionKind::solo, 12}) == "track_solo_12"); // issue #177
-    REQUIRE(pun::ui::row_action_name({RowActionKind::solo_mode, 0}) == "track_solo_mode");
+    REQUIRE(pun::ui::row_action_name({RowActionKind::mute_solo, 12}) == "track_mute_solo_12");
+    REQUIRE(pun::ui::parse_row_action("track_mute_solo_3") == RowAction{RowActionKind::mute_solo, 3});
+    REQUIRE(pun::ui::parse_row_action("track_mute_3") == RowAction{RowActionKind::mute, 3});
+    REQUIRE_FALSE(pun::ui::parse_row_action("track_mute_solo_17"));
+    // ADR 0332: the modes are gone.
+    REQUIRE_FALSE(pun::ui::parse_row_action("track_mute_mode"));
+    REQUIRE_FALSE(pun::ui::parse_row_action("track_solo_mode"));
     REQUIRE_FALSE(pun::ui::parse_row_action("track_solo_17"));
     REQUIRE_FALSE(pun::ui::parse_row_action("track_select_17"));
     REQUIRE_FALSE(pun::ui::parse_row_action("track_slot_9"));
@@ -581,6 +599,23 @@ TEST_CASE("tracks row: every row action has a name MIDI learn binds, and back", 
     REQUIRE_FALSE(pun::ui::parse_row_action("track_"));
 }
 
+TEST_CASE("tracks row: an old mapping's MUTE MODE and SOLO MODE bindings are dropped", "[ui][tracks]")
+{
+    // ADR 0332: the modes are gone; MUTE n and SOLO n stay.
+    namespace e = pun::engine;
+    e::Mapping m;
+    m.bindings.push_back({"key:`", e::app_action("track_mute_mode")});
+    m.bindings.push_back({"midi:ch1:note:36", e::app_action("track_mute_3")});
+    m.bindings.push_back({"midi:ch1:note:37", e::app_action("track_solo_mode")});
+    m.bindings.push_back({"midi:ch1:note:38", e::app_action("track_solo_3")});
+    m.bindings.push_back({"key:A", e::play_note_action(60)});
+    REQUIRE(pun::ui::drop_mode_actions(m) == 2);
+    REQUIRE(m.bindings.size() == 3);
+    CHECK(m.bindings[0].action.app == "track_mute_3");
+    CHECK(m.bindings[1].action.app == "track_solo_3");
+    CHECK(m.bindings[2].action.type == e::ActionType::play_note);
+    CHECK(pun::ui::drop_mode_actions(m) == 0); // a second pass changes nothing
+}
 TEST_CASE("tracks row: typing a name", "[ui][tracks]")
 {
     pun::ui::NameTyping t;
@@ -613,8 +648,8 @@ TEST_CASE("tracks row: the edit strip fits the row at 1280 and shows the swatche
         REQUIRE(l.del.w == 2 * pun::ui::min_target_px);
         REQUIRE(l.done.h == tracks::cell_h);
         REQUIRE(l.label_y >= 0);
-        const std::vector<pun::ui::Rect> parts{l.done, l.name, l.colour,     l.source,     l.monitor, l.mute,
-                                               l.solo, l.move_left, l.move_right, l.dup, l.del}; // dup: issue #233
+        const std::vector<pun::ui::Rect> parts{l.done, l.name, l.colour,     l.source,     l.monitor, l.mute_solo,
+                                               l.move_left, l.move_right, l.dup, l.del}; // dup: issue #233
         for (std::size_t i = 0; i < parts.size(); ++i) {
             REQUIRE(parts[i].h >= pun::ui::min_target_px);
             REQUIRE(parts[i].w >= pun::ui::min_target_px);

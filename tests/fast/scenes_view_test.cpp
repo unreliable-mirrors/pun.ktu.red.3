@@ -97,7 +97,8 @@ TEST_CASE("scenes: the block under the TRACKS row at 1280, 1920 and 2560 and eve
         CHECK(l.columns == row.visible);
         CHECK(l.launch_x == row.add.x); // under + ADD (0107)
         CHECK(l.stop_all.x == row.add.x);
-        CHECK(l.put.x == row.mute.x);
+        CHECK(l.put.x == row.add.x + pun::ui::tracks::add_w + pun::ui::tracks::gap); // beside STOP ALL
+        CHECK(l.put.right() == row.add.right());
         for (int c = 0; c < l.columns; ++c) {
             const auto stop = pun::ui::stop_rect(l, c);
             const auto cell = pun::ui::scene_cell_rect(l, 0, c);

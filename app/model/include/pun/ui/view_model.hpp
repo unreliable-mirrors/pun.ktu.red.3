@@ -120,6 +120,11 @@ public:
     // change them too). False for a track out of range.
     bool set_track_mute(std::size_t track, bool on);
     bool set_track_solo(std::size_t track, bool on); // issue #177 (ADR 0203)
+    // Issue #290 (ADR 0332): the MUTE/SOLO button. Sets the track's mute and
+    // solo as one (the one turning on first, so nothing else is heard for a
+    // moment); cycle_ goes to the next state from what the track shows.
+    bool set_track_mute_solo(std::size_t track, MuteSolo state);
+    bool cycle_track_mute_solo(std::size_t track);
     bool set_track_source(std::size_t track, const engine::TrackSource& source);
     bool set_track_monitor(std::size_t track, bool on);
     // Stops the track's clip at once (a deleted track).

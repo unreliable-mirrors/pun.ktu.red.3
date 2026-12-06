@@ -111,7 +111,7 @@ public:
     // For tests.
     [[nodiscard]] const ui::ScenesLayout& scenes_layout() const noexcept { return layout_; }
     [[nodiscard]] const ui::RowScroll& scene_scroll() const noexcept { return scroll_; }
-    [[nodiscard]] const ui::MuteMode& put_mode() const noexcept { return put_; }
+    [[nodiscard]] const ui::HoldLatch& put_mode() const noexcept { return put_; }
     [[nodiscard]] ScenePart& cell(int row, int column) noexcept;
     [[nodiscard]] ScenePart& play(int row) noexcept { return *plays_[static_cast<std::size_t>(row)]; }
     [[nodiscard]] ScenePart& info(int row) noexcept { return *infos_[static_cast<std::size_t>(row)]; }
@@ -206,7 +206,7 @@ private:
     const engine::Mapping* mapping_ = nullptr;
     ui::ScenesLayout layout_;
     ui::RowScroll scroll_;
-    ui::MuteMode put_;
+    ui::HoldLatch put_;
     bool put_key_down_ = false;
 
     std::vector<std::unique_ptr<ScenePart>> cells_; // rows x max_tracks

@@ -227,6 +227,41 @@ bool ViewModel::set_track_solo(std::size_t track, bool on)
     return true;
 }
 
+bool ViewModel::set_track_mute_solo(std::size_t track, MuteSolo state)
+{
+    if (track >= max_tracks) {
+        return false;
+    }
+    const bool mute = state == MuteSolo::mute;
+    const bool solo = state == MuteSolo::solo;
+    const auto& t = state_.tracks[track];
+    bool ok = true;
+    // MUTE -> SOLO: solo on before mute off (muted and soloed is silent),
+    // never a moment with every track heard.
+    if (solo && !t.solo) {
+        ok = set_track_solo(track, true) && ok;
+    }
+    if (mute && !t.mute) {
+        ok = set_track_mute(track, true) && ok;
+    }
+    if (!mute && t.mute) {
+        ok = set_track_mute(track, false) && ok;
+    }
+    if (!solo && t.solo) {
+        ok = set_track_solo(track, false) && ok;
+    }
+    return ok;
+}
+
+bool ViewModel::cycle_track_mute_solo(std::size_t track)
+{
+    if (track >= max_tracks) {
+        return false;
+    }
+    const auto& t = state_.tracks[track];
+    return set_track_mute_solo(track, next_mute_solo(mute_solo_of(t.mute, t.solo)));
+}
+
 bool ViewModel::set_track_source(std::size_t track, const engine::TrackSource& source)
 {
     if (track >= max_tracks || !engine_.set_track_source(track, source)) {

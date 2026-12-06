@@ -266,18 +266,31 @@ TracksRowLayout layout_tracks_row(int width) noexcept
     l.cells = {0, 0, cells_w, cell_h};
     l.position_bar = {0, cell_h, cells_w, bar_h};
     const int fixed_x = std::max(cells_w + gap, width - fixed_w);
-    l.add = {fixed_x, 0, add_w, cell_h};
-    // MUTE MODE and SOLO MODE share the column beside + ADD (issue #177):
-    // 44 px each, over the row's whole height (the cells and the bar).
-    constexpr int half = frame::tracks_row_height / 2;
-    l.mute = {fixed_x + add_w + gap, 0, mute_w, half};
-    l.solo = {l.mute.x, half, mute_w, frame::tracks_row_height - half};
+    // ADR 0332: MUTE MODE's and SOLO MODE's tiles are gone; + ADD takes
+    // the whole column.
+    l.add = {fixed_x, 0, fixed_w, cell_h};
     return l;
 }
 
 Rect cell_rect(const TracksRowLayout& layout, int slot) noexcept
 {
     return {layout.cells.x + slot * tracks::pitch, layout.cells.y, tracks::cell_w, tracks::cell_h};
+}
+
+Rect cell_button_rect() noexcept
+{
+    using namespace tracks;
+    return {cell_w - button_w, 0, button_w, button_h};
+}
+
+Rect cell_button_box() noexcept
+{
+    // Under the stripe (and 3 px clear of it), 7 px from the cell's right
+    // edge as the text is from its left.
+    using namespace tracks;
+    const Rect r = cell_button_rect();
+    constexpr int top = stripe_h + 3;
+    return {r.x + 2, top, r.w - 2 - 7, r.bottom() - top};
 }
 
 // ---------------------------------------------------------------------------
@@ -434,6 +447,7 @@ CellLook cell_look(const TrackView& t, const CellContext& c)
     l.selected = c.selected;
     l.muted = t.mute;
     l.soloed = t.solo;
+    l.button = mute_solo_of(t.mute, t.solo);
     l.solo_dim = solo_silenced(t, c.any_solo);
     l.source_tag = source_text(t.source);
     l.source_lost = source_lost(t.source, c.input_channels);
@@ -571,9 +585,9 @@ engine::TrackSource next_source(const engine::TrackSource& current, int input_ch
 }
 
 // ---------------------------------------------------------------------------
-// MUTE MODE
+// HoldLatch (SCENES' PUT)
 
-void MuteMode::key_down(double now_ms) noexcept
+void HoldLatch::key_down(double now_ms) noexcept
 {
     held_ = true;
     if (latched_) {
@@ -589,7 +603,7 @@ void MuteMode::key_down(double now_ms) noexcept
     last_down_ms_ = now_ms;
 }
 
-void MuteMode::key_up(double) noexcept
+void HoldLatch::key_up(double) noexcept
 {
     held_ = false;
     if (was_latched_) {
@@ -598,32 +612,16 @@ void MuteMode::key_up(double) noexcept
     }
 }
 
-void MuteMode::toggle_latch() noexcept
+void HoldLatch::toggle_latch() noexcept
 {
     latched_ = !latched_;
     was_latched_ = false;
 }
 
-void MuteMode::exit() noexcept
+void HoldLatch::exit() noexcept
 {
     latched_ = false;
     held_ = false;
-    was_latched_ = false;
-}
-
-void MuteMode::tile_down() noexcept
-{
-    held_ = true;
-    was_latched_ = latched_;
-}
-
-void MuteMode::tile_up(bool tap) noexcept
-{
-    if (!held_) {
-        return; // ended meanwhile (EXIT, Esc, the other mode)
-    }
-    held_ = false;
-    latched_ = tap && !was_latched_;
     was_latched_ = false;
 }
 
@@ -636,14 +634,13 @@ std::string row_action_name(const RowAction& a)
     case RowActionKind::select: return "track_select_" + std::to_string(a.n);
     case RowActionKind::mute: return "track_mute_" + std::to_string(a.n);
     case RowActionKind::solo: return "track_solo_" + std::to_string(a.n);
-    case RowActionKind::solo_mode: return "track_solo_mode";
+    case RowActionKind::mute_solo: return "track_mute_solo_" + std::to_string(a.n);
     case RowActionKind::slot: return "track_slot_" + std::to_string(a.n);
     case RowActionKind::prev: return "track_prev";
     case RowActionKind::next: return "track_next";
     case RowActionKind::scroll_left: return "track_scroll_left";
     case RowActionKind::scroll_right: return "track_scroll_right";
     case RowActionKind::add: return "track_add";
-    case RowActionKind::mute_mode: return "track_mute_mode";
     case RowActionKind::mute_selected: return "track_mute_selected";
     case RowActionKind::edit: return "track_edit";
     case RowActionKind::duplicate: return "track_duplicate";
@@ -662,13 +659,11 @@ std::optional<RowAction> parse_row_action(std::string_view name)
         std::string_view name;
         RowActionKind kind;
     };
-    static constexpr std::array<Plain, 10> plain{{{"prev", RowActionKind::prev},
+    static constexpr std::array<Plain, 8> plain{{{"prev", RowActionKind::prev},
                                                  {"next", RowActionKind::next},
                                                  {"scroll_left", RowActionKind::scroll_left},
                                                  {"scroll_right", RowActionKind::scroll_right},
                                                  {"add", RowActionKind::add},
-                                                 {"mute_mode", RowActionKind::mute_mode},
-                                                 {"solo_mode", RowActionKind::solo_mode},
                                                  {"mute_selected", RowActionKind::mute_selected},
                                                  {"edit", RowActionKind::edit},
                                                  {"duplicate", RowActionKind::duplicate}}};
@@ -682,7 +677,9 @@ std::optional<RowAction> parse_row_action(std::string_view name)
         RowActionKind kind;
         int max;
     };
-    static constexpr std::array<Numbered, 4> numbered{{{"select_", RowActionKind::select, static_cast<int>(max_tracks)},
+    // mute_solo_ before mute_, which it starts with.
+    static constexpr std::array<Numbered, 5> numbered{{{"select_", RowActionKind::select, static_cast<int>(max_tracks)},
+                                                       {"mute_solo_", RowActionKind::mute_solo, static_cast<int>(max_tracks)},
                                                        {"mute_", RowActionKind::mute, static_cast<int>(max_tracks)},
                                                        {"solo_", RowActionKind::solo, static_cast<int>(max_tracks)},
                                                        {"slot_", RowActionKind::slot, static_cast<int>(tracks::slot_keys)}}};
@@ -699,6 +696,16 @@ std::optional<RowAction> parse_row_action(std::string_view name)
         return RowAction{p.kind, n};
     }
     return std::nullopt;
+}
+
+std::size_t drop_mode_actions(engine::Mapping& mapping)
+{
+    const auto before = mapping.bindings.size();
+    std::erase_if(mapping.bindings, [](const engine::Binding& b) {
+        return b.action.type == engine::ActionType::app &&
+               (b.action.app == "track_mute_mode" || b.action.app == "track_solo_mode");
+    });
+    return before - mapping.bindings.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -775,7 +782,11 @@ EditStripLayout layout_edit_strip(int width, int height) noexcept
     constexpr int swatch_gap = 2;
     constexpr int swatches_w = static_cast<int>(tracks::colours) * swatch_w + (static_cast<int>(tracks::colours) - 1) * swatch_gap;
     constexpr int dup_w = 72; // DUPLICATE (issue #233)
-    constexpr int rest = 112 + g + 64 + g + 56 + g + 56 + g + 48 + 4 + 48 + g + dup_w + g + 2 * 44;
+    // ADR 0332: one MUTE/SOLO (80) where MUTE and SOLO were (56 each); the
+    // rest of their room widens Source.
+    constexpr int source_w = 136;
+    constexpr int mute_solo_w = 80;
+    constexpr int rest = source_w + g + 64 + g + mute_solo_w + g + 48 + 4 + 48 + g + dup_w + g + 2 * 44;
     const int full = 72 + g + name_wide + g + swatches_w + g + rest;
     l.swatches = width >= full;
 
@@ -794,10 +805,9 @@ EditStripLayout layout_edit_strip(int width, int height) noexcept
     } else {
         take(l.colour, colour_w);
     }
-    take(l.source, 112);
+    take(l.source, source_w);
     take(l.monitor, 64);
-    take(l.mute, 56);
-    take(l.solo, 56);
+    take(l.mute_solo, mute_solo_w);
     l.move_left = {x, top, 48, h};
     l.move_right = {x + 52, top, 48, h};
     x += 100 + g;

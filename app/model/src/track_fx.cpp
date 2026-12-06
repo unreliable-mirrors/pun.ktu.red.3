@@ -1972,8 +1972,8 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page)
         l.chain = Rect{pad, ry, chain_w, 44};
         l.height_tile = Rect{W - pad - 44, ry, 44, 44};
         right = l.height_tile.x - gap;
-        // The channel end, one row: meter (CLIP), COMP ON, GR, Level, MUTE,
-        // SOLO, CUE. The sends' amounts went (issue #219, ADR 0248): the 8
+        // The channel end, one row: meter (CLIP), COMP ON, GR, Level,
+        // MUTE/SOLO (as wide as MUTE and SOLO were, ADR 0332), CUE. The sends' amounts went (issue #219, ADR 0248): the 8
         // heads keep 70 px at 1280.
         constexpr int g = 6;
         const int end_w = 44 + g + 44 + g + 10 + g + 104 + g + 44 + g + 44 + g + 44;
@@ -1989,8 +1989,7 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page)
         l.comp_on = take(44);
         l.comp_gr = take(10);
         l.ctl[static_cast<std::size_t>(EndCtl::level)] = take(104);
-        l.mute = take(44);
-        l.solo = take(44); // issue #177
+        l.mute_solo = take(44 + g + 44);
         l.cue = take(44);
         // All 8 heads in one row, no paging (ADR 0248).
         const int left = l.chain.right() + gap;
@@ -2098,14 +2097,14 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page)
     at(EndCtl::level) = Rect{x1, y0, 44, out_bottom - y0};
     l.meter = Rect{x1 + 48, y0 + label_h, out - 48, out_bottom - y0 - label_h};
 
-    // The mix column (ADR 0248): a full-width Pan, MUTE, SOLO (issue #177)
-    // and CUE stacked under it (126 x 48 at 1920, 92 x 48 at 1280); at 400
+    // The mix column (ADR 0248): a full-width Pan, MUTE/SOLO (ADR 0332)
+    // and CUE stacked under it, sharing the room of three buttons (126 x 48 at 1920, 92 x 48 at 1280); at 400
     // F4 MASTER at its foot.
     const int x2 = x1 + out + gap;
     at(EndCtl::pan) = Rect{x2, y0, mix_w, 44};
-    l.mute = Rect{x2, at(EndCtl::pan).bottom() + mix_gap, mix_w, mix_button_h};
-    l.solo = Rect{x2, l.mute.bottom() + mix_gap, mix_w, mix_button_h};
-    l.cue = Rect{x2, l.solo.bottom() + mix_gap, mix_w, mix_button_h};
+    constexpr int two_h = (3 * mix_button_h + 2 * mix_gap - mix_gap) / 2; // 75
+    l.mute_solo = Rect{x2, at(EndCtl::pan).bottom() + mix_gap, mix_w, two_h};
+    l.cue = Rect{x2, l.mute_solo.bottom() + mix_gap, mix_w, two_h};
     if (grown) {
         l.master = Rect{x2, y0 + ih - 44, mix_w, 44};
     }
@@ -2800,6 +2799,7 @@ std::string track_fx_action_name(const TrackFxAction& a)
     case Kd::end_knob: return s + comp_key(a.knob);
     case Kd::mute: return s + "mute";
     case Kd::solo: return s + "solo";
+    case Kd::mute_solo: return s + "mute_solo";
     case Kd::cue: return s + "cue";
     case Kd::clip: return s + "clip";
     case Kd::page: return std::string(prefix) + "page"; // issue #219: the tab's, never pinned
@@ -2871,6 +2871,9 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
     }
     if (name == "solo") {
         return simple(Kd::solo);
+    }
+    if (name == "mute_solo") {
+        return simple(Kd::mute_solo);
     }
     if (name == "cue") {
         return simple(Kd::cue);

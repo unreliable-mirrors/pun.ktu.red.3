@@ -944,9 +944,6 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         });
         if (options_.demo_tracks) {
             tracks_row_.load_demo();
-            if (options_.demo_solo) {
-                tracks_row_.latch_solo_mode();
-            }
         }
     }
     situation_ = situation();
@@ -2123,6 +2120,20 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
                 (void)platform::save_mapping_file(inputs.mapper().mapping(), mapping_file_);
             }
             post_message("MAPPING: STOP ACTIONS ARE NOW KEEP 4 / KEEP N BARS", ui::MessageKind::info);
+        }
+    }
+    // Issue #290 (ADR 0332): MUTE MODE and SOLO MODE are gone; a binding to
+    // either is dropped, with a note in the log, and the file saved so.
+    {
+        engine::Mapping mapping = inputs.mapper().mapping();
+        if (const auto dropped = ui::drop_mode_actions(mapping); dropped > 0) {
+            inputs.set_mapping(std::move(mapping));
+            if (mapping_file_ != juce::File()) {
+                (void)platform::save_mapping_file(inputs.mapper().mapping(), mapping_file_);
+            }
+            juce::Logger::writeToLog(juce::Time::getCurrentTime().toString(false, true, true, true) + "  input mapping: "
+                                     + juce::String(static_cast<int>(dropped))
+                                     + " binding(s) to MUTE MODE / SOLO MODE dropped (removed, ADR 0332)");
         }
     }
     // Issue #128: a mapping saved before has no macro knobs; K1-K8 (CC 70-77)

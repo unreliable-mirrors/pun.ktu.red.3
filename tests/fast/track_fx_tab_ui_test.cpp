@@ -158,30 +158,32 @@ TEST_CASE("track fx ui: slots, the strips, the channel end and learn drive the e
     CHECK(chain().slots[0].type == EffectType::filter); // nothing moved
     CHECK(tab.tab_ui().mode() == Mode::slots);
 
-    // The channel end: COMP ON, AUTO, MUTE, SOLO, CUE stacked under a full-width Pan (ADR 0248), a Pan drag.
+    // The channel end: COMP ON, AUTO, MUTE/SOLO (ADR 0332), CUE stacked under a full-width Pan (ADR 0248), a Pan drag.
     tap(tab.part(TfxPart::Kind::comp_on));
     CHECK(engine.track_comp(0).on);
     tap(tab.comp_auto());
     CHECK(engine.track_comp(0).auto_makeup);
-    tap(tab.part(TfxPart::Kind::mute));
+    // One MUTE/SOLO button: OFF -> MUTE -> SOLO -> OFF.
+    tap(tab.part(TfxPart::Kind::mute_solo));
     CHECK(engine.track_channel(0).mute);
-    tap(tab.part(TfxPart::Kind::mute));
+    CHECK_FALSE(engine.track_solo(0));
+    tap(tab.part(TfxPart::Kind::mute_solo));
     CHECK_FALSE(engine.track_channel(0).mute);
+    CHECK(engine.track_solo(0));
+    tap(tab.part(TfxPart::Kind::mute_solo));
+    CHECK_FALSE(engine.track_channel(0).mute);
+    CHECK_FALSE(engine.track_solo(0));
     tap(tab.part(TfxPart::Kind::cue));
     CHECK(engine.track_cue(0));
-    tap(tab.part(TfxPart::Kind::solo));
-    CHECK(engine.track_solo(0));
-    tap(tab.part(TfxPart::Kind::solo));
-    CHECK_FALSE(engine.track_solo(0));
     {
-        // Stacked: MUTE, SOLO, CUE as wide as Pan, under it (issue #221).
+        // Stacked: MUTE/SOLO, CUE as wide as Pan, under it (issue #221).
         const auto pan = tab.end_control(EndCtl::pan)->getBounds();
-        const auto mute = tab.part(TfxPart::Kind::mute).getBounds();
+        const auto mute = tab.part(TfxPart::Kind::mute_solo).getBounds();
         const auto cue = tab.part(TfxPart::Kind::cue).getBounds();
         CHECK(mute.getX() == pan.getX());
         CHECK(mute.getWidth() == pan.getWidth());
         CHECK(mute.getY() > pan.getBottom());
-        CHECK(cue.getY() > tab.part(TfxPart::Kind::solo).getBounds().getBottom());
+        CHECK(cue.getY() > mute.getBottom());
     }
     {
         auto* pan = tab.end_control(EndCtl::pan);
@@ -227,6 +229,13 @@ TEST_CASE("track fx ui: slots, the strips, the channel end and learn drive the e
     press.pressed = true;
     tab.perform(*pun::ui::parse_track_fx_action(press.name), press);
     CHECK(engine.track_channel(0).mute);
+    // trackfx_mute_solo cycles, as the button (ADR 0332): MUTE -> SOLO.
+    press.name = "trackfx_mute_solo";
+    tab.perform(*pun::ui::parse_track_fx_action(press.name), press);
+    CHECK_FALSE(engine.track_channel(0).mute);
+    CHECK(engine.track_solo(0));
+    tab.perform(*pun::ui::parse_track_fx_action(press.name), press);
+    CHECK_FALSE(engine.track_solo(0));
     // Pinned to another track.
     press.name = "trackfx_t02_cue";
     tab.perform(*pun::ui::parse_track_fx_action(press.name), press);

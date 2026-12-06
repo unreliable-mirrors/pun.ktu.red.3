@@ -25,6 +25,32 @@ namespace pun::ui {
 
 inline constexpr std::size_t max_tracks = 16; // ADR 0052: up to 16 tracks
 
+// Issue #290 (ADR 0332): a track's one MUTE/SOLO button. Each press goes to
+// the next state, OFF -> MUTE -> SOLO -> OFF; the engine keeps its mute and
+// solo, which the button sets as one (MUTE: mute on, solo off; SOLO: solo
+// on, mute off; OFF: both off). Both on (an old set, MUTE n then SOLO n)
+// shows MUTE, and its next press goes to SOLO.
+enum class MuteSolo : std::uint8_t { off, mute, solo };
+
+[[nodiscard]] constexpr MuteSolo mute_solo_of(bool mute, bool solo) noexcept
+{
+    return mute ? MuteSolo::mute : solo ? MuteSolo::solo : MuteSolo::off;
+}
+[[nodiscard]] constexpr MuteSolo next_mute_solo(MuteSolo s) noexcept
+{
+    switch (s) {
+    case MuteSolo::off: return MuteSolo::mute;
+    case MuteSolo::mute: return MuteSolo::solo;
+    case MuteSolo::solo: return MuteSolo::off;
+    }
+    return MuteSolo::off;
+}
+// "OFF", "MUTE", "SOLO": the edit strip's and TRACK FX's button.
+[[nodiscard]] constexpr const char* mute_solo_text(MuteSolo s) noexcept
+{
+    return s == MuteSolo::mute ? "MUTE" : s == MuteSolo::solo ? "SOLO" : "OFF";
+}
+
 // Issue #84: an arpeggiator's steps in one MIDI FX slot, from its
 // midi_fx_step events (ADR 0096): the step playing and the pattern's length,
 // and the pitch seen at each step index so far (the step strip), cleared

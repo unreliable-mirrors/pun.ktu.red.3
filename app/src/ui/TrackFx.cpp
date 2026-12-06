@@ -501,8 +501,7 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
     meter_ = make(Kind::meter);
     clip_ = make(Kind::clip);
     history_ = make(Kind::history);
-    mute_ = make(Kind::mute);
-    solo_ = make(Kind::solo);
+    mute_solo_ = make(Kind::mute_solo);
     cue_ = make(Kind::cue);
     master_ = make(Kind::master);
     for (auto* p : {info_.get(), comp_head_.get(), comp_gr_.get(), comp_curve_.get(), history_.get()}) {
@@ -624,8 +623,7 @@ TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
     case Kind::meter: return *meter_;
     case Kind::clip: return *clip_;
     case Kind::history: return *history_;
-    case Kind::mute: return *mute_;
-    case Kind::solo: return *solo_;
+    case Kind::mute_solo: return *mute_solo_;
     case Kind::cue: return *cue_;
     case Kind::view: return *view_tile_;
     case Kind::spec_head: return *spec_heads_[i];
@@ -1240,8 +1238,7 @@ void TrackFxComponent::apply_layout()
     place(*meter_, layout_.meter, slots);
     place(*clip_, layout_.clip, slots && !folded);
     place(*history_, layout_.history, slots && grown);
-    place(*mute_, layout_.mute, slots);
-    place(*solo_, layout_.solo, slots);
+    place(*mute_solo_, layout_.mute_solo, slots);
     place(*cue_, layout_.cue, slots);
     place(*master_, layout_.master, slots && grown);
     for (std::size_t c = 0; c < ui::end_ctl_count; ++c) {
@@ -1356,8 +1353,7 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
             k << juce::roundToInt(ui::meter_fill(p) * 40.0f) << (p > 1.0f ? "!" : "") << ",";
         }
         break;
-    case Kind::mute: k << (v.channel.mute ? 1 : 0); break;
-    case Kind::solo: k << (v.solo ? 1 : 0) << (solo_silenced(v) ? 1 : 0); break;
+    case Kind::mute_solo: k << (v.channel.mute ? 1 : 0) << (v.solo ? 1 : 0) << (solo_silenced(v) ? 1 : 0); break;
     case Kind::cue:
         k << (v.cue ? 1 : 0) << (v.cue_live ? 1 : 0) << (model_.state().outputs.known() && !model_.state().outputs.cue_available() ? 1 : 0);
         break;
@@ -1386,7 +1382,7 @@ void TrackFxComponent::refresh(bool force)
         key_title_->set_look(look_of(*key_title_));
     }
     for (auto* p : {chain_.get(), info_.get(), height_tile_.get(), add_title_.get(), comp_on_.get(), comp_head_.get(),
-                    comp_gr_.get(), comp_curve_.get(), meter_.get(), clip_.get(), history_.get(), mute_.get(), solo_.get(), cue_.get(),
+                    comp_gr_.get(), comp_curve_.get(), meter_.get(), clip_.get(), history_.get(), mute_solo_.get(), cue_.get(),
                     master_.get(), cancel_.get(), page_tile_.get(), peek_title_.get(), strip_text_[0].get(),
                     strip_text_[1].get(), view_tile_.get(), spec_taps_.get()}) {
         if (p->isVisible()) {
@@ -1661,8 +1657,7 @@ void TrackFxComponent::part_released(const TfxPart& part, ui::PressGesture::Rele
     case Kind::comp_on: (void)model_.set_track_comp_on(t, !v.comp.on); break;
     case Kind::meter:
     case Kind::clip: model_.clear_track_clip(t); break;
-    case Kind::mute: (void)model_.set_track_mute(t, !v.channel.mute); break;
-    case Kind::solo: (void)model_.set_track_solo(t, !v.solo); break;
+    case Kind::mute_solo: (void)model_.cycle_track_mute_solo(t); break; // ADR 0332
     case Kind::cue: (void)model_.set_track_cue(t, !v.cue); break;
     case Kind::master:
         if (on_open_master) {
@@ -1873,6 +1868,11 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
     case K::solo:
         if (press) {
             (void)model_.set_track_solo(t, !v.solo);
+        }
+        break;
+    case K::mute_solo:
+        if (press) {
+            (void)model_.cycle_track_mute_solo(t); // ADR 0332: as the button
         }
         break;
     case K::cue:
@@ -2151,8 +2151,7 @@ void TrackFxComponent::build_hits()
         a.knob = static_cast<EndCtl>(c);
         add(layout_.ctl[c], a);
     }
-    add(layout_.mute, {K::mute});
-    add(layout_.solo, {K::solo});
+    add(layout_.mute_solo, {K::mute_solo});
     add(layout_.cue, {K::cue});
     add(layout_.clip, {K::clip});
     // Issue #230: UNDO MOVE, while it shows.
@@ -2715,24 +2714,12 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
         }
         break;
     }
-    case Kind::mute: {
-        // The inverted block (0052).
-        const bool on = v.channel.mute;
-        if (on) {
-            g.setColour(colour_);
-            g.fillRect(r);
-        } else {
-            theme::draw_frame(g, r, colour_);
-        }
-        g.setFont(theme::font(13.0f));
-        text_cache::draw_fitted(g, "MUTE", r.reduced(2, 0), juce::Justification::centred, 1, 0.6f,
-                                on ? theme::background : colour_);
-        break;
-    }
-    case Kind::solo: {
-        // Issue #177 (ADR 0203): filled when soloed, as the row's S block;
-        // dim (never red) while another track's solo silences this one.
-        const bool on = v.solo;
+    case Kind::mute_solo: {
+        // ADR 0332: one button, OFF / MUTE / SOLO; filled when not OFF (the
+        // inverted block, 0052). OFF dims (never red) while another track's
+        // solo silences this one, and says so where there is room.
+        const auto state = ui::mute_solo_of(v.channel.mute, v.solo);
+        const bool on = state != ui::MuteSolo::off;
         const bool silenced = solo_silenced(v);
         const auto ink = silenced ? theme::dim(colour_) : colour_;
         if (on) {
@@ -2741,15 +2728,16 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
         } else {
             theme::draw_frame(g, r, ink);
         }
+        const juce::String word = ui::mute_solo_text(state);
         auto a = r.reduced(2, 4);
-        g.setFont(theme::font(13.0f));
         if (silenced && !folded) {
-            text_cache::draw(g, "SOLO", a.removeFromTop(18), juce::Justification::centred, false, ink);
+            g.setFont(theme::font(15.0f));
+            text_cache::draw(g, word, a.removeFromTop(22), juce::Justification::centred, false, ink);
             g.setFont(theme::font(9.0f));
             text_cache::draw_fitted(g, "OTHER SOLO", a, juce::Justification::centred, 2, 0.6f, ink);
         } else {
-            text_cache::draw_fitted(g, "SOLO", a, juce::Justification::centred, 1, 0.6f,
-                                    on ? theme::background : ink);
+            g.setFont(theme::font(folded ? 13.0f : 15.0f));
+            text_cache::draw_fitted(g, word, a, juce::Justification::centred, 1, 0.6f, on ? theme::background : ink);
         }
         break;
     }

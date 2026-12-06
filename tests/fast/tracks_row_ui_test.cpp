@@ -3,7 +3,7 @@
 
 // The TRACKS row as JUCE components (issue #80): no part takes keyboard
 // focus; a tap selects the engine's track; + ADD enables the next engine
-// track listening on IN 1-2; MUTE MODE taps mute; the edit strip sets the
+// track listening on IN 1-2; a cell's MUTE/SOLO button cycles; the edit strip sets the
 // engine's monitor, MUTE and source, moves and deletes; the row's keys; a
 // typed name takes the keys only while typing and hands them back; MIDI
 // learn picks a cell. Driven through a window's peer, like the top bar's
@@ -59,7 +59,7 @@ struct Host final : juce::Component {
 
 } // namespace
 
-TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edit strip, keys and learn; no focus",
+TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE/SOLO, the edit strip, keys and learn; no focus",
           "[ui][tracks][focus]")
 {
     // Ctrl, as on Windows and Linux, on any machine (shortcut_ui_test has the Mac's Cmd).
@@ -125,6 +125,11 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
     const auto click = [&](juce::Component& c) {
         press(c, c.getLocalBounds().getCentre(), juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
     };
+    // A tap on a cell's MUTE/SOLO button (ADR 0332), at its centre.
+    const auto button_tap = [&](juce::Component& c) {
+        const auto b = pun::ui::cell_button_rect();
+        press(c, {b.x + b.w / 2, b.y + b.h / 2}, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+    };
     const auto right_click = [&](juce::Component& c) {
         press(c, c.getLocalBounds().getCentre(), juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier));
     };
@@ -137,8 +142,8 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
     for (int i = 0; i < static_cast<int>(pun::ui::max_tracks); ++i) {
         CHECK_FALSE(row.cell(i).getWantsKeyboardFocus());
     }
-    for (const Kind k : {Kind::add, Kind::mute_mode, Kind::pin, Kind::bar, Kind::done, Kind::name, Kind::colour,
-                         Kind::source, Kind::monitor, Kind::mute, Kind::move_left, Kind::move_right}) {
+    for (const Kind k : {Kind::add, Kind::pin, Kind::bar, Kind::done, Kind::name, Kind::colour,
+                         Kind::source, Kind::monitor, Kind::mute_solo, Kind::move_left, Kind::move_right}) {
         CHECK_FALSE(row.part(k).getWantsKeyboardFocus());
     }
     CHECK_FALSE(row.delete_button().getWantsKeyboardFocus());
@@ -158,18 +163,22 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
     CHECK_FALSE(row.strip_open());
     CHECK(focus_kept());
 
-    // MUTE MODE (the tile latches): a tap mutes instead of selecting;
-    // + ADD is its exit.
-    click(row.part(Kind::mute_mode));
-    CHECK(row.mute_mode().latched());
-    click(row.cell(1));
+    // The cell's MUTE/SOLO button (ADR 0332): OFF -> MUTE -> SOLO -> OFF,
+    // and it doesn't select.
+    button_tap(row.cell(1));
     CHECK(engine.track_channel(1).mute);
+    CHECK_FALSE(engine.track_solo(1));
     CHECK(engine.selected_track() == 0);
-    click(row.cell(1));
+    button_tap(row.cell(1));
     CHECK_FALSE(engine.track_channel(1).mute);
-    click(row.part(Kind::add));
-    CHECK_FALSE(row.mute_mode().active());
-    CHECK(row.track_list().count() == 2); // EXIT, not + ADD
+    CHECK(engine.track_solo(1));
+    CHECK(engine.selected_track() == 0);
+    button_tap(row.cell(1));
+    CHECK_FALSE(engine.track_channel(1).mute);
+    CHECK_FALSE(engine.track_solo(1));
+    CHECK(engine.selected_track() == 0);
+    CHECK(row.track_list().count() == 2);
+    CHECK(focus_kept());
 
     // Right-click (or a long press): the edit strip for that track.
     right_click(row.cell(1));
@@ -178,10 +187,14 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
     CHECK_FALSE(row.cell(0).isVisible()); // the row turned into the strip
     click(row.part(Kind::monitor));
     CHECK(engine.track_status(1).monitor);
-    click(row.part(Kind::mute));
+    // One MUTE/SOLO button (ADR 0332) cycles as the cell's.
+    click(row.part(Kind::mute_solo));
     CHECK(engine.track_channel(1).mute);
-    click(row.part(Kind::mute));
+    click(row.part(Kind::mute_solo));
     CHECK_FALSE(engine.track_channel(1).mute);
+    CHECK(engine.track_solo(1));
+    click(row.part(Kind::mute_solo));
+    CHECK_FALSE(engine.track_solo(1));
     click(row.part(Kind::source)); // IN 1-2 -> MST (2 inputs assumed)
     CHECK(engine.track_status(1).source == TrackSource::master());
     CHECK_FALSE(engine.track_status(1).monitor); // MST never monitors
@@ -287,20 +300,20 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
     window.removeFromDesktop();
 }
 
-TEST_CASE("tracks row: SOLO MODE latched by its tile, taps solo two tracks, the edit strip's SOLO; unlatched",
-          "[ui][tracks][solo][desktop]")
+TEST_CASE("tracks row: a cell's MUTE/SOLO button cycles without selecting; MUTE n, SOLO n, MUTE/SOLO n; learn",
+          "[ui][tracks][solo]")
 {
-    // Issue #177 (ADR 0203).
+    // Issue #290 (ADR 0332). A headless window, as the first case.
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::engine::Engine engine;
     engine.prepare(48000.0, 512);
     pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
 
-    juce::Component window;
+    pun::test::HeadlessWindow window;
     Host host(model);
     window.setSize(host.getWidth(), host.getHeight());
     window.addAndMakeVisible(host);
-    pun::test::show_on_desktop(window);
+    window.show();
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     auto& row = host.row;
@@ -313,117 +326,141 @@ TEST_CASE("tracks row: SOLO MODE latched by its tile, taps solo two tracks, the 
     };
     frame();
     juce::int64 time = juce::Time::currentTimeMillis();
-    const auto press = [&](juce::Component& c, juce::ModifierKeys button, int hold_ms) {
+    const auto press = [&](juce::Component& c, juce::Point<int> local, juce::ModifierKeys button) {
         REQUIRE(c.isShowing());
-        CHECK_FALSE(c.getWantsKeyboardFocus());
-        const auto at = window.getLocalPoint(&c, c.getLocalBounds().getCentre()).toFloat();
+        const auto at = window.getLocalPoint(&c, local).toFloat();
         time += 1000;
-        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, button,
-                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                              time);
-        frame();
-        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
-                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                              time + hold_ms);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, button,
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time + 30);
         frame();
     };
     const auto left = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
-    const auto click = [&](juce::Component& c) { press(c, left, 30); };
+    const auto click = [&](juce::Component& c) { press(c, c.getLocalBounds().getCentre(), left); };
+    const auto b = pun::ui::cell_button_rect();
+    // Anywhere on the button: its corners too (the stripe is part of it).
+    const auto button_tap = [&](juce::Component& c, juce::Point<int> at) { press(c, at, left); };
+    const juce::Point<int> centre{b.x + b.w / 2, b.y + b.h / 2};
 
-    // Three tracks on the row.
+    // Three tracks on the row; 01 selected.
     click(row.part(Kind::add));
     click(row.part(Kind::add));
     REQUIRE(row.track_list().count() == 3);
     click(row.cell(0));
     REQUIRE(engine.selected_track() == 0);
 
-    // The SOLO tile sits under MUTE, beside + ADD.
-    auto& solo_tile = row.part(Kind::solo_mode);
-    CHECK(solo_tile.getX() == row.part(Kind::mute_mode).getX());
-    CHECK(solo_tile.getY() == row.part(Kind::mute_mode).getBottom());
-
-    // A tap latches it (and MUTE MODE ends: one mode at a time).
-    click(row.part(Kind::mute_mode));
-    REQUIRE(row.mute_mode().latched());
-    click(solo_tile);
-    REQUIRE(row.solo_mode().latched());
-    CHECK_FALSE(row.mute_mode().active());
-
-    // Taps solo two tracks instead of selecting; solos add up.
-    click(row.cell(1));
-    click(row.cell(2));
-    CHECK(engine.track_solo(1));
-    CHECK(engine.track_solo(2));
-    CHECK_FALSE(engine.track_solo(0));
-    CHECK(engine.any_track_solo());
-    CHECK(engine.selected_track() == 0);
-    CHECK_FALSE(engine.track_channel(1).mute);
-    CHECK(model.state().tracks[1].solo);
-
-    // Unlatched by a tap on the tile; taps select again, the solos stay.
-    click(solo_tile);
-    CHECK_FALSE(row.solo_mode().active());
-    click(row.cell(2));
-    CHECK(engine.selected_track() == 2);
-    CHECK(engine.track_solo(1));
-    CHECK(engine.track_solo(2));
-
-    // The tile held (past the long press): SOLO MODE only while it is down.
-    {
-        const auto at = window.getLocalPoint(&solo_tile, solo_tile.getLocalBounds().getCentre()).toFloat();
-        time += 1000;
-        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, left,
-                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                              time);
-        frame();
-        CHECK(row.solo_mode().held());
-        pun::test::advance_ui_clock(900.0); // past the long press: a hold
-        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
-                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                              time + 30);
-        frame();
-        CHECK_FALSE(row.solo_mode().active());
-    }
-
-    // + ADD is SOLO MODE's exit while it is on; Esc unlatches too.
-    click(solo_tile);
-    REQUIRE(row.solo_mode().latched());
-    click(row.part(Kind::add));
-    CHECK_FALSE(row.solo_mode().active());
-    CHECK(row.track_list().count() == 3); // EXIT, not + ADD
-    click(solo_tile);
-    CHECK(host.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
-    CHECK_FALSE(row.solo_mode().active());
-
-    // The edit strip's SOLO.
-    press(row.cell(1), juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier), 30);
-    REQUIRE(row.strip_open());
-    click(row.part(Kind::solo));
+    // OFF -> MUTE -> SOLO -> OFF; the selection stays on 01.
+    button_tap(row.cell(1), {b.x + 1, 1});
+    CHECK(engine.track_channel(1).mute);
     CHECK_FALSE(engine.track_solo(1));
-    click(row.part(Kind::solo));
+    button_tap(row.cell(1), {b.right() - 1, b.bottom() - 1});
+    CHECK_FALSE(engine.track_channel(1).mute);
     CHECK(engine.track_solo(1));
-    click(row.part(Kind::done));
+    CHECK(model.state().tracks[1].solo);
+    // Solos add up: 03 too.
+    button_tap(row.cell(2), centre);
+    button_tap(row.cell(2), centre);
+    CHECK(engine.track_solo(2));
+    CHECK(engine.any_track_solo());
+    button_tap(row.cell(1), centre);
+    CHECK_FALSE(engine.track_solo(1));
+    CHECK_FALSE(engine.track_channel(1).mute);
+    CHECK(engine.selected_track() == 0);
+    // Just outside the button the cell selects.
+    press(row.cell(1), {b.x - 2, centre.y}, left);
+    CHECK(engine.selected_track() == 1);
+    CHECK_FALSE(engine.track_channel(1).mute);
 
-    // Learned: SOLO n and SOLO MODE; in SOLO MODE learn picks a cell's SOLO.
-    row.perform({pun::ui::RowActionKind::solo, 3}, true);
-    CHECK_FALSE(engine.track_solo(2));
-    row.perform({pun::ui::RowActionKind::solo_mode, 0}, true);
-    CHECK(row.solo_mode().latched());
+    // MUTE n and SOLO n still toggle; both on shows MUTE and the button
+    // goes to SOLO next.
+    row.perform({pun::ui::RowActionKind::mute, 1}, true);
+    row.perform({pun::ui::RowActionKind::solo, 1}, true);
+    CHECK(engine.track_channel(0).mute);
+    CHECK(engine.track_solo(0));
+    CHECK(pun::ui::mute_solo_of(model.state().tracks[0].mute, model.state().tracks[0].solo) ==
+          pun::ui::MuteSolo::mute);
+    button_tap(row.cell(0), centre);
+    CHECK_FALSE(engine.track_channel(0).mute);
+    CHECK(engine.track_solo(0));
+    row.perform({pun::ui::RowActionKind::solo, 1}, true);
+    CHECK_FALSE(engine.track_solo(0));
+    row.perform({pun::ui::RowActionKind::mute, 1}, true);
+    CHECK(engine.track_channel(0).mute);
+    row.perform({pun::ui::RowActionKind::mute, 1}, true);
+    CHECK_FALSE(engine.track_channel(0).mute);
+    // MUTE/SOLO n cycles as the button.
+    row.perform({pun::ui::RowActionKind::mute_solo, 1}, true);
+    CHECK(engine.track_channel(0).mute);
+    row.perform({pun::ui::RowActionKind::mute_solo, 1}, false); // the release does nothing
+    CHECK(engine.track_channel(0).mute);
+    row.perform({pun::ui::RowActionKind::mute_solo, 1}, true);
+    CHECK(engine.track_solo(0));
+    row.perform({pun::ui::RowActionKind::mute_solo, 1}, true);
+    CHECK_FALSE(engine.track_solo(0));
+    CHECK_FALSE(engine.track_channel(0).mute);
+
+    // MIDI learn: the button picks MUTE/SOLO n, the rest of the cell SELECT;
+    // neither acts.
     pun::ui::LearnSession learn;
     row.set_learn(&learn);
     learn.start();
-    click(row.cell(0));
-    CHECK(learn.target() == "track_solo_1");
-    CHECK_FALSE(engine.track_solo(0));
-    click(solo_tile);
-    CHECK(learn.target() == "track_solo_mode");
+    button_tap(row.cell(2), centre);
+    CHECK(learn.target() == "track_mute_solo_3");
+    CHECK(engine.track_solo(2)); // unchanged
+    click(row.cell(2));
+    CHECK(learn.target() == "track_select_3");
+    CHECK(engine.selected_track() == 1);
     learn.stop();
-    row.perform({pun::ui::RowActionKind::solo_mode, 0}, true);
-    CHECK_FALSE(row.solo_mode().active());
+    row.set_learn(nullptr);
+
+    // The edit strip's one MUTE/SOLO, on 03 (soloed): SOLO -> OFF -> MUTE.
+    press(row.cell(2), row.cell(2).getLocalBounds().getCentre(),
+          juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier));
+    REQUIRE(row.strip_open());
+    click(row.part(Kind::mute_solo));
+    CHECK_FALSE(engine.track_solo(2));
+    CHECK_FALSE(engine.track_channel(2).mute);
+    click(row.part(Kind::mute_solo));
+    CHECK(engine.track_channel(2).mute);
+    click(row.part(Kind::done));
 
     window.removeFromDesktop();
 }
 
+TEST_CASE("tracks row: the cell's button is a stage hit target and + ADD takes the fixed column, at 1280, 1920, 3440",
+          "[ui][tracks]")
+{
+    // ADR 0332: the frame's TRACKS row is 960, 1440 and 2580 wide there.
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    Host host(model);
+    auto& row = host.row;
+    for (const int width : {960, 1440, 2580}) {
+        CAPTURE(width);
+        host.setSize(width, pun::ui::frame::tracks_row_height);
+        const auto& l = row.row_layout();
+        CHECK(l.add.w == pun::ui::tracks::fixed_w);
+        CHECK(l.add.right() == width);
+        CHECK(row.part(Kind::add).getBounds() == juce::Rectangle<int>(l.add.x, l.add.y, l.add.w, l.add.h));
+        const auto b = pun::ui::cell_button_rect();
+        CHECK(b.h >= pun::ui::min_target_px);
+        CHECK(b.w >= pun::ui::min_target_px);
+        CHECK(b.right() == pun::ui::tracks::cell_w);
+        CHECK(b.y == 0);
+        const auto box = pun::ui::cell_button_box();
+        CHECK(box.y >= pun::ui::tracks::stripe_h); // drawn under the stripe
+        CHECK(box.x >= b.x);
+        CHECK(box.right() <= b.right());
+        CHECK(box.bottom() <= b.bottom());
+        CHECK(box.w >= 36);
+        CHECK(box.h >= 36);
+    }
+}
 TEST_CASE("tracks row: DUPLICATE from the strip, Ctrl+D and a learned control; name, colour, place, selection, notes",
           "[ui][tracks][duplicate]")
 {
@@ -484,6 +521,11 @@ TEST_CASE("tracks row: DUPLICATE from the strip, Ctrl+D and a learned control; n
     };
     const auto left = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
     const auto click = [&](juce::Component& c) { press(c, c.getLocalBounds().getCentre(), left); };
+    // A tap on a cell's MUTE/SOLO button (ADR 0332), at its centre.
+    const auto button_tap = [&](juce::Component& c) {
+        const auto b = pun::ui::cell_button_rect();
+        press(c, {b.x + b.w / 2, b.y + b.h / 2}, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+    };
     const auto right_click = [&](juce::Component& c) {
         press(c, c.getLocalBounds().getCentre(), juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier));
     };

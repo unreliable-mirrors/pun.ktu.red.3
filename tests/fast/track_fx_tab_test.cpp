@@ -94,11 +94,11 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
             INFO("width " << w << ", height " << static_cast<int>(h));
             const auto l = pun::ui::layout_track_fx(w, h);
             const Rect block{0, 0, w, static_cast<int>(h)};
-            for (const auto& r : {l.chain, l.height_tile, l.comp_on, l.mute, l.solo, l.cue, l.meter}) {
+            for (const auto& r : {l.chain, l.height_tile, l.comp_on, l.mute_solo, l.cue, l.meter}) {
                 CHECK(inside(r, block));
                 CHECK(r.w >= 10);
             }
-            for (const auto& r : {l.chain, l.height_tile, l.comp_on, l.mute, l.solo, l.cue}) {
+            for (const auto& r : {l.chain, l.height_tile, l.comp_on, l.mute_solo, l.cue}) {
                 CHECK(r.w >= 44);
                 CHECK(r.h >= 44);
             }
@@ -123,7 +123,7 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
             }
             CHECK(inside(l.end, block));
             // The channel end's knobs and taps: 44 px, inside, apart.
-            std::vector<Rect> parts{l.comp_on, l.mute, l.solo, l.cue};
+            std::vector<Rect> parts{l.comp_on, l.mute_solo, l.cue};
             for (const auto& r : l.ctl) {
                 if (!r.empty()) {
                     parts.push_back(r);
@@ -136,18 +136,18 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
                 CHECK(l.page_tile.empty());
             } else {
                 parts.push_back(l.comp_auto);
-                // The mix column (ADR 0248): a full-width Pan, MUTE, SOLO and CUE
-                // stacked under it, 48 px tall.
+                // The mix column (ADR 0248): a full-width Pan, MUTE/SOLO (ADR 0332)
+                // and CUE stacked under it, in the room of three 48 px buttons.
                 const Rect& pan = l.ctl[static_cast<std::size_t>(EndCtl::pan)];
                 CHECK(pan.h == 44);
-                for (const Rect* r : {&l.mute, &l.solo, &l.cue}) {
+                for (const Rect* r : {&l.mute_solo, &l.cue}) {
                     CHECK(r->x == pan.x);
                     CHECK(r->w == pan.w);
-                    CHECK(r->h == 48);
+                    CHECK(r->h == 75);
                 }
-                CHECK(l.mute.y > pan.bottom());
-                CHECK(l.solo.y > l.mute.bottom());
-                CHECK(l.cue.y > l.solo.bottom());
+                CHECK(l.mute_solo.y > pan.bottom());
+                CHECK(l.cue.y > l.mute_solo.bottom());
+                CHECK(l.cue.bottom() == pan.bottom() + 3 * (48 + 6)); // where CUE ended before
                 if (!l.master.empty()) {
                     CHECK(l.master.y > l.cue.bottom());
                 }
@@ -520,7 +520,7 @@ TEST_CASE("track fx: 8 slots as two pages and the peek, the folded row, the stri
     CHECK(big.peek.w <= 190);
     CHECK(big.ctl[static_cast<std::size_t>(EndCtl::comp_thresh)].w == 60);
     CHECK(big.clip.w == 76);
-    CHECK(big.mute.w == 126);
+    CHECK(big.mute_solo.w == 126);
     CHECK(big.slots[0].w == 256);
     CHECK(pun::ui::track_fx_head_wide(big.peek_heads[4]));
     CHECK(pun::ui::track_fx_head_on(big.peek_heads[4]).w == 44);
@@ -528,7 +528,7 @@ TEST_CASE("track fx: 8 slots as two pages and the peek, the folded row, the stri
     CHECK(small.peek.w == 100);
     CHECK(small.ctl[static_cast<std::size_t>(EndCtl::comp_thresh)].w == 44);
     CHECK(small.clip.w == 64);
-    CHECK(small.mute.w == 92);
+    CHECK(small.mute_solo.w == 92);
     CHECK(small.slots[0].w == 141);
     CHECK_FALSE(pun::ui::track_fx_head_wide(small.peek_heads[4]));
     CHECK(pun::ui::track_fx_head_on(small.peek_heads[4]) == small.peek_heads[4]);
@@ -668,6 +668,10 @@ TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[u
     }
     CHECK(round({K::mute}) == "trackfx_mute");
     CHECK(round({K::solo}) == "trackfx_solo"); // issue #177
+    CHECK(round({K::mute_solo}) == "trackfx_mute_solo"); // issue #290
+    TrackFxAction pinned{K::mute_solo};
+    pinned.track = 2;
+    CHECK(round(pinned) == "trackfx_t03_mute_solo");
     CHECK(round({K::cue}) == "trackfx_cue");
     CHECK(round({K::clip}) == "trackfx_clip");
     CHECK(round({K::page}) == "trackfx_page"); // issue #219: the tab's, a press

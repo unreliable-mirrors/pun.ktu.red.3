@@ -56,8 +56,9 @@ ScenesLayout layout_scenes(int width, int height) noexcept
     l.height = height;
     l.row = layout_tracks_row(width);
     l.columns = l.row.visible;
-    l.stop_all = {l.row.add.x, 0, l.row.add.w, scenes::stop_h};
-    l.put = {l.row.mute.x, 0, l.row.mute.w, scenes::stop_h};
+    // STOP ALL and PUT split the launch column as + SCENE and CAPTURE do.
+    l.stop_all = {l.row.add.x, 0, tracks::add_w, scenes::stop_h};
+    l.put = {l.row.add.x + tracks::add_w + tracks::gap, 0, tracks::side_w, scenes::stop_h};
     const int top = scenes::stop_h + scenes::stop_gap;
     l.grid = {0, top, width, std::max(0, height - top)};
     l.rows = std::max(1, (l.grid.h + scenes::row_gap) / scenes::row_pitch);
@@ -73,7 +74,7 @@ Rect stop_rect(const ScenesLayout& layout, int column) noexcept
 
 Rect scene_row_rect(const ScenesLayout& layout, int row) noexcept
 {
-    return {0, layout.grid.y + row * scenes::row_pitch, layout.row.mute.right(), scenes::row_h};
+    return {0, layout.grid.y + row * scenes::row_pitch, layout.row.add.right(), scenes::row_h};
 }
 
 Rect scene_cell_rect(const ScenesLayout& layout, int row, int column) noexcept

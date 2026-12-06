@@ -4,7 +4,7 @@
 #pragma once
 
 // The message thread's clock for gestures (issue #166): a long press (500
-// ms), a hold (VIS, PANIC, MUTE MODE, a tab's peek), TAP's press times and
+// ms), a hold (VIS, PANIC, PUT, a tab's peek), TAP's press times and
 // the two-step delete's timeout read it, and so does the frame's tick that
 // times them against it.
 //

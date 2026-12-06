@@ -10,21 +10,21 @@
 // - Cells (152 x 80): a colour stripe, number and name, a state line, the
 //   8-segment meter and its source tag. The state reads by shape: dashed
 //   (no sound yet), solid (a sound), double (recording), dotted (source
-//   lost), red (an error); muted: an inverted M and a hollow meter; STOP
-//   ARMED: frame and stripe blink on the beat; selected: the only filled
-//   cell. Everything comes from the view model's state (ui::cell_look).
-// - A tap selects (the engine's selected track); a long press or
+//   lost), red (an error); muted: a hollow meter; STOP ARMED: frame and
+//   stripe blink on the beat; selected: the only filled cell. Everything
+//   comes from the view model's state (ui::cell_look).
+// - MUTE/SOLO (issue #290, ADR 0332): the button in the cell's top right
+//   corner (50 x 50 with the stripe): empty (OFF), a filled M (MUTE) or a
+//   filled S (SOLO); a tap goes OFF -> MUTE -> SOLO -> OFF and doesn't
+//   select. Tracks another's solo silences dim (cell and meter, never red).
+// - A tap elsewhere on the cell selects (the engine's selected track); a long press or
 //   right-click opens the edit strip; a swipe or the wheel scrolls by whole
 //   cells; the position bar is a map of every track (a tap brings one into
 //   view); a selected track scrolled off screen pins a 44 x 80 tab.
-// - + ADD enables the next of the engine's 16 tracks (listening on IN 1-2);
-//   MUTE MODE (the tile, or hold `, double tap latches): taps mute instead.
-//   SOLO MODE under it (issue #177, ADR 0203; hold the tile, or tap it to
-//   latch): taps solo instead. One mode at a time. A soloed track shows a
-//   filled S block beside the M block; tracks another's solo silences dim
-//   (cell and meter, never red).
+// - + ADD enables the next of the engine's 16 tracks (listening on IN 1-2).
+//   MUTE MODE and SOLO MODE are gone (ADR 0332): + ADD has their room.
 // - The edit strip (the row turns into it): DONE, Name (typed: a capture
-//   takes the keys only while typing), Colour, Source, Monitor, Mute, Solo,
+//   takes the keys only while typing), Colour, Source, Monitor, MUTE/SOLO,
 //   Move ◀ ▶, DUPLICATE, the two-step delete.
 // - DUPLICATE (issue #233, ADR 0268): the strip's button, Ctrl+D or the
 //   learned track_duplicate copies the selected track into the lowest free
@@ -33,10 +33,11 @@
 //   Deleting the copy is its undo.
 // - Keys (from the frame): 1-8 the cells on screen, [ ] previous / next,
 //   Shift+[ ] scroll 8, Ctrl+T add, Ctrl+D duplicate, Ctrl+R rename, Ctrl+M
-//   mute, Ctrl+← → move, Ctrl+Del delete (then Enter / Esc), ` MUTE MODE,
-//   Esc closes.
+//   mute, Ctrl+← → move, Ctrl+Del delete (then Enter / Esc), Esc
+//   closes.
 // - MIDI learn: every part is an app action (ui::RowAction); while learning,
-//   a cell wears its tag and a tap picks it (the strip's DUPLICATE too).
+//   a cell wears its tag and a tap picks it (SELECT; its button: MUTE/SOLO;
+//   the strip's DUPLICATE too).
 //
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/tracks_row.hpp, unit tested.
@@ -63,8 +64,8 @@ class TracksRowComponent;
 class RowTile final : public Control {
 public:
     enum class Kind {
-        cell, add, mute_mode, solo_mode, pin, bar,
-        done, name, colour, swatch, source, monitor, mute, solo, move_left, move_right,
+        cell, add, pin, bar,
+        done, name, colour, swatch, source, monitor, mute_solo, move_left, move_right,
         duplicate, // issue #233
     };
     RowTile(TracksRowComponent& owner, Kind kind, int index = 0);
@@ -109,8 +110,8 @@ public:
 
     // The debug demo (--demo-tracks): 14 named tracks.
     void load_demo();
-    // Issue #140: an opened set's row. Its edit strip, typing and MUTE MODE
-    // end, the row scrolls home and its first track is selected.
+    // Issue #140: an opened set's row. Its edit strip and typing end, the
+    // row scrolls home and its first track is selected.
     void set_row(ui::TrackList list);
     void scroll_to(std::size_t offset);
     // Issue #81: a file dragged over the frame would load into this engine
@@ -124,10 +125,6 @@ public:
     void rename_track(std::size_t engine_track, std::string name);
     [[nodiscard]] const ui::RowScroll& row_scroll() const noexcept { return scroll_; }
     [[nodiscard]] const ui::TracksRowLayout& row_layout() const noexcept { return layout_; }
-    [[nodiscard]] const ui::MuteMode& mute_mode() const noexcept { return mute_mode_; }
-    [[nodiscard]] const ui::SoloMode& solo_mode() const noexcept { return solo_mode_; }
-    // --demo-solo: SOLO MODE latched (the frame timing with it on).
-    void latch_solo_mode();
     [[nodiscard]] bool strip_open() const noexcept { return strip_.open_for().has_value(); }
     [[nodiscard]] bool typing() const noexcept { return typing_.active(); }
     [[nodiscard]] std::optional<std::size_t> selected_position() const noexcept;
@@ -164,6 +161,7 @@ private:
     void select_position(std::size_t position);
     void toggle_mute(std::size_t position);
     void toggle_solo(std::size_t position);
+    void cycle_mute_solo(std::size_t position); // ADR 0332
     void add_track();
     void duplicate_track(); // issue #233: the selected track (the strip's, if open)
     void open_strip(std::size_t position);
@@ -178,8 +176,8 @@ private:
     // Painters.
     void paint_cell(juce::Graphics& g, juce::Rectangle<int> r, std::size_t position) const;
     void paint_add(juce::Graphics& g, juce::Rectangle<int> r, bool down) const;
-    void paint_mute_mode(juce::Graphics& g, juce::Rectangle<int> r) const;
-    void paint_solo_mode(juce::Graphics& g, juce::Rectangle<int> r) const;
+    void paint_cell_button(juce::Graphics& g, juce::Rectangle<int> r, const ui::CellLook& l, juce::Colour fg,
+                           juce::Colour dim_fg, juce::Colour fill) const;
     void paint_pin(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_bar(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_strip_part(juce::Graphics& g, juce::Rectangle<int> r, const RowTile& tile) const;
@@ -191,19 +189,15 @@ private:
     ui::TracksRowLayout layout_;
     ui::EditStripLayout strip_layout_;
     ui::EditStripState strip_;   // open for an engine track
-    ui::MuteMode mute_mode_;
-    ui::SoloMode solo_mode_;
     ui::NameTyping typing_;
     ui::LearnSession* learn_ = nullptr;
     const engine::Mapping* mapping_ = nullptr;
 
     std::array<std::unique_ptr<RowTile>, ui::max_tracks> cells_;
     std::unique_ptr<RowTile> add_;
-    std::unique_ptr<RowTile> mute_tile_;
-    std::unique_ptr<RowTile> solo_tile_;
     std::unique_ptr<RowTile> pin_;
     std::unique_ptr<RowTile> bar_;
-    std::vector<std::unique_ptr<RowTile>> strip_parts_; // done, name, colour, 8 swatches, source, monitor, mute, solo, move ◀ ▶, duplicate
+    std::vector<std::unique_ptr<RowTile>> strip_parts_; // done, name, colour, 8 swatches, source, monitor, mute/solo, move ◀ ▶, duplicate
     DeleteButton delete_;
     std::unique_ptr<KeyCapture> capture_;
 
@@ -214,9 +208,9 @@ private:
     std::size_t last_selected_ = ui::max_tracks;
     std::size_t drag_offset_ = 0;    // the scroll when a swipe began
     bool dragged_ = false;
+    bool on_button_ = false;         // the press began on a cell's MUTE/SOLO button
     float wheel_ = 0.0f;             // wheel travel not yet a whole cell
     std::vector<int> held_keys_;     // row keys down (OS repeat is ignored)
-    bool mute_key_down_ = false;
     std::optional<std::size_t> drop_track_;
 };
 

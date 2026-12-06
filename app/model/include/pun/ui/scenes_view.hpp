@@ -10,7 +10,7 @@
 // - The block is the ■ STOP row (44 px) and the scene grid under it, as wide
 //   as the TRACKS row: its columns are the row's cells (152 px, the same x,
 //   the same horizontal scroll), the launch column its fixed 192 px column
-//   (under + ADD / MUTE: STOP ALL and PUT in the ■ row).
+//   (under + ADD: STOP ALL and PUT in the ■ row).
 // - Rows of 88 px (4 px apart), one per scene in the store's order, then the
 //   + SCENE row; they scroll by whole rows (RowScroll). A playing or pending
 //   scene, or the chain's next (issue #148), scrolled off pins a 22 px tab
@@ -28,7 +28,7 @@
 //   quantize, + CHAIN, DUP, MOVE, undo / redo, the two-step
 //   delete) and the cell strip (PUT, SHARE, the clip's launch quantize,
 //   COPY, PASTE, the two-step CLEAR), each across the scene's row.
-// - PUT mode: P held or latched (MUTE MODE's gesture): a tap on a cell points
+// - PUT mode: P held, or latched (a double tap, the tile): a tap on a cell points
 //   it at the CLIP BAR's clip (one scene undo step).
 // - Actions (MIDI learn, the mapping): scene_launch_<n> (1-based in the
 //   order), scene_slot_<n> (the rows on screen), scene_cell_<row>_<col>,

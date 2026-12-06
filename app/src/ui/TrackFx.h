@@ -98,9 +98,9 @@ class TrackFxComponent;
 class TfxPart final : public Control {
 public:
     enum class Kind {
-        chain, info, height, slot, pick, cancel, add_title, comp_on, comp_head, comp_gr, meter, clip, history, mute,
+        chain, info, height, slot, pick, cancel, add_title, comp_on, comp_head, comp_gr, meter, clip, history,
+        mute_solo, // ADR 0332: one MUTE/SOLO button (OFF / MUTE / SOLO)
         page, peek, peek_title, strip_head, strip_text, // issue #219 (ADR 0248)
-        solo,
         cue, master, picture, comp_curve,
         view, spec_head, spec_taps, // issue #225 (ADR 0255): VIEW, the heads above the spectrum, PRE / POST
         move_note, move_undo,       // issue #230 (ADR 0266): the note after a move and UNDO (a paste's too, #231)
@@ -362,7 +362,7 @@ private:
     std::array<double, ui::track_fx_slots> flash_until_{};
     juce::String note_;
     // The channel end.
-    std::unique_ptr<TfxPart> comp_on_, comp_head_, comp_gr_, comp_curve_, meter_, clip_, history_, mute_, solo_, cue_,
+    std::unique_ptr<TfxPart> comp_on_, comp_head_, comp_gr_, comp_curve_, meter_, clip_, history_, mute_solo_, cue_,
         master_;
     std::array<std::unique_ptr<ValueControl>, ui::end_ctl_count> end_;
     std::unique_ptr<SliderKnob> level_folded_; // horizontal at 64

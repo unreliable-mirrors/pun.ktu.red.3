@@ -549,7 +549,7 @@ void ScenesComponent::refresh_looks()
         if (on) {
             const auto r = launch_rect(layout_, static_cast<int>(n - offset));
             add_->setBounds(r.x, r.y, ui::tracks::add_w, r.h);
-            capture_->setBounds(r.x + ui::tracks::add_w + ui::tracks::gap, r.y, ui::tracks::mute_w, r.h);
+            capture_->setBounds(r.x + ui::tracks::add_w + ui::tracks::gap, r.y, ui::tracks::side_w, r.h);
             bool any = false;
             for (std::size_t t = 0; t < ui::max_tracks; ++t) {
                 any = any || v.tracks[t].current() != engine::no_clip;
