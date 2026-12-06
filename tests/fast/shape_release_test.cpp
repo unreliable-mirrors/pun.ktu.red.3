@@ -273,7 +273,7 @@ TEST_CASE("issue #164: Release from a clip note and through the ARP's gate", "[u
         Rig r;
         r.publish(file_zone(), 1.0f);
         ClipContents c;
-        c.bars = 4;
+        c.beats = 16;
         ClipNote n;
         n.pitch = 60;
         n.start = 0;

@@ -65,7 +65,7 @@ ClipNote note(std::uint8_t pitch, ClipTick start, ClipTick length)
 ClipContents clip_long(std::uint8_t pitch)
 {
     ClipContents c;
-    c.bars = 4;
+    c.beats = 16;
     c.notes = {note(pitch, 0, 4 * 3840)};
     return c;
 }
@@ -74,7 +74,7 @@ ClipContents clip_long(std::uint8_t pitch)
 ClipContents clip_beats(std::uint8_t pitch)
 {
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     for (ClipTick s = 0; s < 3840; s += 960) {
         c.notes.push_back(note(pitch, s, 240));
     }
@@ -746,7 +746,7 @@ TEST_CASE("scene launch: scenes and STOP ALL on 16 tracks don't allocate or lock
         for (std::size_t t = 0; t < engine.track_count(); ++t) {
             dc_instrument(engine, t);
             ClipContents c;
-            c.bars = 1;
+            c.beats = 4;
             for (ClipTick s = 0; s < 3840; s += 240) {
                 c.notes.push_back(note(static_cast<std::uint8_t>(48 + (s / 240 + t) % 24), s, 300));
             }

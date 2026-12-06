@@ -76,7 +76,7 @@ ClipNote note(std::uint8_t pitch, ClipTick start, ClipTick length)
 ClipContents clip_a()
 {
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {note(60, 0, 240), note(62, 960 + 101, 240), note(64, 1700, 1000)};
     return c;
 }
@@ -85,7 +85,7 @@ ClipContents clip_a()
 ClipContents clip_long(std::uint8_t pitch)
 {
     ClipContents c;
-    c.bars = 4;
+    c.beats = 16;
     c.notes = {note(pitch, 0, 4 * 3840)};
     return c;
 }
@@ -399,7 +399,7 @@ TEST_CASE("launch: launching the playing clip restarts it from its start at the 
     engine.prepare(rate, 512);
     dc_instrument(engine);
     ClipContents c;
-    c.bars = 2;
+    c.beats = 8;
     c.notes = {note(60, 0, 480), note(62, 3840, 480)}; // bar 1, bar 2 of the clip
     const ClipId id = engine.clip_store().create(c);
     // The clip plays from bar 1; relaunched in its bar 1 (song bar 1, frame
@@ -576,7 +576,7 @@ TEST_CASE("launch: launches and stops on 16 tracks don't allocate or lock on the
         for (std::size_t t = 0; t < engine.track_count(); ++t) {
             dc_instrument(engine, t);
             ClipContents c;
-            c.bars = 1;
+            c.beats = 4;
             c.quantize = static_cast<LaunchQuantize>(t % 4);
             for (ClipTick s = 0; s < 3840; s += 240) {
                 c.notes.push_back(note(static_cast<std::uint8_t>(48 + (s / 240 + t) % 24), s, 300));

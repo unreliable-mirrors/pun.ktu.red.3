@@ -874,7 +874,7 @@ TEST_CASE("keymap: a clip's notes are requested for a keymap sound, which plays 
     engine.prepare(rate, 128);
     publish_keymap(engine, 1, km);
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {ClipNote{50, 0, 240, 100, false}, ClipNote{70, 960, 240, 100, false},
                ClipNote{95, 1920, 240, 100, false}};
     const ClipId id = engine.clip_store().create(normalize(std::move(c)));

@@ -11,7 +11,7 @@ namespace pun::engine {
 
 ClipContents normalize(ClipContents contents)
 {
-    contents.bars = std::clamp<std::uint32_t>(contents.bars, 1, ClipContents::max_bars);
+    contents.beats = std::clamp<std::uint32_t>(contents.beats, 1, ClipContents::max_beats);
     if (contents.quantize > LaunchQuantize::immediate) {
         contents.quantize = LaunchQuantize::project; // not a setting: follow the project (issue #33)
     }
@@ -89,7 +89,10 @@ bool starts_in(const ClipNote& n, std::uint8_t pitch, StepSpan span) noexcept
 
 std::uint32_t step_count(const ClipContents& contents) noexcept
 {
-    return contents.length_ticks() / ticks_per_step(contents.step);
+    // Rounded up: a length that isn't a whole number of steps (a 3-beat clip
+    // at the 4/4 BAR step) ends in a part step; normalize() cuts notes there.
+    const ClipTick t = ticks_per_step(contents.step);
+    return (contents.length_ticks() + t - 1) / t;
 }
 
 std::vector<StepCell> row_steps(const ClipContents& contents, std::uint8_t pitch)

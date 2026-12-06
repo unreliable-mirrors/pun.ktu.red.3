@@ -316,13 +316,13 @@ TEST_CASE("chain: a step's effective length is its own or its scene's, AUTO from
 {
     Engine e(manual_config());
     ClipContents two;
-    two.bars = 2;
+    two.beats = 8;
     const ClipId c2 = e.clip_store().create(two);
     ClipContents six;
-    six.bars = 6;
+    six.beats = 24;
     const ClipId c6 = e.clip_store().create(six);
     SceneContents fixed;
-    fixed.bars = 8;
+    fixed.beats = 32;
     const SceneId eight = e.create_scene(fixed);
     SceneContents automatic;
     automatic.slots = {c2, c6};
@@ -350,13 +350,13 @@ TEST_CASE("chain: a step's effective length is its own or its scene's, AUTO from
     const SceneSet* scenes = e.scene_store().acquire();
     const Chain* chain = e.chain_store().acquire();
     REQUIRE(chain != nullptr);
-    CHECK(chain_step_bars(*chain->at(0), scenes, clips) == 8);
-    CHECK(chain_step_bars(*chain->at(1), scenes, clips) == 3);
-    CHECK(chain_step_bars(*chain->at(2), scenes, clips) == 2);
-    CHECK(chain_step_bars(*chain->at(3), scenes, clips) == 5);
-    CHECK(chain_step_bars(*chain->at(4), scenes, clips) == 1);
-    CHECK(chain_step_bars(*chain->at(2), nullptr, clips) == 0); // no scene to ask
-    CHECK(chain_step_bars(*chain->at(1), nullptr, nullptr) == 3);
+    CHECK(chain_step_bars(*chain->at(0), scenes, 4, clips) == 8);
+    CHECK(chain_step_bars(*chain->at(1), scenes, 4, clips) == 3);
+    CHECK(chain_step_bars(*chain->at(2), scenes, 4, clips) == 2);
+    CHECK(chain_step_bars(*chain->at(3), scenes, 4, clips) == 5);
+    CHECK(chain_step_bars(*chain->at(4), scenes, 4, clips) == 1);
+    CHECK(chain_step_bars(*chain->at(2), nullptr, 4, clips) == 0); // no scene to ask
+    CHECK(chain_step_bars(*chain->at(1), nullptr, 4, nullptr) == 3);
 }
 
 TEST_CASE("chain: the count of steps per scene (IN CHAIN xN)", "[chain]")
@@ -548,7 +548,7 @@ TEST_CASE("chain store: a reader never sees a torn or older chain, and never all
                 torn += s.scene != v || s.repeat != v % 16 + 1 ? 1 : 0;
             }
             torn += c->steps_of(static_cast<SceneId>(v)) != c->size() ? 1 : 0;
-            torn += chain_step_bars(*c->at(0), nullptr, nullptr) != 2 ? 1 : 0;
+            torn += chain_step_bars(*c->at(0), nullptr, 4, nullptr) != 2 ? 1 : 0;
             ++reads;
         }
     });

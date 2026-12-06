@@ -152,7 +152,7 @@ TEST_CASE("slice to clip ui: SLICES, EQUAL 8, SLICE, SLICE TO CLIP; the CLIP BAR
         CHECK(contents->notes[k].pitch == static_cast<std::uint8_t>(60 + k));
         CHECK(contents->notes[k].start == static_cast<pun::engine::ClipTick>(k * 1680));
     }
-    CHECK(contents->bars == 4);
+    CHECK(contents->beats == 16);
     CHECK(contents->step == pun::engine::StepLength::sixteenth);
     std::size_t note_rows = 0;
     for (const auto& r : bar.rows()) {

@@ -69,7 +69,7 @@ ClipNote note(std::uint8_t pitch, ClipTick start, ClipTick length)
 ClipContents held_bar(std::uint8_t pitch)
 {
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes.push_back(note(pitch, 0, 3840));
     return c;
 }
@@ -78,7 +78,7 @@ ClipContents held_bar(std::uint8_t pitch)
 ClipContents beats(std::uint8_t pitch, std::uint32_t bars)
 {
     ClipContents c;
-    c.bars = bars;
+    c.beats = bars * 4;
     for (ClipTick s = 0; s < bars * 3840; s += 960) {
         c.notes.push_back(note(pitch, s, 480));
     }
@@ -89,7 +89,7 @@ SceneContents scene_of(std::vector<ClipId> slots, std::uint32_t bars = 0)
 {
     SceneContents s;
     s.slots = std::move(slots);
-    s.bars = bars;
+    s.beats = bars * 4;
     return s;
 }
 

@@ -47,7 +47,7 @@ EngineConfig manual_config()
 ClipContents clip_of(std::uint32_t bars, std::uint8_t pitch = 60)
 {
     ClipContents c;
-    c.bars = bars;
+    c.beats = bars * 4;
     c.notes = {ClipNote{pitch, 0, 480, 100, false}};
     return c;
 }
@@ -82,13 +82,13 @@ void render(Engine& engine, std::vector<float>& out, std::size_t blocks, BeforeB
 TEST_CASE("scene: contents are normalised", "[scene]")
 {
     SceneContents c;
-    c.bars = 1000;
+    c.beats = 4000;
     c.slots = {1, 2, 3};
     SceneContents n = normalize(c, 5);
-    CHECK(n.bars == SceneContents::max_bars);
+    CHECK(n.beats == SceneContents::max_beats);
     CHECK(n.slots == std::vector<ClipId>{1, 2, 3, no_clip, no_clip});
     CHECK(normalize(c, 2).slots == std::vector<ClipId>{1, 2});
-    c.bars = SceneContents::auto_bars;
+    c.beats = SceneContents::auto_beats;
     n = normalize(c);
     CHECK(n.is_auto());
     CHECK(n.slots.size() == 3); // the slot count stays without a track count
@@ -110,7 +110,7 @@ TEST_CASE("scene store: create, update, duplicate, move, remove, restore; snapsh
     CHECK(store.order() == std::vector<SceneId>{c, a, b});
 
     SceneContents edited = store.get(a)->contents();
-    edited.bars = 8;
+    edited.beats = 32;
     edited.quantize = LaunchQuantize::beat;
     REQUIRE(store.update(a, edited));
     CHECK(store.get(a)->version() == 2);
@@ -122,7 +122,7 @@ TEST_CASE("scene store: create, update, duplicate, move, remove, restore; snapsh
     CHECK(store.order() == std::vector<SceneId>{c, a, d, b});
     CHECK(store.get(d)->name() == "SCENE_001B");
     CHECK(store.get(d)->version() == 1);
-    CHECK(store.get(d)->contents().bars == 8);
+    CHECK(store.get(d)->contents().beats == 32);
     const SceneId e = store.duplicate(d);
     CHECK(store.get(e)->name() == "SCENE_001C");
     CHECK(store.order() == std::vector<SceneId>{c, a, d, e, b});
@@ -161,13 +161,13 @@ TEST_CASE("scene: AUTO length is the longest clip in the slots", "[scene]")
     const ClipSet* set = clips.acquire();
     SceneContents s;
     s.slots = {two, no_clip, eight, 99};
-    CHECK(scene_bars(s, set) == 8);
+    CHECK(scene_bars(s, set, 4) == 8);
     s.slots = {};
-    CHECK(scene_bars(s, set) == 1);
-    CHECK(scene_bars(s, nullptr) == 1);
-    s.bars = 3;
+    CHECK(scene_bars(s, set, 4) == 1);
+    CHECK(scene_bars(s, nullptr, 4) == 1);
+    s.beats = 12;
     s.slots = {eight};
-    CHECK(scene_bars(s, set) == 3);
+    CHECK(scene_bars(s, set, 4) == 3);
 }
 
 TEST_CASE("scene store: old versions are freed by housekeeping; a reader never sees a torn or older scene",
@@ -203,7 +203,7 @@ TEST_CASE("scene store: old versions are freed by housekeeping; a reader never s
             for (std::size_t t = 0; t < s->slot_count(); ++t) {
                 torn += s->slot(t) != (v == 1 ? no_clip : static_cast<ClipId>(v)) ? 1 : 0;
             }
-            torn += v > 1 && s->contents().bars != v % 99 + 1 ? 1 : 0;
+            torn += v > 1 && s->contents().beats != (v % 99 + 1) * 4 ? 1 : 0;
             torn += set->at(set->index_of(id)) != s ? 1 : 0;
             ++reads;
         }
@@ -216,7 +216,7 @@ TEST_CASE("scene store: old versions are freed by housekeeping; a reader never s
             versions.push_back(store.get(id));
             SceneContents c;
             c.slots.assign(16, static_cast<ClipId>(v));
-            c.bars = static_cast<std::uint32_t>(v % 99 + 1);
+            c.beats = (static_cast<std::uint32_t>(v % 99 + 1)) * 4;
             c.name = "S";
             store.update(id, c);
             if (v % 64 == 0) {
@@ -264,7 +264,7 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     CHECK(engine.scene_length_bars(a) == 4);
     SceneContents c = engine.scene_store().get(a)->contents();
     c.name = "VERSE";
-    c.bars = 8;
+    c.beats = 32;
     c.quantize = LaunchQuantize::beat;
     REQUIRE(engine.edit_scene(a, c));
     CHECK(engine.scene_length_bars(a) == 8);
@@ -280,14 +280,14 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     CHECK(engine.scene_history().undo_count(a) == 3);
 
     // A drag folds into one step.
-    REQUIRE(engine.edit_scene(a, [&] { auto d = c; d.bars = 3; return d; }()));
-    REQUIRE(engine.edit_scene(a, [&] { auto d = c; d.bars = 4; return d; }(), true));
+    REQUIRE(engine.edit_scene(a, [&] { auto d = c; d.beats = 12; return d; }()));
+    REQUIRE(engine.edit_scene(a, [&] { auto d = c; d.beats = 16; return d; }(), true));
     CHECK(engine.scene_history().undo_count(a) == 4);
-    CHECK(engine.scene_store().get(a)->contents().bars == 4);
+    CHECK(engine.scene_store().get(a)->contents().beats == 16);
 
     // Undo is per scene: b's step stays.
     REQUIRE(engine.undo_scene(a));
-    CHECK(engine.scene_store().get(a)->contents().bars == 8);
+    CHECK(engine.scene_store().get(a)->contents().beats == 32);
     REQUIRE(engine.undo_scene(a));
     CHECK(engine.scene_store().get(a)->contents().name == "SCENE_001");
     CHECK(engine.scene_store().get(a)->contents().is_auto());
@@ -303,7 +303,7 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
         REQUIRE(engine.redo_scene(a));
     }
     CHECK(engine.redo_scene(a).status == SceneEditStatus::nothing);
-    CHECK(engine.scene_store().get(a)->contents().bars == 4);
+    CHECK(engine.scene_store().get(a)->contents().beats == 16);
     const std::uint64_t version = engine.scene_store().get(a)->version();
     CHECK(version == 16); // versions only go up
 
@@ -311,7 +311,7 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     const SceneId d = engine.duplicate_scene(a);
     CHECK(engine.scene_store().order() == std::vector<SceneId>{a, d, b});
     CHECK(engine.scene_store().get(d)->slot(3) == y);
-    CHECK(engine.scene_store().get(d)->contents().bars == 4);
+    CHECK(engine.scene_store().get(d)->contents().beats == 16);
     CHECK(engine.scene_history().undo_count(d) == 0);
 
     // Reorder.
@@ -331,7 +331,7 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     CHECK(engine.scene_store().get(a)->version() == version);
     CHECK(engine.scene_history().undo_count(a) == 4);
     REQUIRE(engine.undo_scene(a));
-    CHECK(engine.scene_store().get(a)->contents().bars == 8);
+    CHECK(engine.scene_store().get(a)->contents().beats == 32);
 
     SECTION("a slot whose clip went while the scene was deleted comes back empty")
     {
@@ -468,7 +468,7 @@ TEST_CASE("scene: publishing scenes while clips play doesn't change a sample or 
         engine.publish(0, pun::test::sampler_snapshot(pun::test::sine_sample(220.0, rate, 2.0, 0.25), 60,
                                                       pun::test::instant_envelope()));
         ClipContents c;
-        c.bars = 1;
+        c.beats = 4;
         c.notes = {ClipNote{60, 0, 960, 100, false}, ClipNote{67, 1920, 960, 100, false}};
         const ClipId id = engine.clip_store().create(c);
         REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
@@ -483,7 +483,7 @@ TEST_CASE("scene: publishing scenes while clips play doesn't change a sample or 
                     const SceneId s = engine.create_scene();
                     (void)engine.set_scene_slot(s, n % 8, id);
                     SceneContents sc = engine.scene_store().get(s)->contents();
-                    sc.bars = n % 7 + 1;
+                    sc.beats = (n % 7 + 1) * 4;
                     (void)engine.edit_scene(s, sc);
                     const SceneId d = engine.duplicate_scene(s);
                     (void)engine.move_scene(d, 0);

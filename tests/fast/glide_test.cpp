@@ -781,7 +781,7 @@ TEST_CASE("glide: overlapping clip notes glide like held keys", "[midi-fx][glide
     REQUIRE(engine.set_track_midi_fx(0, 0, MidiFxType::glide));
     REQUIRE(engine.set_track_midi_fx_param(0, 0, G::time, 100.0f));
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     ClipNote a;
     a.pitch = 60;
     a.start = 0;

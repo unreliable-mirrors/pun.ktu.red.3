@@ -114,7 +114,7 @@ SamplerZone osc_zone()
 ClipContents notes_clip(std::uint8_t pitch, ClipTick first, std::uint32_t bars = 1)
 {
     ClipContents c;
-    c.bars = bars;
+    c.beats = bars * 4;
     for (ClipTick t = first; t < c.length_ticks(); t += ticks_per_beat) {
         ClipNote n;
         n.pitch = pitch;
@@ -290,7 +290,7 @@ TEST_CASE("duplicate_track: every scene's clip becomes an independent clip", "[d
     CHECK(copy_a->notes().size() == store.get(a)->notes().size());
     CHECK(std::equal(copy_a->notes().begin(), copy_a->notes().end(), store.get(a)->notes().begin()));
     CHECK(copy_b->contents().notes == store.get(b)->contents().notes);
-    CHECK(copy_b->contents().bars == 2);
+    CHECK(copy_b->contents().beats == 8);
     CHECK(copy_a->name() == store.get(a)->name() + "B");
     CHECK_FALSE(engine.clip_linked(a2));
     CHECK(engine.clip_linked(a));

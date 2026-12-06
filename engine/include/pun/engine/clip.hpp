@@ -10,7 +10,9 @@
 // every step length the CLIP BAR offers exactly:
 //   1/8 = 480, 1/16 = 240, 1/32 = 120 ticks,
 //   1/8T = 320, 1/16T = 160, 1/32T = 80 ticks.
-// A bar is 4 beats (the 4/4 time-signature stub, clock.hpp), 3840 ticks.
+// A clip's length is a whole number of beats (ADR 0323): a clip keeps its
+// beats when the set's meter changes, so a 4-beat clip in 3/4 is 1 1/3
+// bars. A new clip is whole bars of the set's meter (clip_beats_for_bars).
 //
 // Notes are the truth; steps are only a view of them (see the step-view
 // functions below). The step length is a property of the clip's view and
@@ -22,7 +24,7 @@
 // into a new Clip version and publishes it (clip_store.hpp).
 //
 // Normalisation (done when a Clip is built, and by normalize()):
-//   - bars is clamped to 1..max_bars;
+//   - beats is clamped to 1..max_beats;
 //   - velocity is clamped to 1..127, a length below one tick becomes one tick;
 //   - notes above pitch 127 or starting at or after the clip's end are
 //     dropped; notes running past the end are cut there;
@@ -46,7 +48,10 @@ using ClipId = std::uint32_t;
 inline constexpr ClipId no_clip = 0; // ids start at 1
 
 inline constexpr ClipTick ticks_per_beat = 960;
-inline constexpr std::uint32_t clip_beats_per_bar = 4; // 4/4 stub, as the bar grid
+// A 4/4 bar. Not the unit of a clip's length any more (ADR 0323): what an
+// old set file's or kept clip's "bars" counted, and the step grid's BAR step
+// (the app's bars of the set's meter are issue #283).
+inline constexpr std::uint32_t clip_beats_per_bar = 4;
 inline constexpr ClipTick ticks_per_bar = ticks_per_beat * clip_beats_per_bar;
 
 enum class StepLength : std::uint8_t {
@@ -106,10 +111,10 @@ struct ClipNote {
 
 // What a clip is made of, as a plain value: what edits work on.
 struct ClipContents {
-    static constexpr std::uint32_t max_bars = 64;
+    static constexpr std::uint32_t max_beats = 256; // 64 bars of 4/4
 
     std::string name;
-    std::uint32_t bars = 1;
+    std::uint32_t beats = clip_beats_per_bar; // the length in beats (ADR 0323); 1 bar of 4/4
     StepLength step = StepLength::sixteenth;
     std::vector<ClipNote> notes;
     LaunchQuantize quantize = LaunchQuantize::project; // its launch quantize (issue #33)
@@ -118,9 +123,27 @@ struct ClipContents {
     // row anyway (used_pitches()); clip_edit.hpp's row_pitches() gives both.
     std::vector<std::uint8_t> rows;
 
-    [[nodiscard]] ClipTick length_ticks() const noexcept { return bars * ticks_per_bar; }
+    [[nodiscard]] ClipTick length_ticks() const noexcept { return beats * ticks_per_beat; }
     friend bool operator==(const ClipContents&, const ClipContents&) = default;
 };
+
+// A new clip's length (ADR 0323): `bars` whole bars (at least 1) of a meter
+// of `beats_per_bar` beats (0: 4), no more than fit in max_beats.
+[[nodiscard]] constexpr std::uint32_t clip_beats_for_bars(std::uint32_t bars, std::uint32_t beats_per_bar) noexcept
+{
+    const std::uint32_t per_bar = beats_per_bar == 0 ? clip_beats_per_bar : beats_per_bar;
+    const std::uint32_t most = ClipContents::max_beats / per_bar;
+    return (bars < 1 ? 1u : bars > most ? most : bars) * per_bar;
+}
+
+// The whole bars of a meter of `beats_per_bar` beats (0: 4) that hold
+// `beats`, a part bar rounded up; at least 1.
+[[nodiscard]] constexpr std::uint32_t bars_holding(std::uint32_t beats, std::uint32_t beats_per_bar) noexcept
+{
+    const std::uint32_t per_bar = beats_per_bar == 0 ? clip_beats_per_bar : beats_per_bar;
+    const std::uint32_t bars = beats / per_bar + (beats % per_bar != 0 ? 1u : 0u);
+    return bars > 0 ? bars : 1u;
+}
 
 // Applies the rules in the header comment. Idempotent.
 [[nodiscard]] ClipContents normalize(ClipContents contents);
@@ -139,7 +162,7 @@ public:
     [[nodiscard]] std::uint64_t version() const noexcept { return version_; }
     [[nodiscard]] const ClipContents& contents() const noexcept { return contents_; }
     [[nodiscard]] const std::string& name() const noexcept { return contents_.name; }
-    [[nodiscard]] std::uint32_t bars() const noexcept { return contents_.bars; }
+    [[nodiscard]] std::uint32_t beats() const noexcept { return contents_.beats; }
     [[nodiscard]] StepLength step() const noexcept { return contents_.step; }
     [[nodiscard]] LaunchQuantize quantize() const noexcept { return contents_.quantize; }
     [[nodiscard]] ClipTick length_ticks() const noexcept { return contents_.length_ticks(); }

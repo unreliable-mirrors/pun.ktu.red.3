@@ -3071,7 +3071,7 @@ void Engine::scene_bar_line(std::int64_t now) noexcept
     // Read now: an edit of its length (or of an AUTO scene's clips) counts
     // from the next bar line. Past its length it goes on at bar 0 (a scene
     // loops until something else is launched; ADR 0170).
-    const std::uint32_t bars = std::max(scene_bars(s->contents(), clips_now_), 1u);
+    const std::uint32_t bars = scene_bars(s->contents(), clips_now_, clock_->grid().beats_per_bar);
     if (r.bar >= bars) {
         r.bar = 0;
     }
@@ -3210,17 +3210,18 @@ AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
     const TrackClip now = current_track_clip(track); // with repoints in flight (issue #39)
     const ClipId target = options.clip != no_clip ? options.clip : now.current();
     std::shared_ptr<const Clip> clip = target != no_clip ? clip_store_.get(target) : nullptr;
-    const std::uint32_t bars = clip ? clip->bars() : std::clamp<std::uint32_t>(options.new_bars, 1, ClipContents::max_bars);
+    // A new clip: whole bars of the set's meter (ADR 0323).
+    const std::uint32_t beats = clip ? clip->beats() : clip_beats_for_bars(options.new_bars, set_meter());
     const StepLength step = clip ? clip->step() : options.new_step;
     const bool playing = clip && now.playing == clip->id();
 
-    const AddLastWindow window = add_last_window(grid_beat_position(), bars, playing, now.origin_beat,
+    const AddLastWindow window = add_last_window(grid_beat_position(), beats, playing, now.origin_beat,
                                                  beats_per_bar(), static_cast<double>(meter_beat()));
     result.from_beat = window.from_beat;
     result.to_beat = window.to_beat;
     const double half_step = static_cast<double>(ticks_per_step(step)) / (2.0 * static_cast<double>(ticks_per_beat));
     const std::vector<PlayedNote> played = notes_played(track, window.from_beat - half_step, window.to_beat);
-    std::vector<ClipNote> notes = place_played_notes(played, window, bars * ticks_per_bar, step);
+    std::vector<ClipNote> notes = place_played_notes(played, window, beats * ticks_per_beat, step);
     if (notes.empty()) {
         return result; // nothing played: nothing changes
     }
@@ -3259,7 +3260,7 @@ AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
         result.previous = std::move(clip);
     } else {
         ClipContents contents;
-        contents.bars = bars;
+        contents.beats = beats;
         contents.step = step;
         contents.notes = std::move(notes);
         result.clip = clip_store_.create(std::move(contents));
@@ -3495,7 +3496,7 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                 mod_.scene_launch(block_frame(now)); // issue #109: LFOs set to SCENE restart here
                 post_scene(fired, SceneLaunchKind::started, LaunchQuantize::project, now, source);
                 if (const Scene* sc = scenes_now_ != nullptr ? scenes_now_->find(fired) : nullptr; sc != nullptr) {
-                    post_scene_position(*sc, scene_bars(sc->contents(), clips_now_), now);
+                    post_scene_position(*sc, scene_bars(sc->contents(), clips_now_, clock_->grid().beats_per_bar), now);
                 }
             }
             publish_scene_state();

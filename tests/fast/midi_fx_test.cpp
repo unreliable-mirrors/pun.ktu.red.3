@@ -273,7 +273,7 @@ TEST_CASE("midi fx: an empty chain, OFF, BYPASS and default effects are identica
         engine.publish(0, pun::test::sampler_snapshot(pun::test::sine_sample(220.0, rate, 2.0, 0.4), 60, amp));
         engine.publish(1, pun::test::sampler_snapshot(pun::test::sine_sample(330.0, rate, 2.0, 0.3), 60, amp));
         ClipContents c;
-        c.bars = 1;
+        c.beats = 4;
         c.notes = {clip_note(60, 0, 480), clip_note(60, 960, 300), clip_note(60, 2000, 900)};
         const ClipId id = engine.clip_store().create(c);
         setup(engine);
@@ -369,7 +369,7 @@ TEST_CASE("midi fx: live and clip notes go through the chain; the played notes a
     REQUIRE(engine.set_track_midi_fx(1, 0, test_fx));
     REQUIRE(engine.set_track_midi_fx_param(1, 0, transpose, -12.0f));
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {clip_note(64, 0, 3840)};
     const ClipId id = engine.clip_store().create(c);
     REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
@@ -552,7 +552,7 @@ TEST_CASE("midi fx: 16 tracks x 4 effects changing while notes and clips play do
         Engine engine(config);
         engine.prepare(rate, block);
         ClipContents c;
-        c.bars = 1;
+        c.beats = 4;
         c.notes = {clip_note(60, 0, 240), clip_note(62, 480, 240), clip_note(64, 960, 960)};
         const ClipId id = engine.clip_store().create(c);
         REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));

@@ -5,14 +5,14 @@
 
 // A set's file (issue #135, ADR 0166, 0189): `<name>.punk3` (`.punset` before
 // 0189; the reader doesn't check the extension), a zip holding
-//   set.json    every setting, with "format": 1 (engine::set_format)
+//   set.json    every setting, with "format": 2 (engine::set_format)
 //   samples/    each sound's audio as 32-bit float WAV at its own rate and
 //               channels, stored (not deflated): 0001.wav, 0002.wav, ...
 //               A sample used by several sounds (A and B, or two tracks:
 //               the same engine sample) is written once (issue #136).
 //
 // set.json has one object per SetState section (set_state.hpp):
-//   { "format": 1, "app": "pun.ktu.red.3",
+//   { "format": 2, "app": "pun.ktu.red.3",
 //     "transport": { "tempo_bpm": 120.0, "beats_per_bar": 4, "beat_unit": 4,
 //                    "launch_quantize": "bar" | "beat" | "now" },
 //     "samples": [ { "name": "0001.wav", "sample_rate": 48000.0,
@@ -83,14 +83,17 @@
 //   makes it (ADR 0143, 0145). An assignment whose target doesn't name a
 //   parameter (an unknown name, a choice) is dropped; the others are kept.
 // and
-//   <clip> = { "id": 1, "name": "CLIP_001", "bars": 2,
+//   <clip> = { "id": 1, "name": "CLIP_001", "beats": 8,      1..256
 //     "step": "1/16" | "1/8" | "1/32" | "1/8T" | "1/16T" | "1/32T" | "1/4" | "1/2" | "1 BAR",
 //     "quantize": <quantize>, "linked": false, "rows": [ <pitch>, ... ],
 //     "notes": [ [ <pitch>, <start tick>, <length ticks>, <velocity>, <accent> ], ... ] }
 //     (the clip's STEP view is "step"; ticks are 960 per beat, clip.hpp)
 //   <scene> = { "id": 1, "name": "SCENE_001",
 //     "slots": [ <clip id> | 0, ... ],   track 1's first; 0: empty
-//     "bars": 0 (AUTO) | 1..256, "quantize": <quantize> }
+//     "beats": 0 (AUTO) | 1..1024, "quantize": <quantize> }
+//     (ADR 0323: lengths in beats from format 2. A clip or scene with no
+//     "beats" but a "bars", as format 1 wrote them, is that many 4/4 bars:
+//     "bars": 2 reads as 8 beats; a scene's "bars": 0 is AUTO.)
 //     (sets written before ADR 0170 also have "then", "go_to" and
 //     "repeat": read and ignored)
 //   <step> = { "scene": <scene id>, "length": 1..256 (absent: the scene's own),

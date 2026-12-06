@@ -70,7 +70,7 @@ ClipContents sample_clip(std::string name = "BASS \"LINE\" \xc3\xa9")
 {
     ClipContents c;
     c.name = std::move(name);
-    c.bars = 2;
+    c.beats = 8;
     c.step = StepLength::sixteenth_triplet;
     c.quantize = LaunchQuantize::beat;
     c.rows = {72, 30};
@@ -114,7 +114,9 @@ TEST_CASE("clip library: the file holds everything in ClipContents, notes compac
     const ClipContents c = sample_clip();
     const std::string json = pun::platform::clip_json(c, "2026-11-18T11:06:40.000Z", t0);
     CHECK(json.find("\"format\": \"pun.ktu.red.3 clip\"") != std::string::npos);
-    CHECK(json.find("\"version\": 1") != std::string::npos);
+    CHECK(json.find("\"version\": 2") != std::string::npos);
+    CHECK(json.find("\"beats\": 8,") != std::string::npos); // the length in beats (ADR 0323)
+    CHECK(json.find("\"bars\"") == std::string::npos);
     CHECK(json.find("[48, 160, 320, 127, 1]") != std::string::npos);
     CHECK(json.find("\"step\": \"1/16T\"") != std::string::npos);
     CHECK(json.find("\"quantize\": \"beat\"") != std::string::npos);
@@ -145,9 +147,9 @@ TEST_CASE("clip library: the file holds everything in ClipContents, notes compac
     }
 
     // Another version or format, and bad notes, are refused.
-    std::string v2 = json;
-    v2.replace(v2.find("\"version\": 1"), 12, "\"version\": 2");
-    CHECK_FALSE(pun::platform::clip_from_json(v2).has_value());
+    std::string v3 = json;
+    v3.replace(v3.find("\"version\": 2"), 12, "\"version\": 3");
+    CHECK_FALSE(pun::platform::clip_from_json(v3).has_value());
     std::string bad = json;
     bad.replace(bad.find("[48, 160, 320, 127, 1]"), 22, "[48, 160, 320, 128, 1]");
     CHECK_FALSE(pun::platform::clip_from_json(bad).has_value());
@@ -190,7 +192,7 @@ TEST_CASE("clip library: a kept clip is at the top, survives a restart, and load
         REQUIRE(rows.size() == 2);
         CHECK(rows[0].name == "OTHER"); // newest first
         CHECK(rows[1].name == c.name);
-        CHECK(rows[1].bars == 2);
+        CHECK(rows[1].beats == 8);
         CHECK(rows[1].notes == 4);
         CHECK(rows[1].kept_at_unix_ms == t0);
         CHECK(fs::exists(library.index_path()));
@@ -285,12 +287,12 @@ TEST_CASE("clip library: KEEP twice unchanged refreshes the time; changed makes 
 
     // Same millisecond: the later keep a millisecond on, at the top.
     ClipContents c = a;
-    c.bars = 4;
+    c.beats = 16;
     library.keep(c);
     REQUIRE(library.process());
     CHECK(library.last_keep()->file.filename().string().find("-001.json") != std::string::npos);
     CHECK(library.entries().front().kept_at_unix_ms == t0 + 3001);
-    CHECK(library.entries().front().bars == 4);
+    CHECK(library.entries().front().beats == 16);
 
     // The refresh is seen after a restart too (the index and the file agree).
     ClipLibrary reopened(manual(folder.path, &clock));
@@ -342,7 +344,7 @@ TEST_CASE("clip library: a missing or corrupt index is rebuilt; broken and gone 
     reopen("INDEX BROKEN: WRONG FORMAT");
     {
         std::string bad = good;
-        bad.replace(bad.find("\"bars\": 2"), 9, "\"bars\": 0");
+        bad.replace(bad.find("\"beats\": 8"), 10, "\"beats\": 0");
         write_text(index, bad);
     }
     reopen("INDEX BROKEN: BAD ENTRY");
@@ -447,4 +449,64 @@ TEST_CASE("clip library: 1000 clips open in under 500 ms from the index, 3 s reb
     CHECK(index_ms < 500.0);
     CHECK(rebuild_ms < 3000.0);
     CHECK(keep_ms < 500.0);
+}
+
+TEST_CASE("clip library: a version 1 file's bars read as 4 beats each; KEEP writes beats (ADR 0323)",
+          "[clips][library][platform][meter]")
+{
+    // A 3-beat clip (a bar of 3/4) round-trips.
+    ClipContents three = sample_clip("WALTZ");
+    three.beats = 3;
+    three = pun::engine::normalize(three);
+    const std::string json = pun::platform::clip_json(three, "", t0);
+    CHECK(json.find("\"beats\": 3,") != std::string::npos);
+    const auto back = pun::platform::clip_from_json(json);
+    REQUIRE(back.has_value());
+    CHECK(back->contents == three);
+    CHECK(back->contents.beats == 3);
+
+    // Version 1, as KEEP wrote it before 3/4: "bars".
+    const auto v1 = [&](const std::string& bars) {
+        std::string text = pun::platform::clip_json(sample_clip(), "2026-11-18T11:06:40.000Z", t0);
+        text.replace(text.find("\"version\": 2"), 12, "\"version\": 1");
+        text.replace(text.find("\"beats\": 8"), 10, "\"bars\": " + bars);
+        return text;
+    };
+    const auto old = pun::platform::clip_from_json(v1("2"));
+    REQUIRE(old.has_value());
+    CHECK(old->contents == sample_clip()); // 2 bars: 8 beats, the notes as they were
+    CHECK(old->hash == pun::platform::clip_contents_hash(sample_clip()));
+    const auto longest = pun::platform::clip_from_json(v1("64"));
+    REQUIRE(longest.has_value());
+    CHECK(longest->contents.beats == 256);
+    CHECK_FALSE(pun::platform::clip_from_json(v1("65")).has_value()); // out of range, as before
+    CHECK_FALSE(pun::platform::clip_from_json(v1("0")).has_value());
+    // Version 2 with "bars" only has no length: refused.
+    std::string no_beats = json;
+    no_beats.replace(no_beats.find("\"beats\": 3"), 10, "\"bars\": 3");
+    CHECK_FALSE(pun::platform::clip_from_json(no_beats).has_value());
+
+    // A library folder from before: a version 1 file and a version 1 index.
+    TempFolder folder;
+    std::int64_t clock = t0;
+    const fs::path file = folder.path / "clip-20261118-110640-000.json";
+    write_text(file, v1("2"));
+    write_text(folder.path / ClipLibrary::index_file_name,
+               "{\n\"format\": \"pun.ktu.red.3 recent clips\",\n\"version\": 1,\n\"entries\": [\n"
+               "  {\"file\": \"clip-20261118-110640-000.json\", \"file_time\": 1, \"name\": \"BASS\", \"bars\": 2, "
+               "\"notes\": 4, \"kept_at\": \"\", \"kept_at_unix_ms\": 1, \"hash\": \"0000000000000000\"}\n]\n}\n");
+    ClipLibrary library(manual(folder.path, &clock));
+    REQUIRE(library.process());
+    CHECK(library.last_open().rebuilt);
+    CHECK(library.last_open().why == "INDEX BROKEN: WRONG FORMAT");
+    REQUIRE(library.size() == 1);
+    CHECK(library.entries().front().beats == 8);
+    const LoadedClip loaded = pun::platform::load_kept_clip(library.entries().front());
+    REQUIRE(loaded.ok);
+    CHECK(loaded.contents == sample_clip());
+    // The index is written again in beats.
+    const std::string index = read_text(folder.path / ClipLibrary::index_file_name);
+    CHECK(index.find("\"version\": 2") != std::string::npos);
+    CHECK(index.find("\"beats\": 8") != std::string::npos);
+    CHECK(index.find("\"bars\"") == std::string::npos);
 }

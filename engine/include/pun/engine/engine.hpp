@@ -1443,6 +1443,14 @@ public:
         return next_beats_per_bar_.load(std::memory_order_relaxed);
     }
     [[nodiscard]] std::int64_t meter_beat() const noexcept { return meter_beat_.load(std::memory_order_relaxed); }
+    // Control thread: the set's meter as last asked for (a set_beats_per_bar
+    // command pushed, or the set opened), before it lands on a bar line: what
+    // the set saves, and what a new clip's whole bars are of (ADR 0323;
+    // clip_beats_for_bars).
+    [[nodiscard]] std::uint32_t set_meter() const noexcept
+    {
+        return set_beats_per_bar_.load(std::memory_order_relaxed);
+    }
     // Any thread: the bar grid's beat position (issue #19) at the first frame
     // of the last block, for a bar.beat readout. Runs whether or not the
     // transport plays; exact boundaries come as beat events.
@@ -1660,8 +1668,11 @@ public:
     SceneEditResult set_scene_slot(SceneId scene, std::size_t track, ClipId clip, bool continues_gesture = false);
     SceneEditResult undo_scene(SceneId scene);
     SceneEditResult redo_scene(SceneId scene);
-    // The scene's length in bars now (AUTO: its longest clip; 1 if none; 0:
-    // no such scene).
+    // The scene's length in beats (ADR 0323; AUTO: its longest clip's; 0:
+    // AUTO with no clips, or no such scene).
+    [[nodiscard]] std::uint32_t scene_length_beats(SceneId scene) const;
+    // The same in whole bars of the meter now (beats_per_bar()), a part bar
+    // rounded up (AUTO with no clips: 1; 0: no such scene).
     [[nodiscard]] std::uint32_t scene_length_bars(SceneId scene) const;
     // An edit of the clip in slot `track` of `scene`, started from that
     // cell (see above). Results as edit_clip; kept_by and kept_in name the
@@ -1714,8 +1725,8 @@ public:
     ChainEditResult redo_chain();
     // How many steps name the scene (IN CHAIN xN).
     [[nodiscard]] std::size_t chain_steps_of(SceneId scene) const noexcept { return chain_store_.steps_of(scene); }
-    // A step's length in bars now, one pass: its own, or its scene's
-    // (scene_length_bars: AUTO is the longest clip, 1 if none). 0: no such
+    // A step's length in bars now, one pass: its own, or its scene's in bars
+    // of the meter (scene_length_bars: AUTO is the longest clip, 1 if none). 0: no such
     // step.
     [[nodiscard]] std::uint32_t chain_step_bars(std::size_t index) const;
 

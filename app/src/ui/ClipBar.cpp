@@ -732,10 +732,10 @@ Face header_face(ClipHeaderTile t, const engine::ClipContents* c, const ui::Clip
     case ClipHeaderTile::page_next: f = {{}, {}, false, none || (c != nullptr && ui::view_count(*c) < 2), false, 3}; break;
     case ClipHeaderTile::step: f = {"Step", none ? "-" : str(ui::step_name(c->step)), false, !edits}; break;
     case ClipHeaderTile::length:
-        f = {"Length", none ? "-" : juce::String(static_cast<int>(c->bars)) + (c->bars == 1 ? " BAR" : " BARS"), false, !edits};
+        f = {"Length", none ? "-" : juce::String(static_cast<int>(ui::clip_bars(*c))) + (ui::clip_bars(*c) == 1 ? " BAR" : " BARS"), false, !edits};
         break;
     case ClipHeaderTile::double_len:
-        f = {"Double", utf8("\xc3\x97" "2"), false, !edits || (c != nullptr && c->bars * 2 > engine::ClipContents::max_bars)};
+        f = {"Double", utf8("\xc3\x97" "2"), false, !edits || (c != nullptr && c->beats * 2 > engine::ClipContents::max_beats)};
         break;
     case ClipHeaderTile::shift_left: f = {"Shift", {}, false, !edits, false, 2}; break;
     case ClipHeaderTile::shift_right: f = {{}, {}, false, !edits, false, 3}; break;
@@ -1844,8 +1844,8 @@ void ClipBarComponent::act(ClipBarAction a)
     case A::length:
         if (c != nullptr) {
             auto next = *c;
-            next.bars = ui::next_length(c->bars);
-            edit_contents(std::move(next), "LENGTH " + std::to_string(next.bars));
+            next.beats = ui::next_length(ui::clip_bars(*c)) * engine::clip_beats_per_bar; // 4/4 until issue #283
+            edit_contents(std::move(next), "LENGTH " + std::to_string(ui::clip_bars(next)));
         }
         break;
     case A::double_len: edit(engine::ClipEdit::times_two()); break;
@@ -1999,7 +1999,7 @@ void ClipBarComponent::poll_library()
     std::vector<ui::RecentClipRow> rows;
     rows.reserve(library_entries_.size());
     for (const auto& e : library_entries_) {
-        rows.push_back({e.name, e.bars, e.notes, e.kept_at_unix_ms});
+        rows.push_back({e.name, engine::bars_holding(e.beats, engine::clip_beats_per_bar), e.notes, e.kept_at_unix_ms});
     }
     recent_.set_rows(std::move(rows));
 }

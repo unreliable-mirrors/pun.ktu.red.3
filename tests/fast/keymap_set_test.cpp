@@ -187,8 +187,15 @@ TEST_CASE("keymap set: a set without keymaps writes set.json and its samples exa
     // Taken on origin/main before keymaps (09729eb), with this test's set.
     // Since 8 TRACK FX slots (ADR 0245, issue #216) the empty chain is
     // written with 8 nulls, not 4: with those 4 taken out, and the sends and
-    // returns put back (issue #221), the same bytes.
-    std::string four_slots = with_sends_and_returns(json);
+    // returns put back (issue #221), the same bytes. Since format 2 (ADR
+    // 0323, clip lengths in beats; this set has no clips) only "format"
+    // differs: with it put back to 1, the same bytes.
+    std::string json_v1 = json;
+    const std::string format_2 = "\"format\": 2,";
+    const auto f = json_v1.find(format_2);
+    REQUIRE(f != std::string::npos);
+    json_v1.replace(f, format_2.size(), "\"format\": 1,");
+    std::string four_slots = with_sends_and_returns(json_v1);
     const std::string eight_nulls = "[null, null, null, null, null, null, null, null]";
     const auto at = four_slots.find(eight_nulls);
     REQUIRE(at != std::string::npos);
@@ -199,9 +206,9 @@ TEST_CASE("keymap set: a set without keymaps writes set.json and its samples exa
     CHECK(json.find("\"sends\"") == std::string::npos);
     CHECK(json.find("\"returns\"") == std::string::npos);
     CHECK(json.size() == 8419);
-    CHECK(fnv(json) == 0xca2be6544be649c9ull);
+    CHECK(fnv(json_v1) == 0xca2be6544be649c9ull);
     const std::vector<std::pair<std::string, std::uint64_t>> reference = {
-        {"set.json", 0xca2be6544be649c9ull},
+        {"set.json", fnv(json)}, // the bytes above, format 2
         {"samples/", 0x14650fb0739d0383ull},
         {"samples/0001.wav", 0x07162aa942ef8c6full},
         {"samples/0002.wav", 0x8c4e6a50c50e6b05ull},

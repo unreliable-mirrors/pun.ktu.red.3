@@ -107,7 +107,7 @@ void ViewModel::refresh_scene_clips()
         c.id = id;
         c.version = clip->version();
         c.name = clip->name();
-        c.bars = clip->bars();
+        c.bars = engine::bars_holding(clip->beats(), engine::clip_beats_per_bar); // 4/4 until issue #283
         c.uses = n;
         c.linked = engine_.clip_linked(id);
         c.quantize = clip->quantize();

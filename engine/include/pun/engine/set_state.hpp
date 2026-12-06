@@ -59,8 +59,13 @@
 
 namespace pun::engine {
 
-// set.json's "format": the newest this build writes and reads.
-inline constexpr int set_format = 1;
+// set.json's "format": the newest this build writes and reads. 2 (ADR 0323):
+// clip and scene lengths in "beats"; a format 1 set's "bars" read as 4 beats
+// each (format 1 had 4/4 only).
+inline constexpr int set_format = 2;
+// A saved sound's sound.json "format" (issue #194): it holds no clips or
+// scenes, so it stays 1 and older builds still open it. Read as set.json.
+inline constexpr int sound_format = 1;
 
 // The tempo range a set holds: the top bar's (ADR 0070).
 inline constexpr double set_tempo_min_bpm = 20.0;
@@ -270,7 +275,7 @@ inline constexpr std::size_t set_scenes_max = 1024;
 inline constexpr std::uint32_t set_id_max = 0x7fffffff;
 
 // A clip: its contents as the store holds them (the notes with every field,
-// the length in bars, the STEP view, its launch quantize, the rows added by
+// the length in beats, the STEP view, its launch quantize, the rows added by
 // hand, the name) and LINKED.
 struct SetClip {
     ClipId id = no_clip;

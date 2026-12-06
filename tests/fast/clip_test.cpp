@@ -26,7 +26,7 @@ constexpr std::array all_step_lengths = {
 // accent copied. What the CLIP BAR would do from the cells it shows.
 ClipContents rebuild_from_steps(const ClipContents& source)
 {
-    ClipContents rebuilt{source.name, source.bars, source.step, {}};
+    ClipContents rebuilt{source.name, source.beats, source.step, {}};
     for (const std::uint8_t pitch : used_pitches(source)) {
         const std::vector<StepCell> cells = row_steps(source, pitch);
         for (std::uint32_t s = 0; s < cells.size(); ++s) {
@@ -74,7 +74,7 @@ TEST_CASE("clip ticks divide every step length exactly", "[clip]")
     CHECK(step_count(c) == 16);
     c.step = StepLength::eighth_triplet;
     CHECK(step_count(c) == 12); // the CLIP BAR's 12 wider triplet cells
-    c.bars = 2;
+    c.beats = 8;
     c.step = StepLength::thirty_second;
     CHECK(step_count(c) == 64);
 }
@@ -83,7 +83,7 @@ TEST_CASE("a clip keeps its notes sorted, inside the clip and without same-pitch
 {
     ClipContents c;
     c.name = "BASS";
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {
         {64, 960, 240, 90, false},
         {60, 0, 2000, 100, false},  // overlaps the next 60: cut at 1000
@@ -116,10 +116,10 @@ TEST_CASE("a clip keeps its notes sorted, inside the clip and without same-pitch
     CHECK(clip.first_note_at_or_after(3801) == 7);
 
     ClipContents shorter = clip.contents();
-    shorter.bars = 0; // clamped to 1
-    CHECK(normalize(shorter).bars == 1);
-    shorter.bars = 1000;
-    CHECK(normalize(shorter).bars == ClipContents::max_bars);
+    shorter.beats = 0; // clamped to 1 beat
+    CHECK(normalize(shorter).beats == 1);
+    shorter.beats = 4000;
+    CHECK(normalize(shorter).beats == ClipContents::max_beats);
 }
 
 TEST_CASE("the step view shows starts, ties, velocity, accent and off-grid notes", "[clip]")
@@ -155,7 +155,7 @@ TEST_CASE("toggling a step adds a one-step note, removes it, and splits a tie", 
     const StepLength step = GENERATE(from_range(all_step_lengths));
     const ClipTick t = ticks_per_step(step);
     ClipContents c;
-    c.bars = 4; // 4 steps even at 1 bar steps
+    c.beats = 16; // 4 steps even at 1 bar steps
     c.step = step;
 
     c = toggle_step(c, 60, 3, 90);
@@ -211,7 +211,7 @@ TEST_CASE("notes and the step view round-trip at every step length", "[clip]")
     const ClipTick t = ticks_per_step(step);
     ClipContents c;
     c.name = "RT";
-    c.bars = 2;
+    c.beats = 8;
     c.step = step;
     const std::uint32_t steps = step_count(c);
     REQUIRE(steps * t == 2 * ticks_per_bar);
@@ -282,7 +282,7 @@ TEST_CASE("1/4, 1/2 and 1 bar steps show the notes without moving them", "[clip]
     // ADR 0152: the step is only the view. Two bars of 1/16 notes, one off
     // the coarser grids, one long.
     ClipContents c;
-    c.bars = 2;
+    c.beats = 8;
     c.notes = {ClipNote{60, 0, 240, 100, false},       ClipNote{60, 1200, 240, 80, false},
                ClipNote{60, 1920, 3840, 110, true},    ClipNote{62, 480, 240, 90, false}};
     c = normalize(c);
@@ -328,7 +328,7 @@ TEST_CASE("1/4, 1/2 and 1 bar steps show the notes without moving them", "[clip]
     // A tap places a one-step note.
     for (const StepLength step : {StepLength::quarter, StepLength::half, StepLength::bar}) {
         ClipContents e;
-        e.bars = 4;
+        e.beats = 16;
         e.step = step;
         e = toggle_step(e, 64, 1, 100);
         REQUIRE(e.notes.size() == 1);

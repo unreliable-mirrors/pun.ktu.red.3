@@ -62,7 +62,7 @@ ClipNote note(std::uint8_t pitch, ClipTick start, ClipTick length)
 ClipContents clip_beats(std::uint8_t pitch, std::uint32_t bars = 1)
 {
     ClipContents c;
-    c.bars = bars;
+    c.beats = bars * 4;
     for (ClipTick s = 0; s < bars * 3840; s += 960) {
         c.notes.push_back(note(pitch, s, 240));
     }
@@ -73,7 +73,7 @@ SceneContents scene_of(std::vector<ClipId> slots, std::uint32_t bars)
 {
     SceneContents s;
     s.slots = std::move(slots);
-    s.bars = bars;
+    s.beats = bars * 4;
     return s;
 }
 
@@ -256,8 +256,8 @@ TEST_CASE("scene bars: AUTO is the longest clip; an empty scene counts 1 bar", "
     dc_instrument(engine, 1);
     const ClipId one = engine.clip_store().create(clip_beats(60, 1));
     const ClipId three = engine.clip_store().create(clip_beats(62, 3));
-    const SceneId a = engine.create_scene(scene_of({one, three}, SceneContents::auto_bars));
-    const SceneId e = engine.create_scene(scene_of({no_clip, no_clip}, SceneContents::auto_bars));
+    const SceneId a = engine.create_scene(scene_of({one, three}, SceneContents::auto_beats));
+    const SceneId e = engine.create_scene(scene_of({no_clip, no_clip}, SceneContents::auto_beats));
     REQUIRE(engine.scene_length_bars(a) == 3);
     REQUIRE(engine.scene_length_bars(e) == 1);
     // 120 BPM: a bar is 96000 frames. A (AUTO: 3 bars) for 6 bars, then E by hand.
@@ -368,7 +368,7 @@ TEST_CASE("scene bars: edits count from the next bar line; the transport's stop 
     SECTION("shortened to 2 bars while past them: bar 0 on the next bar line")
     {
         SceneContents c = engine.scene_store().get(a)->contents();
-        c.bars = 2;
+        c.beats = 8;
         REQUIRE(engine.edit_scene(a, c));
         events.clear();
         run(150'000); // to 400000: bar lines at 288000 and 384000
@@ -419,8 +419,8 @@ TEST_CASE("scene bars: scenes launched by hand on 16 tracks don't allocate or lo
         for (std::size_t t = 0; t < engine.track_count(); ++t) {
             dc_instrument(engine, t);
             ClipContents c;
-            c.bars = 1 + static_cast<std::uint32_t>(t % 2);
-            for (ClipTick s = 0; s < c.bars * 3840; s += 480) {
+            c.beats = (1 + static_cast<std::uint32_t>(t % 2)) * 4;
+            for (ClipTick s = 0; s < c.beats * 960; s += 480) {
                 c.notes.push_back(note(static_cast<std::uint8_t>(48 + (s / 480 + t) % 24), s, 300));
             }
             ids.push_back(engine.clip_store().create(c));
@@ -433,7 +433,7 @@ TEST_CASE("scene bars: scenes launched by hand on 16 tracks don't allocate or lo
                     slots[t] = ids[(t + k) % ids.size()];
                 }
             }
-            scenes.push_back(engine.create_scene(scene_of(slots, k % 2 == 0 ? SceneContents::auto_bars : 1)));
+            scenes.push_back(engine.create_scene(scene_of(slots, k % 2 == 0 ? SceneContents::auto_beats : 1)));
         }
         REQUIRE(engine.push_command(Command::make_set_tempo(240.0)));
         REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));

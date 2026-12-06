@@ -844,7 +844,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         const auto sel = model_.state().selected;
         (void)model_.publish_zone(sel, ui::demo_shape_zone(ui::ShapeDemo{}, 48000.0));
         if (d.empty) {
-            demo_contents.bars = 1;
+            demo_contents.beats = engine::clip_beats_per_bar;
             demo_contents.name = "CLIP_013";
         } else {
             demo_contents = ui::demo_clip_contents();

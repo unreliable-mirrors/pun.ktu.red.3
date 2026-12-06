@@ -27,7 +27,7 @@ ClipContents version_contents(std::uint64_t v)
 {
     ClipContents c;
     c.name = "LOOP";
-    c.bars = 1;
+    c.beats = 4;
     const auto count = static_cast<std::uint32_t>(v % 8 + 1);
     const auto velocity = static_cast<std::uint8_t>(v % 127 + 1);
     for (std::uint32_t i = 0; i < count; ++i) {

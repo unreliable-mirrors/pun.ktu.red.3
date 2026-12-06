@@ -49,7 +49,7 @@ inline constexpr std::size_t chain_steps_max = 256;
 
 struct ChainStep {
     static constexpr std::uint32_t default_length = 0; // the scene's own length
-    static constexpr std::uint32_t max_length = SceneContents::max_bars;
+    static constexpr std::uint32_t max_length = 256; // bars of the set's meter (ADR 0323)
     static constexpr std::uint32_t repeat_min = 1;
     static constexpr std::uint32_t repeat_max = 16;
 
@@ -116,11 +116,12 @@ private:
 [[nodiscard]] std::size_t chain_steps_of(std::span<const ChainStep> steps, SceneId scene) noexcept;
 
 // A step's length in bars (one pass, before its repeat): its own, or the
-// scene's (scene_bars: for AUTO, the longest clip in its slots that `clips`
-// holds, 1 if none). 0 if the step takes the scene's length and `scenes`
+// scene's in whole bars of `beats_per_bar` (scene_bars: for AUTO, the
+// longest clip in its slots that `clips` holds, 1 if none; a part bar
+// rounded up, ADR 0323). 0 if the step takes the scene's length and `scenes`
 // doesn't hold that scene. Audio-thread safe (no allocation); `scenes` and
 // `clips` may be nullptr.
-[[nodiscard]] std::uint32_t chain_step_bars(const ChainStep& step, const SceneSet* scenes,
+[[nodiscard]] std::uint32_t chain_step_bars(const ChainStep& step, const SceneSet* scenes, std::uint32_t beats_per_bar,
                                             const ClipSet* clips) noexcept;
 
 class ChainStore {

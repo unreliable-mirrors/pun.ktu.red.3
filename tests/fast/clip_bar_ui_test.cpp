@@ -47,7 +47,7 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
         bar.tick(model.update(now), now);
     };
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {ClipNote{67, 4 * 240, 240, 100, false}, ClipNote{60, 0, 240, 100, false}};
     const auto id = model.add_clip(c);
     REQUIRE(id != pun::engine::no_clip);
@@ -118,7 +118,7 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
     CHECK(std::find_if(notes().begin(), notes().end(), [](const ClipNote& x) { return x.pitch == 60; })->velocity == 100);
     // ×2 (a header tile): 2 bars.
     tap(*bar.part(ClipPart::Kind::header, static_cast<int>(pun::ui::ClipHeaderTile::double_len)));
-    CHECK(model.clip_bar().shown->bars() == 2);
+    CHECK(model.clip_bar().shown->beats() == 8);
     // + ROW takes the next key held.
     tap_at(at(bar.bar_layout().label(2)));
     CHECK(bar.bar_ui().plus_row_armed());
@@ -180,7 +180,7 @@ TEST_CASE("clip bar ui: the arrow moves half a page; a length drag held at the e
         bar.tick(model.update(now), now);
     };
     ClipContents c;
-    c.bars = 4; // 64 steps at 1/16: views 8 steps apart
+    c.beats = 16; // 64 steps at 1/16: views 8 steps apart
     c.notes = {ClipNote{67, 4 * 240, 240, 100, false}};
     REQUIRE(model.add_clip(c) != pun::engine::no_clip);
     frame();

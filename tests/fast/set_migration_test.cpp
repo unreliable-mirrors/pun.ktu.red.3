@@ -122,13 +122,47 @@ TEST_CASE("a stored set with THEN GO TO and repeat opens with them ignored (ADR 
 {
     const SetState s = check_migrates("0170-then-go-to");
     REQUIRE(s.scenes.size() == 2);
-    CHECK(s.scenes[0].contents.bars == 2);
+    CHECK(s.scenes[0].contents.beats == 8);
     CHECK(s.scenes[0].contents.quantize == pun::engine::LaunchQuantize::beat);
     CHECK(s.scenes[0].contents.slots.at(0) == 1);
     CHECK(s.chain.steps.empty());
     REQUIRE(s.clips.size() == 1);
     CHECK(s.clips[0].contents.notes.size() == 2);
     CHECK(s.transport.tempo_bpm == 128.0);
+}
+
+TEST_CASE("a stored set with clip and scene lengths in bars opens with them in beats, 4 a bar (ADR 0323)",
+          "[sets][file][migration][meter]")
+{
+    const SetState s = check_migrates("0323-bars");
+    REQUIRE(s.clips.size() == 2);
+    CHECK(s.clips[0].contents.beats == 4);
+    CHECK(s.clips[1].contents.beats == 8);
+    CHECK(s.clips[1].contents.notes.size() == 2); // the note in its second bar is kept
+    REQUIRE(s.scenes.size() == 2);
+    CHECK(s.scenes[0].contents.beats == 12);
+    CHECK(s.scenes[1].contents.is_auto());
+    REQUIRE(s.chain.steps.size() == 2);
+    CHECK(s.chain.steps[0].length == 2); // chain steps stay in bars
+
+    // Written again: format 2, "beats", no "bars".
+    const std::string json = SetFile::to_json(s);
+    CHECK(json.find("\"format\": 2") != std::string::npos);
+    CHECK(json.find("\"beats\": 8") != std::string::npos);
+    CHECK(json.find("\"beats\": 12") != std::string::npos);
+
+    // The stored full set (format 1) too: its clips at 4 beats a bar.
+    const SetState full = open_stored("full");
+    REQUIRE(full.clips.size() >= 2);
+    for (const auto& c : full.clips) {
+        CAPTURE(c.contents.name);
+        CHECK(c.contents.beats % 4 == 0);
+    }
+    CHECK(full.clips.front().contents.beats == 4);  // CLIP_001: "bars": 1
+    CHECK(full.clips.back().contents.beats == 16);  // LONG: "bars": 4
+    REQUIRE(full.scenes.size() == 2);
+    CHECK(full.scenes[0].contents.is_auto());
+    CHECK(full.scenes[1].contents.beats == 32); // DROP: "bars": 8
 }
 
 TEST_CASE("a stored set without a filter envelope opens with the amp ADSR in it and VEL 0 (ADR 0174)", "[sets][file][migration]")

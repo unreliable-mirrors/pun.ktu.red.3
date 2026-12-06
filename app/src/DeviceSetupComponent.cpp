@@ -915,7 +915,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     {
         engine::ClipContents c;
         c.name = "TEST CLIP";
-        c.bars = 2;
+        c.beats = 2 * engine::clip_beats_per_bar;
         const int arp[] = {60, 63, 67, 72, 67, 63, 60, 55};
         for (int beat = 0; beat < 8; ++beat) {
             engine::ClipNote n;

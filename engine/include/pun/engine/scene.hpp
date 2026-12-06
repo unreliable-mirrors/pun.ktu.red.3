@@ -5,7 +5,7 @@
 
 // The scene model (issue #58, ADR 0004, 0074): a row of the session grid.
 // A scene has a name, one slot per track (a clip id, or empty), a length
-// (whole bars, or AUTO: the longest clip in its slots) and a launch
+// (in beats, ADR 0323, or AUTO: the longest clip in its slots) and a launch
 // quantize. Launching a scene (#59) builds on this. Scenes have no follow
 // action (ADR 0170: THEN, GO TO and repeat went; the SONG CHAIN is the one
 // follow mechanism): a scene launched by hand plays until something else
@@ -18,7 +18,7 @@
 // (ADR 0075) repoints a slot by giving the scene a new version.
 //
 // Normalisation (done when a Scene is built, and by normalize()):
-//   - bars: 0 is AUTO; otherwise clamped to 1..max_bars;
+//   - beats: 0 is AUTO; otherwise clamped to 1..max_beats;
 //   - slots: normalize(contents, tracks) makes exactly one per track
 //     (missing ones empty, extra ones dropped); a Scene keeps the count it
 //     is given (the engine gives its track count).
@@ -45,15 +45,15 @@ enum class SceneLaunchSource : std::uint8_t {
 };
 
 struct SceneContents {
-    static constexpr std::uint32_t auto_bars = 0; // AUTO: the longest clip in the slots
-    static constexpr std::uint32_t max_bars = 256;
+    static constexpr std::uint32_t auto_beats = 0; // AUTO: the longest clip in the slots
+    static constexpr std::uint32_t max_beats = 1024; // 256 bars of 4/4
 
     std::string name;
     std::vector<ClipId> slots; // one per track; no_clip: empty
-    std::uint32_t bars = auto_bars;
+    std::uint32_t beats = auto_beats; // the length in beats (ADR 0323); 0: AUTO
     LaunchQuantize quantize = LaunchQuantize::project;
 
-    [[nodiscard]] bool is_auto() const noexcept { return bars == auto_bars; }
+    [[nodiscard]] bool is_auto() const noexcept { return beats == auto_beats; }
     friend bool operator==(const SceneContents&, const SceneContents&) = default;
 };
 

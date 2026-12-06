@@ -47,7 +47,7 @@ enum class RecordMode : std::uint8_t {
 struct RecordOptions {
     RecordMode mode = RecordMode::overdub;
     bool quantize = true;                        // to the clip's step length; off: to the tick
-    std::uint32_t new_bars = 2;                  // no clip on the track: the new clip's length
+    std::uint32_t new_bars = 2;                  // no clip on the track: the new clip's length, in bars of the set's meter
     StepLength new_step = StepLength::sixteenth; // and its step length
 };
 

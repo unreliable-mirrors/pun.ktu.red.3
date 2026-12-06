@@ -274,7 +274,7 @@ TEST_CASE("shortcut: the CLIP BAR's undo key and its UNDO / REDO labels on both 
         bar.tick(model.update(now) | dirty, now);
     };
     pun::engine::ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {pun::engine::ClipNote{60, 0, 240, 100, false}};
     REQUIRE(model.add_clip(c) != pun::engine::no_clip);
     frame(0);

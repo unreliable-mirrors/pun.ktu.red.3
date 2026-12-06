@@ -79,7 +79,7 @@ ClipSetup make_clips(Engine& e, std::uint8_t pitch = 62)
     ClipSetup c;
     ClipContents kicks;
     kicks.name = "KICKS";
-    kicks.bars = 2;
+    kicks.beats = 8;
     kicks.step = StepLength::sixteenth_triplet;
     kicks.quantize = LaunchQuantize::beat;
     kicks.rows = {72, 40};
@@ -88,13 +88,13 @@ ClipSetup make_clips(Engine& e, std::uint8_t pitch = 62)
     c.kicks = e.clip_store().create(kicks);
     const ClipId gone = e.clip_store().create({});
     ClipContents bass;
-    bass.bars = 1;
+    bass.beats = 4;
     bass.step = StepLength::bar;
     bass.notes = {ClipNote{pitch, 480, 1200, 64, true}};
     c.bass = e.clip_store().create(bass); // CLIP_003
     REQUIRE(e.clip_store().remove(gone));
     ClipContents hats;
-    hats.bars = 4;
+    hats.beats = 16;
     hats.step = StepLength::thirty_second;
     hats.quantize = LaunchQuantize::immediate;
     for (std::uint32_t i = 0; i < 16; ++i) {
@@ -110,7 +110,7 @@ ClipSetup make_clips(Engine& e, std::uint8_t pitch = 62)
     c.intro = e.create_scene(intro);
     SceneContents drop;
     drop.slots = {c.hats, pun::engine::no_clip, c.kicks};
-    drop.bars = 8;
+    drop.beats = 32;
     c.drop = e.create_scene(drop);
     REQUIRE(e.create_scene() != pun::engine::no_scene); // an empty one, last
     REQUIRE(e.move_scene(c.drop, 0)); // DROP first
@@ -218,7 +218,7 @@ TEST_CASE("restoring a set clamps its clips and scenes", "[sets]")
     SetState s;
     s.clips.resize(4);
     s.clips[0].id = 9;
-    s.clips[0].contents.bars = 1000;
+    s.clips[0].contents.beats = 4000;
     s.clips[0].contents.notes = {ClipNote{200, 0, 10, 100, false}, ClipNote{60, 0, 10, 0, false}};
     s.clips[1].id = 0; // no id: dropped
     s.clips[2].id = 3;
@@ -227,7 +227,7 @@ TEST_CASE("restoring a set clamps its clips and scenes", "[sets]")
     s.scenes.resize(4);
     s.scenes[0].id = 4;
     s.scenes[0].contents.slots = {9, 5, 3}; // no clip 5
-    s.scenes[0].contents.bars = 999;
+    s.scenes[0].contents.beats = 3996;
     s.scenes[1].id = pun::engine::set_id_max + 1u; // out of range: dropped
     s.scenes[2].id = 2;
     s.scenes[2].contents.slots.resize(pun::engine::set_tracks_max + 5);
@@ -240,14 +240,14 @@ TEST_CASE("restoring a set clamps its clips and scenes", "[sets]")
     CHECK(s.clips[0].contents.name == "CLIP_003");
     CHECK(s.clips[1].id == 9);
     CHECK(s.clips[1].contents.name == "CLIP_009");
-    CHECK(s.clips[1].contents.bars == ClipContents::max_bars);
+    CHECK(s.clips[1].contents.beats == ClipContents::max_beats);
     REQUIRE(s.clips[1].contents.notes.size() == 1); // pitch 200 dropped
     CHECK(s.clips[1].contents.notes[0].velocity == 1);
     REQUIRE(s.scenes.size() == 2);
     CHECK(s.scenes[0].id == 4);
     CHECK(s.scenes[0].contents.name == "SCENE_004");
     CHECK(s.scenes[0].contents.slots == std::vector<ClipId>{9, 0, 3});
-    CHECK(s.scenes[0].contents.bars == SceneContents::max_bars);
+    CHECK(s.scenes[0].contents.beats == SceneContents::max_beats);
     CHECK(s.scenes[1].contents.slots.size() == pun::engine::set_tracks_max);
     CHECK(s.transport.launch_quantize == LaunchQuantize::bar);
 
@@ -393,7 +393,7 @@ TEST_CASE("edits to clips and scenes bump the set revision; the same value again
     CHECK_FALSE(engine.set_scene_slot(a, 1, clip)); // unchanged
     CHECK_FALSE(bumped());
     SceneContents sc = engine.scene_store().get(a)->contents();
-    sc.bars = 4;
+    sc.beats = 16;
     REQUIRE(engine.edit_scene(a, sc));
     CHECK(bumped());
     REQUIRE(engine.move_scene(b, 0));

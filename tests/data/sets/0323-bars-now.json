@@ -1,0 +1,12 @@
+{ "format": 2, "app": "pun.ktu.red.3",
+  "transport": { "tempo_bpm": 120, "beats_per_bar": 4, "beat_unit": 4, "launch_quantize": "bar" },
+  "samples": [ { "name": "0001.wav", "sample_rate": 48000, "channels": 1, "frames": 4800 } ],
+  "tracks": [ { "a": { "audio": "0001.wav", "root": { "key": 69 } },
+                "amp": { "attack_seconds": 0.001, "decay_seconds": 0.1, "sustain_level": 1, "release_seconds": 0.05 } } ],
+  "clips": [ { "id": 1, "name": "CLIP_001", "beats": 4, "step": "1/16", "quantize": "project", "linked": false,
+               "rows": [], "notes": [ [69, 0, 240, 100, false], [69, 2880, 240, 90, true] ] },
+             { "id": 2, "name": "LONG", "beats": 8, "step": "1/8", "quantize": "bar", "linked": false,
+               "rows": [], "notes": [ [69, 0, 480, 100, false], [69, 7200, 480, 100, false] ] } ],
+  "scenes": [ { "id": 1, "name": "SCENE_001", "slots": [1], "beats": 12, "quantize": "beat" },
+              { "id": 2, "name": "SCENE_002", "slots": [2], "beats": 0, "quantize": "project" } ],
+  "chain": { "loop": false, "steps": [ { "scene": 1, "length": 2, "repeat": 1 }, { "scene": 2, "repeat": 2 } ] } }

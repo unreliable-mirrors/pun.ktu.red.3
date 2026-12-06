@@ -185,7 +185,8 @@ void StepGridComponent::update_info()
     const engine::ClipHistory& h = engine_.clip_history();
     juce::String text;
     text << juce::String(shown_->name()) << " v" << static_cast<juce::int64>(shown_->version()) << "  "
-         << static_cast<int>(shown_->bars()) << (shown_->bars() == 1 ? " bar" : " bars") << "  page "
+         << static_cast<int>(engine::bars_holding(shown_->beats(), engine::clip_beats_per_bar))
+         << (shown_->beats() <= engine::clip_beats_per_bar ? " bar" : " bars") << "  page "
          << static_cast<int>(page_ + 1) << "/" << static_cast<int>(pages()) << "  undo "
          << static_cast<int>(h.undo_count(clip_)) << " redo " << static_cast<int>(h.redo_count(clip_));
     if (engine_.clip_recording(clip_)) {

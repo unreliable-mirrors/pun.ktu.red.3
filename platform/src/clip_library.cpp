@@ -26,9 +26,9 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* clip_format = "pun.ktu.red.3 clip";
-constexpr int clip_version = 1;
+constexpr int clip_version = 2;       // 2 (ADR 0323): "beats"; 1 had "bars" of 4/4, still read
 constexpr const char* index_format = "pun.ktu.red.3 recent clips";
-constexpr int index_version = 1;
+constexpr int index_version = 2;      // 2: rows with "beats"; a version 1 index is rebuilt
 
 double ms_since(std::chrono::steady_clock::time_point start)
 {
@@ -160,7 +160,7 @@ std::string contents_lines(const engine::ClipContents& c)
     std::string out;
     out.reserve(64 + c.notes.size() * 28);
     out += "\"name\": " + quoted(c.name) + ",\n";
-    out += "\"bars\": " + std::to_string(c.bars) + ",\n";
+    out += "\"beats\": " + std::to_string(c.beats) + ",\n";
     out += "\"step\": " + quoted(step_name(c.step)) + ",\n";
     out += "\"quantize\": " + quoted(quantize_name(c.quantize)) + ",\n";
     out += "\"rows\": [";
@@ -257,7 +257,7 @@ RecentClip make_row(const fs::path& file, std::int64_t file_time, const ClipFile
     r.name = f.contents.name;
     r.file = file;
     r.file_time = file_time;
-    r.bars = f.contents.bars;
+    r.beats = f.contents.beats;
     r.notes = static_cast<std::uint32_t>(f.contents.notes.size());
     r.kept_at = f.kept_at;
     r.kept_at_unix_ms = f.kept_at_unix_ms;
@@ -342,10 +342,10 @@ std::optional<std::map<std::string, RecentClip>> read_index(const fs::path& fold
     std::map<std::string, RecentClip> rows;
     for (const juce::var& e : *list) {
         const std::string file = e["file"].toString().toStdString();
-        const auto bars = integer(e["bars"], 1, engine::ClipContents::max_bars);
+        const auto beats = integer(e["beats"], 1, engine::ClipContents::max_beats);
         const auto notes = integer(e["notes"], 0, 0xFFFFFFFFll);
         const auto hash = parse_hex64(e["hash"].toString().toStdString());
-        if (!e.isObject() || !is_clip_file_name(file) || !is_integer(e["file_time"]) || !bars || !notes || !hash ||
+        if (!e.isObject() || !is_clip_file_name(file) || !is_integer(e["file_time"]) || !beats || !notes || !hash ||
             !is_integer(e["kept_at_unix_ms"]) || !e.hasProperty("name")) {
             why = "INDEX BROKEN: BAD ENTRY";
             return std::nullopt;
@@ -354,7 +354,7 @@ std::optional<std::map<std::string, RecentClip>> read_index(const fs::path& fold
         r.name = e["name"].toString().toStdString();
         r.file = folder / file;
         r.file_time = static_cast<std::int64_t>(static_cast<juce::int64>(e["file_time"]));
-        r.bars = static_cast<std::uint32_t>(*bars);
+        r.beats = static_cast<std::uint32_t>(*beats);
         r.notes = static_cast<std::uint32_t>(*notes);
         r.kept_at = e["kept_at"].toString().toStdString();
         r.kept_at_unix_ms = static_cast<std::int64_t>(static_cast<juce::int64>(e["kept_at_unix_ms"]));
@@ -387,8 +387,11 @@ std::string clip_json(const engine::ClipContents& contents, const std::string& k
 std::optional<ClipFile> clip_from_json(const std::string& text)
 {
     const juce::var v = parse_json(text);
-    if (!v.isObject() || v["format"].toString() != clip_format || !is_integer(v["version"]) ||
-        static_cast<int>(v["version"]) != clip_version) {
+    if (!v.isObject() || v["format"].toString() != clip_format || !is_integer(v["version"])) {
+        return std::nullopt;
+    }
+    const int version = static_cast<int>(v["version"]);
+    if (version != 1 && version != clip_version) {
         return std::nullopt;
     }
     ClipFile f;
@@ -397,14 +400,17 @@ std::optional<ClipFile> clip_from_json(const std::string& text)
         return std::nullopt;
     }
     c.name = v["name"].toString().toStdString();
-    const auto bars = integer(v["bars"], 1, engine::ClipContents::max_bars);
+    // Version 1 (before ADR 0323): "bars", each 4 beats (4/4 only then).
+    constexpr auto bar = static_cast<std::int64_t>(engine::clip_beats_per_bar);
+    const auto beats = version == 1 ? integer(v["bars"], 1, engine::ClipContents::max_beats / bar)
+                                    : integer(v["beats"], 1, engine::ClipContents::max_beats);
     const auto step = step_of(v["step"].toString());
     const auto quantize = v.hasProperty("quantize") ? quantize_of(v["quantize"].toString())
                                                     : std::optional<engine::LaunchQuantize>(engine::LaunchQuantize::project);
-    if (!bars || !step || !quantize || !is_integer(v["kept_at_unix_ms"])) {
+    if (!beats || !step || !quantize || !is_integer(v["kept_at_unix_ms"])) {
         return std::nullopt;
     }
-    c.bars = static_cast<std::uint32_t>(*bars);
+    c.beats = static_cast<std::uint32_t>(version == 1 ? *beats * bar : *beats);
     c.step = *step;
     c.quantize = *quantize;
     if (const juce::Array<juce::var>* rows = v["rows"].getArray()) {
@@ -657,8 +663,8 @@ std::string ClipLibrary::write_index(const std::vector<RecentClip>& entries) con
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const RecentClip& r = entries[i];
         text += "  {\"file\": " + quoted(r.file.filename().string()) + ", \"file_time\": " +
-                std::to_string(r.file_time) + ", \"name\": " + quoted(r.name) + ", \"bars\": " +
-                std::to_string(r.bars) + ", \"notes\": " + std::to_string(r.notes) + ", \"kept_at\": " +
+                std::to_string(r.file_time) + ", \"name\": " + quoted(r.name) + ", \"beats\": " +
+                std::to_string(r.beats) + ", \"notes\": " + std::to_string(r.notes) + ", \"kept_at\": " +
                 quoted(r.kept_at) + ", \"kept_at_unix_ms\": " + std::to_string(r.kept_at_unix_ms) +
                 ", \"hash\": " + quoted(hex64(r.hash)) + "}";
         text += i + 1 < entries.size() ? ",\n" : "\n";

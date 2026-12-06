@@ -305,6 +305,12 @@ inline constexpr std::array<engine::LaunchQuantize, 4> quantize_cycle{
 [[nodiscard]] engine::StepLength next_step(engine::StepLength step) noexcept;
 [[nodiscard]] std::uint32_t next_length(std::uint32_t bars) noexcept;
 [[nodiscard]] engine::LaunchQuantize next_quantize(engine::LaunchQuantize q) noexcept;
+// A clip's length in 4/4 bars, a part bar rounded up (ADR 0323 stores beats;
+// issue #283 shows bars of the set's meter).
+[[nodiscard]] constexpr std::uint32_t clip_bars(const engine::ClipContents& contents) noexcept
+{
+    return engine::bars_holding(contents.beats, engine::clip_beats_per_bar);
+}
 
 // "4 BARS · 1/16 · 24 NOTES".
 [[nodiscard]] std::string clip_info(const engine::ClipContents& contents);

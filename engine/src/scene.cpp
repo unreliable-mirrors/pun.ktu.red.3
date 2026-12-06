@@ -16,8 +16,8 @@ namespace pun::engine {
 
 SceneContents normalize(SceneContents contents)
 {
-    if (contents.bars != SceneContents::auto_bars) {
-        contents.bars = std::min(contents.bars, SceneContents::max_bars);
+    if (contents.beats != SceneContents::auto_beats) {
+        contents.beats = std::min(contents.beats, SceneContents::max_beats);
     }
     if (static_cast<std::uint8_t>(contents.quantize) > static_cast<std::uint8_t>(LaunchQuantize::immediate)) {
         contents.quantize = LaunchQuantize::project;
@@ -60,20 +60,36 @@ const Scene* SceneSet::find(SceneId id) const noexcept
     return at(index_of(id));
 }
 
-std::uint32_t scene_bars(const SceneContents& scene, const ClipSet* clips) noexcept
+namespace {
+
+// Its own length, or for AUTO its longest clip's (0 if none).
+std::uint32_t own_or_longest_beats(const SceneContents& scene, const ClipSet* clips) noexcept
 {
     if (!scene.is_auto()) {
-        return scene.bars;
+        return scene.beats;
     }
-    std::uint32_t bars = 0;
+    std::uint32_t beats = 0;
     if (clips != nullptr) {
         for (const ClipId id : scene.slots) {
             if (const Clip* c = id != no_clip ? clips->find(id) : nullptr; c != nullptr) {
-                bars = std::max(bars, c->bars());
+                beats = std::max(beats, c->beats());
             }
         }
     }
-    return bars > 0 ? bars : 1u;
+    return beats;
+}
+
+} // namespace
+
+std::uint32_t scene_beats(const SceneContents& scene, const ClipSet* clips) noexcept
+{
+    const std::uint32_t beats = own_or_longest_beats(scene, clips);
+    return beats > 0 ? beats : clip_beats_per_bar;
+}
+
+std::uint32_t scene_bars(const SceneContents& scene, const ClipSet* clips, std::uint32_t beats_per_bar) noexcept
+{
+    return bars_holding(own_or_longest_beats(scene, clips), beats_per_bar); // none: 1 bar
 }
 
 namespace {

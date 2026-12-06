@@ -41,7 +41,7 @@ TEST_CASE("song chain ui: play, the bar cells, jumps, LOOP, HELD / RESUME, scrol
     for (const auto& [name, bars] : std::vector<std::pair<std::string, std::uint32_t>>{{"INTRO", 2}, {"VERSE", 4}, {"FILL", 1}}) {
         SceneContents s;
         s.name = name;
-        s.bars = bars;
+        s.beats = bars * 4;
         scenes.push_back(model.create_scene(s));
     }
     for (int i = 0; i < 30; ++i) {
@@ -217,7 +217,7 @@ TEST_CASE("song chain ui at 400: select, the edit strip, the picker, FROM SEL, t
     for (const auto& [name, bars] : std::vector<std::pair<std::string, std::uint32_t>>{{"INTRO", 2}, {"VERSE", 4}, {"FILL", 1}}) {
         SceneContents s;
         s.name = name;
-        s.bars = bars;
+        s.beats = bars * 4;
         scenes.push_back(model.create_scene(s));
     }
     for (int i = 0; i < 6; ++i) {
@@ -454,7 +454,7 @@ TEST_CASE("song chain ui: MIDI learn picks a part, its tag shows, the learned co
     for (const auto* name : {"A", "B", "C"}) {
         SceneContents s;
         s.name = name;
-        s.bars = 2;
+        s.beats = 8;
         REQUIRE(model.append_chain_step(model.create_scene(s)));
     }
 

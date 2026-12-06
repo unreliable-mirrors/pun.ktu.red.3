@@ -85,10 +85,10 @@ SmallSet small_set(std::uint32_t bars = 1, std::uint32_t repeat = 2)
     engine.publish(0, test::sampler_snapshot(test::dc_sample(0.25f, 480000), 60, test::instant_envelope()));
     engine.publish(1, test::sampler_snapshot(test::a440_sample(), 69, {}));
     engine::ClipContents held;
-    held.bars = bars;
+    held.beats = bars * 4;
     held.notes.push_back(note(60, 0, 3840 * bars));
     engine::ClipContents beats;
-    beats.bars = bars;
+    beats.beats = bars * 4;
     for (engine::ClipTick s = 0; s < 3840u * bars; s += 960) {
         beats.notes.push_back(note(69, s, 480));
     }

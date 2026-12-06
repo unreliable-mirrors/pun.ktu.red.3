@@ -43,7 +43,7 @@ TEST_CASE("export panel ui: EXPORT opens it, the choices, CHANGE, RENDER's progr
     for (const auto* name : {"INTRO", "DROP"}) {
         pun::engine::SceneContents s;
         s.name = name;
-        s.bars = 4;
+        s.beats = 16;
         scenes.push_back(model.create_scene(s));
     }
     for (int i = 0; i < 8; ++i) {

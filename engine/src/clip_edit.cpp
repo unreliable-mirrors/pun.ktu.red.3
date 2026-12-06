@@ -41,7 +41,7 @@ ClipContents clear_row(ClipContents contents, std::uint8_t pitch)
 ClipContents double_length(ClipContents contents)
 {
     contents = normalize(std::move(contents));
-    if (contents.bars * 2 > ClipContents::max_bars) {
+    if (contents.beats * 2 > ClipContents::max_beats) {
         return contents;
     }
     const ClipTick length = contents.length_ticks();
@@ -51,7 +51,7 @@ ClipContents double_length(ClipContents contents)
         copy.start += length;
         contents.notes.push_back(copy);
     }
-    contents.bars *= 2;
+    contents.beats *= 2; // the beats double (ADR 0323), whatever the meter
     return normalize(std::move(contents));
 }
 

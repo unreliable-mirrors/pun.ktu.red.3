@@ -68,7 +68,7 @@ ClipNote note(std::uint8_t pitch, ClipTick start, ClipTick length)
 ClipContents one_bar(std::vector<ClipNote> notes)
 {
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = std::move(notes);
     return pun::engine::normalize(std::move(c));
 }

@@ -146,7 +146,7 @@ std::uint32_t Engine::chain_bars_of(const ChainStep& step) const noexcept
             return chain_.auto_bars;
         }
     }
-    return std::max(pun::engine::chain_step_bars(step, scenes_now_, clips_now_), 1u);
+    return std::max(pun::engine::chain_step_bars(step, scenes_now_, clock_->grid().beats_per_bar, clips_now_), 1u);
 }
 
 void Engine::post_chain_position(std::int64_t now) noexcept
@@ -390,7 +390,7 @@ void Engine::chain_landed(bool at_bar, std::int64_t now) noexcept
         const Scene* s = scenes_now_ != nullptr ? scenes_now_->find(st->scene) : nullptr;
         if (s != nullptr && s->contents().is_auto()) {
             chain_.auto_scene = st->scene;
-            chain_.auto_bars = std::max(scene_bars(s->contents(), clips_now_), 1u);
+            chain_.auto_bars = scene_bars(s->contents(), clips_now_, clock_->grid().beats_per_bar);
         }
     }
     post_chain_position(now);

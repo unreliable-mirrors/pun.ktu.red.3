@@ -753,7 +753,7 @@ void ScenesComponent::refresh_strip()
         set("len-", "-");
         set("len+", "+");
         set("len", c.is_auto() ? juce::String("LEN ") + juce::String(static_cast<int>(scene->length_bars))
-                               : juce::String("LEN ") + juce::String(static_cast<int>(c.bars)));
+                               : juce::String("LEN ") + juce::String(static_cast<int>(engine::bars_holding(c.beats, engine::clip_beats_per_bar))));
         set("auto", "AUTO");
         if (auto* b = strip_button("auto")) {
             b->set_selected(c.is_auto());

@@ -53,7 +53,7 @@ ViewModel::ScenesView scenes_of(std::vector<std::pair<pun::engine::SceneId, std:
         ViewModel::SceneRow r;
         r.id = list[i].first;
         r.contents.name = list[i].second;
-        r.contents.bars = bars[i];
+        r.contents.beats = bars[i] * 4;
         r.length_bars = bars[i];
         v.scenes.push_back(r);
     }
@@ -353,11 +353,11 @@ TEST_CASE("song chain: the view model's chain against a rendering engine, and th
 
     pun::engine::SceneContents a;
     a.name = "INTRO";
-    a.bars = 2;
+    a.beats = 8;
     const auto intro = model.create_scene(a);
     pun::engine::SceneContents b;
     b.name = "DROP";
-    b.bars = 4;
+    b.beats = 16;
     const auto drop = model.create_scene(b);
     REQUIRE(model.append_chain_step(intro));
     REQUIRE(model.append_chain_step(drop, 1, 3));
@@ -368,7 +368,7 @@ TEST_CASE("song chain: the view model's chain against a rendering engine, and th
     CHECK(model.chain().steps[1].step.repeat == 3);
     // A scene's new length reaches its step.
     auto edited = a;
-    edited.bars = 8;
+    edited.beats = 32;
     (void)model.edit_scene(intro, edited);
     frame();
     CHECK((dirty & pun::ui::dirty_chain) != 0);
@@ -410,7 +410,7 @@ TEST_CASE("song chain: the view model's chain against a rendering engine, and th
     for (int i = 0; i < 9; ++i) {
         pun::engine::SceneContents s;
         s.name = "S" + std::to_string(i);
-        s.bars = static_cast<std::uint32_t>(1 + i % 4);
+        s.beats = (static_cast<std::uint32_t>(1 + i % 4)) * 4;
         ids.push_back(demo_model.create_scene(s));
     }
     pun::ui::demo_chain_setup(demo_model, ids, *demo);
@@ -639,11 +639,11 @@ TEST_CASE("song chain at 400: the view model's edits, a drag as one undo step, u
     (void)model.update(0.0);
     pun::engine::SceneContents a;
     a.name = "INTRO";
-    a.bars = 2;
+    a.beats = 8;
     const auto intro = model.create_scene(a);
     pun::engine::SceneContents b;
     b.name = "DROP";
-    b.bars = 4;
+    b.beats = 16;
     const auto drop = model.create_scene(b);
 
     // Each edit shows in chain() at once.
@@ -781,7 +781,7 @@ TEST_CASE("song chain: a learned control performs the action through the view mo
     for (const auto* name : {"A", "B", "C"}) {
         pun::engine::SceneContents s;
         s.name = name;
-        s.bars = 4;
+        s.beats = 16;
         scenes.push_back(model.create_scene(s));
         REQUIRE(model.append_chain_step(scenes.back()));
     }

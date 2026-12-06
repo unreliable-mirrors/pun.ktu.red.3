@@ -7,18 +7,22 @@
 // clips across projects, in the app's data folder
 // (%APPDATA%/pun.ktu.red.3/recent-clips/ in the app; any folder in tests).
 //
-// KEEP writes a clip's contents (engine::ClipContents: name, bars, step,
+// KEEP writes a clip's contents (engine::ClipContents: name, beats, step,
 // launch quantize, added rows, notes) as one small JSON file:
 //
 //   clip-20261123-142501-123.json    the UTC time it was kept, to the ms;
 //                                    "-2", "-3"... if that name is taken
 //
-//   { "format": "pun.ktu.red.3 clip", "version": 1,
+//   { "format": "pun.ktu.red.3 clip", "version": 2,
 //     "kept_at": "2026-11-23T14:25:01.123Z", "kept_at_unix_ms": ...,
 //     "hash": "<16 hex digits>",          FNV-1a 64 of the contents
-//     "name": "CLIP_001", "bars": 2, "step": "1/16", "quantize": "project",
+//     "name": "CLIP_001", "beats": 8, "step": "1/16", "quantize": "project",
 //     "rows": [62, 48],
 //     "notes": [[pitch, start, length, velocity, accent], ...] }
+//
+// "beats" is the length (ADR 0323). A version 1 file (before 3/4) has
+// "bars" instead, each a 4/4 bar: it reads as 4 beats a bar. KEEP writes
+// version 2.
 //
 // Start and length are in clip ticks (960 per beat, clip.hpp); accent is 0
 // or 1. A file is written to `<name>.part` and renamed: no partial file.
@@ -30,7 +34,7 @@
 //
 // RECENT CLIPS, as RECENT SOUNDS (ADR 0040): every kept clip, newest first,
 // no cap. The index, recent-clips-index.json in the folder, holds each
-// file's name, its last write time, and the row (name, bars, note count,
+// file's name, its last write time, and the row (name, beats, note count,
 // when, hash). It is a cache; the clip files stay the truth:
 //   - opening reads the index and lists the folder (names and write times,
 //     no file opened): a file the index lacks or one written since is read,
@@ -77,7 +81,7 @@ struct RecentClip {
     std::string name;                  // the clip's name, e.g. "CLIP_001"
     std::filesystem::path file;        // its JSON file
     std::int64_t file_time = 0;        // the file's last write time when it was read (file clock ticks)
-    std::uint32_t bars = 1;
+    std::uint32_t beats = 4;           // the length in beats (ADR 0323)
     std::uint32_t notes = 0;           // note count
     std::string kept_at;               // ISO 8601, UTC
     std::int64_t kept_at_unix_ms = 0;

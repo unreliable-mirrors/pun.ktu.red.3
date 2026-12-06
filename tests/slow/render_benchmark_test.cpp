@@ -759,7 +759,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     if (clips) {
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
             pun::engine::ClipContents c;
-            c.bars = 1;
+            c.beats = 4;
             for (pun::engine::ClipTick s = 0; s < pun::engine::ticks_per_bar; s += 240) {
                 for (const std::uint32_t key : {first_shifted + t, first_shifted + t + 16}) {
                     pun::engine::ClipNote n;

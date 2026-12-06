@@ -372,7 +372,7 @@ TEST_CASE("a set file that can't be opened says why", "[sets][file]")
     SECTION("a newer format")
     {
         const fs::path p = t.dir / "future.punset";
-        write_zip(p, "set.json", "{ \"format\": 2, \"transport\": { \"tempo_bpm\": 100 } }");
+        write_zip(p, "set.json", "{ \"format\": 3, \"transport\": { \"tempo_bpm\": 100 } }");
         const auto r = SetFile::read(p);
         CHECK_FALSE(r.state.has_value());
         CHECK(r.reason == reason::newer_version);
@@ -1512,7 +1512,7 @@ SetState rich_clips()
         pun::engine::SetClip c;
         c.id = 3 + i * 7; // gaps
         c.contents.name = i == 4 ? "BASS \xc3\xa9t\xc3\xa9 \"2\"" : "CLIP_" + std::to_string(c.id);
-        c.contents.bars = 1 + i * 7;
+        c.contents.beats = (1 + i * 7) * 4;
         c.contents.step = steps[i];
         c.contents.quantize = quantizes[i % 4];
         c.contents.rows = {static_cast<std::uint8_t>(100 - i), static_cast<std::uint8_t>(20 + i)};
@@ -1528,7 +1528,7 @@ SetState rich_clips()
         sc.id = 10 - i * 3; // 10, 7, 4, 1: not in id order
         sc.contents.name = "SCENE " + std::to_string(i);
         sc.contents.slots = {s.clips[i].id, 0, s.clips[8 - i].id, 0, s.clips[2].id};
-        sc.contents.bars = i * 50;
+        sc.contents.beats = (i * 50) * 4;
         sc.contents.quantize = quantizes[3 - i];
         s.scenes.push_back(sc);
     }
@@ -1578,7 +1578,10 @@ TEST_CASE("every clip and scene field round-trips through a .punset file", "[set
     for (const char* gone : {"then", "go_to", "repeat"}) {
         CHECK_FALSE(json["scenes"][1].getDynamicObject()->hasProperty(gone));
     }
-    CHECK(static_cast<int>(json["scenes"][1]["bars"]) == 50);
+    CHECK(static_cast<int>(json["scenes"][1]["beats"]) == 200); // 50 bars of 4/4 (ADR 0323)
+    CHECK_FALSE(json["scenes"][1].getDynamicObject()->hasProperty("bars"));
+    CHECK(static_cast<int>(json["clips"][1]["beats"]) == 32);
+    CHECK_FALSE(json["clips"][1].getDynamicObject()->hasProperty("bars"));
     CHECK(json["transport"]["launch_quantize"].toString() == "now");
     CHECK(text.find("[36, 0, 1, 1, false]") != std::string::npos);
 }
@@ -1601,7 +1604,7 @@ TEST_CASE("reading clips and scenes skips what is broken and keeps the rest", "[
     const auto& c = s.clips[0];
     CHECK(c.id == 2);
     CHECK(c.contents.name == "CLIP_002");
-    CHECK(c.contents.bars == pun::engine::ClipContents::max_bars);
+    CHECK(c.contents.beats == pun::engine::ClipContents::max_beats);
     CHECK(c.contents.step == StepLength::sixteenth);
     CHECK(c.contents.quantize == LaunchQuantize::project);
     CHECK_FALSE(c.linked);
@@ -1613,7 +1616,7 @@ TEST_CASE("reading clips and scenes skips what is broken and keeps the rest", "[
     CHECK(s.clips[1].contents.name == "SEVEN");
     REQUIRE(s.scenes.size() == 2);
     CHECK(s.scenes[0].contents.slots == std::vector<pun::engine::ClipId>{2, 0, 0, 7, 0});
-    CHECK(s.scenes[0].contents.bars == pun::engine::SceneContents::auto_bars);
+    CHECK(s.scenes[0].contents.beats == pun::engine::SceneContents::auto_beats);
     CHECK(s.scenes[1].contents.name == "SCENE_009");
 }
 
@@ -1631,7 +1634,7 @@ TEST_CASE("a set written with THEN, GO TO and repeat (before ADR 0170) opens wit
     CHECK(s.scenes[0].id == 1);
     CHECK(s.scenes[0].contents.name == "INTRO");
     CHECK(s.scenes[0].contents.slots == std::vector<pun::engine::ClipId>{2});
-    CHECK(s.scenes[0].contents.bars == 4);
+    CHECK(s.scenes[0].contents.beats == 16);
     CHECK(s.scenes[0].contents.quantize == LaunchQuantize::beat);
     CHECK(s.scenes[1].id == 5);
     CHECK(s.scenes[1].contents.is_auto());
@@ -1643,7 +1646,66 @@ TEST_CASE("a set written with THEN, GO TO and repeat (before ADR 0170) opens wit
         CHECK_FALSE(json["scenes"][0].getDynamicObject()->hasProperty(gone));
         CHECK_FALSE(json["scenes"][1].getDynamicObject()->hasProperty(gone));
     }
-    CHECK(static_cast<int>(json["format"]) == 1);
+    CHECK(static_cast<int>(json["format"]) == pun::engine::set_format); // format 2: in beats (ADR 0323)
+    CHECK(static_cast<int>(json["scenes"][0]["beats"]) == 16);
+    CHECK(static_cast<int>(json["clips"][0]["beats"]) == 8);
+}
+
+TEST_CASE("clip and scene lengths are written in beats; an older set's bars read as 4 beats each (ADR 0323)",
+          "[sets][file][meter]")
+{
+    SetState s;
+    s.transport.beats_per_bar = 3;
+    for (const std::uint32_t beats : {3u, 4u, 7u, 256u}) {
+        pun::engine::SetClip c;
+        c.id = beats;
+        c.contents.name = "C" + std::to_string(beats);
+        c.contents.beats = beats;
+        s.clips.push_back(c);
+    }
+    pun::engine::SetScene sc;
+    sc.id = 1;
+    sc.contents.slots = {3, 7};
+    sc.contents.beats = 9;
+    s.scenes.push_back(sc);
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String::fromUTF8(text.c_str()));
+    CHECK(static_cast<int>(json["format"]) == 2);
+    CHECK(static_cast<int>(json["clips"][0]["beats"]) == 3);
+    CHECK(static_cast<int>(json["clips"][2]["beats"]) == 7);
+    CHECK_FALSE(json["clips"][0].getDynamicObject()->hasProperty("bars"));
+    CHECK(static_cast<int>(json["scenes"][0]["beats"]) == 9);
+    CHECK_FALSE(json["scenes"][0].getDynamicObject()->hasProperty("bars"));
+    const auto back = SetFile::from_json(text);
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->clips.size() == 4);
+    CHECK(back.state->clips[0].contents.beats == 3);
+    CHECK(back.state->clips[2].contents.beats == 7);
+    CHECK(back.state->clips[3].contents.beats == 256);
+    CHECK(back.state->scenes.at(0).contents.beats == 9);
+    CHECK(back.state->transport.beats_per_bar == 3);
+
+    // Format 1: "bars" x 4 (a scene's 0 stays AUTO); clamped as beats.
+    const auto old = SetFile::from_json(R"({ "format": 1,
+        "clips": [ { "id": 1, "bars": 2 }, { "id": 2, "bars": 64 }, { "id": 3, "bars": 65 }, { "id": 4 } ],
+        "scenes": [ { "id": 1, "bars": 3 }, { "id": 2, "bars": 0 }, { "id": 3, "bars": 256 }, { "id": 4, "bars": 300 } ] })");
+    REQUIRE(old.state.has_value());
+    REQUIRE(old.state->clips.size() == 4);
+    CHECK(old.state->clips[0].contents.beats == 8);
+    CHECK(old.state->clips[1].contents.beats == 256);
+    CHECK(old.state->clips[2].contents.beats == 256);
+    CHECK(old.state->clips[3].contents.beats == 4); // none: the default, a 4/4 bar
+    REQUIRE(old.state->scenes.size() == 4);
+    CHECK(old.state->scenes[0].contents.beats == 12);
+    CHECK(old.state->scenes[1].contents.is_auto());
+    CHECK(old.state->scenes[2].contents.beats == 1024);
+    CHECK(old.state->scenes[3].contents.beats == 1024);
+
+    // "beats" wins over a stray "bars"; a set newer than format 2 is refused.
+    const auto both = SetFile::from_json(R"({ "format": 2, "clips": [ { "id": 1, "beats": 3, "bars": 5 } ] })");
+    REQUIRE(both.state.has_value());
+    CHECK(both.state->clips.at(0).contents.beats == 3);
+    CHECK_FALSE(SetFile::from_json(R"({ "format": 3 })").state.has_value());
 }
 
 TEST_CASE("a set's clips and scenes saved and opened play as the original's do", "[sets][file]")
@@ -1667,7 +1729,7 @@ TEST_CASE("a set's clips and scenes saved and opened play as the original's do",
     Engine original(manual_config());
     prepare(original);
     ClipContents a;
-    a.bars = 2;
+    a.beats = 8;
     a.step = StepLength::eighth_triplet;
     a.notes = {ClipNote{62, 0, 320, 120, false}, ClipNote{62, 1280, 640, 70, true}, ClipNote{62, 4000, 100, 100, false}};
     const auto clip_a = original.clip_store().create(a);

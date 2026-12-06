@@ -103,7 +103,7 @@ TEST_CASE("slice to clip: EQUAL slices at SPEED 1, on their keys at the song's t
     }
     // 14 beats: 3.5 bars, rounded up to 4.
     check_notes(*c, starts, 14 * 960);
-    CHECK(c->bars == 4);
+    CHECK(c->beats == 16);
     CHECK(c->step == pun::engine::StepLength::sixteenth);
     CHECK(pun::ui::slice_to_clip_text(*c) == "SLICE TO CLIP: 8 NOTES \xc2\xb7 4 BARS");
 
@@ -114,7 +114,7 @@ TEST_CASE("slice to clip: EQUAL slices at SPEED 1, on their keys at the song's t
         s *= 2;
     }
     check_notes(*fast, starts, 28 * 960);
-    CHECK(fast->bars == 7);
+    CHECK(fast->beats == 28);
 }
 
 TEST_CASE("slice to clip: each start rounded to the nearest 1/16; slices on one 1/16 last to the next later one",
@@ -132,7 +132,7 @@ TEST_CASE("slice to clip: each start rounded to the nearest 1/16; slices on one 
     CHECK(starts[3] == 4320); // 17.5 -> 18
     // 7 s at 100: 11.67 beats = 11200 ticks -> 11280, 3 bars.
     check_notes(*c, starts, 11280);
-    CHECK(c->bars == 3);
+    CHECK(c->beats == 12);
 
     // By hand: S, S + 0.04 s (0.08 beats at 120: 1/16 0), S + 0.1 s (0.2
     // beats: 1/16 1), S + 1 s (2 beats).
@@ -164,16 +164,16 @@ TEST_CASE("slice to clip: the clip is the region rounded up to whole bars, 1 at 
         return pun::ui::with_play(z, SoundSlot::a, PlayMode::slices);
     };
     // At 120 a bar is 2 s (96000 frames).
-    CHECK(pun::ui::slice_clip(with_end(24000 + 192000), SoundSlot::a, 120.0)->bars == 2);  // 2 bars exactly
-    CHECK(pun::ui::slice_clip(with_end(24000 + 192480), SoundSlot::a, 120.0)->bars == 2);  // 10 ms over: on the 1/16
-    CHECK(pun::ui::slice_clip(with_end(24000 + 201600), SoundSlot::a, 120.0)->bars == 3);  // 2.1 bars
-    CHECK(pun::ui::slice_clip(with_end(24000 + 4800), SoundSlot::a, 120.0)->bars == 1);    // 0.1 s
+    CHECK(pun::ui::slice_clip(with_end(24000 + 192000), SoundSlot::a, 120.0)->beats == 8);  // 2 bars exactly
+    CHECK(pun::ui::slice_clip(with_end(24000 + 192480), SoundSlot::a, 120.0)->beats == 8);  // 10 ms over: on the 1/16
+    CHECK(pun::ui::slice_clip(with_end(24000 + 201600), SoundSlot::a, 120.0)->beats == 12);  // 2.1 bars
+    CHECK(pun::ui::slice_clip(with_end(24000 + 4800), SoundSlot::a, 120.0)->beats == 4);    // 0.1 s
     const auto one = pun::ui::slice_clip(with_end(24000 + 192000), SoundSlot::a, 120.0);
     REQUIRE(one->notes.size() == 1); // S alone: one slice, the whole region
     CHECK(one->notes[0].end() == 2 * pun::engine::ticks_per_bar);
     CHECK(pun::ui::slice_to_clip_text(*one) == "SLICE TO CLIP: 1 NOTE \xc2\xb7 2 BARS");
     auto tiny = *one;
-    tiny.bars = 1;
+    tiny.beats = 4;
     CHECK(pun::ui::slice_to_clip_text(tiny) == "SLICE TO CLIP: 1 NOTE \xc2\xb7 1 BAR");
 
     // Nothing for KEYS, an oscillator, no sound or no tempo.
@@ -198,7 +198,7 @@ TEST_CASE("slice to clip: GRID slices at SPEED 1 land on their grid", "[ui][slic
         starts.push_back(k * 480);
     }
     check_notes(*c, starts, 14 * 960);
-    CHECK(c->bars == 4);
+    CHECK(c->beats == 16);
 }
 
 TEST_CASE("slice to clip: in BARS, the slices where they are heard at the shape's speed", "[ui][slices][clip]")
@@ -215,7 +215,7 @@ TEST_CASE("slice to clip: in BARS, the slices where they are heard at the shape'
     const auto c = pun::ui::slice_clip(eq, SoundSlot::a, 120.0);
     REQUIRE(c);
     check_notes(*c, {0, 1920, 3840, 5760, 7680, 9600, 11520, 13440}, 16 * 960);
-    CHECK(c->bars == 4);
+    CHECK(c->beats == 16);
 
     // GRID 1/16 at the shape's tempo (0212): 64 sixteenths, one on each.
     pun::engine::SliceSettings g;
@@ -230,7 +230,7 @@ TEST_CASE("slice to clip: in BARS, the slices where they are heard at the shape'
         starts.push_back(k * sixteenth);
     }
     check_notes(*gc, starts, 16 * 960);
-    CHECK(gc->bars == 4);
+    CHECK(gc->beats == 16);
 
     // Tape-style (KEEP PITCH off) times the slices the same way.
     REQUIRE(eq.shape.keep_pitch);
@@ -259,7 +259,7 @@ TEST_CASE("slice to clip: a warped sound's slices where the warp map puts them",
     // S + 2 s on beat 6 (5760); S + 3 s a third of the way from there to E
     // (beat 16): beat 9.33, 8960 ticks, on the 1/16 at 8880.
     check_notes(*c, {0, 5760, 8880}, 16 * 960);
-    CHECK(c->bars == 4);
+    CHECK(c->beats == 16);
 }
 
 TEST_CASE("slice to clip: TRANSIENTS slices land on their hits' 1/16", "[ui][slices][clip]")
@@ -291,7 +291,7 @@ TEST_CASE("slice to clip: TRANSIENTS slices land on their hits' 1/16", "[ui][sli
     const auto c = pun::ui::slice_clip(zt, SoundSlot::a, 120.0);
     REQUIRE(c);
     check_notes(*c, {0, 960, 2400, 3840, 5040}, 8 * 960);
-    CHECK(c->bars == 2);
+    CHECK(c->beats == 8);
 }
 
 TEST_CASE("slice to clip: B's slices when B is the sound", "[ui][slices][clip]")
@@ -325,7 +325,7 @@ TEST_CASE("slice to clip: the view model's new clip is the CLIP BAR's, with the 
     CHECK(bar.clip == id);
     REQUIRE(bar.shown);
     CHECK(bar.shown->notes().size() == 8);
-    CHECK(bar.shown->bars() == 4);
+    CHECK(bar.shown->beats() == 16);
     CHECK(bar.shown->step() == pun::engine::StepLength::sixteenth);
     CHECK(bar.shown->name().rfind("CLIP_", 0) == 0);
     CHECK(bar.undo == 1);
@@ -335,7 +335,7 @@ TEST_CASE("slice to clip: the view model's new clip is the CLIP BAR's, with the 
     (void)model.update(40.0);
     REQUIRE(model.clip(id));
     CHECK(model.clip(id)->notes().empty());
-    CHECK(model.clip(id)->bars() == 4);
+    CHECK(model.clip(id)->beats() == 16);
     CHECK(model.clip(id)->name() == bar.shown->name());
     (void)model.redo_clip();
     CHECK(model.clip(id)->notes().size() == 8);

@@ -78,7 +78,7 @@ ClipNote note(std::uint8_t pitch, ClipTick start, ClipTick length, std::uint8_t 
 ClipContents four_bar_clip()
 {
     ClipContents c;
-    c.bars = 4;
+    c.beats = 16;
     c.notes = {
         note(60, 0, 240),           // bar 1 on the line
         note(60, 240, 240),         // back to back with it
@@ -318,7 +318,7 @@ TEST_CASE("clips: a 4-bar clip plays its notes at the exact frames, at several t
 TEST_CASE("clips: tempo changes mid-clip move the notes with the beats, without drift", "[clip-play][engine]")
 {
     ClipContents contents;
-    contents.bars = 2;
+    contents.beats = 8;
     for (ClipTick t = 0; t < 2 * pun::engine::ticks_per_bar; t += 320) { // a 1/8T line through both bars
         contents.notes.push_back(note(static_cast<std::uint8_t>(60 + (t / 320) % 3), t, 200));
     }
@@ -364,11 +364,11 @@ TEST_CASE("clips: no hanging notes across the seam, a clip stop or change, a rem
     // 1 bar (96000 frames at 120): a long note over most of it, a note ending
     // on the clip's end and one on tick 0.
     ClipContents a;
-    a.bars = 1;
+    a.beats = 4;
     a.notes = {note(60, 0, 3840), note(62, 0, 1000), note(64, 1920, 1920)};
     const ClipId id_a = engine.clip_store().create(a);
     ClipContents b;
-    b.bars = 1;
+    b.beats = 4;
     b.notes = {note(67, 0, 3840)};
     const ClipId id_b = engine.clip_store().create(b);
 
@@ -428,7 +428,7 @@ TEST_CASE("clips: a removed clip and its sounding notes stop at the block it is 
     engine.prepare(rate, 64);
     engine.publish(0, dc_instrument(0.25f));
     ClipContents a;
-    a.bars = 1;
+    a.beats = 4;
     a.notes = {note(60, 0, 3840)};
     const ClipId id = engine.clip_store().create(a);
     REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
@@ -470,10 +470,10 @@ TEST_CASE("clips: two tracks play their clips at once, each on its own instrumen
     engine.publish(0, dc_instrument(0.25f));
     engine.publish(1, dc_instrument(0.5f)); // not selected: its root plays as is
     ClipContents a;
-    a.bars = 1;
+    a.beats = 4;
     a.notes = {note(60, 0, 960), note(60, 1920, 960)}; // beats 1 and 3
     ClipContents b;
-    b.bars = 2;
+    b.beats = 8;
     b.notes = {note(60, 480, 960), note(60, 3840 + 2880, 960)}; // the "and" of 1, beat 4 of bar 2
     const ClipId ia = engine.clip_store().create(a);
     const ClipId ib = engine.clip_store().create(b);
@@ -504,7 +504,7 @@ TEST_CASE("clips: a clip set while the transport plays joins at the transport's 
     engine.prepare(rate, 512);
     engine.publish(0, dc_instrument(0.25f));
     ClipContents c;
-    c.bars = 2;
+    c.beats = 8;
     for (ClipTick t = 0; t < 2 * 3840; t += 960) {
         c.notes.push_back(note(60, t, 480)); // every beat, half a beat long
     }
@@ -536,7 +536,7 @@ TEST_CASE("clips: step events come once per step, at the step's first frame, wit
     engine.prepare(rate, 512);
     engine.publish(0, dc_instrument(0.25f));
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.step = StepLength::eighth_triplet; // 12 steps of 320 ticks
     c.notes = {note(60, 0, 640), note(64, 320, 100), note(67, 330, 2000)};
     const ClipId id = engine.clip_store().create(c);
@@ -567,7 +567,7 @@ TEST_CASE("clips: an edit takes effect at once; notes behind the playhead wait f
     engine.prepare(rate, 64);
     engine.publish(0, dc_instrument(0.25f));
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {note(60, 0, 1920), note(62, 1920, 960)};
     const ClipId id = engine.clip_store().create(c);
     REQUIRE(engine.push_command(Command::make_transport(TransportAction::start))); // frame 0: at once
@@ -639,8 +639,8 @@ TEST_CASE("clips: 16 tracks with clips, edits and transport changes don't alloca
         for (std::size_t t = 0; t < engine.track_count(); ++t) {
             engine.publish(t, dc_instrument(0.01f));
             ClipContents c;
-            c.bars = 1 + static_cast<std::uint32_t>(t % 3);
-            for (ClipTick s = 0; s < c.bars * 3840; s += 120) {
+            c.beats = (1 + static_cast<std::uint32_t>(t % 3)) * 4;
+            for (ClipTick s = 0; s < c.beats * 960; s += 120) {
                 c.notes.push_back(note(static_cast<std::uint8_t>(48 + (s / 120 + t) % 24), s, 200));
             }
             ids.push_back(engine.clip_store().create(c));

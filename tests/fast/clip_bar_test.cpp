@@ -149,7 +149,7 @@ TEST_CASE("clip bar: the layout keeps 44 px targets at 1280 and 1920 at every he
 TEST_CASE("clip bar: rows are USED with heard pitches and + ROW, SCALE, or KEYS", "[ui][clip_bar]")
 {
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {note(60, 0, 1), note(67, 4, 2), note(63, 8, 1)};
     c.rows = {72};
     c = pun::engine::normalize(c);
@@ -209,7 +209,7 @@ TEST_CASE("clip bar: a note is one run from its start through its last tie, open
 
     // A note over a page edge: open right on its page, open left on the next.
     ClipContents c;
-    c.bars = 2;
+    c.beats = 8;
     c.notes = {note(60, 14, 4, 100), note(60, 20, 1, 90)};
     c = pun::engine::normalize(c);
     const auto p0 = pun::ui::row_cells(c, ClipRow{60}, 0, 16, {}, std::nullopt, false);
@@ -227,7 +227,7 @@ TEST_CASE("clip bar: a note is one run from its start through its last tie, open
     CHECK(p1[4].run == RunPlace::alone);
     // A one-step note in the page's last cell isn't open.
     ClipContents e;
-    e.bars = 2;
+    e.beats = 8;
     e.notes = {note(60, 15, 1, 100), note(60, 16, 1, 100)};
     e = pun::engine::normalize(e);
     const auto q0 = pun::ui::row_cells(e, ClipRow{60}, 0, 16, {}, std::nullopt, false);
@@ -239,7 +239,7 @@ TEST_CASE("clip bar: a note is one run from its start through its last tie, open
 TEST_CASE("clip bar: cells show starts, ties, heard notes, the end, the playhead and what sounds", "[ui][clip_bar]")
 {
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {note(60, 0, 3, 64), note(60, 6, 1, 127)};
     c.notes[1].accent = true;
     c.notes.push_back(ClipNote{62, 250, 240, 90, false}); // off the grid
@@ -293,7 +293,7 @@ TEST_CASE("clip bar: cells show starts, ties, heard notes, the end, the playhead
 
     // Pages: 16 cells, 12 for triplets.
     ClipContents t = c;
-    t.bars = 2;
+    t.beats = 8;
     CHECK(pun::ui::page_count(t) == 2);
     t.step = StepLength::eighth_triplet; // 12 steps a bar
     CHECK(pun::ui::cells_per_page(t.step) == 12);
@@ -320,7 +320,7 @@ TEST_CASE("clip bar: cells show starts, ties, heard notes, the end, the playhead
 TEST_CASE("clip bar: text, pages, CLEAR ALL, the undo line and a copy's line", "[ui][clip_bar]")
 {
     ClipContents c;
-    c.bars = 4;
+    c.beats = 16;
     c.notes = {note(60, 0, 1)};
     CHECK(pun::ui::clip_info(c) == "4 BARS \xc2\xb7 1/16 \xc2\xb7 1 NOTE");
     CHECK(pun::ui::step_position(StepLength::sixteenth, 0) == "1.1.1");
@@ -459,6 +459,22 @@ TEST_CASE("clip bar: clip notes sounding fold into the track's pitches", "[ui][c
     CHECK_FALSE(s.tracks[1].clip_pitch_on(60));
 }
 
+TEST_CASE("clip bar: NEW makes a clip of one bar of the set's meter: 3 beats in 3/4, 4 in 4/4 (ADR 0323)",
+          "[ui][clip_bar][meter]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    const auto four = model.new_clip();
+    REQUIRE(four != pun::engine::no_clip);
+    CHECK(engine.clip_store().get(four)->beats() == 4);
+    REQUIRE(engine.push_command(Command::make_set_beats_per_bar(3)));
+    const auto three = model.new_clip(); // the set's meter, before it lands on its bar line
+    REQUIRE(three != pun::engine::no_clip);
+    CHECK(engine.clip_store().get(three)->beats() == 3);
+    CHECK(engine.clip_store().get(three)->length_ticks() == 3 * 960);
+}
+
 TEST_CASE("clip bar: the view model launches, edits, undoes, keeps, copies and records through the engine",
           "[ui][clip_bar]")
 {
@@ -486,7 +502,7 @@ TEST_CASE("clip bar: the view model launches, edits, undoes, keeps, copies and r
 
     // A RECENT CLIPS load: a clip of its own, launched in its place.
     ClipContents loaded;
-    loaded.bars = 2;
+    loaded.beats = 8;
     loaded.notes = {note(60, 0, 1), note(63, 4, 1)};
     const auto id = model.add_clip(loaded);
     REQUIRE(id != first);
@@ -661,7 +677,7 @@ TEST_CASE("clip bar: STEP of 1/4, 1/2 and 1 BAR (pages, cells, the cycle, text)"
         CHECK(pun::ui::cells_per_page(step) == 16);
     }
     ClipContents c;
-    c.bars = 16;
+    c.beats = 64;
     c.step = StepLength::quarter;
     CHECK(pun::ui::page_count(c) == 4); // 4 bars a page
     CHECK(pun::ui::page_of_step(c.step, 17) == 1);
@@ -693,7 +709,7 @@ TEST_CASE("clip bar: STEP of 1/4, 1/2 and 1 BAR (pages, cells, the cycle, text)"
 
     // Quarter steps: a long note ties over its beats; the overview lane follows the step.
     ClipContents q;
-    q.bars = 2;
+    q.beats = 8;
     q.step = StepLength::quarter;
     q.notes = {ClipNote{62, 960, 2880, 90, false}};
     const auto qcells = pun::ui::row_cells(q, ClipRow{62}, 0, 16, {}, std::nullopt, false);
@@ -729,7 +745,7 @@ TEST_CASE("clip bar: the arrows move the view by half a page at every STEP lengt
         CHECK(pun::ui::half_page(step) == (triplet ? 6u : 8u));
         CHECK(pun::ui::view_first_step(step, 3) == (triplet ? 18u : 24u));
         ClipContents c;
-        c.bars = 16;
+        c.beats = 64;
         c.step = step;
         const std::uint32_t steps = pun::engine::step_count(c);
         const auto cells = static_cast<std::uint32_t>(pun::ui::cells_per_page(step));
@@ -757,11 +773,11 @@ TEST_CASE("clip bar: the arrows move the view by half a page at every STEP lengt
     }
     // At 1/16: 1 bar is one view; 2 bars three (1.1, 1.3, 2.1); 16 bars 31.
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     CHECK(pun::ui::view_count(c) == 1);
-    c.bars = 2;
+    c.beats = 8;
     CHECK(pun::ui::view_count(c) == 3);
-    c.bars = 16;
+    c.beats = 64;
     CHECK(pun::ui::view_count(c) == 31);
     // 1/4: 4 bars a page, 2 a half page; 1 BAR: 16 bars fit one view.
     c.step = StepLength::quarter;
@@ -772,7 +788,7 @@ TEST_CASE("clip bar: the arrows move the view by half a page at every STEP lengt
     CHECK(pun::ui::view_count(c) == 1);
     // Triplets: 1/8T is 12 steps a bar: a page a bar, a half page half a bar.
     c.step = StepLength::eighth_triplet;
-    c.bars = 2;
+    c.beats = 8;
     CHECK(pun::ui::view_count(c) == 3);
     CHECK(pun::ui::view_of_step(c, 7) == 1);
     CHECK(pun::ui::view_of_step(c, 23) == 2); // the last view at most
@@ -781,7 +797,7 @@ TEST_CASE("clip bar: the arrows move the view by half a page at every STEP lengt
 
     // The readout: the bars in view, first step to last.
     ClipContents r;
-    r.bars = 4;
+    r.beats = 16;
     CHECK(pun::ui::view_bars(r, 0) == "BARS 1.1\xe2\x80\x93" "1.4");
     CHECK(pun::ui::view_bars(r, 1) == "BARS 1.3\xe2\x80\x93" "2.2");
     CHECK(pun::ui::view_bars(r, 6) == "BARS 4.1\xe2\x80\x93" "4.4");
@@ -792,16 +808,16 @@ TEST_CASE("clip bar: the arrows move the view by half a page at every STEP lengt
     r.step = StepLength::thirty_second; // 16 steps: half a bar
     CHECK(pun::ui::view_bars(r, 1) == "BARS 1.2\xe2\x80\x93" "1.3");
     r.step = StepLength::bar;
-    r.bars = 1;
+    r.beats = 4;
     CHECK(pun::ui::view_bars(r, 0) == "BAR 1.1");
-    r.bars = 4;
+    r.beats = 16;
     CHECK(pun::ui::view_bars(r, 0) == "BARS 1.1\xe2\x80\x93" "4.1"); // within the clip
 }
 
 TEST_CASE("clip bar: FOLLOW keeps the view while the playhead is in it (ADR 0190)", "[ui][clip_bar]")
 {
     ClipContents c;
-    c.bars = 4; // 64 steps, views 8 apart
+    c.beats = 16; // 64 steps, views 8 apart
     ClipBarUi ui;
     ui.clip_changed(1);
     ui.toggle_follow();
@@ -831,12 +847,12 @@ TEST_CASE("clip bar: FOLLOW keeps the view while the playhead is in it (ADR 0190
     // A shorter clip: the view comes back within it.
     ui.toggle_follow();
     ui.view_by(-1, pun::ui::view_count(c)); // the last
-    c.bars = 1;
+    c.beats = 4;
     ui.update_view(c, std::nullopt);
     CHECK(ui.view() == 0);
     // Triplets: 1/8T, 2 bars (24 steps), views 6 apart.
     ClipContents t;
-    t.bars = 2;
+    t.beats = 8;
     t.step = StepLength::eighth_triplet;
     ClipBarUi tu;
     tu.clip_changed(2);
@@ -850,7 +866,7 @@ TEST_CASE("clip bar: 0153's open edges at the view's edges, on half pages (ADR 0
 {
     // A note over steps 4-11 and one over 14-21 (2 bars at 1/16).
     ClipContents c;
-    c.bars = 2;
+    c.beats = 8;
     c.notes = {note(60, 4, 8), note(60, 14, 8)};
     c = pun::engine::normalize(c);
     // View 1 (steps 8-23): the first note goes on from before (no left edge,
@@ -879,7 +895,7 @@ TEST_CASE("clip bar: 0153's open edges at the view's edges, on half pages (ADR 0
     CHECK_FALSE(v2[6].open_left);
     // Triplets: a half page of 6.
     ClipContents t;
-    t.bars = 2;
+    t.beats = 8;
     t.step = StepLength::eighth_triplet;
     t.notes = {ClipNote{62, 4 * 320, 4 * 320, 100, false}}; // steps 4-7 (320 ticks a step)
     t = pun::engine::normalize(t);
@@ -911,7 +927,7 @@ TEST_CASE("clip bar: a length drag held at the grid's edge moves the view on (AD
     // A drag across two views: a note at step 4, 1 step, grabbed there; the
     // pointer held at the last column (15) of a 4-bar clip at 1/16.
     ClipContents c;
-    c.bars = 4;
+    c.beats = 16;
     const std::uint32_t steps = pun::engine::step_count(c);
     pun::ui::CellDrag d;
     d.start_step = 4;

@@ -382,7 +382,7 @@ TEST_CASE("scene modulator editor: the current scene from a rendered launch, the
     ViewModel model(engine, [&](const Command& cmd) { return engine.push_command(cmd); });
     (void)model.update(0.0);
     ClipContents held;
-    held.bars = 1;
+    held.beats = 4;
     ClipNote n;
     n.pitch = 60;
     n.start = 0;
@@ -394,7 +394,7 @@ TEST_CASE("scene modulator editor: the current scene from a rendered launch, the
     for (const char* name : {"INTRO", "VERSE", "CHORUS"}) {
         auto sc = named(name);
         sc.slots = {clip};
-        sc.bars = 1;
+        sc.beats = 4;
         ids.push_back(model.create_scene(sc));
     }
     auto settings = mod_type_settings(ModType::scene, true);

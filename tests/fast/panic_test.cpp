@@ -160,7 +160,7 @@ TEST_CASE("panic: a playing clip plays on; only its sounding note is released", 
                                                   pun::test::instant_envelope()));
     // Two half-bar notes (2 beats each: 48000 frames at 120 BPM).
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {note(60, 0, 1920), note(60, 1920, 1920)};
     const auto id = engine.clip_store().create(c);
     REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
@@ -422,7 +422,7 @@ TEST_CASE("panic: a clip's next note sounds with its own long release", "[panic]
     engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 144000), 60, release_envelope(1.0)));
     // Two one-beat notes, a half bar apart (24000 frames a beat at 120 BPM).
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {note(60, 0, 960), note(60, 1920, 960)};
     const auto id = engine.clip_store().create(c);
     REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));

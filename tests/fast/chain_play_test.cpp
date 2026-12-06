@@ -63,7 +63,7 @@ ClipNote note(std::uint8_t pitch, ClipTick start, ClipTick length)
 ClipContents clip_beats(std::uint8_t pitch, std::uint32_t bars = 1)
 {
     ClipContents c;
-    c.bars = bars;
+    c.beats = bars * 4;
     for (ClipTick s = 0; s < bars * 3840; s += 960) {
         c.notes.push_back(note(pitch, s, 240));
     }
@@ -74,7 +74,7 @@ SceneContents scene_of(std::vector<ClipId> slots, std::uint32_t bars = 1)
 {
     SceneContents s;
     s.slots = std::move(slots);
-    s.bars = bars;
+    s.beats = bars * 4;
     return s;
 }
 
@@ -381,7 +381,7 @@ TEST_CASE("chain play: an AUTO step's length is taken when it starts", "[chain-p
     Rig rig;
     const ClipId one = rig.engine.clip_store().create(clip_beats(60, 1));
     const ClipId three = rig.engine.clip_store().create(clip_beats(62, 3));
-    const SceneId s = rig.engine.create_scene(scene_of({one, three}, SceneContents::auto_bars));
+    const SceneId s = rig.engine.create_scene(scene_of({one, three}, SceneContents::auto_beats));
     REQUIRE(rig.engine.append_chain_step(s));
     REQUIRE(rig.engine.append_chain_step(rig.scenes[1]));
     REQUIRE(rig.engine.play_chain());
@@ -677,8 +677,8 @@ TEST_CASE("chain play: the chain on 16 tracks doesn't allocate or lock on the au
         for (std::size_t t = 0; t < engine.track_count(); ++t) {
             dc_instrument(engine, t);
             ClipContents c;
-            c.bars = 1 + static_cast<std::uint32_t>(t % 2);
-            for (ClipTick s = 0; s < c.bars * 3840; s += 480) {
+            c.beats = (1 + static_cast<std::uint32_t>(t % 2)) * 4;
+            for (ClipTick s = 0; s < c.beats * 960; s += 480) {
                 c.notes.push_back(note(static_cast<std::uint8_t>(48 + (s / 480 + t) % 24), s, 300));
             }
             ids.push_back(engine.clip_store().create(c));
@@ -691,7 +691,7 @@ TEST_CASE("chain play: the chain on 16 tracks doesn't allocate or lock on the au
                     slots[t] = ids[(t + k) % ids.size()];
                 }
             }
-            scenes.push_back(engine.create_scene(scene_of(slots, k % 2 == 0 ? SceneContents::auto_bars : 1)));
+            scenes.push_back(engine.create_scene(scene_of(slots, k % 2 == 0 ? SceneContents::auto_beats : 1)));
         }
         for (std::size_t i = 0; i < 12; ++i) {
             REQUIRE(engine.append_chain_step(scenes[i % scenes.size()], static_cast<std::uint32_t>(i % 3),

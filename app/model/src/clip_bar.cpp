@@ -577,7 +577,8 @@ engine::LaunchQuantize next_quantize(engine::LaunchQuantize q) noexcept
 std::string clip_info(const ClipContents& contents)
 {
     const std::string dot = " " + std::string(mid_dot) + " ";
-    return plural(contents.bars, "BAR", "BARS") + dot + std::string(step_name(contents.step)) + dot +
+    // In 4/4 bars until issue #283 shows bars of the set's meter (ADR 0323).
+    return plural(engine::bars_holding(contents.beats, engine::clip_beats_per_bar), "BAR", "BARS") + dot + std::string(step_name(contents.step)) + dot +
            plural(static_cast<std::uint32_t>(contents.notes.size()), "NOTE", "NOTES");
 }
 
@@ -1003,7 +1004,7 @@ ClipNote to_note(const DemoNote& d)
 ClipContents demo_clip_contents()
 {
     ClipContents c;
-    c.bars = 4;
+    c.beats = 4 * engine::clip_beats_per_bar;
     for (const DemoNote& d : demo_notes) {
         c.notes.push_back(to_note(d));
     }

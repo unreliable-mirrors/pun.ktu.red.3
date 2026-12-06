@@ -14,7 +14,7 @@
 //   - add_row: a pitch shown as a row with no notes yet (+ ROW);
 //   - clear_row: the row's notes and the row itself go;
 //   - double_length (×2): the clip gets twice as long and its notes are
-//     copied into the new half; a clip that would pass max_bars is left
+//     copied into the new half (its beats double); one that would pass max_beats is left
 //     as it is;
 //   - shift_steps (SHIFT): every note moves by whole steps of the clip's
 //     step length (positive: later), wrapping across the end. A note that

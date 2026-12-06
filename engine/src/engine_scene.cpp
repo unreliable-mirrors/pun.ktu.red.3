@@ -260,22 +260,30 @@ SceneEditResult Engine::redo_scene(SceneId scene)
     return scene_result(SceneEditStatus::done, scene_store_.get(scene));
 }
 
-std::uint32_t Engine::scene_length_bars(SceneId scene) const
+std::uint32_t Engine::scene_length_beats(SceneId scene) const
 {
     const std::shared_ptr<const Scene> s = scene_store_.get(scene);
     if (s == nullptr) {
         return 0;
     }
     if (!s->contents().is_auto()) {
-        return s->contents().bars;
+        return s->contents().beats;
     }
-    std::uint32_t bars = 0;
+    std::uint32_t beats = 0;
     for (const ClipId id : s->contents().slots) {
         if (const std::shared_ptr<const Clip> c = id != no_clip ? clip_store_.get(id) : nullptr; c != nullptr) {
-            bars = std::max(bars, c->bars());
+            beats = std::max(beats, c->beats());
         }
     }
-    return bars > 0 ? bars : 1u;
+    return beats; // 0: AUTO with no clips
+}
+
+std::uint32_t Engine::scene_length_bars(SceneId scene) const
+{
+    if (scene_store_.get(scene) == nullptr) {
+        return 0;
+    }
+    return bars_holding(scene_length_beats(scene), beats_per_bar());
 }
 
 ClipEditResult Engine::edit_scene_clip(SceneId scene, std::size_t track, const ClipEdit& edit,

@@ -98,15 +98,15 @@ TEST_CASE("add last: the window ends at the bar line just passed, on the clip's 
           "[add-last]")
 {
     // Stopped (grid bars): a 2-bar clip, pressed a little after beat 8.
-    AddLastWindow w = pun::engine::add_last_window(8.3, 2, false, 0.0);
+    AddLastWindow w = pun::engine::add_last_window(8.3, 8, false, 0.0);
     CHECK(w.to_beat == 8.0);
     CHECK(w.from_beat == 0.0);
     CHECK(w.anchor_beat == 0.0);
     // Exactly on a bar line: that one has passed.
-    CHECK(pun::engine::add_last_window(8.0, 1, false, 0.0).to_beat == 8.0);
-    CHECK(pun::engine::add_last_window(6.999, 1, false, 0.0).to_beat == 4.0);
+    CHECK(pun::engine::add_last_window(8.0, 4, false, 0.0).to_beat == 8.0);
+    CHECK(pun::engine::add_last_window(6.999, 4, false, 0.0).to_beat == 4.0);
     // Playing, launched on beat 1: its bars are 1, 5, 9, ...
-    w = pun::engine::add_last_window(11.5, 2, true, 1.0);
+    w = pun::engine::add_last_window(11.5, 8, true, 1.0);
     CHECK(w.to_beat == 9.0);
     CHECK(w.from_beat == 1.0);
     CHECK(w.anchor_beat == 1.0);
@@ -115,29 +115,29 @@ TEST_CASE("add last: the window ends at the bar line just passed, on the clip's 
 TEST_CASE("add last: a press in the last beat of a bar ends the window at the coming bar line", "[add-last]")
 {
     // Grid bars: beat 4.3 of bar 2 is grid beat 7.5.
-    AddLastWindow w = pun::engine::add_last_window(7.5, 2, false, 0.0);
+    AddLastWindow w = pun::engine::add_last_window(7.5, 8, false, 0.0);
     CHECK(w.to_beat == 8.0);
     CHECK(w.from_beat == 0.0);
     CHECK(w.anchor_beat == 0.0);
     CHECK(w.press_beat == 7.5);
     // The last beat starts on beat 4 itself; just before it, the bar line passed.
-    CHECK(pun::engine::add_last_window(7.0, 1, false, 0.0).to_beat == 8.0);
-    CHECK(pun::engine::add_last_window(7.999, 1, false, 0.0).to_beat == 8.0);
-    CHECK(pun::engine::add_last_window(6.99, 1, false, 0.0).to_beat == 4.0);
-    CHECK(pun::engine::add_last_window(8.0, 1, false, 0.0).to_beat == 8.0); // the bar line itself: passed
+    CHECK(pun::engine::add_last_window(7.0, 4, false, 0.0).to_beat == 8.0);
+    CHECK(pun::engine::add_last_window(7.999, 4, false, 0.0).to_beat == 8.0);
+    CHECK(pun::engine::add_last_window(6.99, 4, false, 0.0).to_beat == 4.0);
+    CHECK(pun::engine::add_last_window(8.0, 4, false, 0.0).to_beat == 8.0); // the bar line itself: passed
     // The clip's own bars while it plays (bars at 1, 5, 9, 13...).
-    w = pun::engine::add_last_window(12.5, 2, true, 1.0);
+    w = pun::engine::add_last_window(12.5, 8, true, 1.0);
     CHECK(w.to_beat == 13.0);
     CHECK(w.from_beat == 5.0);
     CHECK(w.anchor_beat == 1.0);
-    CHECK(pun::engine::add_last_window(11.9, 2, true, 1.0).to_beat == 9.0);
+    CHECK(pun::engine::add_last_window(11.9, 8, true, 1.0).to_beat == 9.0);
 
     // Only the notes played up to the press are there; they land whole, the
     // last bar's included, and a note held at the press ends there.
     PlayedNote held = played(67, 7.25, 0.0);
     held.held = true;
     const std::vector<PlayedNote> in = {played(60, 0.0, 0.5), played(64, 4.0, 4.5), held};
-    const std::vector<ClipNote> out = pun::engine::place_played_notes(in, pun::engine::add_last_window(7.5, 2, false, 0.0),
+    const std::vector<ClipNote> out = pun::engine::place_played_notes(in, pun::engine::add_last_window(7.5, 8, false, 0.0),
                                                                       2 * 3840, StepLength::sixteenth);
     REQUIRE(out.size() == 3);
     CHECK(find(out, 60, 0) != nullptr);
@@ -149,7 +149,7 @@ TEST_CASE("add last: a press in the last beat of a bar ends the window at the co
 
 TEST_CASE("add last: notes land on the nearest step with their velocities; lengths are whole steps", "[add-last]")
 {
-    const AddLastWindow w = pun::engine::add_last_window(8.1, 2, false, 0.0); // [0, 8)
+    const AddLastWindow w = pun::engine::add_last_window(8.1, 8, false, 0.0); // [0, 8)
     const std::vector<PlayedNote> in = {
         played(60, 0.02, 0.5, 0.5f),     // just late: step 0, 2 steps
         played(62, 1.0 - 0.06, 1.2, 1.0f), // a bit early: step 4 (beat 1), length 1 step (0.2 -> 0.25)
@@ -182,7 +182,7 @@ TEST_CASE("add last: notes land on the nearest step with their velocities; lengt
     REQUIRE(n != nullptr);
     CHECK(n->length == 1440); // 1.5 beats; the clip cuts it at its end (normalize)
     ClipContents c;
-    c.bars = 2;
+    c.beats = 8;
     c.notes = out;
     c = pun::engine::normalize(c);
     CHECK(find(c.notes, 72, 7 * 960 + 480)->length == 480);
@@ -230,7 +230,7 @@ TEST_CASE("add last: stopped, a phrase over the last 2 bars makes a new 2-bar cl
 
     const auto clip = engine.clip_store().get(r.clip);
     REQUIRE(clip != nullptr);
-    CHECK(clip->bars() == 2);
+    CHECK(clip->beats() == 8);
     CHECK(clip->step() == StepLength::sixteenth);
     const std::vector<ClipNote> notes(clip->notes().begin(), clip->notes().end());
     REQUIRE(notes.size() == 4);
@@ -272,7 +272,7 @@ TEST_CASE("add last: while the clip plays, a phrase crossing the loop seam wraps
         Engine engine(manual_config());
         engine.prepare(rate, 512);
         ClipContents c;
-        c.bars = 2;
+        c.beats = 8;
         c.notes.push_back(ClipNote{48, 0, 240, 100, false}); // already in it: kept (overdub)
         const ClipId id = engine.clip_store().create(c);
 
@@ -360,7 +360,7 @@ TEST_CASE("add last: stopped, a 2-bar phrase pressed on beat 4.3 of its second b
         render(engine, 1000, BlockSizes::fixed(100));
         if (waiting) {
             ClipContents c;
-            c.bars = 2;
+            c.beats = 8;
             id = engine.clip_store().create(c);
             REQUIRE(engine.launch_clip(0, id)); // waits for the transport
         }
@@ -385,7 +385,7 @@ TEST_CASE("add last: stopped, a 2-bar phrase pressed on beat 4.3 of its second b
         CHECK(r.added == 5);
         const auto clip = engine.clip_store().get(r.clip);
         REQUIRE(clip != nullptr);
-        CHECK(clip->bars() == 2);
+        CHECK(clip->beats() == 8);
         const std::vector<ClipNote> notes(clip->notes().begin(), clip->notes().end());
         REQUIRE(notes.size() == 5);
         CHECK(find(notes, 60, 0) != nullptr);
@@ -406,7 +406,7 @@ TEST_CASE("add last: while the clip plays, a press on beat 4.3 of a phrase's sec
         Engine engine(manual_config());
         engine.prepare(rate, 512);
         ClipContents c;
-        c.bars = 2;
+        c.beats = 8;
         const ClipId id = engine.clip_store().create(c);
 
         // The clip launches on beat 4 and loops every 8 beats: tick 0 at 4, 12, 20...

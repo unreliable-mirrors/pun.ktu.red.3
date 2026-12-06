@@ -27,14 +27,14 @@ std::int64_t floor_mod(std::int64_t value, std::int64_t length) noexcept
 
 } // namespace
 
-AddLastWindow add_last_window(double press_beat, std::uint32_t bars, bool playing, double origin_beat,
+AddLastWindow add_last_window(double press_beat, std::uint32_t length_beats, bool playing, double origin_beat,
                               std::uint32_t beats_per_bar, double meter_beat) noexcept
 {
-    bars = std::clamp<std::uint32_t>(bars, 1, ClipContents::max_bars);
-    // Playing: the clip's bar lines from its origin. Else the grid's, in the
-    // meter, counted from its anchor (ADR 0323).
+    length_beats = std::clamp<std::uint32_t>(length_beats, 1, ClipContents::max_beats);
+    // Bar lines of the meter (ADR 0323): playing, from the clip's origin;
+    // else the grid's, counted from the meter anchor.
     const double base = playing ? origin_beat : meter_beat;
-    const double line = playing || beats_per_bar == 0 ? bar_beats : static_cast<double>(beats_per_bar);
+    const double line = beats_per_bar == 0 ? bar_beats : static_cast<double>(beats_per_bar);
     AddLastWindow w;
     w.press_beat = press_beat;
     double bar = std::floor((press_beat - base) / line + epsilon); // the bar line just passed
@@ -42,7 +42,7 @@ AddLastWindow add_last_window(double press_beat, std::uint32_t bars, bool playin
         bar += 1.0; // pressed in the bar's last beat: the coming bar line (ADR 0071)
     }
     w.to_beat = base + bar * line;
-    w.from_beat = w.to_beat - static_cast<double>(bars) * bar_beats;
+    w.from_beat = w.to_beat - static_cast<double>(length_beats);
     w.anchor_beat = playing ? origin_beat : w.from_beat;
     return w;
 }

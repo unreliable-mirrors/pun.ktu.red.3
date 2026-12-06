@@ -55,7 +55,7 @@ ClipContents clip(const char* name, std::uint32_t bars, std::initializer_list<in
 {
     ClipContents c;
     c.name = name;
-    c.bars = bars;
+    c.beats = bars * 4;
     for (const int s : steps) {
         ClipNote n;
         n.pitch = 60;
@@ -71,7 +71,7 @@ SceneContents scene(const char* name, std::vector<ClipId> slots, std::uint32_t b
     SceneContents c;
     c.name = name;
     c.slots = std::move(slots);
-    c.bars = bars;
+    c.beats = bars * 4;
     return c;
 }
 
@@ -145,27 +145,27 @@ TEST_CASE("scenes: texts, scene edits and the actions' names", "[ui][scenes]")
         v.scenes[i].length_bars = 4;
     }
     auto& c = v.scenes[0].contents;
-    c.bars = 8;
+    c.beats = 32;
     v.scenes[0].length_bars = 8;
     // The follow line is the length (ADR 0170: no THEN, GO TO or repeat).
     CHECK(follow_text(v.scenes[0], v) == "8 BARS");
-    c.bars = 1;
+    c.beats = 4;
     v.scenes[0].length_bars = 1;
     CHECK(follow_text(v.scenes[0], v) == "1 BAR");
-    c.bars = SceneContents::auto_bars;
+    c.beats = SceneContents::auto_beats;
     v.scenes[0].length_bars = 4;
     CHECK(follow_text(v.scenes[0], v) == "AUTO 4 BARS");
     CHECK(scene_title(v, 11) == "02 S1");
 
     // Length: AUTO starts from its length now; 1..256.
     auto e = with_length(c, 4, +1);
-    CHECK(e.bars == 5);
+    CHECK(e.beats == 20);
     e = with_length(e, 5, -10);
-    CHECK(e.bars == 1);
+    CHECK(e.beats == 4);
     CHECK(with_auto(e, 3).is_auto());
-    CHECK(with_auto(with_auto(e, 3), 3).bars == 3);
-    e.bars = 256;
-    CHECK(with_length(e, 256, 1).bars == 256);
+    CHECK(with_auto(with_auto(e, 3), 3).beats == 12);
+    e.beats = 1024;
+    CHECK(with_length(e, 256, 1).beats == 1024);
     // Quantize cycles.
     SceneContents t;
     CHECK(with_next_quantize(t).quantize != t.quantize);
@@ -512,7 +512,7 @@ TEST_CASE("scenes: the view model polls scenes and clips, launches scenes and ce
     CHECK(v.find(drop)->contents.slots[2] == lead);
     // Length and quantize through edit_scene.
     REQUIRE(model.edit_scene(drop, pun::ui::with_next_quantize(pun::ui::with_length(v.find(drop)->contents, 1, 3))));
-    CHECK(v.find(drop)->contents.bars == 4);
+    CHECK(v.find(drop)->contents.beats == 16);
     CHECK(v.find(drop)->contents.quantize != LaunchQuantize::project);
     CHECK(v.find(drop)->length_bars == 4);
     // DUP right after, MOVE, the two-step delete and its undo.
@@ -576,7 +576,7 @@ TEST_CASE("scenes: the demo states make scenes and clips and set the launches", 
     CHECK(v.launch.playing == setup.scenes[1]);
     CHECK(v.launch.pending == setup.scenes[3]);
     CHECK(model.state().scene.playing == setup.scenes[1]);
-    CHECK(v.find(setup.scenes[4])->contents.bars == 4);
+    CHECK(v.find(setup.scenes[4])->contents.beats == 16);
     pun::ui::SceneCellContext ctx;
     CHECK(pun::ui::scene_cell_look(v, 1, 0, model.state(), ctx).kind == SceneCellKind::playing);
     CHECK(pun::ui::scene_cell_look(v, 1, 1, model.state(), ctx).kind == SceneCellKind::replaced);

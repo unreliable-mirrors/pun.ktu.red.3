@@ -459,7 +459,7 @@ TEST_CASE("osc: an export with oscillators renders bit for bit the same", "[osc]
     z.amp.release_seconds = 0.05;
     engine.publish(0, snapshot_of(z));
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     for (ClipTick s = 0; s < 3840; s += 480) {
         ClipNote n;
         n.pitch = static_cast<std::uint8_t>(48 + s / 480);

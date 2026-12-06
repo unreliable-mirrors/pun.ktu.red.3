@@ -17,7 +17,8 @@
 // that bar is included (ADR 0071; only the notes played up to the press are
 // there to take):
 //   - while the clip plays on the track, the clip's own bars: bar lines
-//     every bar from the grid beat where the clip's tick 0 last started
+//     every bar of the meter (ADR 0323) from the grid beat where the
+//     clip's tick 0 last started
 //     (its origin), and a played note lands at its position in the clip's
 //     loop (song position minus the origin, modulo the clip's length), so a
 //     phrase crossing the loop seam wraps into the clip;
@@ -64,7 +65,7 @@ struct TrackClip {
 
 struct AddLastOptions {
     ClipId clip = no_clip;                 // the clip to add to (no_clip: the track's current clip)
-    std::uint32_t new_bars = 2;            // with no clip: the new clip's length
+    std::uint32_t new_bars = 2;            // with no clip: the new clip's length, in bars of the set's meter
     StepLength new_step = StepLength::sixteenth; // and its step length
 };
 
@@ -93,13 +94,12 @@ struct AddLastWindow {
     double press_beat = 0.0;  // the press: where a held note ends
 };
 
-// The window for a clip of `bars` bars at a press at grid beat
-// `press_beat`. `playing`: the clip plays on the track, its tick 0 last
-// at grid beat `origin_beat`; else the grid's bars (bar lines at multiples
-// of a bar from grid beat 0). Not playing, the grid's bars are of
-// `beats_per_bar` beats from the meter anchor `meter_beat` (ADR 0323); the
-// window is the clip's length either way (`bars` bars of the clip's 4 beats).
-[[nodiscard]] AddLastWindow add_last_window(double press_beat, std::uint32_t bars, bool playing,
+// The window for a clip of `length_beats` beats at a press at grid beat
+// `press_beat`. Bar lines are of the meter, `beats_per_bar` beats (ADR
+// 0323): `playing` (the clip plays on the track, its tick 0 last at grid
+// beat `origin_beat`), counted from the origin; else the grid's, from the
+// meter anchor `meter_beat`. The window is the clip's length either way.
+[[nodiscard]] AddLastWindow add_last_window(double press_beat, std::uint32_t length_beats, bool playing,
                                             double origin_beat, std::uint32_t beats_per_bar = clip_beats_per_bar,
                                             double meter_beat = 0.0) noexcept;
 

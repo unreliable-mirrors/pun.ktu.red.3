@@ -150,7 +150,7 @@ SetState bars_set(bool keep)
         engine.publish(track, std::move(snap));
     }
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes.push_back(note(57, 0, 1920));
     c.notes.push_back(note(60, 1920, 1920));
     const ClipId a = engine.clip_store().create(c);

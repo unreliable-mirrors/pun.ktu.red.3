@@ -71,10 +71,16 @@ private:
     std::uint32_t generation_ = 0;
 };
 
-// The scene's length in bars (ADR 0074): its own, or for AUTO the longest
-// clip in its slots that `clips` holds (1 if none). Audio-thread safe (no
-// allocation); `clips` may be nullptr.
-[[nodiscard]] std::uint32_t scene_bars(const SceneContents& scene, const ClipSet* clips) noexcept;
+// The scene's length in beats (ADR 0074, 0323): its own, or for AUTO the
+// longest clip in its slots that `clips` holds, in beats (a bar of 4/4 if
+// none). Audio-thread safe (no allocation); `clips` may be nullptr.
+[[nodiscard]] std::uint32_t scene_beats(const SceneContents& scene, const ClipSet* clips) noexcept;
+// The same in whole bars of a meter of `beats_per_bar` beats (0: 4), a part
+// bar rounded up (an AUTO scene with no clips: 1): what the scene counts as
+// it plays, and a SONG CHAIN step of the scene's own length (ADR 0323: chain
+// steps are bars of the meter).
+[[nodiscard]] std::uint32_t scene_bars(const SceneContents& scene, const ClipSet* clips,
+                                       std::uint32_t beats_per_bar) noexcept;
 
 class SceneStore {
 public:

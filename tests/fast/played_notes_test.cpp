@@ -248,7 +248,7 @@ TEST_CASE("played notes: clip notes and the note SET ROOT takes are not recorded
     engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.1f, 480000), 60,
                                                   pun::test::instant_envelope()));
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     for (int i = 0; i < 4; ++i) {
         ClipNote n;
         n.pitch = 60;

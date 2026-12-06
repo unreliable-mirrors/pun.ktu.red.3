@@ -420,16 +420,21 @@ std::string pin_text(const ViewModel::ScenesView& view, const ScenePin& pin)
 
 engine::SceneContents with_length(engine::SceneContents contents, std::uint32_t length_now, int delta)
 {
-    const auto from = static_cast<long long>(contents.is_auto() ? std::max<std::uint32_t>(1, length_now) : contents.bars);
-    contents.bars = static_cast<std::uint32_t>(
-        std::clamp<long long>(from + delta, 1, static_cast<long long>(engine::SceneContents::max_bars)));
+    // In 4/4 bars until issue #283 (ADR 0323: the scene stores beats).
+    constexpr std::uint32_t bar = engine::clip_beats_per_bar;
+    constexpr long long most = engine::SceneContents::max_beats / bar;
+    const auto from = static_cast<long long>(contents.is_auto() ? std::max<std::uint32_t>(1, length_now)
+                                                                : engine::bars_holding(contents.beats, bar));
+    contents.beats = bar * static_cast<std::uint32_t>(std::clamp<long long>(from + delta, 1, most));
     return contents;
 }
 
 engine::SceneContents with_auto(engine::SceneContents contents, std::uint32_t length_now)
 {
-    contents.bars = contents.is_auto() ? std::clamp<std::uint32_t>(length_now, 1, engine::SceneContents::max_bars)
-                                       : engine::SceneContents::auto_bars;
+    constexpr std::uint32_t bar = engine::clip_beats_per_bar;
+    contents.beats = contents.is_auto()
+                         ? bar * std::clamp<std::uint32_t>(length_now, 1, engine::SceneContents::max_beats / bar)
+                         : engine::SceneContents::auto_beats;
     return contents;
 }
 
@@ -676,7 +681,7 @@ ScenesDemoSetup demo_scenes_setup(ViewModel& model, const ScenesDemo& demo)
             const auto& d = demo_clips[t][v];
             engine::ClipContents c;
             c.name = d.name;
-            c.bars = d.bars;
+            c.beats = d.bars * engine::clip_beats_per_bar;
             for (std::uint32_t bar = 0; bar < d.bars; ++bar) {
                 for (std::uint32_t s = 0; s < 16; ++s) {
                     if ((d.pattern >> (15 - s)) & 1u) {
@@ -696,7 +701,7 @@ ScenesDemoSetup demo_scenes_setup(ViewModel& model, const ScenesDemo& demo)
     for (const auto& s : demo_scene_list) {
         engine::SceneContents c;
         c.name = s.name;
-        c.bars = s.bars;
+        c.beats = s.bars * engine::clip_beats_per_bar;
         c.slots.assign(max_tracks, engine::no_clip);
         for (std::size_t t = 0; t < 8; ++t) {
             if (s.slots[t] >= 0) {

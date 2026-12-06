@@ -68,13 +68,14 @@ std::size_t Chain::index_of(ChainStepId id) const noexcept
     return no_index;
 }
 
-std::uint32_t chain_step_bars(const ChainStep& step, const SceneSet* scenes, const ClipSet* clips) noexcept
+std::uint32_t chain_step_bars(const ChainStep& step, const SceneSet* scenes, std::uint32_t beats_per_bar,
+                              const ClipSet* clips) noexcept
 {
     if (!step.scene_length()) {
         return step.length;
     }
     const Scene* scene = scenes != nullptr ? scenes->find(step.scene) : nullptr;
-    return scene != nullptr ? scene_bars(scene->contents(), clips) : 0u;
+    return scene != nullptr ? scene_bars(scene->contents(), clips, beats_per_bar) : 0u;
 }
 
 // --- store -------------------------------------------------------------------

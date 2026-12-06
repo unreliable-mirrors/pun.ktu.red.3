@@ -144,7 +144,7 @@ TEST_CASE("rec: clear_passed removes the notes starting in the steps passed and 
           "[rec]")
 {
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = {note(48, 0.0, 0.25), note(50, 0.5, 1.0), note(52, 1.0, 0.25), note(53, 2.0, 0.25),
                note(55, 3.5, 0.25)};
     // Beats [1, 3): 52 and 53 go, 50 is cut at beat 1.
@@ -271,7 +271,7 @@ TEST_CASE("rec: with no clip and the transport stopped, REC makes a clip and sta
     CHECK(engine.last_record(0).pass == r.pass);
 
     const auto clip = engine.clip_store().get(id);
-    CHECK(clip->bars() == 1);
+    CHECK(clip->beats() == 4);
     const std::span<const ClipNote> notes = clip->notes();
     REQUIRE(notes.size() == 4);
     CHECK(find(notes, 60, 0.0)->length == 480);
@@ -286,13 +286,60 @@ TEST_CASE("rec: with no clip and the transport stopped, REC makes a clip and sta
     CHECK(engine.clip_store().get(id)->version() == version);
 }
 
+TEST_CASE("rec: in 3/4 a new 1-bar recording is 3 beats, from a 3/4 bar line to the next",
+          "[rec][engine][meter]")
+{
+    Engine engine(manual_config());
+    engine.prepare(rate, 256);
+    REQUIRE(engine.push_command(Command::make_set_beats_per_bar(3))); // 3/4 from beat 0: bar lines 0, 3, 6, 9
+    Run run{engine};
+    run.to(1.5);
+    REQUIRE(engine.beats_per_bar() == 3);
+    RecordOptions options;
+    options.new_bars = 1;
+    REQUIRE(engine.press_rec(0, options));
+    Script script;
+    play(script, 60, 3.0, 3.5);
+    play(script, 64, 5.0, 5.25);
+    run.to(4.5, script);
+    const ClipId id = engine.track_clip(0).playing;
+    REQUIRE(id != pun::engine::no_clip);
+    CHECK(engine.clip_store().get(id)->beats() == 3);
+    CHECK(engine.track_clip(0).origin_beat == Catch::Approx(3.0).margin(1e-6));
+    REQUIRE(engine.press_rec(0)); // stops at the next 3/4 bar line: beat 6
+    run.to(6.5, script);
+    CHECK(engine.rec_status(0).phase == RecPhase::idle);
+    REQUIRE(run.results.size() == 1);
+    CHECK(run.results[0].from_beat == 3.0);
+    CHECK(run.results[0].to_beat == 6.0);
+    const auto clip = engine.clip_store().get(id);
+    CHECK(clip->beats() == 3);
+    const std::span<const ClipNote> notes = clip->notes();
+    REQUIRE(notes.size() == 2);
+    CHECK(find(notes, 60, 0.0) != nullptr);
+    CHECK(find(notes, 64, 2.0) != nullptr);
+    CHECK(clip->length_ticks() == 3 * 960); // it loops on its 3 beats
+
+    // 2 bars: 6 beats.
+    Engine two(manual_config());
+    two.prepare(rate, 256);
+    REQUIRE(two.push_command(Command::make_set_beats_per_bar(3)));
+    Run run2{two};
+    run2.to(1.5);
+    options.new_bars = 2;
+    REQUIRE(two.press_rec(0, options));
+    run2.to(3.5);
+    REQUIRE(two.track_clip(0).playing != pun::engine::no_clip);
+    CHECK(two.clip_store().get(two.track_clip(0).playing)->beats() == 6);
+}
+
 TEST_CASE("rec: overdubbing over 3 loops keeps every pass, each heard on the next loop", "[rec][engine]")
 {
     for (const std::uint32_t seed : {0u, 3u}) {
         Engine engine(manual_config());
         engine.prepare(rate, 512);
         ClipContents c;
-        c.bars = 1;
+        c.beats = 4;
         c.notes = {note(48, 0.5, 0.25)};
         const ClipId id = playing_clip(engine, c);
         Run run{engine};
@@ -343,7 +390,7 @@ TEST_CASE("rec: replace clears only the steps it passed, a beat ahead while it r
     engine.prepare(rate, 256);
     // 2 bars, launched at grid beat 4: clip beat b plays at grid 4 + b (+8 per loop).
     ClipContents c;
-    c.bars = 2;
+    c.beats = 8;
     c.notes = {note(48, 0.0, 0.25), note(50, 2.0, 3.0), note(52, 4.0, 0.25), note(54, 6.0, 0.25),
                note(56, 7.0, 0.25)};
     const ClipId id = engine.clip_store().create(c);

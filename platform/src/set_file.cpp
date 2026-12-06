@@ -1228,6 +1228,22 @@ std::uint32_t whole_in(const juce::var& v, std::int64_t lo, std::int64_t hi, std
     return static_cast<std::uint32_t>(std::clamp<double>(d, static_cast<double>(lo), static_cast<double>(hi)));
 }
 
+// A clip's or scene's length in beats, lo..hi (ADR 0323): "beats" (format 2
+// on); without it, an older set's "bars", each a 4/4 bar of 4 beats (a
+// scene's 0, AUTO, stays 0). Neither: `fallback`.
+std::uint32_t length_beats(const juce::var& o, std::int64_t lo, std::int64_t hi, std::uint32_t fallback)
+{
+    if (o.hasProperty("beats")) {
+        return whole_in(o["beats"], lo, hi, fallback);
+    }
+    const juce::var& bars = o["bars"];
+    if (!is_number(bars) || !std::isfinite(static_cast<double>(bars))) {
+        return fallback;
+    }
+    const double beats = std::round(static_cast<double>(bars)) * static_cast<double>(engine::clip_beats_per_bar);
+    return static_cast<std::uint32_t>(std::clamp<double>(beats, static_cast<double>(lo), static_cast<double>(hi)));
+}
+
 juce::var clip_to_json(const engine::SetClip& c)
 {
     auto* o = object();
@@ -1235,7 +1251,7 @@ juce::var clip_to_json(const engine::SetClip& c)
     const engine::ClipContents& k = c.contents;
     o->setProperty("id", static_cast<juce::int64>(c.id));
     o->setProperty("name", juce::String::fromUTF8(k.name.c_str()));
-    o->setProperty("bars", static_cast<int>(k.bars));
+    o->setProperty("beats", static_cast<int>(k.beats));
     o->setProperty("step", step_name(k.step));
     o->setProperty("quantize", quantize_name(k.quantize));
     o->setProperty("linked", c.linked);
@@ -1268,7 +1284,7 @@ void clip_from_json(const juce::var& o, engine::SetClip& c)
     if (o["name"].isString()) {
         k.name = o["name"].toString().toStdString();
     }
-    k.bars = whole_in(o["bars"], 1, engine::ClipContents::max_bars, k.bars);
+    k.beats = length_beats(o, 1, engine::ClipContents::max_beats, k.beats);
     k.step = step_or(o, "step", k.step);
     k.quantize = quantize_or(o, "quantize", k.quantize);
     c.linked = bool_or(o, "linked", c.linked);
@@ -1281,7 +1297,7 @@ void clip_from_json(const juce::var& o, engine::SetClip& c)
     }
     // A note: [pitch, start, length, velocity, accent]; a broken one is skipped.
     if (const auto* notes = o["notes"].getArray()) {
-        constexpr std::int64_t tick_max = engine::ClipContents::max_bars * engine::ticks_per_bar;
+        constexpr std::int64_t tick_max = engine::ClipContents::max_beats * engine::ticks_per_beat;
         for (const auto& v : *notes) {
             const auto* n = v.getArray();
             if (n == nullptr || n->size() < 4 || !is_number((*n)[0]) || !is_number((*n)[1]) || !is_number((*n)[2])) {
@@ -1313,7 +1329,7 @@ juce::var scene_to_json(const engine::SetScene& s)
         slots.add(static_cast<juce::int64>(clip));
     }
     o->setProperty("slots", slots);
-    o->setProperty("bars", static_cast<int>(k.bars));
+    o->setProperty("beats", static_cast<int>(k.beats));
     o->setProperty("quantize", quantize_name(k.quantize));
     return keep;
 }
@@ -1334,7 +1350,7 @@ void scene_from_json(const juce::var& o, engine::SetScene& s)
             k.slots.push_back(id_value((*slots)[static_cast<int>(i)])); // not a clip id: empty
         }
     }
-    k.bars = whole_in(o["bars"], 0, engine::SceneContents::max_bars, k.bars);
+    k.beats = length_beats(o, 0, engine::SceneContents::max_beats, k.beats); // 0: AUTO
     // "then", "go_to" and "repeat" (written before ADR 0170) are ignored.
     k.quantize = quantize_or(o, "quantize", k.quantize);
 }
@@ -2001,7 +2017,7 @@ std::string sound_json_text(const engine::SetState& one, const std::vector<Named
 {
     auto* root = new juce::DynamicObject();
     const juce::var keep(root);
-    root->setProperty("format", engine::set_format);
+    root->setProperty("format", engine::sound_format);
     root->setProperty("kind", "sound");
     root->setProperty("app", "pun.ktu.red.3");
     root->setProperty("samples", samples_to_json(names));

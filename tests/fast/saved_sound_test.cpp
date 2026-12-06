@@ -242,7 +242,7 @@ TEST_CASE("saved sounds: a .punk3sound round-trips the sound, its chains and mod
         std::unique_ptr<juce::InputStream> in(zip.createStreamForEntry(*json));
         const juce::var root = juce::JSON::parse(in->readEntireStreamAsString());
         CHECK(root["kind"].toString() == "sound");
-        CHECK(static_cast<int>(root["format"]) == e::set_format);
+        CHECK(static_cast<int>(root["format"]) == e::sound_format);
         CHECK(root["tracks"].size() == 1);
         CHECK(root["channels"].size() == 1);
         CHECK_FALSE(root.hasProperty("clips"));

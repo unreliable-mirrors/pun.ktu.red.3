@@ -67,7 +67,7 @@ ClipNote note(std::uint8_t pitch, ClipTick start, ClipTick length, std::uint8_t 
 ClipContents one_bar(std::vector<ClipNote> notes)
 {
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     c.notes = std::move(notes);
     return pun::engine::normalize(std::move(c));
 }
@@ -129,7 +129,7 @@ TEST_CASE("clip edit: x2 doubles the length and copies the notes into the new ha
     ClipContents c = one_bar({note(60, 0, step), note(62, 14 * step, 2 * step), note(64, 5, 7)});
     c.rows = {72};
     const ClipContents d = pun::engine::double_length(c);
-    CHECK(d.bars == 2);
+    CHECK(d.beats == 8);
     const ClipTick bar = pun::engine::ticks_per_bar;
     CHECK(notes_of(d) == std::vector<ClipNote>{note(60, 0, step), note(64, 5, 7), note(62, 14 * step, 2 * step),
                                                note(60, bar, step), note(64, bar + 5, 7),
@@ -137,13 +137,13 @@ TEST_CASE("clip edit: x2 doubles the length and copies the notes into the new ha
     CHECK(d.rows == c.rows);
 
     // At the longest a clip can be doubled: 32 -> 64 bars; 64 stays 64.
-    c.bars = 32;
-    CHECK(pun::engine::double_length(c).bars == 64);
-    c.bars = 64;
+    c.beats = 128;
+    CHECK(pun::engine::double_length(c).beats == 256);
+    c.beats = 256;
     const ClipContents same = pun::engine::double_length(c);
     CHECK(same == pun::engine::normalize(c));
-    c.bars = 33;
-    CHECK(pun::engine::double_length(c).bars == 33);
+    c.beats = 132;
+    CHECK(pun::engine::double_length(c).beats == 132);
 }
 
 TEST_CASE("clip edit: SHIFT moves by whole steps and wraps across the end", "[clip-edit]")
@@ -212,14 +212,14 @@ TEST_CASE("clip edit: TRANS moves every note and row, clamped to 0..127", "[clip
 TEST_CASE("clip edit: CLEAR ALL removes every note and row and keeps the rest", "[clip-edit]")
 {
     ClipContents c = one_bar({note(60, 0, step), note(67, 2 * step, step)});
-    c.bars = 2;
+    c.beats = 8;
     c.step = StepLength::eighth;
     c.name = "CLIP_009";
     c.rows = {72};
     const ClipContents cleared = pun::engine::clear_all(c);
     CHECK(cleared.notes.empty());
     CHECK(cleared.rows.empty());
-    CHECK(cleared.bars == 2);
+    CHECK(cleared.beats == 8);
     CHECK(cleared.step == StepLength::eighth);
     CHECK(cleared.name == "CLIP_009");
 }

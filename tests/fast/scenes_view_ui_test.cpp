@@ -53,12 +53,12 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     const ClipId kick = model.create_clip(kc);
     ClipContents bc;
     bc.name = "BASS_A";
-    bc.bars = 2;
+    bc.beats = 8;
     const ClipId bass = model.create_clip(bc);
     SceneContents a;
     a.name = "VERSE";
     a.slots = {kick, bass};
-    a.bars = 2;
+    a.beats = 8;
     const auto verse = model.create_scene(a);
     SceneContents b;
     b.name = "DROP";
@@ -212,7 +212,7 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     CHECK(grid.strip_scene() == drop);
     CHECK_FALSE(grid.cell(0, 0).isVisible()); // the row turned into the strip
     tap(*grid.strip_button("len+"));
-    CHECK(model.scenes().find(drop)->contents.bars == 2);
+    CHECK(model.scenes().find(drop)->contents.beats == 8);
     for (const char* gone : {"then", "go-", "goto", "go+", "rep-", "rep", "rep+"}) {
         CHECK(grid.strip_button(gone) == nullptr);
     }
@@ -238,7 +238,7 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     }
     tap(*grid.strip_button("undo"));
     CHECK(model.scenes().find(drop)->contents.quantize == q);
-    CHECK(model.scenes().find(drop)->contents.bars == 2);
+    CHECK(model.scenes().find(drop)->contents.beats == 8);
     tap(*grid.strip_button("dup"));
     REQUIRE(model.scenes().scenes.size() == 4);
     const auto copy = model.scenes().scenes[2].id;
@@ -345,7 +345,7 @@ TEST_CASE("scenes ui: the SONG CHAIN's status lines and the CHAIN NEXT pin throu
     SceneContents a;
     a.name = "VERSE";
     a.slots = {kick};
-    a.bars = 1;
+    a.beats = 4;
     const auto verse = model.create_scene(a);
     a.name = "DROP";
     const auto drop = model.create_scene(a);

@@ -293,7 +293,8 @@ bool Engine::press_rec(std::size_t track, const RecordOptions& options)
         }
         if (clip == no_clip || clip_store_.get(clip) == nullptr) {
             ClipContents contents;
-            contents.bars = std::clamp<std::uint32_t>(options.new_bars, 1, ClipContents::max_bars);
+            // Whole bars of the set's meter (ADR 0323): 1 bar in 3/4 is 3 beats.
+            contents.beats = clip_beats_for_bars(options.new_bars, set_meter());
             contents.step = options.new_step;
             clip = clip_store_.create(std::move(contents));
             c.next_created = true;

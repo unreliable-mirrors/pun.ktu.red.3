@@ -1575,18 +1575,21 @@ std::uint32_t ViewModel::poll_clip_bar(double now_ms, bool force)
         heard_poll_ms_ = now_ms;
         // What + ADD LAST would add now (0068): its window and placement.
         const engine::Clip* clip = v.kept ? nullptr : v.shown.get();
-        const std::uint32_t bars = clip != nullptr ? clip->bars() : 2;
+        // As Engine::add_last: a new clip is 2 bars of the set's meter (ADR 0323).
+        const std::uint32_t beats =
+            clip != nullptr ? clip->beats() : engine::clip_beats_for_bars(2, engine_.set_meter());
         const engine::StepLength step = clip != nullptr ? clip->step() : engine::StepLength::sixteenth;
         const bool playing = clip != nullptr && on_track.playing == clip->id();
         const engine::AddLastWindow window =
-            engine::add_last_window(engine_.grid_beat_position(), bars, playing, on_track.origin_beat);
+            engine::add_last_window(engine_.grid_beat_position(), beats, playing, on_track.origin_beat,
+                                    engine_.beats_per_bar(), static_cast<double>(engine_.meter_beat()));
         const double half_step =
             static_cast<double>(engine::ticks_per_step(step)) / (2.0 * static_cast<double>(engine::ticks_per_beat));
         const std::vector<engine::PlayedNote> played =
             engine_.notes_played(sel, window.from_beat - half_step, window.to_beat);
         std::vector<engine::ClipNote> heard;
         if (!played.empty()) {
-            heard = engine::place_played_notes(played, window, bars * engine::ticks_per_bar, step);
+            heard = engine::place_played_notes(played, window, beats * engine::ticks_per_beat, step);
             if (clip != nullptr) {
                 const auto notes = clip->notes();
                 std::erase_if(heard, [&](const engine::ClipNote& n) {
@@ -1708,7 +1711,7 @@ bool ViewModel::stop_clip()
 engine::ClipId ViewModel::new_clip()
 {
     engine::ClipContents contents;
-    contents.bars = 1;
+    contents.beats = engine::clip_beats_for_bars(1, engine_.set_meter()); // a bar of the set's meter (ADR 0323)
     contents.step = engine::StepLength::sixteenth;
     return add_clip(std::move(contents));
 }
@@ -1735,7 +1738,7 @@ engine::ClipId ViewModel::add_clip_as_edit(engine::ClipContents contents)
 {
     engine::ClipContents empty;
     empty.name = contents.name;
-    empty.bars = contents.bars;
+    empty.beats = contents.beats;
     empty.step = contents.step;
     empty.quantize = contents.quantize;
     const engine::ClipId id = add_clip(std::move(empty));

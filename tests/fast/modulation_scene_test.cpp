@@ -65,7 +65,7 @@ EngineConfig manual_config()
 ClipContents held_bar(std::uint8_t pitch)
 {
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     ClipNote n;
     n.pitch = pitch;
     n.start = 0;
@@ -79,7 +79,7 @@ SceneContents scene_of(std::vector<ClipId> slots)
 {
     SceneContents s;
     s.slots = std::move(slots);
-    s.bars = 1;
+    s.beats = 4;
     return s;
 }
 

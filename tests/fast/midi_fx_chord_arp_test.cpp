@@ -431,7 +431,7 @@ TEST_CASE("chord then arp: in the engine, from a key and from a clip", "[midi-fx
         REQUIRE(engine.set_track_midi_fx_param(1, 0, C::shape, static_cast<float>(C::shape_min)));
         REQUIRE(engine.set_track_midi_fx_param(1, 1, A::mode, static_cast<float>(A::down))); // from the top: the whole chord is in at the bar line
         ClipContents c;
-        c.bars = 1;
+        c.beats = 4;
         ClipNote n;
         n.pitch = 57;
         n.start = 0;

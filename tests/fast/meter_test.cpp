@@ -6,7 +6,8 @@
 // playing or not; bar lines, bar numbers and the beat in the bar count from
 // the meter anchor, so the launch quantize, the scenes, the click and its
 // count-in, the beat events, ADD LAST's bars while stopped and AUTOPAN's bar
-// rates follow it. A set saves its meter and opens with it.
+// rates follow it. A set saves its meter and opens with it. Clips keep their
+// beats (issue #282): lengths are beats, a new clip whole bars of the meter.
 //
 // 48 kHz, 120 BPM: a beat is 24000 frames; a 3/4 bar 72000, a 4/4 bar 96000.
 
@@ -16,6 +17,7 @@
 
 #include <pun/engine/add_last.hpp>
 #include <pun/engine/clip.hpp>
+#include <pun/engine/clip_edit.hpp>
 #include <pun/engine/clock.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
@@ -140,7 +142,7 @@ std::vector<Event> render(Engine& engine, std::int64_t frames, BlockSizes blocks
 ClipContents one_bar_clip(std::uint8_t pitch)
 {
     ClipContents c;
-    c.bars = 1;
+    c.beats = 4;
     ClipNote n;
     n.pitch = pitch;
     n.start = 0;
@@ -583,31 +585,41 @@ TEST_CASE("meter: in 3/4 the click's accent falls every 3 beats; the count-in co
 TEST_CASE("meter: ADD LAST's window while stopped ends on the 3/4 bar line, from the meter anchor", "[add-last][meter]")
 {
     // From beat 0 in 3/4: bar lines at 0, 3, 6, 9.
-    AddLastWindow w = pun::engine::add_last_window(7.5, 1, false, 0.0, 3, 0.0);
+    // A 3-beat clip (1 bar of 3/4).
+    AddLastWindow w = pun::engine::add_last_window(7.5, 3, false, 0.0, 3, 0.0);
     CHECK(w.to_beat == 6.0);
-    CHECK(w.from_beat == 2.0); // the clip's length: 1 bar of the clip's 4 beats (issue #282 makes it the meter's)
-    CHECK(w.anchor_beat == 2.0);
-    w = pun::engine::add_last_window(8.2, 1, false, 0.0, 3, 0.0); // in the bar's last beat: the coming bar line
+    CHECK(w.from_beat == 3.0); // the clip's length: its 3 beats (issue #282)
+    CHECK(w.anchor_beat == 3.0);
+    w = pun::engine::add_last_window(8.2, 3, false, 0.0, 3, 0.0); // in the bar's last beat: the coming bar line
     CHECK(w.to_beat == 9.0);
+    // A 4-beat clip in 3/4: the window is its 4 beats, to the 3/4 bar line.
+    w = pun::engine::add_last_window(7.5, 4, false, 0.0, 3, 0.0);
+    CHECK(w.to_beat == 6.0);
+    CHECK(w.from_beat == 2.0);
     // 3/4 from beat 8 (after two 4/4 bars): bar lines at 8, 11, 14.
-    w = pun::engine::add_last_window(12.5, 1, false, 0.0, 3, 8.0);
+    w = pun::engine::add_last_window(12.5, 3, false, 0.0, 3, 8.0);
     CHECK(w.to_beat == 11.0);
-    w = pun::engine::add_last_window(13.1, 1, false, 0.0, 3, 8.0);
+    w = pun::engine::add_last_window(13.1, 3, false, 0.0, 3, 8.0);
     CHECK(w.to_beat == 14.0);
-    // Playing: the clip's own bars, whatever the meter.
-    w = pun::engine::add_last_window(7.5, 1, true, 1.0, 3, 0.0);
-    CHECK(w.to_beat == 5.0);
+    // Playing: bars of the meter from the clip's origin (1, 4, 7).
+    w = pun::engine::add_last_window(7.5, 3, true, 1.0, 3, 0.0);
+    CHECK(w.to_beat == 7.0);
+    CHECK(w.from_beat == 4.0);
+    CHECK(w.anchor_beat == 1.0);
     // 4/4 as before.
-    w = pun::engine::add_last_window(7.5, 1, false, 0.0);
+    w = pun::engine::add_last_window(7.5, 4, false, 0.0);
     CHECK(w.to_beat == 8.0);
+    CHECK(w.from_beat == 4.0);
 }
 
 TEST_CASE("meter: ADD LAST in a 3/4 engine, stopped, takes the grid's 3/4 bar line", "[add-last][meter][engine]")
 {
     auto engine = make_engine(256);
     Script script = {{0, Command::make_set_beats_per_bar(3)},
-                     {static_cast<std::int64_t>(2.0 * beat), Command::make_note_on(60, 1.0f)},
-                     {static_cast<std::int64_t>(2.5 * beat), Command::make_note_off(60)},
+                     {static_cast<std::int64_t>(2.0 * beat), Command::make_note_on(62, 1.0f)}, // before the window
+                     {static_cast<std::int64_t>(2.5 * beat), Command::make_note_off(62)},
+                     {static_cast<std::int64_t>(3.0 * beat), Command::make_note_on(60, 1.0f)},
+                     {static_cast<std::int64_t>(3.5 * beat), Command::make_note_off(60)},
                      {static_cast<std::int64_t>(5.0 * beat), Command::make_note_on(64, 1.0f)},
                      {static_cast<std::int64_t>(5.5 * beat), Command::make_note_off(64)}};
     (void)render(*engine, static_cast<std::int64_t>(7.5 * beat), BlockSizes::fixed(128), script);
@@ -616,15 +628,27 @@ TEST_CASE("meter: ADD LAST in a 3/4 engine, stopped, takes the grid's 3/4 bar li
     options.new_bars = 1;
     const AddLastResult r = engine->add_last(0, options);
     REQUIRE(r.clip != pun::engine::no_clip);
+    CHECK(r.created);
     CHECK(r.to_beat == 6.0);
-    CHECK(r.from_beat == 2.0);
+    CHECK(r.from_beat == 3.0); // a new clip: 1 bar of 3/4, 3 beats (issue #282)
     CHECK(r.added == 2);
     const auto clip = engine->clip_store().get(r.clip);
     REQUIRE(clip != nullptr);
+    CHECK(clip->beats() == 3);
     const std::vector<ClipNote> notes(clip->notes().begin(), clip->notes().end());
     REQUIRE(notes.size() == 2);
-    CHECK(notes[0].start == 0);       // beat 2: the window's start
-    CHECK(notes[1].start == 3 * 960); // beat 5
+    CHECK(notes[0].start == 0);       // beat 3: the window's start
+    CHECK(notes[1].start == 2 * 960); // beat 5
+
+    // 2 bars: 6 beats.
+    auto two = make_engine(256);
+    (void)render(*two, static_cast<std::int64_t>(7.5 * beat), BlockSizes::fixed(128), script);
+    options.new_bars = 2;
+    const AddLastResult r2 = two->add_last(0, options);
+    REQUIRE(r2.clip != pun::engine::no_clip);
+    CHECK(r2.from_beat == 0.0);
+    CHECK(two->clip_store().get(r2.clip)->beats() == 6);
+    CHECK(r2.added == 3);
 }
 
 // ---- AUTOPAN -----------------------------------------------------------------
@@ -784,6 +808,139 @@ TEST_CASE("meter: a set saved in 3/4 opens in 3/4; others open in 4/4", "[sets][
     other.transport.beats_per_bar = 7;
     REQUIRE(b->restore_set(other));
     CHECK(b->capture_set().transport.beats_per_bar == 4);
+}
+
+// ---- Clip and scene lengths in beats (issue #282) -----------------------------
+
+TEST_CASE("meter: a clip keeps its beats: a 4-beat clip in 3/4 loops every 4 beats, a 3-beat one every 3",
+          "[clip-play][meter][engine]")
+{
+    for (const std::uint32_t beats : {4u, 3u}) {
+        CAPTURE(beats);
+        auto engine = make_engine();
+        dc_instrument(*engine);
+        ClipContents c = one_bar_clip(60);
+        c.beats = beats;
+        c.step = pun::engine::StepLength::quarter; // a step a beat
+        const ClipId id = engine->clip_store().create(c);
+        CHECK(engine->clip_store().get(id)->length_ticks() == beats * 960);
+        const auto events = render(*engine, 13 * beat, BlockSizes::random(1, 512, 9),
+                                   {{0, Command::make_set_beats_per_bar(3)},
+                                    {0, Command::make_transport(TransportAction::start)},
+                                    {0, Command::make_launch_clip(0, id, LaunchQuantize::bar)}});
+        std::int64_t started = -1;
+        for (const Event& e : of_type(events, EventType::clip_launch)) {
+            if (e.payload.clip_launch.kind == ClipLaunchKind::started) {
+                started = e.sample_time;
+            }
+        }
+        REQUIRE(started >= 0);
+        CHECK(started % bar3 == 0); // on a 3/4 bar line
+        std::vector<std::int64_t> loop_starts;
+        for (const Event& e : of_type(events, EventType::clip_step)) {
+            if (!e.payload.clip_step.playing) {
+                continue;
+            }
+            CHECK(e.payload.clip_step.steps == beats);
+            if (e.payload.clip_step.step == 0) {
+                loop_starts.push_back(e.sample_time);
+            }
+        }
+        REQUIRE(loop_starts.size() >= 3);
+        for (std::size_t k = 0; k < loop_starts.size(); ++k) {
+            CHECK(loop_starts[k] == started + static_cast<std::int64_t>(k * beats) * beat);
+        }
+    }
+}
+
+TEST_CASE("meter: DOUBLE doubles a clip's beats, whatever the meter", "[clip-edit][meter]")
+{
+    ClipContents c = one_bar_clip(60);
+    c.beats = 3;
+    c.notes.push_back(ClipNote{62, 2 * 960, 480, 100, false});
+    c = pun::engine::normalize(c);
+    const ClipContents d = pun::engine::double_length(c);
+    CHECK(d.beats == 6);
+    REQUIRE(d.notes.size() == 4);
+    CHECK(d.notes[2].start == 3 * 960); // the copy, 3 beats on
+    CHECK(d.notes[3].start == 5 * 960);
+    c.beats = 128;
+    CHECK(pun::engine::double_length(c).beats == 256);
+    c.beats = 129; // would pass 256: left as it is
+    CHECK(pun::engine::double_length(c).beats == 129);
+}
+
+TEST_CASE("meter: a new clip is whole bars of the meter, as many as fit", "[clip][meter]")
+{
+    CHECK(pun::engine::clip_beats_for_bars(1, 3) == 3);
+    CHECK(pun::engine::clip_beats_for_bars(2, 3) == 6);
+    CHECK(pun::engine::clip_beats_for_bars(1, 4) == 4);
+    CHECK(pun::engine::clip_beats_for_bars(0, 4) == 4);
+    CHECK(pun::engine::clip_beats_for_bars(1, 0) == 4);
+    CHECK(pun::engine::clip_beats_for_bars(64, 4) == 256);
+    CHECK(pun::engine::clip_beats_for_bars(100, 3) == 255); // 85 bars of 3/4 fit in 256 beats
+    CHECK(pun::engine::bars_holding(4, 3) == 2);
+    CHECK(pun::engine::bars_holding(6, 3) == 2);
+    CHECK(pun::engine::bars_holding(0, 3) == 1);
+    CHECK(pun::engine::bars_holding(9, 4) == 3);
+    // A 3-beat clip at the 4/4 BAR step: one step, cut at the clip's end.
+    ClipContents c;
+    c.beats = 3;
+    c.step = pun::engine::StepLength::bar;
+    CHECK(pun::engine::step_count(c) == 1);
+    c = pun::engine::toggle_step(c, 60, 0);
+    REQUIRE(c.notes.size() == 1);
+    CHECK(c.notes[0].length == 3 * 960);
+}
+
+TEST_CASE("meter: a scene's AUTO length is its longest clip in beats; it counts bars of the meter",
+          "[scene-launch][meter][engine]")
+{
+    auto engine = make_engine();
+    dc_instrument(*engine, 0);
+    dc_instrument(*engine, 1);
+    ClipContents three = one_bar_clip(60);
+    three.beats = 3;
+    ClipContents four = one_bar_clip(62);
+    four.beats = 4;
+    const ClipId a = engine->clip_store().create(three);
+    const ClipId b = engine->clip_store().create(four);
+    SceneContents contents;
+    contents.slots = {a, b};
+    const SceneId s = engine->create_scene(contents); // AUTO
+    SceneContents fixed;
+    fixed.slots = {a, pun::engine::no_clip};
+    fixed.beats = 6;
+    const SceneId f = engine->create_scene(fixed);
+    CHECK(engine->scene_length_beats(s) == 4);
+    CHECK(engine->scene_length_bars(s) == 1); // 4/4
+    CHECK(engine->scene_length_beats(f) == 6);
+    CHECK(engine->scene_length_bars(f) == 2); // 1 1/2 bars of 4/4: 2
+    SceneContents empty;
+    const SceneId e = engine->create_scene(empty);
+    CHECK(engine->scene_length_beats(e) == 0); // AUTO with no clips
+    CHECK(engine->scene_length_bars(e) == 1);
+    CHECK(engine->scene_length_bars(999) == 0); // no such scene
+
+    const auto gen = engine->scene_store().generation();
+    const auto events = render(*engine, 12 * bar3 + 1, BlockSizes::random(1, 512, 11),
+                               {{0, Command::make_set_beats_per_bar(3)},
+                                {0, Command::make_transport(TransportAction::start)},
+                                {1000, Command::make_launch_scene(s, gen, LaunchQuantize::bar)}});
+    CHECK(engine->scene_length_beats(s) == 4); // beats don't change with the meter
+    CHECK(engine->scene_length_bars(s) == 2);  // 4 beats in 3-beat bars: 2
+    CHECK(engine->scene_length_bars(f) == 2);
+    CHECK(engine->scene_length_bars(e) == 1);
+    const auto positions = of_type(events, EventType::scene_position);
+    REQUIRE(positions.size() >= 6);
+    for (std::size_t k = 0; k < positions.size(); ++k) {
+        CAPTURE(k);
+        const auto& p = positions[k].payload.scene_position;
+        CHECK(p.scene == s);
+        CHECK(p.bars == 2);
+        CHECK(p.bar == k % 2);
+        CHECK(positions[k].sample_time % bar3 == 0); // on 3/4 bar lines
+    }
 }
 
 // ---- Real time ---------------------------------------------------------------
