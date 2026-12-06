@@ -297,7 +297,7 @@ void clamp_set_modulator(ModulatorSettings& s) noexcept
     const ModulatorSettings d = default_modulator_settings(s.type);
     const std::size_t used = set_modulator_setting_count(s.type);
     for (std::size_t i = 0; i < mod_setting_count; ++i) {
-        if (i >= used) {
+        if (i >= used && i < mod_type_setting_count) { // the GATE's, after them, are every type's
             s.values[i] = 0.0f;
         } else if (!clamp_modulator_setting(s.type, i, s.values[i])) {
             s.values[i] = d.values[i]; // NaN
@@ -322,8 +322,8 @@ std::size_t set_modulator_setting_count(ModType type) noexcept
     case ModType::env: return 9;
     case ModType::note: return 6;
     case ModType::random: return 5;
-    case ModType::step: return mod_setting_count; // 4 + 16 step values + FEEL (issue #285)
-    case ModType::scene: return 2;                // DEFAULT, SMOOTH (issue #258)
+    case ModType::step: return mod_type_setting_count; // 4 + 16 step values + FEEL (issue #285)
+    case ModType::scene: return 2;                     // DEFAULT, SMOOTH (issue #258)
     case ModType::none: break;
     }
     return 0;
@@ -334,7 +334,7 @@ static_assert(static_cast<std::size_t>(MacroSetting::smoothing_ms) == 1 &&
               static_cast<std::size_t>(EnvSetting::note_track) == 8 &&
               static_cast<std::size_t>(NoteSetting::note_track) == 5 &&
               static_cast<std::size_t>(RandomSetting::note_track) == 4 &&
-              static_cast<std::size_t>(StepSetting::feel) == mod_setting_count - 1 &&
+              static_cast<std::size_t>(StepSetting::feel) == mod_type_setting_count - 1 &&
               static_cast<std::size_t>(SceneModSetting::smooth_ms) == 1);
 
 void clamp_set_modulators(SetModulators& mods) noexcept
@@ -956,7 +956,7 @@ SetModulators Engine::modulators_set() const
             continue;
         }
         const std::size_t used = set_modulator_setting_count(s.slots[m].type);
-        for (std::size_t i = used; i < mod_setting_count; ++i) {
+        for (std::size_t i = used; i < mod_type_setting_count; ++i) {
             s.slots[m].values[i] = 0.0f; // unused: as a set holds them
         }
         if (s.slots[m].type == ModType::scene) {

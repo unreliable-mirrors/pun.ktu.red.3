@@ -2017,7 +2017,7 @@ TEST_CASE("reading modulators drops a target name that doesn't resolve and keeps
             { "modulator": 1, "target": "channel/2/send_a" },
             { "modulator": 1, "target": "master/limit/lookahead_ms" },
             { "modulator": 1, "target": "modulator/17/p1" },
-            { "modulator": 1, "target": "modulator/2/p22" },
+            { "modulator": 1, "target": "modulator/2/p28" },
             { "modulator": 17, "target": "channel/1/level" },
             { "target": "channel/1/level" },
             { "modulator": 1, "target": 12 },
@@ -2449,4 +2449,60 @@ TEST_CASE("STEP's FEEL round-trips through set.json; an old set's STEP, without 
     for (std::size_t m = 0; m < 3; ++m) {
         CHECK(engine.modulation().modulator(m).values[feel_at] == static_cast<float>(m));
     }
+}
+
+TEST_CASE("A modulator's GATE and its targets round-trip through set.json; an old set opens with it OFF",
+          "[sets][file][gate]")
+{
+    // Issue #298 (ADR 0343): an object "gate" on every modulator.
+    using pun::engine::GateSetting;
+    using pun::engine::ModType;
+    const auto at = [](GateSetting g) { return static_cast<std::size_t>(g); };
+    SetState s;
+    const ModType types[] = {ModType::lfo,  ModType::env,   ModType::note, ModType::random,
+                             ModType::step, ModType::macro, ModType::scene};
+    for (std::size_t m = 0; m < 7; ++m) {
+        auto& slot = s.modulators.slots[m];
+        slot = pun::engine::default_modulator_settings(types[m]);
+        slot.values[at(GateSetting::on)] = m % 2 == 0 ? 1.0f : 0.0f;
+        slot.values[at(GateSetting::low)] = 0.1f * static_cast<float>(m);
+        slot.values[at(GateSetting::low_to)] = 0.9f;
+        slot.values[at(GateSetting::high)] = 0.7f;
+        slot.values[at(GateSetting::high_to)] = 0.2f;
+        slot.values[at(GateSetting::smooth_ms)] = 250.0f;
+    }
+    for (const GateSetting g : {GateSetting::low, GateSetting::smooth_ms}) {
+        pun::engine::ModAssignment a;
+        a.modulator = 0;
+        a.target = pun::engine::modulator_setting_address(2, at(g));
+        s.modulators.assignments.push_back(a);
+    }
+    const std::string text = SetFile::to_json(s);
+    juce::var json = juce::JSON::parse(juce::String(text));
+    const juce::var& mods = json["modulators"];
+    CHECK(static_cast<bool>(mods["slots"][0]["gate"]["on"]));
+    CHECK_FALSE(static_cast<bool>(mods["slots"][1]["gate"]["on"]));
+    CHECK(static_cast<double>(mods["slots"][1]["gate"]["smooth_ms"]) == 250.0);
+    CHECK(mods["assignments"][0]["target"].toString() == "modulator/3/p23");
+    CHECK(mods["assignments"][1]["target"].toString() == "modulator/3/p27");
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->modulators == s.modulators);
+
+    pun::engine::Engine engine(manual_config());
+    engine.prepare(48000.0, 64);
+    REQUIRE(engine.restore_set(*read.state));
+    CHECK(engine.capture_set().modulators == s.modulators);
+
+    // An old set: no "gate". OFF at its defaults, the rest as saved.
+    auto expected = s.modulators;
+    for (std::size_t m = 0; m < 7; ++m) {
+        auto* slot = mods["slots"][static_cast<int>(m)].getDynamicObject();
+        REQUIRE(slot != nullptr);
+        slot->removeProperty("gate");
+        expected.slots[m] = pun::engine::default_modulator_settings(types[m]);
+    }
+    const auto old = SetFile::from_json(juce::JSON::toString(json).toStdString());
+    REQUIRE(old.state.has_value());
+    CHECK(old.state->modulators == expected);
 }

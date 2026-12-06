@@ -481,9 +481,9 @@ bool set_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl, int ind
 bool press_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl); // the next choice, wrapping
 // A type's settings when the type square is tapped: its defaults, ON kept.
 [[nodiscard]] engine::ModulatorSettings mod_type_settings(engine::ModType type, bool on);
-// The type square: set_modulator with mod_type_settings (the assignments
-// stay); the same type again changes nothing (false). An empty slot gets the
-// type, on.
+// The type square: set_modulator with the type's defaults, ON and the GATE
+// kept (engine::modulator_settings_as; the assignments stay); the same type
+// again changes nothing (false). An empty slot gets the type, on.
 bool set_mod_type(ViewModel& model, std::size_t modulator, engine::ModType type);
 
 // STEP's step values (issue #123): step `step` (0..15, also past the count:

@@ -131,15 +131,15 @@ inline constexpr std::uint8_t master_limit_slot = 1;
 inline constexpr std::uint8_t master_level_slot = 2;
 
 // The modulators' own settings (issue #117, ADR 0145): global; the slot is
-// the modulator (0..15, M1..M16), the parameter its setting's index (0..20,
-// ModulatorSettings::values). What an index means, and whether it is
+// the modulator (0..15, M1..M16), the parameter its setting's index (0..26,
+// ModulatorSettings::values; 21..26 the GATE's, the same for every type). What an index means, and whether it is
 // modulatable, is the type's of the target modulator
 // (modulator_setting_mod_spec in mod_matrix.hpp): the address stays when
 // the type changes, and reaches the new type's setting of that index if it
 // is continuous; otherwise it is ignored (as TRACK FX, ADR 0143). A
 // modulator can't target its own settings (the bank refuses it).
 inline constexpr std::size_t modulator_mod_slots = 16;  // modulator_count
-inline constexpr std::size_t modulator_mod_params = 21; // mod_setting_count
+inline constexpr std::size_t modulator_mod_params = 27; // mod_setting_count
 
 struct ModAddress {
     ModDomain domain = ModDomain::channel;
@@ -188,7 +188,7 @@ struct ModAddress {
     return {ModDomain::master, 0, static_cast<std::uint8_t>(slot), static_cast<std::uint8_t>(param)};
 }
 
-// A setting (0..20) of modulator `m` (0..15).
+// A setting (0..26) of modulator `m` (0..15).
 [[nodiscard]] constexpr ModAddress modulator_setting_address(std::size_t m, std::size_t setting) noexcept
 {
     return {ModDomain::modulator, 0, static_cast<std::uint8_t>(m), static_cast<std::uint8_t>(setting)};
@@ -317,7 +317,7 @@ public:
     {
         return offset_[static_cast<std::size_t>(ModDomain::master)] + slot * master_mod_params + param;
     }
-    // A modulator's setting directly (issue #117: m < 16, setting < 20).
+    // A modulator's setting directly (issue #117: m < 16, setting < 27).
     [[nodiscard]] std::size_t modulator(std::size_t m, std::size_t setting) const noexcept
     {
         return offset_[static_cast<std::size_t>(ModDomain::modulator)] + m * modulator_mod_params + setting;

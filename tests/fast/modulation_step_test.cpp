@@ -214,7 +214,7 @@ float render32(Engine& engine)
 
 TEST_CASE("step: settings default and clamp; the lengths and the setting slots", "[modulation][step]")
 {
-    STATIC_REQUIRE(mod_setting_count == 21); // the 16 step values, then FEEL (issue #285)
+    STATIC_REQUIRE(mod_type_setting_count == 21); // the 16 step values, then FEEL (issue #285)
     const ModulatorSettings d = default_modulator_settings(ModType::step);
     const auto v = [&](StepSetting s) { return d.values[static_cast<std::size_t>(s)]; };
     CHECK(v(StepSetting::count) == static_cast<float>(StepCount::sixteen));
@@ -672,7 +672,7 @@ TEST_CASE("step: FEEL is a setting after the step values; straight by default, a
 {
     STATIC_REQUIRE(static_cast<std::size_t>(StepSetting::feel) == 20);
     STATIC_REQUIRE(static_cast<std::size_t>(StepSetting::feel) == step_value_setting(step_max_count));
-    STATIC_REQUIRE(static_cast<std::size_t>(StepSetting::feel) == mod_setting_count - 1);
+    STATIC_REQUIRE(static_cast<std::size_t>(StepSetting::feel) == mod_type_setting_count - 1);
     const auto feel = static_cast<std::size_t>(StepSetting::feel);
     CHECK(default_modulator_settings(ModType::step).values[feel] == static_cast<float>(LfoFeel::straight));
     const auto clamp = [&](float x) {

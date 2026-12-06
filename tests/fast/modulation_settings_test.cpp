@@ -237,7 +237,7 @@ TEST_CASE("modulation settings: the registry, the continuous settings of each ty
 
     const auto targets = [](ModType type) {
         std::vector<std::size_t> out;
-        for (std::size_t s = 0; s < mod_setting_count; ++s) {
+        for (std::size_t s = 0; s < mod_type_setting_count; ++s) {
             if (modulator_setting_mod_spec(type, s) != nullptr) {
                 out.push_back(s);
             }

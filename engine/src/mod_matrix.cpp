@@ -57,6 +57,22 @@ namespace {
     return static_cast<std::size_t>(s);
 }
 
+[[nodiscard]] constexpr std::size_t at(GateSetting s) noexcept
+{
+    return static_cast<std::size_t>(s);
+}
+
+// The value a zone gives.
+[[nodiscard]] float gate_value(GateZone zone, float v, const std::array<float, mod_setting_count>& s) noexcept
+{
+    switch (zone) {
+    case GateZone::low: return s[at(GateSetting::low_to)];
+    case GateZone::high: return s[at(GateSetting::high_to)];
+    case GateZone::pass: break;
+    }
+    return v;
+}
+
 [[nodiscard]] double ms_to_frames(float ms, double sample_rate) noexcept
 {
     return std::round(static_cast<double>(ms) * 0.001 * sample_rate);
@@ -170,9 +186,28 @@ float note_window(float x, float low, float high) noexcept
     return std::clamp((x - low) / (high - low), 0.0f, 1.0f);
 }
 
+GateZone gate_zone(float v, float low, float high) noexcept
+{
+    if (low >= high) { // no middle; LOW above HIGH reads as HIGH = LOW
+        return v >= low ? GateZone::high : GateZone::low;
+    }
+    return v < low ? GateZone::low : v > high ? GateZone::high : GateZone::pass;
+}
+
+ModulatorSettings modulator_settings_as(const ModulatorSettings& now, ModType type) noexcept
+{
+    ModulatorSettings s = default_modulator_settings(type);
+    if (now.type != ModType::none) {
+        s.on = now.on;
+        std::copy(now.values.begin() + mod_type_setting_count, now.values.end(),
+                  s.values.begin() + mod_type_setting_count);
+    }
+    return s;
+}
+
 ModulatorSettings default_modulator_settings(ModType type) noexcept
 {
-    ModulatorSettings s;
+    ModulatorSettings s; // the gate at its defaults
     s.type = type;
     if (type == ModType::macro) {
         s.values[static_cast<std::size_t>(MacroSetting::value)] = 0.0f;
@@ -211,6 +246,14 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
 {
     if (setting >= mod_setting_count || value != value) {
         return false;
+    }
+    if (setting >= mod_type_setting_count) { // the GATE's, whatever the type (issue #298)
+        switch (setting) {
+        case at(GateSetting::on): value = choice(value, 2.0f); break;
+        case at(GateSetting::smooth_ms): value = std::clamp(value, 0.0f, gate_smooth_max_ms); break;
+        default: value = std::clamp(value, 0.0f, 1.0f); break;
+        }
+        return true;
     }
     if (type == ModType::macro) {
         switch (static_cast<MacroSetting>(setting)) {
@@ -307,6 +350,7 @@ constexpr ModParamSpec lfo_hz_spec{lfo_min_hz, lfo_max_hz, ModCurve::log};
 constexpr ModParamSpec lfo_phase_spec{0.0f, 360.0f, ModCurve::linear};
 constexpr ModParamSpec env_time_spec{1.0f, env_max_ms, ModCurve::log};
 constexpr ModParamSpec note_window_spec{0.0f, note_window_max, ModCurve::linear};
+constexpr ModParamSpec gate_smooth_spec{1.0f, gate_smooth_max_ms, ModCurve::log};
 constexpr ModParamSpec glide_spec{1.0f, 5000.0f, ModCurve::log}; // NOTE, RANDOM, STEP, SCENE (all 5000 ms)
 static_assert(note_glide_max_ms == 5000.0f && random_smoothing_max_ms == 5000.0f && step_glide_max_ms == 5000.0f &&
               scene_smooth_max_ms == 5000.0f);
@@ -315,6 +359,12 @@ static_assert(note_glide_max_ms == 5000.0f && random_smoothing_max_ms == 5000.0f
 
 const ModParamSpec* modulator_setting_mod_spec(ModType type, std::size_t setting) noexcept
 {
+    if (setting >= mod_type_setting_count) { // the GATE's, the same for every type (issue #298)
+        if (type == ModType::none || setting >= mod_setting_count || setting == at(GateSetting::on)) {
+            return nullptr;
+        }
+        return setting == at(GateSetting::smooth_ms) ? &gate_smooth_spec : &setting_unit_spec;
+    }
     switch (type) {
     case ModType::macro:
         switch (setting) {
@@ -541,6 +591,7 @@ void ModMatrix::prepare(double sample_rate, std::uint32_t max_block_size, const 
     std::fill(bend_.begin(), bend_.end(), 0.0f);
     frames_ = 0;
     evaluated_ = 0;
+    last_span_ = mod_sub_block;
     scene_ = 0; // SCENE (issue #258): no current scene at the start
     for (std::size_t m = 0; m < modulator_count; ++m) {
         settle(m);
@@ -597,6 +648,11 @@ void ModMatrix::settle(std::size_t m) noexcept
         st.note_from = st.note_to = scene_target(m);
         st.out = static_cast<float>(std::clamp(st.note_to, 0.0, 1.0));
     }
+    // The gate lands on its first value at once (run_gate); until then, the
+    // output above as it gates it.
+    const auto& v = values(m);
+    st.gate_on = s.type != ModType::none && v[at(GateSetting::on)] != 0.0f;
+    st.gate.out = gate_value(gate_zone(st.out, v[at(GateSetting::low)], v[at(GateSetting::high)]), st.out, v);
     refresh();
 }
 
@@ -618,10 +674,19 @@ void ModMatrix::configure(std::size_t m) noexcept
     const ModulatorSettings& s = bank_.modulator(m);
     State& st = state_[m];
     if (s.type != st.type) {
+        const bool fresh = st.type == ModType::none;
+        const Gate gate = st.gate_now();
         settle(m); // a new type starts at its settings
+        if (!fresh) {
+            st.gate = gate; // the gate goes on: a zone change glides (issue #298)
+        }
         return;
     }
     st.sounding = s.on && runs(s.type);
+    if (const bool gate_on = s.type != ModType::none && values(m)[at(GateSetting::on)] != 0.0f; gate_on != st.gate_on) {
+        st.gate = st.gate_now(); // turned on: from the output as it is
+        st.gate_on = gate_on;
+    }
     if (s.type == ModType::lfo) {
         // Rate, shape and phase changes take effect from the next sub-block
         // (FREE keeps its position: no jump in phase). Back to FREE: a
@@ -1320,6 +1385,33 @@ void ModMatrix::run(std::size_t m, std::uint32_t start, std::uint32_t frames) no
     }
 }
 
+void ModMatrix::run_gate(std::size_t m, std::uint32_t frames) noexcept
+{
+    State& st = state_[m];
+    Gate& g = st.gate;
+    const Values& v = values(m);
+    const GateZone zone = gate_zone(st.out, v[at(GateSetting::low)], v[at(GateSetting::high)]);
+    const float target = gate_value(zone, st.out, v);
+    if (g.fresh) {
+        g.fresh = false;
+        g.zone = zone;
+        g.length = 0.0;
+    } else if (zone != g.zone) {
+        // From the last output, which was the last sub-block's first frame's
+        // (so the glide has already run that sub-block's frames, as MACRO's).
+        g.zone = zone;
+        g.from = static_cast<double>(g.out);
+        g.length = ms_to_frames(v[at(GateSetting::smooth_ms)], sample_rate_);
+        g.t = static_cast<double>(last_span_);
+    }
+    if (g.t < g.length) {
+        g.out = static_cast<float>(g.from + (static_cast<double>(target) - g.from) * (g.t / g.length));
+        g.t += static_cast<double>(frames);
+    } else {
+        g.out = target; // landed exactly
+    }
+}
+
 void ModMatrix::apply(const ModRequest& request) noexcept
 {
     if (bank_.apply(request, index_) != ModResult::ok) {
@@ -1443,9 +1535,13 @@ void ModMatrix::evaluate(std::uint32_t k) noexcept
         for (std::size_t m = 0; m < modulator_count; ++m) { // bank order, M1 first
             if (state_[m].type != ModType::none) {
                 run(m, start, n);
+                if (state_[m].gate_on) {
+                    run_gate(m, n);
+                }
             }
         }
     }
+    last_span_ = n;
     float* sums = sums_.data();
     for (std::size_t s = 0; s < slot_count_; ++s) {
         sums[s * stride_ + k] = 0.0f;
@@ -1458,7 +1554,7 @@ void ModMatrix::evaluate(std::uint32_t k) noexcept
         if (slot < 0 || !st.sounding) {
             continue;
         }
-        sums[static_cast<std::size_t>(slot) * stride_ + k] += mod_contribution(a.from, a.to, st.out);
+        sums[static_cast<std::size_t>(slot) * stride_ + k] += mod_contribution(a.from, a.to, st.output());
     }
     if (set_slot_count_ > 0 || set_mask_ != 0) {
         collect_setting_sums(k);

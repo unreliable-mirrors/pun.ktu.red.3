@@ -840,3 +840,24 @@ TEST_CASE("modulation fx: TRACK FX and MIDI FX modulation neither allocate nor l
         CHECK(log.total() == 0);
     }
 }
+
+TEST_CASE("modulation fx: a gated STEP on OFFSET plays its gated notes on a block's first frame (issue #298)",
+          "[modulation][fx][midi-fx][gate][engine]")
+{
+    // Steps of 1/8 at k / 15, the gate's threshold on step 5's value: steps
+    // 0-4 give LOW TO (0), 5 on HIGH TO (1): +24 semitones at 0.5.
+    ModulatorSettings step = pun::engine::default_modulator_settings(ModType::step);
+    step.values[static_cast<std::size_t>(pun::engine::StepSetting::length)] = 1.0f;
+    for (std::size_t k = 0; k < 16; ++k) {
+        step.values[pun::engine::step_value_setting(k)] = static_cast<float>(k) / 15.0f;
+    }
+    step.values[static_cast<std::size_t>(pun::engine::GateSetting::on)] = 1.0f;
+    step.values[static_cast<std::size_t>(pun::engine::GateSetting::low)] = 5.0f / 15.0f;
+    step.values[static_cast<std::size_t>(pun::engine::GateSetting::high)] = 5.0f / 15.0f;
+    std::vector<std::int64_t> at;
+    for (std::int64_t k = 0; k < 10; ++k) {
+        at.push_back(3000 + k * 12000);
+    }
+    const std::vector<int> notes = live_notes(0, at, 6000, BlockSizes::fixed(200), step, assign(0, {}, 0.5f));
+    CHECK(notes == std::vector<int>{0, 0, 0, 0, 0, 24, 24, 24, 24, 24});
+}

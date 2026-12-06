@@ -22,7 +22,9 @@
 //   effective = clamp(base + sum, 0, 1).
 // - Sources: every modulator puts out v in 0..1; an assignment maps it onto
 //   its range FROM..TO (ADR 0188; TO below FROM inverts). A modulator
-//   switched off (`on` false) adds nothing.
+//   switched off (`on` false) adds nothing. Its GATE (issue #298, ADR 0343;
+//   GateSetting) is the last stage of v: the assignments, the modulators it
+//   drives and the readouts all get the gated value.
 //
 // The types (ADR 0064): LFO, ENV, NOTE, RANDOM, STEP and MACRO. MACRO (#108)
 // LFO (#109, ADR 0137), ENV (#110, ADR 0138), NOTE (#111, ADR 0139),
@@ -62,9 +64,11 @@ namespace pun::engine {
 inline constexpr std::size_t modulator_count = 16;
 inline constexpr std::size_t mod_assignment_capacity = 256;
 inline constexpr std::uint32_t mod_sub_block = 32; // frames
-// 21 settings per modulator: STEP's 4 settings, its 16 step values and its FEEL (ADR
-// 0141, 0324; 16 until #113, 20 until #285).
-inline constexpr std::size_t mod_setting_count = 21;
+// A type's own settings, 0..20: STEP has the most, its 4 settings, its 16
+// step values and its FEEL (ADR 0141, 0324; 16 until #113, 20 until #285).
+inline constexpr std::size_t mod_type_setting_count = 21;
+// Then the modulator's GATE (GateSetting, issue #298), 21..26 for every type.
+inline constexpr std::size_t mod_setting_count = mod_type_setting_count + 6;
 // SEL for a note-driven source's note_track (issue #118, ADR 0146): 255
 // hears the selected track (as the block starts) instead of a fixed one.
 // On a selection change an ENV holding notes releases, a NOTE lets go of
@@ -321,7 +325,7 @@ static_assert(step_count_of(step_counts_ascending[0]) == 3 && step_count_of(step
     return step_length_beats(length, LfoFeel::straight, beats_per_bar);
 }
 static_assert(step_value_setting(step_max_count) == static_cast<std::size_t>(StepSetting::feel) &&
-              static_cast<std::size_t>(StepSetting::feel) < mod_setting_count);
+              static_cast<std::size_t>(StepSetting::feel) < mod_type_setting_count);
 
 // SCENE's settings (issue #258, ADR 0303).
 // - default_value: 0..1, the output with no current scene, or when the
@@ -332,7 +336,7 @@ static_assert(step_value_setting(step_max_count) == static_cast<std::size_t>(Ste
 // Both are continuous, so both are targets (ADR 0145).
 // Each scene's own value (0..1, or unset) lives in a table per modulator,
 // keyed by scene id (ModSceneTable): scenes have no limit, the settings
-// have 21 slots. The current scene is the last launched one, from the
+// have 21 of their own. The current scene is the last launched one, from the
 // frame its launch takes effect on (a SCENE button, learn, the song chain);
 // single clips launched or stopped don't change it; there is none at the
 // start, after STOP ALL, after the transport stops, and once every clip
@@ -369,10 +373,48 @@ struct ModNote {
     bool on = false;
 };
 
+// The GATE (issue #298, ADR 0343): the last stage of a modulator's output v,
+// the same settings for every type (modulator_settings_as keeps them through
+// a type change).
+// - on: 0 / 1 (default 0: v passes untouched). A switch, not a target.
+// - low, low_to: v below LOW gives LOW TO; high, high_to: v above HIGH gives
+//   HIGH TO. Between them v passes. All 0..1.
+// - LOW = HIGH has no middle: v at or above it gives HIGH TO. LOW above HIGH
+//   (by modulation) reads as HIGH = LOW.
+// - smooth_ms: 0..2000 ms. A zone change (and turning the gate on) goes from
+//   the last output to the new zone's value linearly over this long,
+//   following that value if it moves; latched at the change. Turning the
+//   gate off is immediate.
+enum class GateSetting : std::uint8_t {
+    on = static_cast<std::uint8_t>(mod_type_setting_count),
+    low,
+    low_to,
+    high,
+    high_to,
+    smooth_ms
+};
+inline constexpr float gate_smooth_max_ms = 2000.0f;
+static_assert(static_cast<std::size_t>(GateSetting::smooth_ms) == mod_setting_count - 1);
+
+// Where the gate has v: below LOW, between (v passes), above HIGH.
+enum class GateZone : std::uint8_t { low, pass, high };
+[[nodiscard]] GateZone gate_zone(float v, float low, float high) noexcept;
+
+// Every type's settings at 0 and the gate at its defaults: OFF, and an
+// on/off switch at 50% once turned on (LOW 0.5 TO 0, HIGH 0.5 TO 1).
+[[nodiscard]] constexpr std::array<float, mod_setting_count> empty_modulator_values() noexcept
+{
+    std::array<float, mod_setting_count> v{};
+    v[static_cast<std::size_t>(GateSetting::low)] = 0.5f;
+    v[static_cast<std::size_t>(GateSetting::high)] = 0.5f;
+    v[static_cast<std::size_t>(GateSetting::high_to)] = 1.0f;
+    return v;
+}
+
 struct ModulatorSettings {
     ModType type = ModType::none;
     bool on = true;
-    std::array<float, mod_setting_count> values{};
+    std::array<float, mod_setting_count> values = empty_modulator_values();
 
     friend bool operator==(const ModulatorSettings&, const ModulatorSettings&) = default;
 };
@@ -385,7 +427,8 @@ static_assert(modulator_mod_slots == modulator_count && modulator_mod_params == 
 // MACRO value (linear) and smoothing (log); LFO FREE rate (log) and phase
 // (linear); ENV attack, decay, release (log), sustain and velocity
 // (linear); NOTE low and high (linear) and glide (log); RANDOM smoothing
-// (log); STEP glide (log) and the 16 step values (linear). The times are
+// (log); STEP glide (log) and the 16 step values (linear); every type's GATE:
+// LOW, LOW TO, HIGH, HIGH TO (linear) and SMOOTH (log). The times are
 // log from 1 ms: a time of 0 maps to 0, and a sum that lands on 0 gives 0.
 [[nodiscard]] const ModParamSpec* modulator_setting_mod_spec(ModType type, std::size_t setting) noexcept;
 // A setting's effective value under a sum (0..1 space): `base` as it is when
@@ -395,6 +438,9 @@ static_assert(modulator_mod_slots == modulator_count && modulator_mod_params == 
 
 // A type's defaults (MACRO: value 0, 20 ms).
 [[nodiscard]] ModulatorSettings default_modulator_settings(ModType type) noexcept;
+// `now` as another type (the player picks a type): the type's defaults, with
+// ON and the GATE kept; an empty slot's comes on.
+[[nodiscard]] ModulatorSettings modulator_settings_as(const ModulatorSettings& now, ModType type) noexcept;
 // A setting clamped to its range for the type; NaN is refused (false).
 [[nodiscard]] bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) noexcept;
 
@@ -535,8 +581,9 @@ public:
     [[nodiscard]] std::uint32_t sub_blocks() const noexcept { return sub_count_; }
     // The sub-blocks of this block evaluated so far (issue #114).
     [[nodiscard]] std::uint32_t evaluated() const noexcept { return evaluated_; }
-    // The modulator's output (0..1) in the last evaluated sub-block.
-    [[nodiscard]] float output(std::size_t m) const noexcept { return state_[m].out; }
+    // The modulator's output (0..1) in the last evaluated sub-block, after
+    // its GATE.
+    [[nodiscard]] float output(std::size_t m) const noexcept { return state_[m].output(); }
     // A STEP modulator's playing step (0..count-1) in the last evaluated
     // sub-block; -1 for other types and before its first sub-block.
     [[nodiscard]] int step_index(std::size_t m) const noexcept
@@ -575,13 +622,41 @@ private:
     // eff_[m] worked out again from the bank and set_sum_[m]; true if it moved.
     bool update_effective(std::size_t m) noexcept;
 
-    struct State {
+    // A GATE at work (issue #298): the zone, the output, and the glide into
+    // the zone: from `from` over `length` frames, `t` frames into it at the
+    // next sub-block's first frame.
+    struct Gate {
+        GateZone zone = GateZone::pass;
+        bool fresh = true; // no sub-block yet: the first value lands at once
         float out = 0.0f;
+        double from = 0.0;
+        double length = 0.0;
+        double t = 0.0;
+    };
+
+    struct State {
+        // What the assignments and the readouts get (`out` is the type's own).
+        [[nodiscard]] float output() const noexcept { return gate_on ? gate.out : out; }
+        // The gate to go on from when it is turned on: `out` passing, if it was off.
+        [[nodiscard]] Gate gate_now() const noexcept
+        {
+            Gate g = gate;
+            if (!gate_on) {
+                g = Gate{};
+                g.fresh = false;
+                g.out = out;
+            }
+            return g;
+        }
+
+        float out = 0.0f; // the type's output, before the gate
         float target = 0.0f;
         float step = 0.0f;
         std::uint32_t left = 0; // frames still to glide
         ModType type = ModType::none;
         bool sounding = false; // on, and of a type that runs: its assignments add
+        bool gate_on = false;
+        Gate gate;
         // LFO (#109): FREE's position in cycles at the next sub-block's first
         // frame (unbounded: its whole part counts cycles for S&H), and a
         // synced LFO's anchor beat (0, the grid's origin, until a restart).
@@ -660,6 +735,7 @@ private:
     void refresh() noexcept;                  // running_, hears_notes_
     void restart(std::size_t m, std::uint32_t frame) noexcept; // an LFO restarts at `frame`
     void run(std::size_t m, std::uint32_t start, std::uint32_t frames) noexcept;
+    void run_gate(std::size_t m, std::uint32_t frames) noexcept; // after run(), with the gate on
     // ENV: a trigger / release `after` frames before the next sub-block's
     // first frame (or, from run(), before the sub-block being run).
     void env_start(std::size_t m, double after, float velocity) noexcept;
@@ -728,6 +804,7 @@ private:
     std::uint32_t frames_ = 0;
     std::uint32_t sub_count_ = 0;
     std::uint32_t evaluated_ = 0; // sub-blocks done in this block
+    std::uint32_t last_span_ = mod_sub_block; // the last evaluated sub-block's frames (the gates' glides)
     std::size_t selected_ = 0;
     bool dirty_ = true;           // the assignments changed: resolve again
     bool running_ = false;        // a modulator has a type: something to evaluate

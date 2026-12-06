@@ -1316,7 +1316,7 @@ bool set_mod_type(ViewModel& model, std::size_t modulator, ModType type)
     if (s.type == type) {
         return false;
     }
-    return model.set_modulator(modulator, mod_type_settings(type, s.type == ModType::none || s.on));
+    return model.set_modulator(modulator, engine::modulator_settings_as(s, type)); // ON and the GATE kept (ADR 0343)
 }
 
 bool set_mod_step(ViewModel& model, std::size_t modulator, std::size_t step, float value)

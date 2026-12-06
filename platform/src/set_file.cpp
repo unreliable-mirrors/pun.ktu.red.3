@@ -1450,6 +1450,10 @@ constexpr std::array<const char*, 9> env_keys{"mode",    "attack_ms",     "decay
 constexpr std::array<const char*, 6> note_keys{"source", "low", "high", "glide_ms", "release", "note_track"};
 constexpr std::array<const char*, 5> random_keys{"trigger", "division", "seed", "smoothing_ms", "note_track"};
 constexpr std::array<const char*, 4> step_keys{"count", "length", "glide_ms", "retrigger"};
+// Every type's GATE (issue #298, ADR 0343), an object "gate", from
+// GateSetting::low on; its "on" is true / false. Absent (an older set): OFF.
+constexpr std::array<const char*, 5> gate_keys{"low", "low_to", "high", "high_to", "smooth_ms"};
+static_assert(static_cast<std::size_t>(engine::GateSetting::low) + gate_keys.size() == engine::mod_setting_count);
 constexpr std::array<const char*, 2> scene_keys{"default", "smooth_ms"}; // issue #258
 static_assert(static_cast<int>(engine::SceneModSetting::smooth_ms) == 1);
 static_assert(static_cast<int>(engine::LfoSetting::note_track) == 7 && static_cast<int>(engine::EnvSetting::note_track) == 8 &&
@@ -1519,6 +1523,13 @@ juce::var modulator_to_json(const engine::ModulatorSettings& s)
         o->setProperty("steps", steps);
         o->setProperty("feel", static_cast<double>(s.values[static_cast<std::size_t>(engine::StepSetting::feel)]));
     }
+    auto* gate = object();
+    o->setProperty("gate", juce::var(gate));
+    gate->setProperty("on", s.values[static_cast<std::size_t>(engine::GateSetting::on)] != 0.0f);
+    for (std::size_t i = 0; i < gate_keys.size(); ++i) {
+        gate->setProperty(gate_keys[i],
+                          static_cast<double>(s.values[static_cast<std::size_t>(engine::GateSetting::low) + i]));
+    }
     return keep;
 }
 
@@ -1550,6 +1561,13 @@ void modulator_from_json(const juce::var& v, engine::ModulatorSettings& s)
         }
         const auto feel = static_cast<std::size_t>(engine::StepSetting::feel);
         s.values[feel] = float_or(v, "feel", s.values[feel]); // absent (before issue #285): straight
+    }
+    if (const juce::var& gate = v["gate"]; gate.isObject()) { // absent (before issue #298): OFF
+        s.values[static_cast<std::size_t>(engine::GateSetting::on)] = bool_or(gate, "on", false) ? 1.0f : 0.0f;
+        for (std::size_t i = 0; i < gate_keys.size(); ++i) {
+            float& x = s.values[static_cast<std::size_t>(engine::GateSetting::low) + i];
+            x = float_or(gate, gate_keys[i], x);
+        }
     }
 }
 

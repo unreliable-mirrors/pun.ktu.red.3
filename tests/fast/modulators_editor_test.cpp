@@ -727,7 +727,14 @@ TEST_CASE("modulator editor: controls and the type square drive the engine", "[u
     a.target = pun::engine::channel_address(0, pun::engine::ChannelParam::pan);
     REQUIRE(model.assign_modulation(a));
     REQUIRE(model.set_modulator_on(0, false));
+    REQUIRE(engine.set_modulator_setting(0, static_cast<std::size_t>(pun::engine::GateSetting::on), 1.0f) ==
+            pun::engine::ModResult::ok);
+    (void)model.update(0.0);
     CHECK(set_mod_type(model, 0, ModType::random));
+    CHECK(bank(0).values[static_cast<std::size_t>(pun::engine::GateSetting::on)] == 1.0f); // kept (issue #298)
+    REQUIRE(engine.set_modulator_setting(0, static_cast<std::size_t>(pun::engine::GateSetting::on), 0.0f) ==
+            pun::engine::ModResult::ok);
+    (void)model.update(0.0);
     CHECK(bank(0).type == ModType::random);
     CHECK_FALSE(bank(0).on);
     CHECK(bank(0).values == defaults(ModType::random).values);
