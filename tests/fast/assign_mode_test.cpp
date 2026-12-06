@@ -7,6 +7,9 @@
 // (latch, tap, drag the range's span, pickup, remove at 0, end, a full bank,
 // SEL) against an engine; the range's scale by shape (ADR 0188).
 
+#include "support/offline_render.hpp"
+#include "support/test_samples.hpp"
+
 #include <pun/engine/comp_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
@@ -26,6 +29,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <optional>
@@ -770,4 +774,48 @@ TEST_CASE("assign mode: a held ASN pad and a turned knob assign with the turn's 
     CHECK_FALSE(mode.holding());
     CHECK_FALSE(mode.pad_up(2, 5100.0));
     CHECK_FALSE(mode.active());
+}
+
+TEST_CASE("assign mode: an LFO assigned to OFFSET through the app moves the live notes (issue #291)", "[ui][assign]")
+{
+    // As played: OFFSET added to the track's MIDI FX, an LFO (synced, 1 bar)
+    // on M1, assign mode, OFFSET's knob tapped and dragged to the full span,
+    // then short key presses. Each note goes out where the LFO has OFFSET.
+    Rig r;
+    auto& m = *r.model;
+    pun::test::publish_a440(r.engine);
+    REQUIRE(m.add_midi_fx(0, e::MidiFxType::offset));
+    REQUIRE(m.set_modulator(0, e::default_modulator_settings(ModType::lfo)));
+    r.frame();
+    r.render();
+    r.frame();
+    AssignMode mode;
+    REQUIRE(mode.latch(m, 0));
+    const auto target = r.target("midifx_fx1_offset");
+    REQUIRE(target);
+    REQUIRE(mode.press(m, *target));
+    CHECK(mode.drag(m, -500) == AssignResult::assigned);
+    (void)mode.release(m);
+    REQUIRE(r.bank(0, *target) != nullptr);
+    std::vector<int> notes;
+    for (int k = 0; k < 8; ++k) { // a key every 0.25 s: 8 across the LFO's cycle (2 s at 120 BPM)
+        r.frame();
+        REQUIRE(m.play_note(0, 69, 1.0f, true));
+        (void)pun::test::render_offline(r.engine, 512, {});
+        int note = -1;
+        for (std::size_t i = 0; i < r.engine.voices().voice_count(); ++i) {
+            const auto v = r.engine.voices().info(i);
+            if (v.stage != e::AmpEnvelope::Stage::idle && v.stage != e::AmpEnvelope::Stage::release) {
+                note = v.note;
+            }
+        }
+        INFO("key " << k);
+        CHECK(note >= 0);
+        notes.push_back(note);
+        REQUIRE(m.play_note(0, 69, 0.0f, false));
+        (void)pun::test::render_offline(r.engine, 11488, {});
+    }
+    std::sort(notes.begin(), notes.end());
+    CHECK(notes.back() - notes.front() >= 24); // up and down, not the base every time (+-24 at the full span)
+    CHECK(std::unique(notes.begin(), notes.end()) - notes.begin() >= 3);
 }

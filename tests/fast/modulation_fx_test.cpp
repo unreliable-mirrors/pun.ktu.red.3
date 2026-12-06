@@ -16,6 +16,8 @@
 #include "support/signal_analysis.hpp"
 #include "support/test_samples.hpp"
 
+#include <pun/engine/clip.hpp>
+#include <pun/engine/clip_store.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/midi_fx.hpp>
@@ -24,11 +26,13 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <vector>
 
 using Catch::Approx;
@@ -516,6 +520,193 @@ TEST_CASE("modulation fx: a macro moves an OFFSET, read at each note", "[modulat
     CHECK(max_diff(play(plain), m) > 0.1f);
     const double hz = pun::test::estimate_frequency(std::span<const float>(m.channels[0]).subspan(2000, 4800), rate);
     CHECK(hz == Approx(880.0).epsilon(0.01));
+}
+
+namespace {
+
+// Issue #291: OFFSET modulated, notes on a block's first frame (every live
+// note: a live command has no offset) and inside blocks.
+
+// An LFO, FREE at `hz`, SINE.
+ModulatorSettings free_lfo(float hz)
+{
+    ModulatorSettings s = pun::engine::default_modulator_settings(ModType::lfo);
+    s.values[static_cast<std::size_t>(pun::engine::LfoSetting::rate_mode)] =
+        static_cast<float>(pun::engine::LfoRateMode::free);
+    s.values[static_cast<std::size_t>(pun::engine::LfoSetting::free_hz)] = hz;
+    return s;
+}
+
+EngineConfig cached_config()
+{
+    EngineConfig config = manual_config();
+    config.pitch_cache.range_semitones = 24;
+    return config;
+}
+
+// A track 0 playing the A440 sample with OFFSET in `slot` (the slots before
+// it hold a GLIDE and a PASS THROUGH, which leave short notes as they are),
+// every key +-24 cached (each note in tune from its first frame), 2400
+// frames rendered (10 blocks of 240, 12 of 200).
+Engine& offset_engine(Engine& engine, std::size_t slot)
+{
+    engine.set_master_limit_on(false);
+    engine.prepare(rate, 512);
+    pun::test::publish_a440(engine, short_envelope());
+    OfflineRenderOptions o;
+    o.blocks = BlockSizes::fixed(240);
+    (void)pun::test::render_offline(engine, 1200, o);
+    REQUIRE(pun::test::fill_pitch_cache(engine) > 0);
+    (void)pun::test::render_offline(engine, 1200, o);
+    REQUIRE(engine.sample_time() == 2400);
+    if (slot > 0) {
+        REQUIRE(engine.set_track_midi_fx(0, 0, MidiFxType::glide));
+    }
+    if (slot > 1) {
+        REQUIRE(engine.set_track_midi_fx(0, 1, MidiFxType::pass_through));
+    }
+    REQUIRE(engine.set_track_midi_fx(0, slot, MidiFxType::offset));
+    return engine;
+}
+
+// The semitones above A440 the note in [at, at + len) sounded at.
+int semitones_at(const AudioBuffer& b, std::int64_t at, std::int64_t len)
+{
+    const double hz = pun::test::estimate_frequency(
+        std::span<const float>(b.channels[0]).subspan(static_cast<std::size_t>(at + 300), static_cast<std::size_t>(len - 600)),
+        rate);
+    REQUIRE(hz > 0.0);
+    return static_cast<int>(std::lround(12.0 * std::log2(hz / 440.0)));
+}
+
+std::size_t distinct(std::vector<int> v)
+{
+    std::sort(v.begin(), v.end());
+    return static_cast<std::size_t>(std::unique(v.begin(), v.end()) - v.begin());
+}
+
+// Live notes of `len` frames at `at` (frames from the render's start, with
+// `blocks`), and the semitones each one sounded at.
+std::vector<int> live_notes(std::size_t slot, const std::vector<std::int64_t>& at, std::int64_t len, BlockSizes blocks,
+                            const ModulatorSettings& source, ModAssignment a)
+{
+    Engine engine(cached_config());
+    offset_engine(engine, slot);
+    REQUIRE(engine.set_modulator(0, source) == ModResult::ok);
+    a.target = midi_fx_address(0, slot, OffsetMidiEffect::offset);
+    REQUIRE(engine.assign_modulation(a) == ModResult::ok);
+    OfflineRenderOptions o;
+    o.blocks = blocks;
+    const std::int64_t start = engine.sample_time();
+    for (const std::int64_t t : at) {
+        o.script.push_back({start + t, Command::make_note_on(69, 1.0f, 0, 0)});
+        o.script.push_back({start + t + len, Command::make_note_off(69, 0, 0)});
+    }
+    const AudioBuffer b = pun::test::render_offline(engine, at.back() + len + 2400, o);
+    std::vector<int> out;
+    for (const std::int64_t t : at) {
+        out.push_back(semitones_at(b, t, len));
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("modulation fx: an LFO on OFFSET moves live notes on a block's first frame, in any slot (issue #291)",
+          "[modulation][fx][midi-fx][engine]")
+{
+    const std::size_t slot = GENERATE(std::size_t{0}, std::size_t{2});
+    INFO("OFFSET in slot " << slot);
+    // A note every 12000 frames: with 240-frame blocks each on a block's
+    // first frame; one frame later, each inside a block.
+    std::vector<std::int64_t> on_block;
+    std::vector<std::int64_t> inside;
+    for (std::int64_t k = 0; k < 10; ++k) {
+        on_block.push_back(2400 + k * 12000);
+        inside.push_back(2400 + k * 12000 + 1);
+    }
+    const ModAssignment a = assign(0, {}, 0.25f); // +-12 semitones
+    ModAssignment bi = a;
+    bi.from = -0.25f;
+    const std::vector<int> first = live_notes(slot, on_block, 4800, BlockSizes::fixed(240), free_lfo(0.4f), bi);
+    const std::vector<int> later = live_notes(slot, inside, 4800, BlockSizes::fixed(240), free_lfo(0.4f), bi);
+    for (std::size_t k = 0; k < first.size(); ++k) {
+        INFO("note " << k << ": " << first[k] << " / " << later[k]);
+        CHECK(std::abs(first[k] - later[k]) <= 1); // 1 frame apart: the same note (or a rounding step)
+    }
+    CHECK(distinct(first) >= 5); // the LFO's notes, not the base's every time
+    CHECK(*std::max_element(first.begin(), first.end()) >= 10);
+    CHECK(*std::min_element(first.begin(), first.end()) <= -10);
+}
+
+TEST_CASE("modulation fx: a STEP on OFFSET plays each step's note for live notes on a block's first frame (issue #291)",
+          "[modulation][fx][midi-fx][engine]")
+{
+    const std::size_t slot = GENERATE(std::size_t{0}, std::size_t{2});
+    INFO("OFFSET in slot " << slot);
+    // 16 steps of 1/8 (12000 frames at 120 BPM), step k at k / 15.
+    ModulatorSettings step = pun::engine::default_modulator_settings(ModType::step);
+    step.values[static_cast<std::size_t>(pun::engine::StepSetting::length)] = 1.0f;
+    for (std::size_t k = 0; k < 16; ++k) {
+        step.values[pun::engine::step_value_setting(k)] = static_cast<float>(k) / 15.0f;
+    }
+    ModAssignment a = assign(0, {}, 0.5f); // 0..+24 semitones
+    // A note a quarter into each of the first 10 steps, on a block's first
+    // frame (200-frame blocks).
+    std::vector<std::int64_t> at;
+    for (std::int64_t k = 0; k < 10; ++k) {
+        at.push_back(3000 + k * 12000);
+    }
+    const std::vector<int> notes = live_notes(slot, at, 6000, BlockSizes::fixed(200), step, a);
+    for (std::size_t k = 0; k < notes.size(); ++k) {
+        INFO("step " << k);
+        CHECK(notes[k] == static_cast<int>(std::lround(24.0 * static_cast<double>(k) / 15.0)));
+    }
+}
+
+TEST_CASE("modulation fx: an LFO on OFFSET moves a clip's notes on a block's first frame (issue #291)",
+          "[modulation][fx][midi-fx][engine][clips]")
+{
+    const std::size_t slot = GENERATE(std::size_t{0}, std::size_t{2});
+    INFO("OFFSET in slot " << slot);
+    // A note on each beat of 2 bars (24000 frames at 120 BPM), 1/16 long.
+    const auto play = [slot](BlockSizes blocks) {
+        Engine engine(cached_config());
+        offset_engine(engine, slot);
+        REQUIRE(engine.set_modulator(0, free_lfo(0.3f)) == ModResult::ok);
+        ModAssignment a = assign(0, midi_fx_address(0, slot, OffsetMidiEffect::offset), 0.25f);
+        a.from = -0.25f;
+        REQUIRE(engine.assign_modulation(a) == ModResult::ok);
+        pun::engine::ClipContents c;
+        c.beats = 8;
+        for (pun::engine::ClipTick k = 0; k < 8; ++k) {
+            c.notes.push_back(pun::engine::ClipNote{69, k * pun::engine::ticks_per_beat, 240, 127, false});
+        }
+        const pun::engine::ClipId id = engine.clip_store().create(pun::engine::normalize(std::move(c)));
+        REQUIRE(engine.push_command(Command::make_transport(pun::engine::TransportAction::start)));
+        REQUIRE(engine.play_clip(0, id));
+        OfflineRenderOptions o;
+        o.blocks = blocks;
+        return pun::test::render_offline(engine, 96000 + 8 * 24000 + 4800, o); // the launch may wait for a bar line
+    };
+    const AudioBuffer on_block = play(BlockSizes::fixed(240)); // each beat on a block's first frame
+    const AudioBuffer any = play(BlockSizes::random(1, 512, 291));
+    // Where the first note starts (the launch's bar line).
+    std::int64_t first = 0;
+    while (first < static_cast<std::int64_t>(on_block.channels[0].size()) && on_block.channels[0][first] == 0.0f) {
+        ++first;
+    }
+    REQUIRE(first <= 96000);
+    std::vector<int> notes;
+    for (std::int64_t k = 0; k < 8; ++k) {
+        const std::int64_t at = first + k * 24000;
+        const int a = semitones_at(on_block, at, 5000);
+        const int b = semitones_at(any, at, 5000);
+        INFO("beat " << k << ": " << a << " / " << b);
+        CHECK(std::abs(a - b) <= 1);
+        notes.push_back(a);
+    }
+    CHECK(distinct(notes) >= 5);
 }
 
 TEST_CASE("modulation fx: bit-identical without assignments, with assignments that add 0, and on other tracks",

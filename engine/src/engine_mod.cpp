@@ -852,8 +852,16 @@ void Engine::midi_fx_mod_update() noexcept
     if (!midi_mod_any_ && !mod_.any_target()) {
         return; // no cost without modulation
     }
-    const ModParamIndex& index = mod_.index();
     const std::uint32_t evaluated = mod_.evaluated();
+    if (evaluated == 0) {
+        // The block's start: the targets are not resolved yet (ModMatrix
+        // resolves them in advance(); end_block() cleared them), so
+        // offsets() says nothing about them. Each chain keeps the last
+        // sub-block's sums (the block before's), or none (issue #291: a
+        // note on a block's first frame, every live note, played the base).
+        return;
+    }
+    const ModParamIndex& index = mod_.index();
     bool any = false;
     for (std::size_t t = 0; t < track_count_; ++t) {
         MidiFxChain& chain = *midi_fx_[t];
@@ -870,9 +878,6 @@ void Engine::midi_fx_mod_update() noexcept
             continue;
         }
         any = true;
-        if (evaluated == 0) {
-            continue; // the block's start: the chain keeps the last sub-block's (the block before)
-        }
         const auto k = static_cast<std::int32_t>(evaluated - 1);
         if (midi_mod_sub_[t] == k) {
             continue; // it has this sub-block's
