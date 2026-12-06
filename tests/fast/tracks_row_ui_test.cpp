@@ -521,11 +521,6 @@ TEST_CASE("tracks row: DUPLICATE from the strip, Ctrl+D and a learned control; n
     };
     const auto left = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
     const auto click = [&](juce::Component& c) { press(c, c.getLocalBounds().getCentre(), left); };
-    // A tap on a cell's MUTE/SOLO button (ADR 0332), at its centre.
-    const auto button_tap = [&](juce::Component& c) {
-        const auto b = pun::ui::cell_button_rect();
-        press(c, {b.x + b.w / 2, b.y + b.h / 2}, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
-    };
     const auto right_click = [&](juce::Component& c) {
         press(c, c.getLocalBounds().getCentre(), juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier));
     };

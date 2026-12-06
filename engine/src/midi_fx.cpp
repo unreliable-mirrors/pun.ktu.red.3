@@ -684,7 +684,9 @@ std::size_t ChorderMidiEffect::voiced(int shape_index, std::uint32_t custom_mask
         std::sort(first, last, less);
     }
     const auto end = std::unique(first, last, [](const Note& a, const Note& b) { return a.iv == b.iv; });
-    const auto m = static_cast<std::size_t>(end - first);
+    // At most max_notes (the root and one per interval): the min is for GCC,
+    // which can't see it through the sort (-Wstringop-overflow).
+    const std::size_t m = std::min(static_cast<std::size_t>(end - first), max_notes);
     for (std::size_t i = 0; i < m; ++i) {
         out[i] = v[i].iv;
         turn[i] = played ? v[i].turn : static_cast<std::uint8_t>(i);
