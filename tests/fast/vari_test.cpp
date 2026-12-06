@@ -39,7 +39,7 @@ using Catch::Approx;
 namespace {
 
 constexpr double rate = 48000.0;
-constexpr std::uint8_t root = 60;
+constexpr std::uint8_t root_note = 60;
 constexpr std::uint8_t up = 67;
 constexpr double tone = 220.0;
 
@@ -68,7 +68,7 @@ std::unique_ptr<Engine> engine_for(Path path, ViolationHandler handler = nullptr
                            ? Sample::make_stereo(rate, pun::test::sine_wave(tone, rate, n, 0.5),
                                                  pun::test::sine_wave(tone * 1.5, rate, n, 0.5))
                            : pun::test::sine_sample(tone, rate, 4.0, 0.5);
-    auto s = pun::test::sampler_snapshot(sound, root, pun::test::instant_envelope());
+    auto s = pun::test::sampler_snapshot(sound, root_note, pun::test::instant_envelope());
     SamplerZone& z = s->zone;
     if (path == Path::channel_l) {
         z.shape.channels = SoundChannels::left;
@@ -87,7 +87,7 @@ std::unique_ptr<Engine> engine_for(Path path, ViolationHandler handler = nullptr
         k.sample = sound;
         k.key_lo = 0;
         k.key_hi = 127;
-        k.root_key = root;
+        k.root_key = root_note;
         k.varispeed = true;
         z.keymap = Keymap::make({k});
     }
@@ -126,7 +126,7 @@ std::vector<float> run(Engine& engine, std::int64_t frames)
 
 void start(Engine& engine, Path path)
 {
-    const std::uint8_t first = path == Path::cached || path == Path::live || path == Path::varispeed ? up : root;
+    const std::uint8_t first = path == Path::cached || path == Path::live || path == Path::varispeed ? up : root_note;
     REQUIRE(engine.push_command(Command::make_note_on(first, 1.0f)));
     if (path == Path::glide || path == Path::osc_glide) {
         (void)run(engine, 1920);
@@ -229,10 +229,10 @@ TEST_CASE("VARI: a one-shot ends in half the time at x2, its envelope's times as
         Engine engine(manual_config());
         REQUIRE(engine.set_track_vari(0, vari));
         engine.prepare(rate, 128);
-        engine.publish(0, pun::test::sampler_snapshot(pun::test::sine_sample(tone, rate, 0.5, 0.5), root,
+        engine.publish(0, pun::test::sampler_snapshot(pun::test::sine_sample(tone, rate, 0.5, 0.5), root_note,
                                                       pun::test::instant_envelope()));
         (void)run(engine, 128);
-        REQUIRE(engine.push_command(Command::make_note_on(live ? up : root, 1.0f)));
+        REQUIRE(engine.push_command(Command::make_note_on(live ? up : root_note, 1.0f)));
         std::int64_t n = 0;
         do {
             (void)run(engine, 16);
@@ -254,10 +254,10 @@ TEST_CASE("VARI: a one-shot ends in half the time at x2, its envelope's times as
         engine.prepare(rate, 128);
         AmpEnvelopeSettings amp = pun::test::instant_envelope();
         amp.release_seconds = 0.1;
-        engine.publish(0, pun::test::sampler_snapshot(pun::test::sine_sample(tone, rate, 4.0, 0.5), root, amp));
-        REQUIRE(engine.push_command(Command::make_note_on(root, 1.0f)));
+        engine.publish(0, pun::test::sampler_snapshot(pun::test::sine_sample(tone, rate, 4.0, 0.5), root_note, amp));
+        REQUIRE(engine.push_command(Command::make_note_on(root_note, 1.0f)));
         (void)run(engine, 1280);
-        REQUIRE(engine.push_command(Command::make_note_off(root)));
+        REQUIRE(engine.push_command(Command::make_note_off(root_note)));
         int blocks = 0;
         while (engine.voices().active_voices() > 0 && blocks < 1000) {
             (void)run(engine, 16);
@@ -378,12 +378,12 @@ TEST_CASE("VARI: RESUME starts where the moved tape is", "[vari][tape]")
     CAPTURE(live);
     VoicePool pool(4, 2, 2);
     pool.prepare(rate);
-    const auto s = pun::test::sampler_snapshot(pun::test::sine_sample(tone, rate, 4.0, 0.5), root, pun::test::instant_envelope());
+    const auto s = pun::test::sampler_snapshot(pun::test::sine_sample(tone, rate, 4.0, 0.5), root_note, pun::test::instant_envelope());
     s->zone.tape.on = true;
     s->zone.tape.length_seconds = 4.0;
     s->zone.tape.mode = TapeMode::resume;
     s->zone.may_play_uncached = true;
-    const std::uint8_t key = live ? up : root;
+    const std::uint8_t key = live ? up : root_note;
     std::vector<float> l(128);
     std::vector<float> r(128);
     pool.set_vari(1.0);

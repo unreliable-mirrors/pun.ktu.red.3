@@ -42,7 +42,7 @@ using namespace pun::engine;
 namespace {
 
 constexpr double rate = 48000.0;
-constexpr std::uint8_t root = 60;
+constexpr std::uint8_t root_note = 60;
 constexpr std::uint8_t up = 67; // a fifth up: a copy or a live shifter
 
 EngineConfig manual_config()
@@ -112,7 +112,7 @@ Played play(const std::shared_ptr<const Sample>& sound, SoundChannels channels, 
     Engine engine(config);
     engine.set_master_limit_on(false);
     engine.prepare(rate, 128);
-    auto snapshot = pun::test::sampler_snapshot(sound, root, pun::test::instant_envelope());
+    auto snapshot = pun::test::sampler_snapshot(sound, root_note, pun::test::instant_envelope());
     snapshot->zone.shape.channels = channels;
     if (path == Path::varispeed || path == Path::stretched) {
         snapshot->zone.source = sound;
@@ -156,7 +156,7 @@ Played play(const std::shared_ptr<const Sample>& sound, SoundChannels channels, 
     }
     pun::test::OfflineRenderOptions options;
     if (path != Path::audition) {
-        const std::uint8_t first = path == Path::cached || path == Path::live ? up : root;
+        const std::uint8_t first = path == Path::cached || path == Path::live ? up : root_note;
         options.script.push_back({t0, Command::make_note_on(first, 1.0f)});
         if (path == Path::glide) { // legato up after 0.1 s: slides 50 ms, lands on the copy
             options.script.push_back({t0 + 4800, Command::make_note_on(up, 1.0f)});
@@ -280,10 +280,10 @@ TEST_CASE("CHANNELS: the voices read it at the note on; a note playing keeps wha
     pool.prepare(rate);
     SamplerZone zone;
     zone.sample = stereo_sound();
-    zone.root_key = root;
+    zone.root_key = root_note;
     zone.amp = pun::test::instant_envelope();
     zone.shape.channels = SoundChannels::right;
-    REQUIRE(pool.note_on(zone, nullptr, nullptr, root, 1.0f, 0) == KeySource::root);
+    REQUIRE(pool.note_on(zone, nullptr, nullptr, root_note, 1.0f, 0) == KeySource::root);
     CHECK(pool.info(0).channels == SoundChannels::right);
     zone.shape.channels = SoundChannels::stereo;
     std::vector<float> l(64, 0.0f);
@@ -294,10 +294,10 @@ TEST_CASE("CHANNELS: the voices read it at the note on; a note playing keeps wha
     CHECK(pool.info(1).channels == SoundChannels::stereo);
     // B has its own.
     zone.b.sample = stereo_sound();
-    zone.b.root_key = root;
+    zone.b.root_key = root_note;
     zone.b.shape.channels = SoundChannels::mono;
     pool.reset();
-    REQUIRE(pool.note_on(zone, nullptr, nullptr, root, 1.0f, 0) == KeySource::root);
+    REQUIRE(pool.note_on(zone, nullptr, nullptr, root_note, 1.0f, 0) == KeySource::root);
     CHECK(pool.info(0, SoundSlot::a).channels == SoundChannels::stereo);
     CHECK(pool.info(0, SoundSlot::b).channels == SoundChannels::mono);
     CHECK(std::string(sound_channels_name(SoundChannels::left)) == "L");
@@ -361,7 +361,10 @@ TakeRun take(std::function<float(std::int64_t)> left, std::function<float(std::i
     return run;
 }
 
-float tone(std::int64_t f) { return 0.3f * static_cast<float>(std::sin(2.0 * 3.141592653589793 * 220.0 * f / rate)); }
+float tone(std::int64_t f)
+{
+    return 0.3f * static_cast<float>(std::sin(2.0 * 3.141592653589793 * 220.0 * static_cast<double>(f) / rate));
+}
 float quiet(std::int64_t f) { return 0.0009f * static_cast<float>(std::sin(0.01 * static_cast<double>(f))); } // -61 dBFS
 float hush(std::int64_t f) { return 0.0005f * static_cast<float>(std::sin(0.013 * static_cast<double>(f))); } // -66 dBFS
 
