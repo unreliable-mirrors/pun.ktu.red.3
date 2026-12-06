@@ -1439,6 +1439,35 @@ TEST_CASE("a COMP effect round-trips through set.json as type comp, its KEY as S
     CHECK(read3.state->channels[3].fx.slots[0].params[CompEffect::key] == 0.0f);
 }
 
+TEST_CASE("VARI and its modulation round-trip through set.json; a set without it opens at x1", "[sets][file][vari]")
+{
+    // Issue #296 (ADR 0340): "vari" in a track's channel, written only when not x1.
+    const auto old = SetFile::from_json(R"({ "format": 1, "channels": [ { "pan": 0.5 } ] })");
+    REQUIRE(old.state.has_value());
+    REQUIRE(!old.state->channels.empty());
+    CHECK(old.state->channels[0].vari == 1.0f);
+
+    pun::engine::SetState s;
+    s.channels.resize(2);
+    s.channels[0].vari = 0.7f;
+    s.channels[1].pan = 0.5f;
+    pun::engine::ModAssignment a;
+    a.target = pun::engine::sound_address(1, pun::engine::SoundParam::vari);
+    a.to = 0.25f;
+    s.modulators.assignments.push_back(a);
+    const std::string json = SetFile::to_json(s);
+    const juce::var root = juce::JSON::parse(juce::String::fromUTF8(json.c_str()));
+    CHECK(root["channels"][0].hasProperty("vari"));
+    CHECK_FALSE(root["channels"][1].hasProperty("vari"));
+    const auto back = SetFile::from_json(json);
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->channels.size() == 2);
+    CHECK(back.state->channels[0].vari == 0.7f);
+    CHECK(back.state->channels[1].vari == 1.0f);
+    REQUIRE(back.state->modulators.assignments.size() == 1);
+    CHECK(back.state->modulators.assignments[0].target == a.target);
+}
+
 TEST_CASE("a set file without solo reads as no solo", "[sets][file]")
 {
     // Sets saved before issue #176 have no "solo" key: off.

@@ -99,6 +99,51 @@ float SincResampler::read_scaled(const float* channel, double position, double s
     return (acc0 + acc1) * static_cast<float>(inv);
 }
 
+void SincResampler::read_scaled_pair(const float* c0, const float* c1, double position, double scale, float& a,
+                                     float& b) const noexcept
+{
+    // read_scaled's sums, in its order (bit for bit), for both channels.
+    const double inv = 1.0 / scale;
+    const double half = SincTable::half_taps * scale;
+    const std::int64_t first = detail::floor_frame(position - half) + 1;
+    std::int64_t last = detail::floor_frame(position + half);
+    if (static_cast<double>(last) == position + half) {
+        --last;
+    }
+    constexpr double one = 4294967296.0; // 2^32
+    const double u0 = ((static_cast<double>(first) - position) * inv + SincTable::half_taps) * SincTable::phases;
+    std::int64_t u = static_cast<std::int64_t>(std::max(u0, 0.0) * one);
+    const auto du = static_cast<std::int64_t>(inv * SincTable::phases * one);
+    const float* h = table_->kernel();
+    const auto weight = [&]() {
+        const auto j = static_cast<std::size_t>(u >> 32);
+        const float fr = static_cast<float>(u & 0xFFFFFFFF) * (1.0f / 4294967296.0f);
+        const float h0 = h[j];
+        u += du;
+        return h0 + fr * (h[j + 1] - h0);
+    };
+    float a0 = 0.0f;
+    float a1 = 0.0f;
+    float b0 = 0.0f;
+    float b1 = 0.0f;
+    std::int64_t i = first;
+    for (; i + 1 <= last; i += 2) {
+        const float w0 = weight();
+        const float w1 = weight();
+        a0 += c0[i] * w0;
+        a1 += c0[i + 1] * w1;
+        b0 += c1[i] * w0;
+        b1 += c1[i + 1] * w1;
+    }
+    if (i <= last) {
+        const float w = weight();
+        a0 += c0[i] * w;
+        b0 += c1[i] * w;
+    }
+    a = (a0 + a1) * static_cast<float>(inv);
+    b = (b0 + b1) * static_cast<float>(inv);
+}
+
 std::vector<float> resample(std::span<const float> input, double step, const SincTable& table)
 {
     if (!(step > 0.0) || !std::isfinite(step)) {

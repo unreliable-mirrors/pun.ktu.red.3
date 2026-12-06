@@ -123,6 +123,7 @@ const ModParamSpec& sound_param_spec(SoundParam param) noexcept
     case SoundParam::b_oct: return sound_osc_oct_spec;
     case SoundParam::a_cents:
     case SoundParam::b_cents: return sound_osc_cents_spec;
+    case SoundParam::vari: return sound_vari_spec; // issue #296
     }
     return sound_sustain_spec;
 }

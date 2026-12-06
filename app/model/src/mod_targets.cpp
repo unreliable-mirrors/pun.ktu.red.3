@@ -75,7 +75,8 @@ constexpr std::array<std::string_view, engine::sound_param_count> sound_names{
     // the oscillators (ADR 0191; SHAPE's shape_a_oct... tiles, issue #169)
     "A OCT", "A CENTS", "B OCT", "B CENTS",
     // FM (ADR 0192; SHAPE's shape_fm_ratio... tiles, issue #171)
-    "FM RATIO", "FM FINE", "FM AMOUNT", "FM FDBK", "FM ATTACK", "FM DECAY", "FM SUSTAIN", "FM RELEASE", "FM VEL"};
+    "FM RATIO", "FM FINE", "FM AMOUNT", "FM FDBK", "FM ATTACK", "FM DECAY", "FM SUSTAIN", "FM RELEASE", "FM VEL",
+    "VARI"}; // ADR 0340
 constexpr std::array<std::string_view, engine::channel_param_count> channel_names{"LEVEL", "PAN"};
 constexpr std::array<std::string_view, engine::comp_param_count> comp_names{"THRESH", "RATIO",  "ATTACK",
                                                                             "RELEASE", "MAKEUP", "KNEE"};

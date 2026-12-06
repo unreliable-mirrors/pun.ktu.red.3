@@ -247,6 +247,21 @@
 // slot whose layers all read one signal filters in mono. Keymap zones and
 // oscillators have no CHANNELS (STEREO).
 //
+// VARI (issue #296, ADR 0340, 0341): a zone's live, tape-style speed, x0.25
+// to x4 (set_vari, or ZoneModFrame::vari_octaves while modulated). Every
+// voice of the zone reads at its usual rate x VARI (unit_rate x vari), the
+// notes already playing included: pitch and time move together. An
+// oscillator's and the FM operator's frequencies are multiplied by it.
+// Envelopes, fades and the tape's length are not affected. VARI is worked
+// out per zone in steps of vari_step frames of engine time, as the mean of
+// its target, in octaves, over the last 20 ms: a turned knob is a 20 ms
+// ramp, linear in pitch, that lands exactly. A rate changes between frames,
+// never the position, so nothing jumps. A live voice's shifter input takes
+// it at its next chunk: it is heard turn_lead() frames later, and the heard
+// position follows. RESUME's path gets a segment at VARI's rate at most
+// every 1/64 of the tape while VARI moves. At x1 a voice renders bit for bit
+// as without VARI.
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -319,6 +334,7 @@ struct ZoneModFrame {
     // 100), A and B; ignored for a sample.
     double osc_semitones[2] = {0.0, 0.0};
     FmTargets fm; // issue #170
+    double vari_octaves = 0.0; // issue #296: VARI's target, log2 (-2..+2)
 };
 
 // Where a note's sound comes from (see the top of this file).
@@ -657,6 +673,17 @@ public:
     // reads its output (see the top of this file).
     static constexpr std::uint32_t fm_lookahead = 1024;
 
+    // Audio thread (issue #296). Sets zone z's VARI, clamped to x0.25..x4 (NaN:
+    // ignored); its voices follow over 20 ms. The first call after reset()
+    // sets it at once. The engine calls it once per block.
+    static constexpr double min_vari = 0.25;
+    static constexpr double max_vari = 4.0;
+    static constexpr std::uint32_t vari_step = 16; // frames
+    void set_vari(double vari) noexcept { set_vari(0, vari); }
+    void set_vari(std::size_t z, double vari) noexcept;
+    // The zone's VARI as last rendered (smoothed, modulation included).
+    [[nodiscard]] double vari(std::size_t z = 0) const noexcept { return zones_[z].vari.now; }
+
     // Audio thread (issue #114, see the top of this file): zone z's values
     // for this block, frames[k] for the sub-block of `sub_block` frames that
     // starts at engine sample time block_start + k * sub_block, k < count
@@ -754,16 +781,21 @@ private:
         // Turns, loop wraps and jumps fed to the shifter but not heard yet,
         // oldest first (a ring): at the voice's frames_played `at`, the heard
         // rate flips (a turn) or the heard position moves to `position`.
+        // Issue #296: or the heard speed becomes `position` frames per
+        // frame (`speed`: VARI moved the input's).
         struct Pending {
             std::int64_t at = 0;
             double position = 0.0;
             bool flip = false;
+            bool speed = false;
         };
-        static constexpr std::uint32_t max_turns = 64;
+        static constexpr std::uint32_t max_turns = 256; // VARI moving: one a chunk, ~75 at once with FM
         Pending turn_at[max_turns] = {};
         std::uint32_t turn_head = 0;
         std::uint32_t turn_count = 0;
-        std::uint32_t moves = 0; // pending entries that move the position (not flips)
+        std::uint32_t moves = 0; // pending entries that move the position (not flips or speeds)
+        std::uint32_t speeds = 0; // pending entries that change the speed (issue #296)
+        double fed_speed = 0.0;   // |feed_rate| of the last input fed
         std::int64_t first = 0;  // the first output frame made for this voice (GLIDE: a voice moved onto it)
         double applied = 0.0;    // the shift set on the shifter (GLIDE, ADR 0205)
     };
@@ -888,6 +920,13 @@ private:
         // varispeed_glide_step frames.
         bool varispeed = false;
         double base_rate = 0.0;
+        // VARI (issue #296): |rate| at x1, and the VARI its reads are at (a
+        // live voice: its feed). RESUME: the VARI of the path's last segment,
+        // and the frames_played from which it may get one for another.
+        double unit_rate = 0.0;
+        double vari = 1.0;
+        double path_vari = 1.0;
+        std::int64_t path_next = 0;
         // CHANNELS (issue #294, ADR 0337): what it reads of a stereo sample
         // (its root, a copy, a live shifter's feed, a landing's plain read);
         // anything but STEREO reads one signal for both sides (a mono read,
@@ -953,6 +992,10 @@ private:
     std::uint32_t land_frames_ = 480;
     double inv_land_ = 1.0 / 480.0;
     int legato_uncached_[2] = {-1, -1};
+    // render() for `frames` frames from engine time `start`, into the buffers
+    // from `offset` on, with VARI worked out for them.
+    void render_span(float* const* lefts, float* const* rights, std::uint32_t offset, std::uint32_t frames,
+                     std::int64_t start) noexcept;
     // Every voice's render for `frames` frames from engine time `start`, into
     // the buffers from `offset` on (render() in pieces while voices wait).
     void render_part(float* const* lefts, float* const* rights, std::uint32_t offset, std::uint32_t frames,
@@ -975,6 +1018,43 @@ private:
         std::int64_t since = 0;
         bool down = false;
     };
+    // A zone's VARI (issue #296), in octaves unless said. Piece p is the
+    // engine frames [p, p + 1) x vari_step.
+    struct Vari {
+        static constexpr std::uint32_t max_window = 256;
+        static constexpr std::uint32_t max_pieces = 513; // of one render span
+        double setting = 1.0; // the last set_vari(), as given
+        double base = 0.0;    // and its octaves
+        bool fresh = true;    // no set_vari() since reset()
+        double window[max_window] = {}; // the last vari_window_ targets (a ring)
+        std::uint32_t next = 0;         // the oldest
+        std::uint32_t steady = max_window; // pieces the target has been `target` for (saturates)
+        double target = 0.0;
+        double octaves = 0.0; // the mean of the window
+        double now = 1.0;     // 2^octaves: the VARI of piece `piece`
+        std::int64_t piece = INT64_MIN; // the last one worked out
+        // The render's span: while `moving`, each piece's VARI, from `first`.
+        bool moving = false;
+        std::int64_t first = 0;
+        std::uint32_t count = 0;
+        double curve[max_pieces] = {};
+    };
+    std::uint32_t vari_window_ = 60; // pieces in 20 ms
+    // Works out every zone's VARI from `start` for the frames it returns
+    // (<= frames; fewer only for a longer span than the curve holds).
+    std::uint32_t prepare_vari(std::int64_t start, std::uint32_t frames) noexcept;
+    // True if the zone's VARI can't change before the next set_vari().
+    [[nodiscard]] bool vari_settled(const Vari& s) const noexcept
+    {
+        return s.steady >= vari_window_ && s.target == s.base;
+    }
+    [[nodiscard]] static double vari_at(const Vari& s, std::int64_t time) noexcept;
+    // Sets the voice's reads (a live one: its feed) to unit_rate x vari.
+    static void apply_vari(Voice& v, double vari) noexcept;
+    // RESUME: VARI differs from the path's last segment's.
+    [[nodiscard]] static bool path_behind(const Voice& v) noexcept { return v.path != nullptr && v.vari != v.path_vari; }
+    // A heard move of v's live shifter: `rate` and `position` are the heard ones.
+    static void hear_pending(Voice& v, const ShifterState::Pending& p, double& position, double& rate) noexcept;
     // A zone's state (issue #29): everything set per zone, and its keys.
     struct Zone {
         PlayDirection direction = PlayDirection::forward; // the last set_direction()
@@ -1002,6 +1082,7 @@ private:
         // sub-block's while modulated), and the last set_fm().
         FmSettings fm_settings;
         FmTargets fm_targets = pun::engine::fm_targets(FmSettings{}, 48000.0);
+        Vari vari; // issue #296
         KeyTape keys[128] = {};
         double tape_length = 0.0;      // frames; 0: the tape is off (as of the zone's last note on)
         double rewind_per_frame = 0.0; // tape frames rewound per frame with the key up; 0: at once
@@ -1072,7 +1153,10 @@ private:
     void feed(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept;
     template <Resampler R, bool Stereo>
     void feed_any(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept;
+    // One layer at its zone's VARI (issue #296), piece by piece while it moves.
     std::uint32_t render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // The same at the VARI it has.
+    std::uint32_t render_source(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // A sample layer (any source but osc) through its resampler.
     std::uint32_t render_sample(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // VARISPEED (issue #261): a sliding layer in pieces of
@@ -1080,7 +1164,7 @@ private:
     // output doesn't depend on how a render is split), each at the rate of
     // the slide at its first frame; then as before.
     std::uint32_t render_varispeed_glide(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
-    // |rate| = base_rate x 2^(semitones / 12), the voice's direction kept
+    // |rate| = base_rate x 2^(semitones / 12) x VARI, the voice's direction kept
     // (and a turn's old read's).
     static void set_varispeed_rate(Voice& v, double semitones) noexcept;
     // GLIDE on a zone with a keymap sound (issue #261): every held layer of

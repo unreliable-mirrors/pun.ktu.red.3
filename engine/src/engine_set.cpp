@@ -406,6 +406,7 @@ void clamp_set_channel(SetChannel& c) noexcept
 {
     c.level_db = clamp_db(c.level_db, track_level_max_db, 0.0f);
     c.pan = finite_clamp(c.pan, -1.0f, 1.0f, 0.0f);
+    c.vari = finite_clamp(c.vari, static_cast<float>(VoicePool::min_vari), static_cast<float>(VoicePool::max_vari), 1.0f);
     clamp_comp(c.comp);
     for (SetFxSlot& s : c.fx.slots) {
         clamp_fx_slot(s);
@@ -754,6 +755,7 @@ SetChannel Engine::channel_set(std::size_t track) const
     c.pan = ch.pan();
     c.mute = ch.muted();
     c.solo = ch.soloed();
+    c.vari = track_vari(track);
     c.comp = comp_set(comps_[track]);
     c.fx = fx_set(track);
     c.midi_fx = midi_fx_set(track);
@@ -792,6 +794,9 @@ void Engine::restore_channel(std::size_t t, const SetChannel& want)
     }
     if (have.solo != want.solo) {
         set_track_solo(t, want.solo);
+    }
+    if (have.vari != want.vari) { // issue #296
+        set_track_vari(t, want.vari);
     }
     if (have.comp.on != want.comp.on) {
         set_track_comp_on(t, want.comp.on);

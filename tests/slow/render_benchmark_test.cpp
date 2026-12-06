@@ -87,6 +87,11 @@
 // zone VARISPEED: no copies, each voice reads its zone's sample at the pitch
 // ratio (-1 to +2 semitones, so above the root the sinc reads widen). Gated;
 // its mean reported against keymap's.
+// VARI rows (issue #296, ADR 0340; "vari"): cache's 64 cached voices spread over
+// 16 tracks (as t16-c) with one 2 Hz LFO sweeping every track's VARI over its
+// whole range, x0.25 to x4, all of them together: the rates move all the
+// time, and above x1 every sinc read widens. The sound loops whole, so no
+// voice runs out. Gated; its mean reported against cache's.
 // SPECTRUM rows (issue #223, ADR 0249; "spectrum"): cache with 8 analysis
 // taps on, MAIN and the POST of tracks 1-7 (the voices on track 1, the
 // other six read as silence), each read every 12 blocks (about 30 Hz)
@@ -117,7 +122,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi, t16-pan, t16-delay, t16-reverb, t16-eq,
-// t16-compfx, t16-comp, t16-x8, master, osc, fm, glide, stretch, keymap, keymap-vs, spectrum, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-compfx, t16-comp, t16-x8, master, osc, fm, glide, stretch, keymap, keymap-vs, vari, spectrum, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -267,6 +272,7 @@ struct Row {
     bool stretch = false;     // issue #188: cache on a BARS sound with KEEP PITCH, its stretched copy playing ("stretch")
     bool keymap = false;      // issue #196: 64 voices over the zones of a 3-layer keymap, cached ("keymap")
     bool varispeed = false;   // issue #261: with keymap, every zone VARISPEED, nothing cached ("keymap-vs")
+    bool vari = false;        // issue #296: 64 cached voices over 16 tracks, an LFO on every track's VARI ("vari")
     bool spectrum = false;    // issue #223: cache with 8 analysis taps, MAIN + 7 tracks' POST ("spectrum")
     std::uint32_t block = 128;
     double rate = 48000.0;
@@ -282,6 +288,9 @@ struct Row {
     {
         if (keymap) {
             return varispeed ? "keymap-vs" : "keymap";
+        }
+        if (vari) {
+            return "vari";
         }
         if (spectrum) {
             return "spectrum";
@@ -546,6 +555,11 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
             }
         }
         s->zone.keymap = pun::engine::Keymap::make(std::move(zones));
+    }
+    if (row.vari) { // issue #296: the whole sound loops (at up to x4 it would end)
+        s->zone.loop.on = true;
+        s->zone.loop.start = 0;
+        s->zone.loop.end = s->zone.sample->frames();
     }
     if (row.osc) { // issue #168: a SAW instead of the sample (ignored), no cache
         s->zone.osc.wave = pun::engine::OscWave::saw;
@@ -851,6 +865,21 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             }
         }
         REQUIRE(engine.modulation().assignment_count() == 16 * row.tracks);
+    }
+    // VARI rows (issue #296): one LFO on every track's VARI, its whole range.
+    if (row.vari) {
+        using namespace pun::engine;
+        ModulatorSettings s = default_modulator_settings(ModType::lfo);
+        s.values[static_cast<std::size_t>(LfoSetting::rate_mode)] = static_cast<float>(LfoRateMode::free);
+        s.values[static_cast<std::size_t>(LfoSetting::free_hz)] = 2.0f;
+        REQUIRE(engine.set_modulator(0, s) == ModResult::ok);
+        for (std::uint32_t t = 0; t < row.tracks; ++t) {
+            ModAssignment a;
+            a.target = sound_address(t, SoundParam::vari);
+            a.from = -0.5f;
+            a.to = 0.5f;
+            REQUIRE(engine.assign_modulation(a) == ModResult::ok);
+        }
     }
     // DISTORTION rows (issue #44): one distortion per track, default settings.
     if (row.dist) {
@@ -1201,7 +1230,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             (void)engine.set_track_comp_on(t, false);
         }
     }
-    if (row.mod) { // no modulation for the next rows (from their prepare)
+    if (row.mod || row.vari) { // no modulation for the next rows (from their prepare)
         for (std::size_t m = 0; m < pun::engine::modulator_count; ++m) {
             if (engine.clear_modulator(m) == pun::engine::ModResult::queue_full) {
                 engine.prepare(row.rate, row.block);
@@ -1344,6 +1373,10 @@ std::vector<Row> benchmark_rows()
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().keymap = true;
             rows.back().varispeed = true;
+            // VARI (issue #296): 64 cached voices over 16 tracks, every track's VARI swept. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().tracks = 16;
+            rows.back().vari = true;
             // SPECTRUM (issue #223): cache with 8 analysis taps on. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().spectrum = true;
@@ -1751,6 +1784,22 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
         std::printf("  %-6s %-6s mod16 mean %.1f us, t16-fx %.1f us: %+.1f%% (%+.1f us = %+.2f%% of the block): %s\n",
                     r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.mean_us, base->mean_us, over,
                     r.mean_us - base->mean_us, r.pct(r.mean_us - base->mean_us), over < 5.0 ? "within" : "over");
+    }
+    // Issue #296: VARI's mean against cache's, when both ran; reported.
+    std::printf("\nvari (mean against cache's, same layout and resampler; reported):\n");
+    for (const Result& r : results) {
+        if (!r.row.vari) {
+            continue;
+        }
+        const auto base = std::find_if(results.begin(), results.end(), [&](const Result& b) {
+            return b.row.family() == "cache" && b.row.stereo == r.row.stereo && b.row.voices == 64 &&
+                   b.row.resampler.kind == r.row.resampler.kind && b.row.gate_setting();
+        });
+        if (base != results.end()) {
+            std::printf("  %-6s %-6s vari mean %.1f us, worst %.1f%%; cache %.1f us: %+.1f%%\n",
+                        r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.mean_us, r.pct(r.worst_us),
+                        base->mean_us, 100.0 * (r.mean_us / base->mean_us - 1.0));
+        }
     }
     // Issue #223 (ADR 0249): the 8 analysis taps' mean against cache's (same
     // layout and resampler), when both ran. Target: within 2%; reported.

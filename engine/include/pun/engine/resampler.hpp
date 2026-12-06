@@ -92,6 +92,13 @@ public:
         const float b = channel[i + 1];
         return a + (b - a) * frac;
     }
+
+    // Two channels at one position.
+    void read_pair(const float* c0, const float* c1, double position, double increment, float& a, float& b) const noexcept
+    {
+        a = read(c0, position, increment);
+        b = read(c1, position, increment);
+    }
 };
 
 static_assert(Resampler<LinearResampler>);
@@ -173,6 +180,21 @@ public:
         }
         return read_scaled(channel, position, scale);
     }
+
+    // Two channels at one position: exactly read() of each. A widened read
+    // works its weights out once for both (issue #296).
+    void read_pair(const float* c0, const float* c1, double position, double increment, float& a, float& b) const noexcept
+    {
+        const double scale = increment < 0.0 ? -increment : increment;
+        if (scale <= 1.0) {
+            a = read_unscaled(c0, position);
+            b = read_unscaled(c1, position);
+            return;
+        }
+        read_scaled_pair(c0, c1, position, scale > max_scale ? max_scale : scale, a, b);
+    }
+    void read_scaled_pair(const float* c0, const float* c1, double position, double scale, float& a,
+                          float& b) const noexcept;
 
     // The kernel stretched by `scale` (> 1: the cutoff is 1 / scale of the
     // channel's Nyquist frequency). Reads frames within

@@ -958,6 +958,18 @@ public:
     bool set_track_level(std::size_t track, float db) noexcept;
     bool set_track_pan(std::size_t track, float pan) noexcept;
     bool set_track_mute(std::size_t track, bool on) noexcept;
+    // VARI (issue #296, ADR 0340; voice_pool.hpp): the track's live,
+    // tape-style speed, x0.25 to x4 (clamped), x1 at first: every voice of
+    // its sound, those playing too, plays at its usual rate x VARI, pitch and
+    // time together. Any thread; the audio thread takes it up at its next
+    // block and slides to it over 20 ms. A change bumps the set revision
+    // (SetChannel::vari). False for a track out of range or NaN.
+    // Modulated at sound_address(track, SoundParam::vari).
+    bool set_track_vari(std::size_t track, float vari) noexcept;
+    // Any thread: as set (1 for a track out of range), and as it plays now
+    // (smoothed, with its modulation; updated every block).
+    [[nodiscard]] float track_vari(std::size_t track) const noexcept;
+    [[nodiscard]] float track_vari_now(std::size_t track) const noexcept;
     // SOLO (issue #176, ADR 0203). Any thread. While any track is soloed,
     // every track not soloed is silent on MAIN (MUTE's fade);
     // a muted track stays silent soloed or not; a cued
@@ -2475,6 +2487,11 @@ private:
     // buses (planar: track t's left at 2t, right at 2t + 1, max_block_size
     // frames each) sized in prepare().
     std::unique_ptr<TrackChannel[]> channels_;
+    struct TrackVari { // issue #296
+        std::atomic<float> set{1.0f};
+        std::atomic<float> now{1.0f};
+    };
+    std::unique_ptr<TrackVari[]> varis_;
     std::vector<float> buses_;
     std::vector<float*> bus_chunk_;          // audio thread: lefts then rights, at the chunk's frame (VoicePool::render)
     std::vector<std::uint8_t> bus_used_;     // audio thread: the bus holds this block's sound (cleared at the next)
@@ -2696,6 +2713,8 @@ private:
         BalanceGains balance;
         int b_offset = 0;
         FmTargets fm; // issue #170
+        float vari = 1.0f;         // issue #296: the track's, at this block
+        double vari_octaves = 0.0; // and its log2
         std::uint32_t done = 0; // sub-blocks worked out in this block
         bool on = false;        // the pool has this track's frames
         const ProjectSnapshot* base_of = nullptr; // issue #119: the snapshot the values above are of

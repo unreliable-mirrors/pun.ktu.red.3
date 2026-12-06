@@ -235,13 +235,14 @@ struct SetMidiFxChain {
     bool operator==(const SetMidiFxChain&) const = default;
 };
 
-// A track's channel strip: Level, Pan, MUTE, SOLO (issue #176),
+// A track's channel strip: Level, Pan, MUTE, SOLO (issue #176), VARI (issue #296),
 // the compressor, TRACK FX and MIDI FX.
 struct SetChannel {
     float level_db = 0.0f; // -inf to +6
     float pan = 0.0f;      // -1 to +1
     bool mute = false;
     bool solo = false;
+    float vari = 1.0f; // ADR 0340: the track's live speed, 0.25 to 4
     SetCompressor comp;
     SetFxChain fx;
     SetMidiFxChain midi_fx;

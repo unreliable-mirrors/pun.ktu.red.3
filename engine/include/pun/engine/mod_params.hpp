@@ -84,8 +84,11 @@ enum class SoundParam : std::uint8_t {
     fm_sustain,
     fm_release,
     fm_vel,
+    // ADR 0340 (issue #296): VARI, the track's live speed (Engine::
+    // set_track_vari), in slot A.
+    vari,
 };
-inline constexpr std::size_t sound_param_count = 27;
+inline constexpr std::size_t sound_param_count = 28;
 inline constexpr std::uint8_t sound_slot_a = 0;
 inline constexpr std::uint8_t sound_slot_b = 1;
 // The slot a sound parameter lives in.
@@ -248,6 +251,8 @@ inline constexpr ModParamSpec sound_fm_ratio_spec{0.5f, 16.0f, ModCurve::log};
 inline constexpr ModParamSpec sound_fm_fine_spec{-50.0f, 50.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_fm_amount_spec{0.0f, 10.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_fm_feedback_spec{0.0f, 1.0f, ModCurve::linear};
+// VARI (ADR 0340): x0.25..x4, log: 0.5 is x1, and 1/48 a semitone.
+inline constexpr ModParamSpec sound_vari_spec{0.25f, 4.0f, ModCurve::log};
 // A sound parameter's spec.
 [[nodiscard]] const ModParamSpec& sound_param_spec(SoundParam param) noexcept;
 

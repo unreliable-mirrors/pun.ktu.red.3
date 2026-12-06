@@ -431,6 +431,7 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
         case SoundParam::fm_sustain: value = zone.fm.envelope.sustain_level; break;
         case SoundParam::fm_release: value = static_cast<float>(zone.fm.envelope.release_seconds); break;
         case SoundParam::fm_vel: value = zone.fm.env_velocity; break;
+        case SoundParam::vari: value = sound_mod_[t].vari; break; // issue #296: the track's
         }
         spec = &sound_param_spec(p);
         break;
@@ -711,6 +712,10 @@ void Engine::sound_mod_update() noexcept
             st.balance = balance_gains(zone);
             st.fm = fm_targets(zone.fm, sample_rate_);
         }
+        if (st.done == 0) { // VARI (issue #296) is the track's, not the snapshot's: once per block
+            st.unit[static_cast<std::size_t>(SoundParam::vari)] = mod_to_unit(sound_vari_spec, st.vari);
+            st.vari_octaves = std::log2(static_cast<double>(st.vari));
+        }
         ZoneModFrame* frames = sound_mod_frames_.data() + t * sound_mod_stride_;
         for (std::uint32_t k = st.done; k < upto; ++k) {
             // A parameter's value in sub-block k (units); `moved` when it differs from the zone's.
@@ -781,6 +786,9 @@ void Engine::sound_mod_update() noexcept
             fm.envelope.release_seconds = value(SoundParam::fm_release, fm.envelope.release_seconds);
             fm.env_velocity = static_cast<float>(value(SoundParam::fm_vel, fm.env_velocity));
             f.fm = moved ? fm_targets(fm, sample_rate_) : st.fm;
+            moved = false; // issue #296
+            const double vari = value(SoundParam::vari, st.vari);
+            f.vari_octaves = moved ? std::log2(vari) : st.vari_octaves;
         }
         st.done = std::max(st.done, upto);
         if (st.done > 0) {

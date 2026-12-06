@@ -75,6 +75,7 @@ Engine::Engine(const EngineConfig& config)
     voice_position_hz_ = config.voice_position_hz;
     played_notes_bars_ = config.played_notes_bars;
     channels_ = std::make_unique<TrackChannel[]>(track_count_); // issue #41
+    varis_ = std::make_unique<TrackVari[]>(track_count_);       // issue #296
     bus_chunk_.assign(track_count_ * 2, nullptr);
     bus_used_.assign(track_count_, 0);
     channel_smoothing_ms_ = config.channel_smoothing_ms >= 0.0 ? config.channel_smoothing_ms : 0.0;
@@ -469,6 +470,26 @@ bool Engine::set_track_pan(std::size_t track, float pan) noexcept
     }
     note_set_change(before, channels_[track].pan());
     return true;
+}
+
+bool Engine::set_track_vari(std::size_t track, float vari) noexcept
+{
+    if (track >= track_count_ || vari != vari) {
+        return false;
+    }
+    vari = std::clamp(vari, static_cast<float>(VoicePool::min_vari), static_cast<float>(VoicePool::max_vari));
+    note_set_change(varis_[track].set.exchange(vari, std::memory_order_relaxed), vari);
+    return true;
+}
+
+float Engine::track_vari(std::size_t track) const noexcept
+{
+    return track < track_count_ ? varis_[track].set.load(std::memory_order_relaxed) : 1.0f;
+}
+
+float Engine::track_vari_now(std::size_t track) const noexcept
+{
+    return track < track_count_ ? varis_[track].now.load(std::memory_order_relaxed) : 1.0f;
 }
 
 bool Engine::set_track_mute(std::size_t track, bool on) noexcept
@@ -1590,6 +1611,11 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             pool_.set_fm(in.track, zone);                  // sounding notes follow the FM (issue #170)
         }
     }
+    for (std::size_t t = 0; t < track_count_; ++t) { // issue #296: the voices slide to a moved VARI
+        const float vari = varis_[t].set.load(std::memory_order_relaxed);
+        sound_mod_[t].vari = vari;
+        pool_.set_vari(t, static_cast<double>(vari));
+    }
     const float gain = master_gain_.load(std::memory_order_relaxed);
     // CUE (issue #52): live when its pair is within the outputs, past MAIN's.
     const std::uint32_t cue_first = cue_first_.load(std::memory_order_relaxed);
@@ -1717,6 +1743,9 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         }
         advance_clock(pos, end);
         pos = end;
+    }
+    for (std::size_t t = 0; t < track_count_; ++t) { // issue #296
+        varis_[t].now.store(static_cast<float>(pool_.vari(t)), std::memory_order_relaxed);
     }
     mod_.advance(frames); // issue #108: every sub-block (the channels read them below)
     midi_fx_mod_update(); // issue #115: the block's last sub-block, which the next block starts with

@@ -1064,6 +1064,9 @@ juce::var channel_to_json(const engine::SetChannel& c)
     o->setProperty("pan", static_cast<double>(c.pan));
     o->setProperty("mute", c.mute);
     o->setProperty("solo", c.solo); // issue #176
+    if (c.vari != 1.0f) {
+        o->setProperty("vari", static_cast<double>(c.vari)); // issue #296
+    }
     // No "sends" since ADR 0245 (issue #221).
     o->setProperty("comp", comp_to_json(c.comp));
     o->setProperty("fx", fx_to_json(c.fx));
@@ -1082,6 +1085,7 @@ void channel_from_json(const juce::var& o, engine::SetChannel& c, std::array<Leg
     c.pan = float_or(o, "pan", c.pan);
     c.mute = bool_or(o, "mute", c.mute);
     c.solo = bool_or(o, "solo", c.solo); // issue #176: absent (an older set) is off
+    c.vari = float_or(o, "vari", c.vari); // issue #296: absent is x1
     if (const auto* sends = o["sends"].getArray()) {
         present = true;
         for (std::size_t i = 0; i < legacy.size() && i < static_cast<std::size_t>(sends->size()); ++i) {
@@ -1567,11 +1571,12 @@ constexpr std::array<const char*, engine::sound_param_count> sound_param_keys{
     "a_cents",        "b_oct",        "b_cents",
     // FM (issue #170, ADR 0192)
     "fm_ratio",       "fm_fine",      "fm_amount",      "fm_feedback",    "fm_attack",
-    "fm_decay",       "fm_sustain",   "fm_release",     "fm_vel"};
+    "fm_decay",       "fm_sustain",   "fm_release",     "fm_vel",
+    "vari"}; // issue #296
 constexpr std::array<const char*, engine::channel_param_count> channel_param_keys{"level", "pan"};
 constexpr std::array<const char*, engine::mod_domain_count> mod_domain_names{
     "sound", "midi_fx", "track_fx", "channel", "track_comp", "master", "modulator"};
-static_assert(static_cast<int>(engine::SoundParam::fm_vel) == 26 && static_cast<int>(engine::ChannelParam::pan) == 1 &&
+static_assert(static_cast<int>(engine::SoundParam::vari) == 27 && static_cast<int>(engine::ChannelParam::pan) == 1 &&
               static_cast<int>(engine::ModDomain::modulator) == 6);
 
 template <std::size_t N>
