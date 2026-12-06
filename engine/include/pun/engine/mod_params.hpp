@@ -128,7 +128,7 @@ inline constexpr std::uint8_t master_limit_slot = 1;
 inline constexpr std::uint8_t master_level_slot = 2;
 
 // The modulators' own settings (issue #117, ADR 0145): global; the slot is
-// the modulator (0..15, M1..M16), the parameter its setting's index (0..19,
+// the modulator (0..15, M1..M16), the parameter its setting's index (0..20,
 // ModulatorSettings::values). What an index means, and whether it is
 // modulatable, is the type's of the target modulator
 // (modulator_setting_mod_spec in mod_matrix.hpp): the address stays when
@@ -136,7 +136,7 @@ inline constexpr std::uint8_t master_level_slot = 2;
 // is continuous; otherwise it is ignored (as TRACK FX, ADR 0143). A
 // modulator can't target its own settings (the bank refuses it).
 inline constexpr std::size_t modulator_mod_slots = 16;  // modulator_count
-inline constexpr std::size_t modulator_mod_params = 20; // mod_setting_count
+inline constexpr std::size_t modulator_mod_params = 21; // mod_setting_count
 
 struct ModAddress {
     ModDomain domain = ModDomain::channel;
@@ -185,7 +185,7 @@ struct ModAddress {
     return {ModDomain::master, 0, static_cast<std::uint8_t>(slot), static_cast<std::uint8_t>(param)};
 }
 
-// A setting (0..19) of modulator `m` (0..15).
+// A setting (0..20) of modulator `m` (0..15).
 [[nodiscard]] constexpr ModAddress modulator_setting_address(std::size_t m, std::size_t setting) noexcept
 {
     return {ModDomain::modulator, 0, static_cast<std::uint8_t>(m), static_cast<std::uint8_t>(setting)};

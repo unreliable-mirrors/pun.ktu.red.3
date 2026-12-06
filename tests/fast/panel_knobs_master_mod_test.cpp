@@ -255,31 +255,33 @@ TEST_CASE("panel knobs modulators: the editor's panel id and each type's control
         CHECK(m.kind_of(1) == KnobControlKind::choice(2)); // PICKUP / JUMP: a choice, not a switch
     }
 
-    // STEP: Count and Length, the steps up to its count (the grid, from the
-    // top row), then Glide and Retrig.
+    // STEP: Count, Length and Feel (issue #285), the steps up to its count
+    // (the grid, from the top row), then Glide and Retrig.
     {
         auto s = u::mod_type_settings(e::ModType::step, true);
         const auto n = u::step_count_of(s);
         const auto p = u::mod_knob_panel(8, s);
         const auto& names = p.controls;
-        REQUIRE(names.size() == n + 5);
+        REQUIRE(names.size() == n + 6);
         CHECK(names[0] == "mod_m09_type");
         CHECK(names[1] == "mod_m09_step_count");
         CHECK(names[2] == "mod_m09_step_length");
-        CHECK(names[3] == "mod_m09_step_v01");
-        CHECK(names[n + 2] == (n == 16 ? "mod_m09_step_v16" : (n == 8 ? "mod_m09_step_v08" : "mod_m09_step_v04")));
-        CHECK(names[n + 3] == "mod_m09_step_glide");
-        CHECK(names[n + 4] == "mod_m09_step_retrigger");
+        CHECK(names[3] == "mod_m09_step_feel");
+        CHECK(names[4] == "mod_m09_step_v01");
+        CHECK(names[n + 3] == (n == 16 ? "mod_m09_step_v16" : (n == 8 ? "mod_m09_step_v08" : "mod_m09_step_v04")));
+        CHECK(names[n + 4] == "mod_m09_step_glide");
+        CHECK(names[n + 5] == "mod_m09_step_retrigger");
         CHECK(p.kind_of(1) == KnobControlKind::choice(6)); // 3 4 6 8 12 16
         CHECK(p.kind_of(2) == KnobControlKind::choice(5));
-        CHECK_FALSE(p.kind_of(3).stepped());
-        CHECK(p.kind_of(n + 4) == KnobControlKind::choice(2));
+        CHECK(p.kind_of(3) == KnobControlKind::choice(3)); // STRAIGHT TRIPLET DOTTED
+        CHECK_FALSE(p.kind_of(4).stepped());
+        CHECK(p.kind_of(n + 5) == KnobControlKind::choice(2));
         // Another count: the list recomputed (Glide and Retrig move with the
         // steps; the type and Count keep their knobs).
         s.values[static_cast<std::size_t>(e::StepSetting::count)] = 0.0f; // 4 steps
         const auto four = u::mod_knob_panel(8, s);
-        REQUIRE(four.controls.size() == 4 + 5);
-        CHECK(four.controls[7] == "mod_m09_step_glide");
+        REQUIRE(four.controls.size() == 4 + 6);
+        CHECK(four.controls[8] == "mod_m09_step_glide");
         CHECK(four.controls[0] == names[0]);
         CHECK(four.controls[1] == names[1]);
     }

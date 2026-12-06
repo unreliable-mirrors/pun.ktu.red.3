@@ -86,6 +86,17 @@ std::string_view pick(std::span<const std::string_view> names, int i)
     return names[static_cast<std::size_t>(std::clamp(i, 0, static_cast<int>(names.size()) - 1))];
 }
 
+// A synced length with its feel (LfoFeel): "1/8T", "1 BAR D".
+std::string with_feel(std::string r, int feel)
+{
+    if (feel == static_cast<int>(engine::LfoFeel::triplet)) {
+        r += r.find(' ') != std::string::npos ? " T" : "T";
+    } else if (feel == static_cast<int>(engine::LfoFeel::dotted)) {
+        r += r.find(' ') != std::string::npos ? " D" : "D";
+    }
+    return r;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -131,14 +142,13 @@ std::string lfo_rate_text(const ModulatorSettings& s)
         std::snprintf(b, sizeof b, hz < 10.0f ? "%.2f HZ" : "%.1f HZ", static_cast<double>(hz));
         return b;
     }
-    std::string r(pick(lfo_divisions, choice(s, LfoSetting::division)));
-    const int feel = choice(s, LfoSetting::feel);
-    if (feel == static_cast<int>(engine::LfoFeel::triplet)) {
-        r += r.find(' ') != std::string::npos ? " T" : "T";
-    } else if (feel == static_cast<int>(engine::LfoFeel::dotted)) {
-        r += r.find(' ') != std::string::npos ? " D" : "D";
-    }
-    return r;
+    return with_feel(std::string(pick(lfo_divisions, choice(s, LfoSetting::division))), choice(s, LfoSetting::feel));
+}
+
+std::string step_length_text(const ModulatorSettings& s)
+{
+    using engine::StepSetting;
+    return with_feel(std::string(pick(grid_names, choice(s, StepSetting::length))), choice(s, StepSetting::feel));
 }
 
 std::string modulator_summary(const ModulatorSettings& s)
@@ -189,7 +199,7 @@ std::string modulator_summary(const ModulatorSettings& s)
         using engine::StepSetting;
         const auto count = engine::step_count_of_stored(static_cast<std::size_t>(std::max(0, choice(s, StepSetting::count))));
         const bool scene = choice(s, StepSetting::retrigger) == static_cast<int>(engine::StepRetrigger::scene);
-        return join({std::to_string(count) + " STEPS", std::string(pick(grid_names, choice(s, StepSetting::length))),
+        return join({std::to_string(count) + " STEPS", step_length_text(s),
                      scene ? "SCENE" : ""});
     }
     case ModType::macro: {
@@ -705,9 +715,10 @@ constexpr std::array<ModCtl, 5> env_bottom{ModCtl::env_attack, ModCtl::env_decay
 constexpr std::array<ModCtl, 2> note_choices{ModCtl::note_source, ModCtl::note_release};
 constexpr std::array<ModCtl, 4> note_knobs{ModCtl::note_low, ModCtl::note_high, ModCtl::note_glide,
                                            ModCtl::note_track};
-constexpr std::array<ModCtl, 3> step_choices{ModCtl::step_count, ModCtl::step_length, ModCtl::step_retrigger};
+constexpr std::array<ModCtl, 4> step_choices{ModCtl::step_count, ModCtl::step_length, ModCtl::step_feel,
+                                             ModCtl::step_retrigger};
 constexpr std::array<ModCtl, 1> step_knobs{ModCtl::step_glide};
-constexpr std::array<ModCtl, 2> step_top{ModCtl::step_count, ModCtl::step_length};
+constexpr std::array<ModCtl, 3> step_top{ModCtl::step_count, ModCtl::step_length, ModCtl::step_feel}; // #285
 constexpr std::array<ModCtl, 2> step_bottom{ModCtl::step_glide, ModCtl::step_retrigger};
 constexpr std::array<ModCtl, 2> scene_knobs{ModCtl::scene_default, ModCtl::scene_smooth};
 constexpr std::array<ModCtl, 1> scene_bottom{ModCtl::scene_smooth}; // Default: the grid's DEFAULT bar
@@ -866,6 +877,7 @@ bool mod_ctl_is_choice(ModCtl ctl) noexcept
     case ModCtl::note_release:
     case ModCtl::step_count:
     case ModCtl::step_length:
+    case ModCtl::step_feel:
     case ModCtl::step_retrigger: return true;
     default: return false;
     }
@@ -905,6 +917,7 @@ std::string_view mod_ctl_key(ModCtl ctl) noexcept
     case ModCtl::note_track: return "note_track";
     case ModCtl::step_count: return "step_count";
     case ModCtl::step_length: return "step_length";
+    case ModCtl::step_feel: return "step_feel";
     case ModCtl::step_glide: return "step_glide";
     case ModCtl::step_retrigger: return "step_retrigger";
     case ModCtl::scene_default: return "scene_default";
@@ -919,7 +932,8 @@ std::string_view mod_ctl_label(ModCtl ctl) noexcept
     switch (ctl) {
     case ModCtl::lfo_shape: return "Shape";
     case ModCtl::lfo_rate_mode: return "Rate Mode";
-    case ModCtl::lfo_feel: return "Feel";
+    case ModCtl::lfo_feel:
+    case ModCtl::step_feel: return "Feel";
     case ModCtl::lfo_retrigger: return "Retrig";
     case ModCtl::lfo_rate: return "Rate";
     case ModCtl::lfo_phase: return "Phase";
@@ -1046,6 +1060,7 @@ std::size_t mod_ctl_setting(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::note_track: return at(NoteSetting::note_track);
     case ModCtl::step_count: return at(StepSetting::count);
     case ModCtl::step_length: return at(StepSetting::length);
+    case ModCtl::step_feel: return at(StepSetting::feel);
     case ModCtl::step_glide: return at(StepSetting::glide_ms);
     case ModCtl::step_retrigger: return at(StepSetting::retrigger);
     case ModCtl::scene_default: return at(engine::SceneModSetting::default_value);
@@ -1078,7 +1093,8 @@ std::span<const std::string_view> mod_ctl_choices(ModCtl ctl) noexcept
     switch (ctl) {
     case ModCtl::lfo_shape: return shape_choices;
     case ModCtl::lfo_rate_mode: return rate_mode_choices;
-    case ModCtl::lfo_feel: return feel_choices;
+    case ModCtl::lfo_feel:
+    case ModCtl::step_feel: return feel_choices;
     case ModCtl::lfo_retrigger: return retrigger_choices;
     case ModCtl::random_trigger:
     case ModCtl::env_trigger: return trigger_choices;
@@ -2266,7 +2282,8 @@ int demo_modulator_step(const ModulatorSettings& s, double now_ms, double bpm)
     }
     const double beat = now_ms / 1000.0 * std::max(1.0, bpm) / 60.0;
     const auto count = static_cast<std::int64_t>(ui::step_count_of(s));
-    const double len = step_length_beats(static_cast<std::size_t>(std::clamp(choice(s, StepSetting::length), 0, 4)), 4);
+    const double len = step_length_beats(static_cast<std::size_t>(std::clamp(choice(s, StepSetting::length), 0, 4)),
+                                         static_cast<LfoFeel>(std::clamp(choice(s, StepSetting::feel), 0, 2)), 4);
     return static_cast<int>(static_cast<std::int64_t>(std::floor(beat / len)) % count);
 }
 

@@ -1368,7 +1368,7 @@ void ModulatorsComponent::place_editor()
     const auto m = ui_.selected();
     const auto& s = selected_settings();
     const bool typed = s.type != ModType::none;
-    // The type's columns (ENV: 5, issue #122; STEP: 2 and its grid, #123).
+    // The type's columns (ENV: 5, issue #122; STEP: 3 and its grid, #123, #285).
     const bool step = s.type == ModType::step;
     const bool scene = s.type == ModType::scene; // issue #259: 1 column and its grid
     if (shown && (layout_.ed.columns != ui::mod_type_columns(s.type) || layout_.ed.grid.empty() == (step || scene))) {

@@ -59,11 +59,12 @@ namespace pun::test {
     random.values[at(RandomSetting::note_track)] = 2.0f;
     out.push_back(random);
 
-    ModulatorSettings step = default_modulator_settings(ModType::step); // M5: 8 steps of 1/8
+    ModulatorSettings step = default_modulator_settings(ModType::step); // M5: 8 steps of 1/8 dotted
     step.values[at(StepSetting::count)] = static_cast<float>(StepCount::eight);
     step.values[at(StepSetting::length)] = 1.0f;
     step.values[at(StepSetting::glide_ms)] = 5.0f;
     step.values[at(StepSetting::retrigger)] = static_cast<float>(StepRetrigger::scene);
+    step.values[at(StepSetting::feel)] = static_cast<float>(LfoFeel::dotted); // issue #285
     for (std::size_t i = 0; i < step_max_count; ++i) {
         step.values[step_value_setting(i)] = static_cast<float>((i * 7) % 16) / 15.0f;
     }

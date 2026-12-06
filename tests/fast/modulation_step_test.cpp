@@ -214,7 +214,7 @@ float render32(Engine& engine)
 
 TEST_CASE("step: settings default and clamp; the lengths and the setting slots", "[modulation][step]")
 {
-    STATIC_REQUIRE(mod_setting_count == 20);
+    STATIC_REQUIRE(mod_setting_count == 21); // the 16 step values, then FEEL (issue #285)
     const ModulatorSettings d = default_modulator_settings(ModType::step);
     const auto v = [&](StepSetting s) { return d.values[static_cast<std::size_t>(s)]; };
     CHECK(v(StepSetting::count) == static_cast<float>(StepCount::sixteen));
@@ -481,8 +481,9 @@ TEST_CASE("step: running, tapped and retriggered does not allocate or lock",
         engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 48000), 60,
                                                       pun::test::instant_envelope()));
         for (std::uint8_t m = 0; m < 8; ++m) {
-            const ModulatorSettings s = step_mod(static_cast<StepCount>(m % step_count_choices), m % 5, 10.0f * m,
-                                                 m % 2 == 0 ? StepRetrigger::free : StepRetrigger::scene);
+            ModulatorSettings s = step_mod(static_cast<StepCount>(m % step_count_choices), m % 5, 10.0f * m,
+                                           m % 2 == 0 ? StepRetrigger::free : StepRetrigger::scene);
+            s.values[static_cast<std::size_t>(StepSetting::feel)] = static_cast<float>(m % 3); // issue #285
             REQUIRE(engine.set_modulator(m, s) == ModResult::ok);
             ModAssignment a;
             a.modulator = m;
@@ -650,4 +651,143 @@ TEST_CASE("step: 12 x 1/16, 6 x 1/8 and 3 x 1/4 loop on each 3/4 bar line, FREE 
             CHECK(bars >= 7);
         }
     }
+}
+
+// Issue #285 (ADR 0324): STEP's FEEL, straight, triplet (x 2/3) or dotted
+// (x 3/2) on the step length, as the LFO's.
+
+namespace {
+
+ModulatorSettings step_feel(StepCount count, std::size_t length, LfoFeel feel)
+{
+    ModulatorSettings s = step_mod(count, length, 0.0f);
+    set(s, StepSetting::feel, static_cast<float>(feel));
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("step: FEEL is a setting after the step values; straight by default, a choice of three",
+          "[modulation][step]")
+{
+    STATIC_REQUIRE(static_cast<std::size_t>(StepSetting::feel) == 20);
+    STATIC_REQUIRE(static_cast<std::size_t>(StepSetting::feel) == step_value_setting(step_max_count));
+    STATIC_REQUIRE(static_cast<std::size_t>(StepSetting::feel) == mod_setting_count - 1);
+    const auto feel = static_cast<std::size_t>(StepSetting::feel);
+    CHECK(default_modulator_settings(ModType::step).values[feel] == static_cast<float>(LfoFeel::straight));
+    const auto clamp = [&](float x) {
+        REQUIRE(clamp_modulator_setting(ModType::step, feel, x));
+        return x;
+    };
+    CHECK(clamp(5.0f) == 2.0f); // dotted
+    CHECK(clamp(0.6f) == 1.0f); // triplet
+    CHECK(clamp(-1.0f) == 0.0f);
+    // Not a target (a choice, as LENGTH and the LFO's FEEL).
+    CHECK(modulator_setting_mod_spec(ModType::step, feel) == nullptr);
+    CHECK(modulator_setting_mod_spec(ModType::step, step_value_setting(15)) != nullptr);
+
+    // The lengths: x 2/3 and x 3/2, as lfo_cycle_beats.
+    for (std::size_t length = 0; length < step_length_count; ++length) {
+        for (const std::uint32_t bar : {3u, 4u}) {
+            const double straight = step_length_beats(length, bar);
+            CHECK(step_length_beats(length, LfoFeel::straight, bar) == straight);
+            CHECK(step_length_beats(length, LfoFeel::triplet, bar) == Approx(straight * 2.0 / 3.0));
+            CHECK(step_length_beats(length, LfoFeel::dotted, bar) == Approx(straight * 1.5));
+        }
+    }
+    CHECK(step_length_beats(1, LfoFeel::triplet, 4) == Approx(1.0 / 3.0)); // 1/8T
+    CHECK(step_length_beats(2, LfoFeel::triplet, 4) == Approx(2.0 / 3.0)); // 1/4T
+    CHECK(step_length_beats(0, LfoFeel::dotted, 4) == 0.375);              // 1/16D
+    CHECK(step_length_beats(2, LfoFeel::dotted, 4) == 1.5);                // 1/4D
+    CHECK(step_length_beats(4, LfoFeel::dotted, 3) == 4.5);                // a 3/4 bar dotted
+
+    // Through the engine: a setting like the others.
+    Engine engine(manual_config());
+    engine.prepare(rate, 512);
+    REQUIRE(engine.set_modulator(0, step_mod(StepCount::four, 0, 0.0f)) == ModResult::ok);
+    CHECK(engine.set_modulator_setting(0, feel, 1.0f) == ModResult::ok);
+    CHECK(engine.modulation().modulator(0).values[feel] == 1.0f);
+}
+
+TEST_CASE("step: 12 x 1/8T and 6 x 1/4T loop on each 4/4 bar line, across tempo changes, at any block size",
+          "[modulation][step]")
+{
+    const double tempos[] = {120.0, 97.3, 174.0, 60.0, 133.7};
+    const auto bpm_at = [&](std::int64_t f) { return tempos[(f / 20000) % 5]; };
+    const std::vector<std::pair<StepCount, std::size_t>> cases{{StepCount::twelve, 1}, {StepCount::six, 2}};
+    for (const auto& [count, length] : cases) {
+        const std::size_t n = step_count_of(count);
+        const double len = step_length_beats(length, LfoFeel::triplet, 4);
+        REQUIRE(static_cast<double>(n) * len == Approx(4.0)); // one 4/4 bar
+        for (const auto& sizes : block_sizes) {
+            INFO("count " << n << ", length " << length << ", first block size " << sizes[0]);
+            Rig rig(step_feel(count, length, LfoFeel::triplet));
+            std::set<std::int64_t> steps;
+            const auto out = rig.run(600000, sizes, {}, bpm_at);
+            for (const Sub& s : out) {
+                // The step counted from the sub-block's bar line: step 1
+                // right after each bar line, step n at its end.
+                const double in_bar = s.beat - 4.0 * std::floor(s.beat / 4.0 + 1e-9);
+                const double in_step = in_bar - len * std::floor(in_bar / len + 1e-9);
+                if (in_step < 1e-6 || len - in_step < 1e-6) {
+                    continue; // a hair from a boundary
+                }
+                const auto expected = static_cast<std::int64_t>(std::floor(in_bar / len + 1e-9));
+                INFO("frame " << s.frame << ", beat " << s.beat << ", " << in_bar << " into the bar");
+                REQUIRE(expected < static_cast<std::int64_t>(n));
+                REQUIRE(s.value == value_of(static_cast<std::size_t>(expected)));
+                steps.insert(expected);
+            }
+            CHECK(steps.size() == n);
+            CHECK(out.back().beat > 20.0); // 5 bars and more
+        }
+    }
+}
+
+TEST_CASE("step: DOTTED steps are 1 1/2 times as long; 3 x 1/4D loop every 4 1/2 beats", "[modulation][step]")
+{
+    for (std::size_t length = 0; length < step_length_count; ++length) {
+        for (const LfoFeel feel : {LfoFeel::dotted, LfoFeel::triplet}) {
+            INFO("length " << length << ", feel " << static_cast<int>(feel));
+            Rig rig(step_feel(StepCount::sixteen, length, feel));
+            const double beats = step_length_beats(length, feel, 4);
+            for (const Sub& s : rig.run(400000, {77})) { // about 16 beats at 120
+                INFO("frame " << s.frame << ", beat " << s.beat);
+                REQUIRE(s.value == value_of(static_cast<std::size_t>(step_of(s.beat, beats, 16))));
+            }
+        }
+    }
+    // 3 x 1/4D: 1.5 beats each, the pattern again at 4.5, 9, 13.5 beats
+    // (36000 frames a step at 120).
+    Rig rig(step_feel(StepCount::three, 2, LfoFeel::dotted));
+    const auto out = rig.run(48000 * 8, {512});
+    for (const Sub& s : out) {
+        const double in_loop = s.beat - 4.5 * std::floor(s.beat / 4.5 + 1e-9);
+        const double in_step = in_loop - 1.5 * std::floor(in_loop / 1.5 + 1e-9);
+        if (in_step < 1e-6 || 1.5 - in_step < 1e-6) {
+            continue;
+        }
+        INFO("beat " << s.beat);
+        REQUIRE(s.value == value_of(static_cast<std::size_t>(std::floor(in_loop / 1.5 + 1e-9))));
+    }
+    CHECK(out.back().beat > 15.0);
+}
+
+TEST_CASE("step: a FEEL change is heard from the next sub-block, the step the grid is in under the new length",
+          "[modulation][step]")
+{
+    Rig rig(step_mod(StepCount::sixteen, 1, 0.0f)); // 1/8: 12000 frames at 120
+    (void)rig.run(30000, {512});                     // beat 1.25 at most: step 2
+    const auto straight = rig.run(512, {512});
+    CHECK(straight.back().step == static_cast<int>(step_of(straight.back().beat, 0.5, 16)));
+    rig.setting(static_cast<std::size_t>(StepSetting::feel), static_cast<float>(LfoFeel::triplet));
+    const auto triplet = rig.run(512, {512});
+    const double t = 1.0 / 3.0;
+    CHECK(triplet.front().value == value_of(static_cast<std::size_t>(step_of(triplet.front().beat, t, 16))));
+    CHECK(triplet.back().step == static_cast<int>(step_of(triplet.back().beat, t, 16)));
+    CHECK(triplet.back().step != straight.back().step);
+    rig.setting(static_cast<std::size_t>(StepSetting::feel), static_cast<float>(LfoFeel::dotted));
+    const auto dotted = rig.run(512, {512});
+    CHECK(dotted.front().value == value_of(static_cast<std::size_t>(step_of(dotted.front().beat, 0.75, 16))));
+    CHECK(dotted.back().step == static_cast<int>(step_of(dotted.back().beat, 0.75, 16)));
 }

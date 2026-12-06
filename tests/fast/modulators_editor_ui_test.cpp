@@ -316,7 +316,7 @@ TEST_CASE("modulator editor ui: STEP's tap grid tapped and dragged through a rea
     CHECK(grid.getBottom() <= 220);
     const auto& g = grid.grid();
     REQUIRE(g.count == 16);
-    CHECK(g.step[0].w >= 20);
+    CHECK(g.step[0].w >= 18);
     CHECK(tab.choice(ModCtl::step_count)->isShowing());
     CHECK(tab.knob(ModCtl::step_glide)->isShowing());
 
@@ -565,16 +565,17 @@ TEST_CASE("modulator editor ui: the parts' callbacks, the layout and learn picks
     CHECK_FALSE(tab.knob(ModCtl::note_low)->isVisible());
     {
         const auto& e = tab.tab_layout().ed;
-        CHECK(e.columns == 2);
+        CHECK(e.columns == 3);
         const auto at = [&](const pun::ui::Rect& r) { return juce::Rectangle<int>(r.x, r.y, r.w, r.h); };
         CHECK(in_tab(*tab.choice(ModCtl::step_count)) == at(e.choice[0]));
         CHECK(in_tab(*tab.choice(ModCtl::step_length)) == at(e.choice[1]));
+        CHECK(in_tab(*tab.choice(ModCtl::step_feel)) == at(e.choice[2])); // issue #285
         CHECK(in_tab(*tab.knob(ModCtl::step_glide)) == at(e.knob[0]));
         CHECK(in_tab(*tab.choice(ModCtl::step_retrigger)) == at(e.knob[1]));
         CHECK(in_tab(tab.step_grid()) == at(e.grid));
         CHECK(tab.step_grid().isVisible());
         CHECK(tab.part(pun::app::ModPart::Kind::scope).isVisible()); // 1920: the scope stays
-        CHECK(e.grid.w == 542);
+        CHECK(e.grid.w == 456);
     }
     CHECK(tab.knob(ModCtl::step_glide)->knob_action() == "mod_m02_step_glide");
     auto& grid = tab.step_grid();
@@ -642,7 +643,7 @@ TEST_CASE("modulator editor ui: the parts' callbacks, the layout and learn picks
     tab.setBounds(0, 0, 1096, 220);
     frame();
     CHECK(grid.count() == 16);
-    CHECK(grid.grid().step[0].w == 20);
+    CHECK(grid.grid().step[0].w == 18);
     CHECK(tab.tab_layout().ed.scope.empty());
     CHECK_FALSE(tab.part(pun::app::ModPart::Kind::scope).isVisible());
     tab.setBounds(0, 0, 1736, 220);

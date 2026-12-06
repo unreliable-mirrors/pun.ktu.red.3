@@ -84,12 +84,14 @@ constexpr void set_mod_range(engine::ModAssignment& a, const engine::ModRange& r
 [[nodiscard]] std::string mod_track_text(float note_track);
 // An LFO's rate: "1 BAR", "1/8T", "2 BARS D" (synced); "2.50 HZ" (FREE).
 [[nodiscard]] std::string lfo_rate_text(const engine::ModulatorSettings& s);
+// A STEP's step length with its feel (issue #285): "1/16", "1/8T", "1/4D".
+[[nodiscard]] std::string step_length_text(const engine::ModulatorSettings& s);
 // The key settings, one line (0064):
 //   LFO     "SINE · 1 BAR", "S&H · 1/8T · NOTE T02", "TRI · 0.50 HZ · SCENE"
 //   ENV     "ADSR · NOTE T03", "AD · GRID 1/4"
 //   NOTE    "VEL · T03 · HOLD", "PITCH · SEL · FALL", "AT · T01"
 //   RANDOM  "1/16 · SEED 42", "NOTE T03 · SEED 7"
-//   STEP    "16 STEPS · 1/16", "8 STEPS · 1/8 · SCENE"
+//   STEP    "16 STEPS · 1/16", "8 STEPS · 1/8 · SCENE", "12 STEPS · 1/8T"
 //   MACRO   "62% · 20 MS"
 //   SCENE   "DEFAULT 40% · 300 MS" (issue #259)
 //   none    ""
@@ -157,15 +159,15 @@ inline constexpr int scope_min_w = 100;
 inline constexpr int scope_max_w = 360;
 inline constexpr int targets_min_w = 200; // the target list's place (#124) right of the controls
 inline constexpr int targets_step_w = 280; // beside STEP's grid at 1920 (issue #124; the scope gives way)
-// STEP's tap grid (issue #123): right of its 2 control columns.
-inline constexpr int step_cols = 2;       // Count, Length on top; Glide, Retrig below
-inline constexpr int step_ctl_min_w = 64; // the columns narrow to this (1280) so 16 steps keep 20 px
+// STEP's tap grid (issue #123): right of its 3 control columns (2 until #285).
+inline constexpr int step_cols = 3;       // Count, Length, Feel on top; Glide, Retrig below (issue #285)
+inline constexpr int step_ctl_min_w = 48; // the columns narrow (1280: 51 px) so 16 steps keep 18 px (issue #285)
 inline constexpr int step_label_h = 18;   // the grid's label line (as a control's)
 inline constexpr int step_tick_h = 6;     // under the bars: the beat marks
 inline constexpr int step_gap = 2;
-inline constexpr int step_min_w = 20;     // a step at 16 steps (1280 x 220)
+inline constexpr int step_min_w = 18;     // a step at 16 steps (1280 x 220; 20 px until #285)
 inline constexpr int step_max_w = 32;     // the grid grows to 16 of these at most (1920)
-inline constexpr int step_grid_min_w = 16 * step_min_w + 15 * step_gap; // 350
+inline constexpr int step_grid_min_w = 16 * step_min_w + 15 * step_gap; // 318
 inline constexpr int step_grid_max_w = 16 * step_max_w + 15 * step_gap; // 542
 // SCENE's grid (issue #259, ADR 0303): right of one control column, PAGE
 // on top (two 45 px halves, ◂ ▸) and Smooth below; DEFAULT's bar first,
@@ -213,12 +215,12 @@ struct ModEditorLayout {
 // 80 px each when the scope would be under 100 px (ENV at 1280: 72 px).
 [[nodiscard]] ModEditorLayout layout_mod_editor(const Rect& editor, BottomHeight height, int columns = mods::ctl_cols);
 // The layout for a type: its columns, and for STEP (issue #123) the tap grid
-// right of 2 control columns:
-// - 1920: the scope (200 px), the columns (80 px), the grid (542: 16 steps of
-//   32 px), the target list's place (200 px) right of it; at 400 the scope,
+// right of 3 control columns (Count, Length, Feel; 2 until issue #285):
+// - 1920: the scope (120 px), the columns (80 px), the grid (456: 16 steps of
+//   26 px), the target list's place (280 px) right of it; at 400 the scope,
 //   the grid and the list take the body's height;
 // - 1280: no scope (the grid shows the values and the playing step), the
-//   columns at 64 px, the grid 350 px (16 steps of 20 px); at 400 the list's
+//   columns at 51 px, the grid 319 px (16 steps of 18 px); at 400 the list's
 //   place below, as for the other types.
 // SCENE (issue #259) as STEP, with one 96 px column (PAGE over Smooth) and
 // its grid of 300 .. 640 px (1280: 388, 1920: 612 beside a 120 px scope and
@@ -412,6 +414,7 @@ enum class ModCtl : std::uint8_t {
     // STEP (issue #123; 0141); its step values are the tap grid's.
     step_count,      // choice: 3 4 6 8 12 16 (ADR 0324)
     step_length,     // choice: 1/16 1/8 1/4 1/2 1 BAR
+    step_feel,       // choice: STRAIGHT TRIPLET DOTTED (issue #285, ADR 0324)
     step_glide,      // knob: 0 .. 5000 MS (log from 1 ms)
     step_retrigger,  // choice: FREE SCENE
     // SCENE (issue #259; 0303); its scenes' values are the grid's bars.

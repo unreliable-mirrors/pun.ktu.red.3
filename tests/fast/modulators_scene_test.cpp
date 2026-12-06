@@ -135,8 +135,8 @@ TEST_CASE("scene modulator editor: the layout, the grid's geometry and the page"
         CHECK(wg.grid.bottom() == wg.area.bottom());
         // STEP's layout is as before.
         const auto st = layout_mod_editor(w.area, BottomHeight::normal, ModType::step);
-        CHECK(st.grid.w == 542);
-        CHECK(st.columns == 2);
+        CHECK(st.grid.w == 456);
+        CHECK(st.columns == 3);
     }
 
     // The grid: the label line, the bars, the names under them; DEFAULT and

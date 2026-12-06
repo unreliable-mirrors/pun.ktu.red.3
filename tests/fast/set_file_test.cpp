@@ -1896,7 +1896,7 @@ TEST_CASE("reading modulators drops a target name that doesn't resolve and keeps
             { "modulator": 1, "target": "channel/2/send_a" },
             { "modulator": 1, "target": "master/limit/lookahead_ms" },
             { "modulator": 1, "target": "modulator/17/p1" },
-            { "modulator": 1, "target": "modulator/2/p21" },
+            { "modulator": 1, "target": "modulator/2/p22" },
             { "modulator": 17, "target": "channel/1/level" },
             { "target": "channel/1/level" },
             { "modulator": 1, "target": 12 },
@@ -2272,5 +2272,60 @@ TEST_CASE("STEP's counts 3, 6 and 12 round-trip through set.json; an old set's 4
         CAPTURE(m);
         const float v = engine.modulation().modulator(m).values[count_at];
         CHECK(pun::engine::step_count_of_stored(static_cast<std::size_t>(v)) == counts[m].second);
+    }
+}
+
+TEST_CASE("STEP's FEEL round-trips through set.json; an old set's STEP, without one, opens STRAIGHT and unchanged",
+          "[sets][file][step]")
+{
+    // Issue #285 (ADR 0324): "feel" is the LfoFeel, after the step values.
+    using pun::engine::LfoFeel;
+    using pun::engine::ModType;
+    using pun::engine::StepCount;
+    using pun::engine::StepSetting;
+    const auto feel_at = static_cast<std::size_t>(StepSetting::feel);
+    SetState s;
+    for (std::size_t m = 0; m < 3; ++m) {
+        auto& slot = s.modulators.slots[m];
+        slot = pun::engine::default_modulator_settings(ModType::step);
+        slot.values[static_cast<std::size_t>(StepSetting::count)] = static_cast<float>(StepCount::twelve);
+        slot.values[static_cast<std::size_t>(StepSetting::length)] = 1.0f; // 1/8
+        slot.values[feel_at] = static_cast<float>(m); // STRAIGHT, TRIPLET, DOTTED
+        for (std::size_t i = 0; i < pun::engine::step_max_count; ++i) {
+            slot.values[pun::engine::step_value_setting(i)] = static_cast<float>(i) / 16.0f;
+        }
+    }
+    const std::string text = SetFile::to_json(s);
+    juce::var json = juce::JSON::parse(juce::String(text));
+    for (int m = 0; m < 3; ++m) {
+        CAPTURE(m);
+        CHECK(static_cast<int>(json["modulators"]["slots"][m]["feel"]) == m);
+        CHECK(json["modulators"]["slots"][m]["steps"].getArray()->size() == 16); // the step values as before
+    }
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->modulators == s.modulators);
+
+    // An old set: no "feel". It opens STRAIGHT, the rest as saved.
+    for (int m = 0; m < 3; ++m) {
+        REQUIRE(json["modulators"]["slots"][m].getDynamicObject() != nullptr);
+        json["modulators"]["slots"][m].getDynamicObject()->removeProperty("feel");
+    }
+    const auto old = SetFile::from_json(juce::JSON::toString(json).toStdString());
+    REQUIRE(old.state.has_value());
+    auto expected = s.modulators;
+    for (std::size_t m = 0; m < 3; ++m) {
+        expected.slots[m].values[feel_at] = static_cast<float>(LfoFeel::straight);
+    }
+    CHECK(old.state->modulators == expected);
+    CHECK(old.state->modulators.slots[0] == s.modulators.slots[0]); // a STRAIGHT one unchanged
+
+    // Opened in an engine, each keeps its FEEL.
+    pun::engine::Engine engine(manual_config());
+    engine.prepare(48000.0, 64);
+    REQUIRE(engine.restore_set(*read.state));
+    CHECK(engine.capture_set().modulators == s.modulators);
+    for (std::size_t m = 0; m < 3; ++m) {
+        CHECK(engine.modulation().modulator(m).values[feel_at] == static_cast<float>(m));
     }
 }

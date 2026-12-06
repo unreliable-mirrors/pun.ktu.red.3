@@ -232,7 +232,7 @@ TEST_CASE("modulation settings: the registry, the continuous settings of each ty
             CHECK(i == index.modulator(m, s));
         }
     }
-    CHECK(index.modulator(15, 19) == index.size() - 1); // the last domain
+    CHECK(index.modulator(15, mod_setting_count - 1) == index.size() - 1); // the last domain
     CHECK_FALSE(index.valid(ModAddress{ModDomain::modulator, 1, 0, 0})); // global: no track
 
     const auto targets = [](ModType type) {
@@ -293,7 +293,7 @@ TEST_CASE("modulation settings: a modulator can't target its own settings", "[mo
     CHECK(engine.assign_modulation(on_setting(2, 3, at(LfoSetting::free_hz), 0.5f)) == ModResult::ok);
     CHECK(engine.assign_modulation(on_setting(3, 2, 0, 0.5f)) == ModResult::ok); // both ways: allowed
     ModAssignment past = on_setting(2, 3, 0, 0.5f);
-    past.target.param = 20;
+    past.target.param = static_cast<std::uint8_t>(mod_setting_count);
     CHECK(engine.assign_modulation(past) == ModResult::invalid);
     CHECK(engine.modulation().assignment_count() == 2);
 }

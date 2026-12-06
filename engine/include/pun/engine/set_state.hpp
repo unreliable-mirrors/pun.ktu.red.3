@@ -323,8 +323,8 @@ struct SetChain {
 // controls does (a new type at its settings), one left alone runs on. A
 // macro knob's PICKUP / JUMP belongs to the mapping file, not the set.
 
-// How many of the 20 settings a type uses (MACRO 2, LFO 8, ENV 9, NOTE 6,
-// RANDOM 5, STEP 4 + the 16 step values, SCENE 2, none 0). A set holds the
+// How many of the 21 settings a type uses (MACRO 2, LFO 8, ENV 9, NOTE 6,
+// RANDOM 5, STEP 4 + the 16 step values + FEEL, SCENE 2, none 0). A set holds the
 // others at 0, their default.
 [[nodiscard]] std::size_t set_modulator_setting_count(ModType type) noexcept;
 

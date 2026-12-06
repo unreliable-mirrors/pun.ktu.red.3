@@ -102,18 +102,30 @@ TEST_CASE("modulator editor: each type's controls", "[ui][modulators]")
     // 2 columns (its grid beside them).
     {
         CHECK(std::vector<ModCtl>(mod_type_choices(ModType::step).begin(), mod_type_choices(ModType::step).end()) ==
-              std::vector<ModCtl>{ModCtl::step_count, ModCtl::step_length, ModCtl::step_retrigger});
+              std::vector<ModCtl>{ModCtl::step_count, ModCtl::step_length, ModCtl::step_feel,
+                                  ModCtl::step_retrigger});
         CHECK(std::vector<ModCtl>(mod_type_knobs(ModType::step).begin(), mod_type_knobs(ModType::step).end()) ==
               std::vector<ModCtl>{ModCtl::step_glide});
         const auto rows = pun::ui::mod_type_rows(ModType::step);
         CHECK(std::vector<ModCtl>(rows.top.begin(), rows.top.end()) ==
-              std::vector<ModCtl>{ModCtl::step_count, ModCtl::step_length});
+              std::vector<ModCtl>{ModCtl::step_count, ModCtl::step_length, ModCtl::step_feel});
         CHECK(std::vector<ModCtl>(rows.bottom.begin(), rows.bottom.end()) ==
               std::vector<ModCtl>{ModCtl::step_glide, ModCtl::step_retrigger});
-        CHECK(pun::ui::mod_type_columns(ModType::step) == 2);
+        CHECK(pun::ui::mod_type_columns(ModType::step) == 3);
         CHECK(pun::ui::mod_ctl_label(ModCtl::step_retrigger) == "Retrig");
         CHECK(pun::ui::mod_ctl_choices(ModCtl::step_count).size() == 6); // 3 4 6 8 12 16 (ADR 0324)
         CHECK(pun::ui::mod_ctl_choices(ModCtl::step_length).size() == 5);
+        // FEEL as the LFO's: its label and choices, after LENGTH (issue #285).
+        CHECK(pun::ui::mod_ctl_label(ModCtl::step_feel) == "Feel");
+        CHECK(pun::ui::mod_ctl_key(ModCtl::step_feel) == "step_feel");
+        CHECK(pun::ui::mod_ctl_is_choice(ModCtl::step_feel));
+        CHECK(pun::ui::mod_ctl_type(ModCtl::step_feel) == ModType::step);
+        const auto feels = pun::ui::mod_ctl_choices(ModCtl::step_feel);
+        CHECK(std::vector<std::string_view>(feels.begin(), feels.end()) ==
+              std::vector<std::string_view>{"STRAIGHT", "TRIPLET", "DOTTED"});
+        const auto lfo_feels = pun::ui::mod_ctl_choices(ModCtl::lfo_feel);
+        CHECK(std::vector<std::string_view>(feels.begin(), feels.end()) ==
+              std::vector<std::string_view>(lfo_feels.begin(), lfo_feels.end()));
     }
     CHECK(mod_type_choices(ModType::none).empty());
     CHECK(mod_type_knobs(ModType::none).empty());
@@ -549,14 +561,14 @@ TEST_CASE("modulator editor: layout at 1280 / 1920 for 220 / 400", "[ui][modulat
         CHECK(w.targets.x > w.controls.right()); // the list stays beside them at 1920
         CHECK(layout_modulators(1736, BottomHeight::normal, 0).ed.choice[4].empty()); // 4 columns: no fifth
     }
-    // STEP (issue #123): 2 columns and the grid beside them; 16 steps of at
-    // least 20 px at 1280 x 220.
+    // STEP (issue #123): 3 columns (2 until #285) and the grid beside them; 16
+    // steps of at least 18 px at 1280 x 220 (20 px until #285).
     for (const int width : {1096, 1736}) {
         for (const auto h : {BottomHeight::normal, BottomHeight::grown}) {
             INFO("STEP width " << width << " height " << static_cast<int>(h));
             const auto L = layout_modulators(width, h, 0);
             const auto E = layout_mod_editor(L.editor, h, ModType::step);
-            CHECK(E.columns == 2);
+            CHECK(E.columns == 3);
             CHECK(E.types == L.ed.types);
             CHECK(E.clear == L.ed.clear);
             REQUIRE_FALSE(E.grid.empty());
@@ -565,14 +577,14 @@ TEST_CASE("modulator editor: layout at 1280 / 1920 for 220 / 400", "[ui][modulat
             CHECK(inside(E.grid, E.area));
             CHECK(E.grid.w >= mods::step_grid_min_w);
             CHECK(E.grid.w <= mods::step_grid_max_w);
-            for (std::size_t i = 0; i < 2; ++i) {
+            for (std::size_t i = 0; i < 3; ++i) {
                 CHECK(inside(E.choice[i], E.controls));
                 CHECK(inside(E.knob[i], E.controls));
-                CHECK(E.choice[i].w >= 64);
+                CHECK(E.choice[i].w >= 48);
                 CHECK(E.knob[i].h - 18 >= 44);
             }
-            CHECK(E.choice[2].empty());
-            CHECK(E.knob[2].empty());
+            CHECK(E.choice[3].empty());
+            CHECK(E.knob[3].empty());
             std::vector<Rect> parts{E.controls, E.grid};
             if (!E.scope.empty()) {
                 parts.push_back(E.scope);
@@ -596,18 +608,18 @@ TEST_CASE("modulator editor: layout at 1280 / 1920 for 220 / 400", "[ui][modulat
         }
     }
     {
-        // 1280: no scope, 64 px columns, 350 px (20 px steps); at 400 the
-        // list below. 1920: scope 120, 80 px columns, 542 (32 px), list 280
+        // 1280: no scope, 51 px columns, 319 px (18 px steps; issue #285); at 400
+        // the list below. 1920: scope 120, 80 px columns, 456 (26 px), list 280
         // beside; at 400 the grid takes the body's height.
         const auto n = layout_mod_editor(layout_modulators(1096, BottomHeight::normal, 0).editor, BottomHeight::normal,
                                          ModType::step);
         CHECK(n.scope.empty());
-        CHECK(n.choice[0].w == 64);
-        CHECK(n.grid.w == 350);
+        CHECK(n.choice[0].w == 51);
+        CHECK(n.grid.w == 319);
         CHECK(n.grid.h == mods::controls_h);
         CHECK(n.grid.right() == n.area.right());
         CHECK(n.targets.empty());
-        CHECK(layout_step_grid(n.grid, 16).step[0].w == 20);
+        CHECK(layout_step_grid(n.grid, 16).step[0].w == 18);
         const auto ng = layout_mod_editor(layout_modulators(1096, BottomHeight::grown, 0).editor, BottomHeight::grown,
                                           ModType::step);
         CHECK(ng.targets.y > ng.grid.bottom());
@@ -616,10 +628,10 @@ TEST_CASE("modulator editor: layout at 1280 / 1920 for 220 / 400", "[ui][modulat
                                          ModType::step);
         CHECK(w.scope.w == 120); // the list keeps 280 px (issue #124)
         CHECK(w.choice[0].w == 80);
-        CHECK(w.grid.w == 542);
+        CHECK(w.grid.w == 456);
         CHECK(w.targets.x > w.grid.right());
         CHECK(w.targets.w == mods::targets_step_w);
-        CHECK(layout_step_grid(w.grid, 16).step[0].w == 32);
+        CHECK(layout_step_grid(w.grid, 16).step[0].w == 26);
         const auto wg = layout_mod_editor(layout_modulators(1736, BottomHeight::grown, 0).editor, BottomHeight::grown,
                                           ModType::step);
         CHECK(wg.grid.bottom() == wg.area.bottom());
@@ -796,7 +808,12 @@ TEST_CASE("modulator editor: STEP's controls, its tap grid, painting and the pla
     CHECK(mod_ctl_text(ModCtl::step_glide, s, 1.0f) == "5.0 S");
     CHECK(mod_ctl_setting(ModCtl::step_glide, s) == at(StepSetting::glide_ms));
     CHECK(mod_ctl_spec(ModCtl::step_glide, s).max == 1.0f);
-    for (const auto c : {ModCtl::step_count, ModCtl::step_length, ModCtl::step_glide, ModCtl::step_retrigger}) {
+    CHECK(mod_ctl_index(ModCtl::step_feel, s) == 0); // STRAIGHT
+    CHECK(mod_ctl_setting(ModCtl::step_feel, s) == at(StepSetting::feel));
+    CHECK(mod_ctl_text(ModCtl::step_feel, s, 1.0f) == "TRIPLET");
+    CHECK(mod_ctl_text(ModCtl::step_feel, s, 2.0f) == "DOTTED");
+    for (const auto c : {ModCtl::step_count, ModCtl::step_length, ModCtl::step_feel, ModCtl::step_glide,
+                         ModCtl::step_retrigger}) {
         CHECK(mod_ctl_type(c) == ModType::step);
         CHECK_FALSE(mod_ctl_dim(c, s));
     }
@@ -919,6 +936,18 @@ TEST_CASE("modulator editor: STEP's controls, its tap grid, painting and the pla
     CHECK(step_count_of(model.modulators().settings[0]) == 4);
     CHECK(set_mod_choice(model, 0, ModCtl::step_length, 3));
     CHECK(engine.modulation().modulator(0).values[at(StepSetting::length)] == 3.0f);
+    // FEEL (issue #285): a choice like LENGTH; the readout's length with it.
+    CHECK(set_mod_choice(model, 0, ModCtl::step_feel, 1)); // TRIPLET
+    CHECK(engine.modulation().modulator(0).values[at(StepSetting::feel)] == 1.0f);
+    CHECK(modulator_summary(model.modulators().settings[0]) == "4 STEPS \xc2\xb7 1/2T");
+    CHECK(press_mod_choice(model, 0, ModCtl::step_feel)); // on to DOTTED
+    CHECK(engine.modulation().modulator(0).values[at(StepSetting::feel)] == 2.0f);
+    CHECK(mod_ctl_index(ModCtl::step_feel, model.modulators().settings[0]) == 2);
+    CHECK(modulator_summary(model.modulators().settings[0]) == "4 STEPS \xc2\xb7 1/2D");
+    CHECK(step_length_text(model.modulators().settings[0]) == "1/2D");
+    CHECK_FALSE(set_mod_choice(model, 0, ModCtl::step_feel, 3));
+    CHECK(set_mod_choice(model, 0, ModCtl::step_feel, 0)); // STRAIGHT again
+    CHECK(modulator_summary(model.modulators().settings[0]) == "4 STEPS \xc2\xb7 1/2");
     CHECK(press_mod_choice(model, 0, ModCtl::step_retrigger));
     CHECK(engine.modulation().modulator(0).values[at(StepSetting::retrigger)] == 1.0f);
     CHECK(set_mod_ctl(model, 0, ModCtl::step_glide, 1.0f));

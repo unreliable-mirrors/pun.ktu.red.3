@@ -322,7 +322,7 @@ std::size_t set_modulator_setting_count(ModType type) noexcept
     case ModType::env: return 9;
     case ModType::note: return 6;
     case ModType::random: return 5;
-    case ModType::step: return mod_setting_count; // 4 + 16 step values
+    case ModType::step: return mod_setting_count; // 4 + 16 step values + FEEL (issue #285)
     case ModType::scene: return 2;                // DEFAULT, SMOOTH (issue #258)
     case ModType::none: break;
     }
@@ -334,7 +334,7 @@ static_assert(static_cast<std::size_t>(MacroSetting::smoothing_ms) == 1 &&
               static_cast<std::size_t>(EnvSetting::note_track) == 8 &&
               static_cast<std::size_t>(NoteSetting::note_track) == 5 &&
               static_cast<std::size_t>(RandomSetting::note_track) == 4 &&
-              step_value_setting(step_max_count - 1) == mod_setting_count - 1 &&
+              static_cast<std::size_t>(StepSetting::feel) == mod_setting_count - 1 &&
               static_cast<std::size_t>(SceneModSetting::smooth_ms) == 1);
 
 void clamp_set_modulators(SetModulators& mods) noexcept

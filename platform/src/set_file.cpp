@@ -1431,7 +1431,8 @@ constexpr std::array<const char*, 8> mod_type_names{"none", "lfo",  "env",  "not
 static_assert(static_cast<int>(engine::ModType::macro) == 6 && static_cast<int>(engine::ModType::scene) == 7);
 
 // Each type's settings by name, indexed by its setting enum (MacroSetting,
-// LfoSetting, ...). STEP's 16 values are "steps", a list.
+// LfoSetting, ...). STEP's 16 values are "steps", a list, and its FEEL
+// (issue #285, after the values) "feel"; absent (an older set): straight.
 constexpr std::array<const char*, 2> macro_keys{"value", "smoothing_ms"};
 constexpr std::array<const char*, 8> lfo_keys{"shape",   "rate_mode", "division",  "feel",
                                               "free_hz", "phase_deg", "retrigger", "note_track"};
@@ -1507,6 +1508,7 @@ juce::var modulator_to_json(const engine::ModulatorSettings& s)
             steps.add(static_cast<double>(s.values[engine::step_value_setting(i)]));
         }
         o->setProperty("steps", steps);
+        o->setProperty("feel", static_cast<double>(s.values[static_cast<std::size_t>(engine::StepSetting::feel)]));
     }
     return keep;
 }
@@ -1537,6 +1539,8 @@ void modulator_from_json(const juce::var& v, engine::ModulatorSettings& s)
         for (std::size_t i = 0; i < steps.size(); ++i) {
             s.values[engine::step_value_setting(i)] = steps[i];
         }
+        const auto feel = static_cast<std::size_t>(engine::StepSetting::feel);
+        s.values[feel] = float_or(v, "feel", s.values[feel]); // absent (before issue #285): straight
     }
 }
 

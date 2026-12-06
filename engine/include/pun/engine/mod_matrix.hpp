@@ -62,9 +62,9 @@ namespace pun::engine {
 inline constexpr std::size_t modulator_count = 16;
 inline constexpr std::size_t mod_assignment_capacity = 256;
 inline constexpr std::uint32_t mod_sub_block = 32; // frames
-// 20 settings per modulator: STEP's 4 settings and its 16 step values (ADR
-// 0141; 16 until #113).
-inline constexpr std::size_t mod_setting_count = 20;
+// 21 settings per modulator: STEP's 4 settings, its 16 step values and its FEEL (ADR
+// 0141, 0324; 16 until #113, 20 until #285).
+inline constexpr std::size_t mod_setting_count = 21;
 // SEL for a note-driven source's note_track (issue #118, ADR 0146): 255
 // hears the selected track (as the block starts) instead of a fixed one.
 // On a selection change an ENV holding notes releases, a NOTE lets go of
@@ -253,10 +253,14 @@ inline constexpr float random_smoothing_max_ms = 5000.0f;
 //   (step 1 again at each scene launch).
 // - value_0 ..: the 16 step values, 0..1 each (step_value_setting(i));
 //   the steps past count are kept but not played.
-// The playing step is floor((beat - anchor) / length) mod count, the anchor
-// being the grid's origin (FREE) or the beat of the last scene launch
-// (SCENE): FREE repeats from any start, at any block size.
-enum class StepSetting : std::uint8_t { count, length, glide_ms, retrigger, value_0 };
+// - feel: LfoFeel, each step's length straight, triplet (x 2/3) or dotted
+//   (x 3/2), as the LFO's FEEL (issue #285, ADR 0324). After the step
+//   values, so they keep their setting numbers; old sets load as straight.
+// The playing step is floor((beat - anchor) / length) mod count, the length
+// with its feel and the anchor being the grid's origin (FREE) or the beat of
+// the last scene launch (SCENE): FREE repeats from any start, at any block
+// size.
+enum class StepSetting : std::uint8_t { count, length, glide_ms, retrigger, value_0, feel = value_0 + 16 };
 // The stored values of 4, 8 and 16 stay 0, 1, 2 (old sets keep their count);
 // 3, 6 and 12 are new values after them (issue #284, ADR 0324). The order
 // the editor, MIDI mapping and the panel knobs step through is ascending:
@@ -307,9 +311,15 @@ inline constexpr std::array<StepCount, step_count_choices> step_counts_ascending
     return step_counts_ascending.size() - 1;
 }
 static_assert(step_count_of(step_counts_ascending[0]) == 3 && step_count_of(step_counts_ascending[5]) == 16);
-// A step's length in beats: 1/4, 1/2, 1, 2, or a bar of `beats_per_bar`.
-[[nodiscard]] double step_length_beats(std::size_t length, std::uint32_t beats_per_bar) noexcept;
-static_assert(step_value_setting(step_max_count - 1) < mod_setting_count);
+// A step's length in beats: 1/4, 1/2, 1, 2, or a bar of `beats_per_bar`;
+// with a feel, x 2/3 (triplet) or x 3/2 (dotted), as lfo_cycle_beats.
+[[nodiscard]] double step_length_beats(std::size_t length, LfoFeel feel, std::uint32_t beats_per_bar) noexcept;
+[[nodiscard]] inline double step_length_beats(std::size_t length, std::uint32_t beats_per_bar) noexcept
+{
+    return step_length_beats(length, LfoFeel::straight, beats_per_bar);
+}
+static_assert(step_value_setting(step_max_count) == static_cast<std::size_t>(StepSetting::feel) &&
+              static_cast<std::size_t>(StepSetting::feel) < mod_setting_count);
 
 // SCENE's settings (issue #258, ADR 0303).
 // - default_value: 0..1, the output with no current scene, or when the
@@ -320,7 +330,7 @@ static_assert(step_value_setting(step_max_count - 1) < mod_setting_count);
 // Both are continuous, so both are targets (ADR 0145).
 // Each scene's own value (0..1, or unset) lives in a table per modulator,
 // keyed by scene id (ModSceneTable): scenes have no limit, the settings
-// have 20 slots. The current scene is the last launched one, from the
+// have 21 slots. The current scene is the last launched one, from the
 // frame its launch takes effect on (a SCENE button, learn, the song chain);
 // single clips launched or stopped don't change it; there is none at the
 // start, after STOP ALL, after the transport stops, and once every clip

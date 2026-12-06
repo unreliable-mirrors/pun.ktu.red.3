@@ -190,16 +190,16 @@ TEST_CASE("modulation: the registry maps units to 0..1 and back, by curve", "[mo
     CHECK_FALSE(index.valid(channel_address(16, ChannelParam::level)));
     CHECK_FALSE(index.valid(ModAddress{ModDomain::channel, 0, 0, 2})); // the sends went (issue #221)
     CHECK_FALSE(index.valid(ModAddress{ModDomain::channel, 0, 1, 0}));
-    CHECK(index.valid(ModAddress{ModDomain::modulator, 0, 15, 19}));      // #117: every setting of every modulator
+    CHECK(index.valid(ModAddress{ModDomain::modulator, 0, 15, 20})); // #117, #285: every setting of every modulator
     CHECK_FALSE(index.valid(ModAddress{ModDomain::modulator, 0, 16, 0})); // no M17
-    CHECK_FALSE(index.valid(ModAddress{ModDomain::modulator, 0, 0, 20}));
+    CHECK_FALSE(index.valid(ModAddress{ModDomain::modulator, 0, 0, 21}));
     CHECK_FALSE(index.valid(ModAddress{ModDomain::master, 0, 1, 2})); // LIMIT lookahead: the latency (#116)
     // The channel, the sound (#114), MIDI FX and TRACK FX (#115), the track
     // compressor and the master (#116: 16 x 6, 3 x 6; the returns went, #221),
-    // the modulators' settings (#117: 16 x 20). TRACK FX by 8 slots (ADR
+    // the modulators' settings (#117: 16 x 21, STEP's FEEL since #285). TRACK FX by 8 slots (ADR
     // 0245), MIDI FX by 4.
     CHECK(index.size() ==
-          32 + 16 * 2 * pun::engine::sound_param_count + 16 * 4 * 9 + 16 * 8 * 9 + 16 * 6 + 3 * 6 + 16 * 20);
+          32 + 16 * 2 * pun::engine::sound_param_count + 16 * 4 * 9 + 16 * 8 * 9 + 16 * 6 + 3 * 6 + 16 * 21);
     std::vector<bool> seen(index.size(), false);
     for (std::size_t t = 0; t < 16; ++t) {
         for (std::size_t p = 0; p < pun::engine::channel_param_count; ++p) {

@@ -151,9 +151,15 @@ float random_value(std::uint32_t seed, std::size_t modulator, std::int64_t k) no
     return static_cast<float>(static_cast<double>(h >> 40) / 16777216.0); // 24 bits: 0..1
 }
 
-double step_length_beats(std::size_t length, std::uint32_t beats_per_bar) noexcept
+double step_length_beats(std::size_t length, LfoFeel feel, std::uint32_t beats_per_bar) noexcept
 {
-    return random_grid_beats(length, beats_per_bar); // the same five lengths
+    const double beats = random_grid_beats(length, beats_per_bar); // the same five lengths
+    switch (feel) {
+    case LfoFeel::triplet: return beats * (2.0 / 3.0);
+    case LfoFeel::dotted: return beats * 1.5;
+    case LfoFeel::straight: break;
+    }
+    return beats;
 }
 
 float note_window(float x, float low, float high) noexcept
@@ -266,6 +272,7 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
         case at(StepSetting::length): value = choice(value, static_cast<float>(step_length_count)); break;
         case at(StepSetting::glide_ms): value = std::clamp(value, 0.0f, step_glide_max_ms); break;
         case at(StepSetting::retrigger): value = choice(value, 2.0f); break;
+        case at(StepSetting::feel): value = choice(value, 3.0f); break; // issue #285
         default: value = std::clamp(value, 0.0f, 1.0f); break; // the step values
         }
     }
@@ -347,7 +354,7 @@ const ModParamSpec* modulator_setting_mod_spec(ModType type, std::size_t setting
         if (setting >= step_value_setting(0) && setting < step_value_setting(step_max_count)) {
             return &setting_unit_spec;
         }
-        return nullptr; // count, length, retrigger
+        return nullptr; // count, length, retrigger, feel
     case ModType::scene: // issue #258 (ADR 0303): both settings
         switch (setting) {
         case at(SceneModSetting::default_value): return &setting_unit_spec;
@@ -678,7 +685,7 @@ void ModMatrix::configure(std::size_t m) noexcept
         return;
     }
     if (s.type == ModType::step) {
-        // Any change (a step value, the count, the length) resyncs at the
+        // Any change (a step value, the count, the length, the feel) resyncs at the
         // next sub-block, gliding to the playing step's value if it moved.
         // Back to FREE: locked to the grid's origin again. The glide time
         // latches at the next step.
@@ -1036,7 +1043,9 @@ void ModMatrix::step_grid(std::size_t m, std::uint32_t start) noexcept
 {
     State& st = state_[m];
     const auto& v = values(m);
-    const double length = step_length_beats(index_of(v[at(StepSetting::length)]), beats_per_bar_);
+    const double length = step_length_beats(index_of(v[at(StepSetting::length)]),
+                                            static_cast<LfoFeel>(std::min<std::size_t>(index_of(v[at(StepSetting::feel)]), 2)),
+                                            beats_per_bar_);
     const double beat = beat_at(start) - st.anchor_beat;
     const auto p = static_cast<std::int64_t>(std::floor(beat / length + 1e-9));
     const bool synced = st.stp_synced;
