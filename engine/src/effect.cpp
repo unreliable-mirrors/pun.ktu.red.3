@@ -393,7 +393,10 @@ void TremoloEffect::process(float* left, float* right, std::uint32_t frames) noe
         step = hz_ / rate_;
         free_phase_ = wrap(free_phase_ + step * static_cast<double>(frames));
     } else {
-        start = wrap((time_.beat_position - anchor_beat_) / cycle_beats_);
+        // ADR 0327: the cycles count from where the meter started (or a
+        // later restart), as AUTOPAN's, so they meet its bar lines.
+        const double origin = std::max(anchor_beat_, time_.meter_beat);
+        start = wrap((time_.beat_position - origin) / cycle_beats_);
         step = time_.beats_per_frame / cycle_beats_;
     }
     if (!primed_) {

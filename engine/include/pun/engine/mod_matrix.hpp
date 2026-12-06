@@ -228,8 +228,9 @@ inline constexpr double note_bend_semitones = 2.0;
 // - note_track: 0..255 (a track the engine doesn't have never triggers;
 //   mod_note_track_selected: SEL).
 // The k-th value is random_value(seed, modulator, k), uniform in 0..1: GRID's
-// k is the grid's period number counted from its origin (floor(beat /
-// period)), so a render repeats at any block size and from any start; NOTE's
+// k is the grid's period number counted from the meter anchor (floor((beat -
+// meter_beat) / period); ADR 0327: where the current meter started, the
+// grid's origin if it never changed), so a render repeats at any block size and from any start; NOTE's
 // k counts the note-ons since the type, the seed, the trigger or the track
 // was set (or since prepare), and it puts out 0.5 before the first one.
 enum class RandomSetting : std::uint8_t { trigger, division, seed, smoothing_ms, note_track };
@@ -257,8 +258,9 @@ inline constexpr float random_smoothing_max_ms = 5000.0f;
 //   (x 3/2), as the LFO's FEEL (issue #285, ADR 0324). After the step
 //   values, so they keep their setting numbers; old sets load as straight.
 // The playing step is floor((beat - anchor) / length) mod count, the length
-// with its feel and the anchor being the grid's origin (FREE) or the beat of
-// the last scene launch (SCENE): FREE repeats from any start, at any block
+// with its feel and the anchor being the meter anchor (FREE; ADR 0327: the
+// grid's origin if the meter never changed) or the later of the last scene
+// launch and the meter anchor (SCENE): FREE repeats from any start, at any block
 // size.
 enum class StepSetting : std::uint8_t { count, length, glide_ms, retrigger, value_0, feel = value_0 + 16 };
 // The stored values of 4, 8 and 16 stay 0, 1, 2 (old sets keep their count);
@@ -598,7 +600,8 @@ private:
         double env_release_at = 0.0; // frames since the trigger
         double env_release_level = 0.0;
         double env_span = 0.0;   // GRID: the last sub-block's frames
-        double env_beat = 0.0;   // GRID: the beat at its first frame
+        double env_beat = 0.0;   // GRID: the beat at its first frame, from env_origin
+        double env_origin = 0.0; // GRID: the meter anchor env_beat counts from (ADR 0327)
         std::int64_t env_half = 0; // GRID: the half-period the grid was in
         std::array<std::uint64_t, 2> env_held{}; // NOTE: pitches held on the track
         bool env_active = false;
@@ -629,6 +632,7 @@ private:
         std::int64_t rnd_period = 0;
         double rnd_beat = 0.0;
         double rnd_span = 0.0;
+        double rnd_origin = 0.0; // GRID: the meter anchor rnd_beat counts from (ADR 0327)
         std::uint32_t rnd_seed = 0;
         std::uint32_t rnd_division = 0;
         std::uint32_t rnd_track = 0;
@@ -641,6 +645,7 @@ private:
         std::int64_t stp_period = 0;
         double stp_beat = 0.0;
         double stp_span = 0.0;
+        double stp_origin = 0.0; // what stp_beat counts from: the anchor or the meter's (ADR 0327)
         int stp_index = -1;
         StepRetrigger stp_retrigger = StepRetrigger::free;
         bool stp_synced = false; // stp_period is known
@@ -683,6 +688,10 @@ private:
     void scene_glide(std::size_t m, double after, double target) noexcept;
     [[nodiscard]] double after_frame(std::uint32_t frame) const noexcept;
     [[nodiscard]] double beat_at(std::uint32_t frame) const noexcept;
+    // ADR 0327: the meter anchor and the beats per bar at grid beat `beat`
+    // (a new meter from its bar line on, if it starts within this stretch).
+    [[nodiscard]] double meter_at(double beat) const noexcept;
+    [[nodiscard]] std::uint32_t beats_per_bar_at(double beat) const noexcept;
     void resolve() noexcept;                  // assignments -> target slots for this block
     void evaluate(std::uint32_t k) noexcept;  // sub-block k
     void apply_setting_sums() noexcept;       // issue #117: the last sub-block's sums on modulator settings
@@ -737,6 +746,12 @@ private:
     double time_next_beat_ = 0.0;
     double time_after_ = 0.0;
     std::uint32_t beats_per_bar_ = 4;
+    // The meter anchor (ADR 0327): where the current meter started; and the
+    // bar line where a new meter starts, if that is the next boundary
+    // (time_meter_next_; -1: none), with its beats per bar.
+    double time_meter_ = 0.0;
+    double time_meter_next_ = -1.0;
+    std::uint32_t beats_per_bar_next_ = 4;
 };
 
 } // namespace pun::engine

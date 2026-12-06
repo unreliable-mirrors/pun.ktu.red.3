@@ -534,6 +534,9 @@ void ModMatrix::prepare(double sample_rate, std::uint32_t max_block_size, const 
     time_to_next_ = -1.0;
     time_next_beat_ = 0.0;
     beats_per_bar_ = 4;
+    time_meter_ = 0.0;
+    time_meter_next_ = -1.0;
+    beats_per_bar_next_ = 4;
     std::fill(pressure_.begin(), pressure_.end(), 0.0f);
     std::fill(bend_.begin(), bend_.end(), 0.0f);
     frames_ = 0;
@@ -742,6 +745,26 @@ void ModMatrix::set_time(std::uint32_t frame, const GridState& grid) noexcept
         time_to_next_ = -1.0; // on the boundary: the new tempo from here
         time_slope_ = time_after_;
     }
+    // ADR 0327: the meter anchor; a new meter waiting for the next boundary
+    // starts there (frames_to_next_beat 0: on it, from here).
+    time_meter_ = static_cast<double>(grid.meter_beat);
+    const std::uint32_t next_bpb = grid.next_boundary_beats_per_bar();
+    if (next_bpb > 0 && next_bpb != grid.beats_per_bar) {
+        time_meter_next_ = static_cast<double>(grid.next_beat);
+        beats_per_bar_next_ = next_bpb;
+    } else {
+        time_meter_next_ = -1.0;
+    }
+}
+
+double ModMatrix::meter_at(double beat) const noexcept
+{
+    return time_meter_next_ >= 0.0 && beat >= time_meter_next_ - 1e-9 ? time_meter_next_ : time_meter_;
+}
+
+std::uint32_t ModMatrix::beats_per_bar_at(double beat) const noexcept
+{
+    return time_meter_next_ >= 0.0 && beat >= time_meter_next_ - 1e-9 ? beats_per_bar_next_ : beats_per_bar_;
 }
 
 void ModMatrix::restart(std::size_t m, std::uint32_t frame) noexcept
@@ -818,9 +841,17 @@ void ModMatrix::env_grid(std::size_t m, std::uint32_t start) noexcept
 {
     State& st = state_[m];
     const auto& v = values(m);
-    const double half =
-        0.5 * env_grid_beats(static_cast<EnvGrid>(index_of(v[at(EnvSetting::grid_division)])), beats_per_bar_);
-    const double beat = beat_at(start);
+    // ADR 0327: counted from the meter anchor. A new anchor moves the last
+    // sub-block's beat with it, so the new meter's bar line is a boundary.
+    const double grid_beat = beat_at(start);
+    const double origin = meter_at(grid_beat);
+    if (origin != st.env_origin) {
+        st.env_beat -= origin - st.env_origin;
+        st.env_origin = origin;
+    }
+    const double half = 0.5 * env_grid_beats(static_cast<EnvGrid>(index_of(v[at(EnvSetting::grid_division)])),
+                                             beats_per_bar_at(grid_beat));
+    const double beat = grid_beat - origin;
     const auto h = static_cast<std::int64_t>(std::floor(beat / half + 1e-9));
     const bool synced = st.env_synced;
     const std::int64_t was = st.env_half;
@@ -990,8 +1021,15 @@ void ModMatrix::random_glide(std::size_t m, double after, double target) noexcep
 void ModMatrix::random_grid(std::size_t m, std::uint32_t start) noexcept
 {
     State& st = state_[m];
-    const double period = random_grid_beats(st.rnd_division, beats_per_bar_);
-    const double beat = beat_at(start);
+    // ADR 0327: counted from the meter anchor (as ENV's GRID).
+    const double grid_beat = beat_at(start);
+    const double origin = meter_at(grid_beat);
+    if (origin != st.rnd_origin) {
+        st.rnd_beat -= origin - st.rnd_origin;
+        st.rnd_origin = origin;
+    }
+    const double period = random_grid_beats(st.rnd_division, beats_per_bar_at(grid_beat));
+    const double beat = grid_beat - origin;
     const auto p = static_cast<std::int64_t>(std::floor(beat / period + 1e-9));
     const bool synced = st.rnd_synced;
     const std::int64_t was = st.rnd_period;
@@ -1043,10 +1081,18 @@ void ModMatrix::step_grid(std::size_t m, std::uint32_t start) noexcept
 {
     State& st = state_[m];
     const auto& v = values(m);
+    // ADR 0327: from the later of the anchor (0 for FREE, the last scene
+    // launch for SCENE) and the meter anchor (as ENV's GRID).
+    const double grid_beat = beat_at(start);
+    const double origin = std::max(st.anchor_beat, meter_at(grid_beat));
+    if (origin != st.stp_origin) {
+        st.stp_beat -= origin - st.stp_origin;
+        st.stp_origin = origin;
+    }
     const double length = step_length_beats(index_of(v[at(StepSetting::length)]),
                                             static_cast<LfoFeel>(std::min<std::size_t>(index_of(v[at(StepSetting::feel)]), 2)),
-                                            beats_per_bar_);
-    const double beat = beat_at(start) - st.anchor_beat;
+                                            beats_per_bar_at(grid_beat));
+    const double beat = grid_beat - origin;
     const auto p = static_cast<std::int64_t>(std::floor(beat / length + 1e-9));
     const bool synced = st.stp_synced;
     const bool dirty = st.stp_dirty;
@@ -1136,6 +1182,7 @@ void ModMatrix::scene_launch(std::uint32_t frame) noexcept
         if (st.type == ModType::step && st.stp_retrigger == StepRetrigger::scene) {
             State& s = state_[m];
             s.anchor_beat = beat_at(frame);
+            s.stp_origin = s.anchor_beat; // stp_beat counts from the launch (ADR 0327: then the later meter anchor)
             if (s.stp_jump) {
                 s.stp_synced = false; // its first sub-block lands on step 1
                 continue;
@@ -1241,10 +1288,15 @@ void ModMatrix::run(std::size_t m, std::uint32_t start, std::uint32_t frames) no
         const auto& v = values(m);
         double position = 0.0;
         if (static_cast<LfoRateMode>(index_of(v[at(LfoSetting::rate_mode)])) == LfoRateMode::synced) {
+            // ADR 0327: FREE and SCENE count from the later of the anchor and
+            // the meter anchor; NOTE from the note.
+            const double beat = beat_at(start);
             const double cycle = lfo_cycle_beats(index_of(v[at(LfoSetting::division)]),
                                                  static_cast<LfoFeel>(index_of(v[at(LfoSetting::feel)])),
-                                                 beats_per_bar_);
-            position = (beat_at(start) - st.anchor_beat) / cycle;
+                                                 beats_per_bar_at(beat));
+            const double origin =
+                st.retrigger == LfoRetrigger::note ? st.anchor_beat : std::max(st.anchor_beat, meter_at(beat));
+            position = (beat - origin) / cycle;
         } else {
             position = st.position;
             st.position += static_cast<double>(frames) * static_cast<double>(v[at(LfoSetting::free_hz)]) / sample_rate_;
