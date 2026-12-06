@@ -29,6 +29,9 @@
 //   Issue #128: MACRO's Knob choice "mod_m03_macro_pickup" (a press), and
 //   the macro knobs K1-K8 (macro_knobs.hpp).
 //
+//   Issue #299: the GATE's "mod_m03_gate_on" (a press), "mod_m03_gate_low" ..
+//   (knobs), and its page's toggle "mod_gate_page" (a press).
+//
 // Message thread only.
 
 #include <pun/engine/input_mapping.hpp>
@@ -100,6 +103,18 @@ constexpr void set_mod_range(engine::ModAssignment& a, const engine::ModRange& r
 // the value now ("03 CHORUS · 62%", "NO SCENE · 40%": the readout's scene
 // and output); the other types' modulator_summary.
 [[nodiscard]] std::string mod_tile_line(const ViewModel& model, std::size_t modulator);
+// The GATE (issue #299, ADR 0343). ON (a typed modulator's): its tile is
+// marked. The lines its scope draws: LOW and HIGH while the gate is ON (HIGH
+// at least LOW, as the engine reads them). A type's output `v` as the gate
+// puts it out, without SMOOTH (the demo's outputs).
+[[nodiscard]] bool mod_gate_on(const engine::ModulatorSettings& s) noexcept;
+struct ModGateLines {
+    float low = 0.0f;
+    float high = 0.0f;
+    friend bool operator==(const ModGateLines&, const ModGateLines&) = default;
+};
+[[nodiscard]] std::optional<ModGateLines> mod_gate_lines(const engine::ModulatorSettings& s) noexcept;
+[[nodiscard]] float mod_gated(const engine::ModulatorSettings& s, float v) noexcept;
 // ASN's count: "3"; "-" for none.
 [[nodiscard]] std::string mod_targets_text(std::size_t targets);
 // The column's line: "9 OF 16", and "23 TGT" (assignments in the bank).
@@ -144,6 +159,7 @@ inline constexpr int ed_head_h = 44;    // the header row
 inline constexpr int ed_name_w = 56;    // the number
 inline constexpr int ed_clear_w = 88;   // the two-step CLEAR (bin; cross and check)
 inline constexpr int ed_gap = 8;
+inline constexpr int ed_gate_w = 72;    // the GATE tile (issue #299); 44 over CLEAR's free half where 72 px don't fit
 inline constexpr int ed_type_gap = 4;
 inline constexpr int ed_type_min = 40;  // a type square's width
 inline constexpr int ed_type_max = 64;
@@ -187,7 +203,10 @@ inline constexpr int scene_grid_max_w = 640;
 // family) in the editor's place, block coordinates:
 // - the header: the number, the seven type squares (LFO ENV NOTE RANDOM STEP
 //   MACRO SCENE; the current one filled), the key settings when they fit,
-//   and the two-step CLEAR at the right end;
+//   the GATE tile (issue #299) and the two-step CLEAR at the right end. At
+//   1280 the header is full: GATE takes the right half of CLEAR's 88 px,
+//   free while CLEAR shows its bin (the left half), and hides while CLEAR is
+//   armed (its check goes there);
 // - below it, left: the live scope (the output's trace); right of it the
 //   controls: the type's choices on top (choice tiles), its knobs below
 //   (tile knobs), 4 columns;
@@ -199,6 +218,7 @@ struct ModEditorLayout {
     std::array<Rect, 7> types{}; // by mod_editor_types
     Rect summary;                // empty when it doesn't fit
     Rect clear;
+    Rect gate;                   // the GATE tile (issue #299); at 1280 CLEAR's right half
     Rect scope;
     Rect controls;               // the controls' block (a placeholder for STEP and an empty slot)
     int columns = mods::ctl_cols; // 4, or 5 for ENV (mod_type_columns)
@@ -226,6 +246,9 @@ struct ModEditorLayout {
 // its grid of 300 .. 640 px (1280: 388, 1920: 612 beside a 120 px scope and
 // the 280 px list).
 [[nodiscard]] ModEditorLayout layout_mod_editor(const Rect& editor, BottomHeight height, engine::ModType type);
+// The GATE's page (issue #299), the same for every type: 5 columns, as ENV's
+// (On on top; Low, Low To, High, High To and Smooth below), with a scope.
+[[nodiscard]] ModEditorLayout layout_mod_gate_page(const Rect& editor, BottomHeight height);
 
 // STEP's tap grid inside ModEditorLayout::grid (issue #123; 0064, 0141), its
 // own coordinates being the grid's: the label line on top, then one bar per
@@ -321,8 +344,21 @@ public:
     // the list instead of the controls (it stays open across selections);
     // the first row shown (scrolled). A new selection scrolls to the top.
     [[nodiscard]] bool targets_open() const noexcept { return targets_open_; }
-    void set_targets_open(bool open) noexcept { targets_open_ = open; }
-    void toggle_targets() noexcept { targets_open_ = !targets_open_; }
+    void set_targets_open(bool open) noexcept
+    {
+        targets_open_ = open;
+        gate_open_ = gate_open_ && !open;
+    }
+    void toggle_targets() noexcept { set_targets_open(!targets_open_); }
+    // The GATE's page (issue #299) in place of the type's settings; it stays
+    // open across selections. One at a time with the TARGETS toggle's list.
+    [[nodiscard]] bool gate_open() const noexcept { return gate_open_; }
+    void set_gate_open(bool open) noexcept
+    {
+        gate_open_ = open;
+        targets_open_ = targets_open_ && !open;
+    }
+    void toggle_gate() noexcept { set_gate_open(!gate_open_); }
     [[nodiscard]] std::size_t target_first() const noexcept { return target_first_; }
     // Scrolls by `rows` (negative: up), kept in 0..count - fit.
     void scroll_targets(int rows, std::size_t count, std::size_t fit) noexcept;
@@ -356,6 +392,7 @@ private:
     std::size_t selected_ = 0;
     std::size_t page_ = 0;
     bool targets_open_ = false;
+    bool gate_open_ = false;
     std::size_t target_first_ = 0;
     std::size_t scene_first_ = 0;
     std::size_t scene_per_page_ = 1;
@@ -420,11 +457,23 @@ enum class ModCtl : std::uint8_t {
     // SCENE (issue #259; 0303); its scenes' values are the grid's bars.
     scene_default,   // knob: 0 .. 100% (the grid's DEFAULT bar; no tile of its own)
     scene_smooth,    // knob: 0 .. 5000 MS (log from 1 ms)
+    // The GATE (issue #299; 0343): every type's, on its own page.
+    gate_on,         // choice: OFF ON
+    gate_low,        // knob: 0 .. 100%, whole percent (as STEP's values); pushes HIGH up
+    gate_low_to,     // knob: 0 .. 100%
+    gate_high,       // knob: 0 .. 100%; pushes LOW down
+    gate_high_to,    // knob: 0 .. 100%
+    gate_smooth,     // knob: 0 .. 2000 MS (log from 1 ms)
     count
 };
 inline constexpr std::size_t mod_ctl_count = static_cast<std::size_t>(ModCtl::count);
 
+// The type a control belongs to; none for the GATE's (every type's).
 [[nodiscard]] engine::ModType mod_ctl_type(ModCtl ctl) noexcept;
+[[nodiscard]] bool mod_ctl_is_gate(ModCtl ctl) noexcept; // issue #299
+// Whether a modulator of `type` has the control: its type's, or the GATE's
+// for any type but none.
+[[nodiscard]] bool mod_ctl_fits(ModCtl ctl, engine::ModType type) noexcept;
 [[nodiscard]] bool mod_ctl_is_choice(ModCtl ctl) noexcept;
 // Its learn name's part: "lfo_shape", "random_seed", "macro_value".
 [[nodiscard]] std::string_view mod_ctl_key(ModCtl ctl) noexcept;
@@ -447,6 +496,8 @@ struct ModCtlRows {
     std::span<const ModCtl> bottom;
 };
 [[nodiscard]] ModCtlRows mod_type_rows(engine::ModType type) noexcept;
+// The GATE's page (issue #299): On; Low, Low To, High, High To, Smooth.
+[[nodiscard]] ModCtlRows mod_gate_rows() noexcept;
 // The controls' columns: 4; 5 for ENV; 2 for STEP, 1 for SCENE (their grids
 // beside them).
 [[nodiscard]] int mod_type_columns(engine::ModType type) noexcept;
@@ -456,7 +507,7 @@ struct ModCtlRows {
 // Dimmed (40%) where the setting isn't heard: LFO Feel in FREE, LFO Track
 // unless NOTE retriggers it, RANDOM's division on NOTE, its Track on GRID;
 // ENV's Every on NOTE, its Track and Velocity on GRID, Sustain and Release
-// on AD; NOTE's Release on AFTERTOUCH.
+// on AD; NOTE's Release on AFTERTOUCH; the GATE's knobs while it is OFF.
 [[nodiscard]] bool mod_ctl_dim(ModCtl ctl, const engine::ModulatorSettings& s) noexcept;
 
 // Choices.
@@ -475,7 +526,9 @@ struct ModCtlRows {
 [[nodiscard]] std::string mod_ctl_text(ModCtl ctl, const engine::ModulatorSettings& s, float value);
 
 // Writes, through the view model's set_modulator_setting. False when the
-// modulator isn't of the control's type, or the engine refused.
+// modulator isn't of the control's type, or the engine refused. The GATE's
+// Low moved above High takes High along, and High below Low takes Low
+// (issue #299), whatever moves it.
 bool set_mod_ctl(ViewModel& model, std::size_t modulator, ModCtl ctl, float value); // a knob, tile units
 bool set_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl, int index);
 bool press_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl); // the next choice, wrapping
@@ -581,7 +634,9 @@ struct ModAction {
     // scene (issue #259, ADR 0303): SCENE's bar of the scene at position
     // `step` in the scenes' order (a value action); scene_page: PAGE ◂
     // (`step` 0) or ▸ (1) on SCENE's grid (presses, not by modulator).
-    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step, target, targets, pickup, type, scene, scene_page };
+    // gate_page (issue #299): the GATE tile, its page or back (a press, not
+    // by modulator).
+    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step, target, targets, pickup, type, scene, scene_page, gate_page };
     Kind kind = Kind::select;
     std::size_t modulator = 0; // 0..15 (not for page, target, targets, scene_page)
     ModCtl ctl = ModCtl::count; // ctl only
@@ -604,7 +659,9 @@ struct ModAction {
 // Issue #259: SCENE's Default and Smooth "mod_m13_scene_default",
 // "mod_m13_scene_smooth" (value actions), its bars by the scene's position
 // "mod_m13_scene_v01" .. (value actions; "_v100" past 99), and PAGE ◂ ▸
-// "mod_scene_prev", "mod_scene_next" (presses).
+// "mod_scene_prev", "mod_scene_next" (presses). Issue #299: the GATE's
+// "mod_m03_gate_on" (a press), "mod_m03_gate_low", "_low_to", "_high",
+// "_high_to", "_smooth" (value actions), and its page "mod_gate_page".
 [[nodiscard]] std::string mod_action_name(const ModAction& action);
 [[nodiscard]] std::optional<ModAction> parse_mod_action(std::string_view name);
 // A mapping saved before ADR 0188 binds "mod_sel_target_NN_depth": renamed
@@ -644,9 +701,10 @@ bool perform_mod_value(ViewModel& model, const ModAction& action, float normal);
 // view (`scenes_shown` from position `scene_first`; PAGE stays off). CLEAR,
 // the TARGETS toggle and the target list stay off. Its id is mod_panel_id;
 // no areas or rects (the component adds them). No controls for an empty
-// slot (no panel).
+// slot (no panel). `gate` (issue #299): the GATE's page is shown: Type, then
+// On, Low, Low To, High, High To, Smooth.
 [[nodiscard]] KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings& s,
-                                       std::size_t scene_first = 0, std::size_t scenes_shown = 0);
+                                       std::size_t scene_first = 0, std::size_t scenes_shown = 0, bool gate = false);
 
 // ---------------------------------------------------------------------------
 // Debug (--demo-modulators=<state>): a bank in the engine, outputs drawn
@@ -660,6 +718,7 @@ struct ModulatorsDemo {
     std::size_t page = 0;
     bool outputs = true; // the overlay's outputs
     bool targets = false; // issue #124: T05 FX2 DISTORTION and T03 MFX1 ARP added; the TARGETS toggle open
+    bool gate = false;    // issue #299: the GATE's page open
     std::size_t target_first = 0; // the list scrolled (targets-end: to its last rows)
     // Issue #125: assign mode latched for this modulator, on this tab (none:
     // MODULATORS). Issue #126: the bracket demos' tab too.
@@ -690,7 +749,9 @@ struct ModulatorsDemo {
 // brackets-master (MASTER), brackets-busy (all 16 on 17 TRACK FX targets);
 // SCENE (issue #259): scene (M13 a SCENE, 10 scenes, 03 CHORUS current),
 // scene-page2 (as scene, 09 BRIDGE current: the page follows it at 1280),
-// scene-none (as scene, no current scene: DEFAULT lit).
+// scene-none (as scene, no current scene: DEFAULT lit); the GATE (issue
+// #299): gate (M1 an LFO gated 30 / 70%, M9 and M11 gated too; its page
+// open), gate-step (as gate, M9 selected, the page closed).
 [[nodiscard]] std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name);
 // The demo's bank and assignments into the engine (through the view model),
 // its scenes and SCENE values.
@@ -700,7 +761,8 @@ void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo);
 void demo_scene_overlay(ViewModel::ModulatorsView& view, const ViewModel::ScenesView& scenes,
                         const ModulatorsDemo& demo);
 // An output for a typed modulator at `now_ms` at `bpm`, worked out from its
-// settings (the engine's shapes; ENV, NOTE: a stand-in pattern).
+// settings (the engine's shapes; ENV, NOTE: a stand-in pattern), gated
+// (mod_gated).
 [[nodiscard]] float demo_modulator_output(const engine::ModulatorSettings& s, std::size_t modulator, double now_ms,
                                           double bpm);
 // A STEP's playing step at `now_ms` (the readout's `step`); -1 for the other

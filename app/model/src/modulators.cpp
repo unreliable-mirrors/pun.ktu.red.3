@@ -231,6 +231,33 @@ std::string mod_tile_line(const ViewModel& model, std::size_t modulator)
     return join({now, std::to_string(static_cast<int>(std::lround(std::clamp(v.output[modulator], 0.0f, 1.0f) * 100.0f))) + "%"});
 }
 
+bool mod_gate_on(const ModulatorSettings& s) noexcept
+{
+    return s.type != ModType::none && get(s, engine::GateSetting::on) != 0.0f;
+}
+
+std::optional<ModGateLines> mod_gate_lines(const ModulatorSettings& s) noexcept
+{
+    if (!mod_gate_on(s)) {
+        return std::nullopt;
+    }
+    const float low = get(s, engine::GateSetting::low);
+    return ModGateLines{low, std::max(low, get(s, engine::GateSetting::high))};
+}
+
+float mod_gated(const ModulatorSettings& s, float v) noexcept
+{
+    if (!mod_gate_on(s)) {
+        return v;
+    }
+    switch (engine::gate_zone(v, get(s, engine::GateSetting::low), get(s, engine::GateSetting::high))) {
+    case engine::GateZone::low: return get(s, engine::GateSetting::low_to);
+    case engine::GateZone::high: return get(s, engine::GateSetting::high_to);
+    case engine::GateZone::pass: break;
+    }
+    return v;
+}
+
 std::string mod_targets_text(std::size_t targets)
 {
     return targets == 0 ? std::string("-") : std::to_string(targets);
@@ -349,8 +376,14 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, int column
         L.types[static_cast<std::size_t>(i)] = {L.name.right() + ed_gap + i * (tw + ed_type_gap), E.y, tw, ed_head_h};
     }
     const int sx = L.types.back().right() + ed_gap;
-    if (L.clear.x - ed_gap - sx >= ed_summary_min) {
-        L.summary = {sx, E.y, L.clear.x - ed_gap - sx, ed_head_h};
+    // GATE (issue #299) left of CLEAR; no room (1280): CLEAR's right half,
+    // free while CLEAR shows its bin.
+    const bool gate_fits = L.clear.x - ed_gap - sx >= ed_gate_w;
+    L.gate = gate_fits ? Rect{L.clear.x - ed_gap - ed_gate_w, E.y, ed_gate_w, ed_head_h}
+                       : Rect{L.clear.x + ed_clear_w / 2, E.y, ed_clear_w / 2, ed_head_h};
+    const int send = (gate_fits ? L.gate.x : L.clear.x) - ed_gap;
+    if (send - sx >= ed_summary_min) {
+        L.summary = {sx, E.y, send - sx, ed_head_h};
     }
     // The body: the scope, then the controls (4 columns; ENV 5).
     const int by = E.y + ed_head_h + ed_gap;
@@ -458,6 +491,11 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, ModType ty
     }
     L.targets_swap = L.targets.empty() ? Rect{E.x, by, E.w, bh} : Rect{};
     return L;
+}
+
+ModEditorLayout layout_mod_gate_page(const Rect& E, BottomHeight height)
+{
+    return layout_mod_editor(E, height, mods::ctl_cols_max);
 }
 
 std::size_t step_count_of(const ModulatorSettings& s) noexcept
@@ -693,6 +731,7 @@ bool tap_modulator(ViewModel& model, ModulatorsUi& ui, std::size_t modulator, Mo
 namespace {
 
 using engine::EnvSetting;
+using engine::GateSetting;
 using engine::LfoSetting;
 using engine::MacroSetting;
 using engine::NoteSetting;
@@ -722,6 +761,9 @@ constexpr std::array<ModCtl, 3> step_top{ModCtl::step_count, ModCtl::step_length
 constexpr std::array<ModCtl, 2> step_bottom{ModCtl::step_glide, ModCtl::step_retrigger};
 constexpr std::array<ModCtl, 2> scene_knobs{ModCtl::scene_default, ModCtl::scene_smooth};
 constexpr std::array<ModCtl, 1> scene_bottom{ModCtl::scene_smooth}; // Default: the grid's DEFAULT bar
+constexpr std::array<ModCtl, 1> gate_top{ModCtl::gate_on}; // issue #299
+constexpr std::array<ModCtl, 5> gate_bottom{ModCtl::gate_low, ModCtl::gate_low_to, ModCtl::gate_high,
+                                            ModCtl::gate_high_to, ModCtl::gate_smooth};
 
 constexpr std::array<std::string_view, 5> shape_choices{"SINE", "TRI", "SAW", "SQUARE", "S&H"};
 constexpr std::array<std::string_view, 2> rate_mode_choices{"SYNC", "FREE"};
@@ -749,6 +791,7 @@ float step_count_stored(int index) noexcept
     return static_cast<float>(engine::step_counts_ascending[static_cast<std::size_t>(i)]);
 }
 constexpr std::array<std::string_view, 2> step_retrigger_choices{"FREE", "SCENE"};
+constexpr std::array<std::string_view, 2> gate_on_choices{"OFF", "ON"};
 
 bool env_grid(const ModulatorSettings& s) noexcept
 {
@@ -820,6 +863,9 @@ const engine::ModParamSpec& log_spec(ModCtl ctl) noexcept
     case ModCtl::scene_smooth:
         p = engine::modulator_setting_mod_spec(ModType::scene, at(engine::SceneModSetting::smooth_ms));
         break;
+    case ModCtl::gate_smooth: // the same for every type
+        p = engine::modulator_setting_mod_spec(ModType::lfo, at(GateSetting::smooth_ms));
+        break;
     default: break;
     }
     return p != nullptr ? *p : none;
@@ -859,7 +905,17 @@ ModType mod_ctl_type(ModCtl ctl) noexcept
     if (ctl <= ModCtl::step_retrigger) {
         return ModType::step;
     }
-    return ctl < ModCtl::count ? ModType::scene : ModType::none;
+    return ctl <= ModCtl::scene_smooth ? ModType::scene : ModType::none; // the GATE's: every type's
+}
+
+bool mod_ctl_is_gate(ModCtl ctl) noexcept
+{
+    return ctl >= ModCtl::gate_on && ctl < ModCtl::count;
+}
+
+bool mod_ctl_fits(ModCtl ctl, ModType type) noexcept
+{
+    return type != ModType::none && (mod_ctl_is_gate(ctl) || mod_ctl_type(ctl) == type);
 }
 
 bool mod_ctl_is_choice(ModCtl ctl) noexcept
@@ -878,7 +934,8 @@ bool mod_ctl_is_choice(ModCtl ctl) noexcept
     case ModCtl::step_count:
     case ModCtl::step_length:
     case ModCtl::step_feel:
-    case ModCtl::step_retrigger: return true;
+    case ModCtl::step_retrigger:
+    case ModCtl::gate_on: return true;
     default: return false;
     }
 }
@@ -922,6 +979,12 @@ std::string_view mod_ctl_key(ModCtl ctl) noexcept
     case ModCtl::step_retrigger: return "step_retrigger";
     case ModCtl::scene_default: return "scene_default";
     case ModCtl::scene_smooth: return "scene_smooth";
+    case ModCtl::gate_on: return "gate_on";
+    case ModCtl::gate_low: return "gate_low";
+    case ModCtl::gate_low_to: return "gate_low_to";
+    case ModCtl::gate_high: return "gate_high";
+    case ModCtl::gate_high_to: return "gate_high_to";
+    case ModCtl::gate_smooth: return "gate_smooth";
     case ModCtl::count: break;
     }
     return "";
@@ -944,7 +1007,8 @@ std::string_view mod_ctl_label(ModCtl ctl) noexcept
     case ModCtl::random_seed: return "Seed";
     case ModCtl::random_smoothing:
     case ModCtl::macro_smoothing:
-    case ModCtl::scene_smooth: return "Smooth";
+    case ModCtl::scene_smooth:
+    case ModCtl::gate_smooth: return "Smooth";
     case ModCtl::scene_default: return "Default";
     case ModCtl::macro_value: return "Value";
     case ModCtl::env_mode: return "Mode";
@@ -959,8 +1023,13 @@ std::string_view mod_ctl_label(ModCtl ctl) noexcept
     case ModCtl::note_release: return "Release";
     case ModCtl::env_velocity: return "Velocity";
     case ModCtl::note_source: return "Source";
-    case ModCtl::note_low: return "Low";
-    case ModCtl::note_high: return "High";
+    case ModCtl::note_low:
+    case ModCtl::gate_low: return "Low";
+    case ModCtl::note_high:
+    case ModCtl::gate_high: return "High";
+    case ModCtl::gate_on: return "Gate";
+    case ModCtl::gate_low_to: return "Low To";
+    case ModCtl::gate_high_to: return "High To";
     case ModCtl::note_glide:
     case ModCtl::step_glide: return "Glide";
     case ModCtl::step_count: return "Count";
@@ -1016,6 +1085,11 @@ ModCtlRows mod_type_rows(ModType type) noexcept
     return {mod_type_choices(type), mod_type_knobs(type)};
 }
 
+ModCtlRows mod_gate_rows() noexcept
+{
+    return {gate_top, gate_bottom};
+}
+
 int mod_type_columns(ModType type) noexcept
 {
     switch (type) {
@@ -1065,6 +1139,12 @@ std::size_t mod_ctl_setting(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::step_retrigger: return at(StepSetting::retrigger);
     case ModCtl::scene_default: return at(engine::SceneModSetting::default_value);
     case ModCtl::scene_smooth: return at(engine::SceneModSetting::smooth_ms);
+    case ModCtl::gate_on: return at(GateSetting::on);
+    case ModCtl::gate_low: return at(GateSetting::low);
+    case ModCtl::gate_low_to: return at(GateSetting::low_to);
+    case ModCtl::gate_high: return at(GateSetting::high);
+    case ModCtl::gate_high_to: return at(GateSetting::high_to);
+    case ModCtl::gate_smooth: return at(GateSetting::smooth_ms);
     case ModCtl::count: break;
     }
     return 0;
@@ -1084,6 +1164,11 @@ bool mod_ctl_dim(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::env_sustain:
     case ModCtl::env_release: return env_ad(s);
     case ModCtl::note_release: return choice(s, NoteSetting::source) == static_cast<int>(engine::NoteSource::aftertouch);
+    case ModCtl::gate_low:
+    case ModCtl::gate_low_to:
+    case ModCtl::gate_high:
+    case ModCtl::gate_high_to:
+    case ModCtl::gate_smooth: return !mod_gate_on(s);
     default: return false;
     }
 }
@@ -1105,6 +1190,7 @@ std::span<const std::string_view> mod_ctl_choices(ModCtl ctl) noexcept
     case ModCtl::step_count: return step_count_names;
     case ModCtl::step_length: return grid_names;
     case ModCtl::step_retrigger: return step_retrigger_choices;
+    case ModCtl::gate_on: return gate_on_choices;
     default: return {};
     }
 }
@@ -1150,7 +1236,12 @@ ValueSpec mod_ctl_spec(ModCtl ctl, const ModulatorSettings& s)
     case ModCtl::env_release:
     case ModCtl::note_glide:
     case ModCtl::step_glide:
-    case ModCtl::scene_smooth: return ValueSpec{0.0f, 1.0f, d, 2, Curve::linear, ""};
+    case ModCtl::scene_smooth:
+    case ModCtl::gate_smooth: return ValueSpec{0.0f, 1.0f, d, 2, Curve::linear, ""};
+    case ModCtl::gate_low:
+    case ModCtl::gate_low_to:
+    case ModCtl::gate_high:
+    case ModCtl::gate_high_to:
     case ModCtl::macro_value:
     case ModCtl::scene_default:
     case ModCtl::env_sustain:
@@ -1178,7 +1269,12 @@ float mod_ctl_value(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::env_release:
     case ModCtl::note_glide:
     case ModCtl::step_glide:
-    case ModCtl::scene_smooth: return to_unit(log_spec(ctl), v);
+    case ModCtl::scene_smooth:
+    case ModCtl::gate_smooth: return to_unit(log_spec(ctl), v);
+    case ModCtl::gate_low:
+    case ModCtl::gate_low_to:
+    case ModCtl::gate_high:
+    case ModCtl::gate_high_to:
     case ModCtl::macro_value:
     case ModCtl::scene_default:
     case ModCtl::env_sustain:
@@ -1208,7 +1304,15 @@ float mod_ctl_setting_value(ModCtl ctl, const ModulatorSettings& s, float value)
     case ModCtl::env_release:
     case ModCtl::note_glide:
     case ModCtl::step_glide:
-    case ModCtl::scene_smooth: return from_unit(log_spec(ctl), value);
+    case ModCtl::scene_smooth:
+    case ModCtl::gate_smooth: return from_unit(log_spec(ctl), value);
+    case ModCtl::gate_low:
+    case ModCtl::gate_low_to:
+    case ModCtl::gate_high:
+    case ModCtl::gate_high_to:
+        // Whole percent: the float a STEP's value, a SCENE's bar and a MACRO
+        // at that percent have, so LOW = HIGH switches exactly (ADR 0343).
+        return std::clamp(std::round(value) / 100.0f, 0.0f, 1.0f);
     case ModCtl::macro_value:
     case ModCtl::scene_default:
     case ModCtl::env_sustain:
@@ -1247,7 +1351,12 @@ std::string mod_ctl_text(ModCtl ctl, const ModulatorSettings& s, float value)
     case ModCtl::env_release:
     case ModCtl::note_glide:
     case ModCtl::step_glide:
-    case ModCtl::scene_smooth: return ms_text(v);
+    case ModCtl::scene_smooth:
+    case ModCtl::gate_smooth: return ms_text(v);
+    case ModCtl::gate_low:
+    case ModCtl::gate_low_to:
+    case ModCtl::gate_high:
+    case ModCtl::gate_high_to:
     case ModCtl::macro_value:
     case ModCtl::scene_default:
     case ModCtl::env_sustain:
@@ -1270,10 +1379,21 @@ bool set_mod_ctl(ViewModel& model, std::size_t modulator, ModCtl ctl, float valu
         return false;
     }
     const auto& s = model.modulators().settings[modulator];
-    if (s.type != mod_ctl_type(ctl)) {
+    if (!mod_ctl_fits(ctl, s.type)) {
         return false;
     }
-    return model.set_modulator_setting(modulator, mod_ctl_setting(ctl, s), mod_ctl_setting_value(ctl, s, value));
+    const float v = mod_ctl_setting_value(ctl, s, value);
+    // The GATE's LOW and HIGH push each other along (issue #299): the other
+    // first, so LOW is never above HIGH.
+    if (ctl == ModCtl::gate_low && v > get(s, GateSetting::high) &&
+        !model.set_modulator_setting(modulator, at(GateSetting::high), v)) {
+        return false;
+    }
+    if (ctl == ModCtl::gate_high && v < get(s, GateSetting::low) &&
+        !model.set_modulator_setting(modulator, at(GateSetting::low), v)) {
+        return false;
+    }
+    return model.set_modulator_setting(modulator, mod_ctl_setting(ctl, s), v);
 }
 
 bool set_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl, int index)
@@ -1283,7 +1403,7 @@ bool set_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl, int ind
     }
     const auto& s = model.modulators().settings[modulator];
     const auto n = static_cast<int>(mod_ctl_choices(ctl).size());
-    if (s.type != mod_ctl_type(ctl) || index < 0 || index >= n) {
+    if (!mod_ctl_fits(ctl, s.type) || index < 0 || index >= n) {
         return false;
     }
     return model.set_modulator_setting(modulator, mod_ctl_setting(ctl, s),
@@ -1564,6 +1684,9 @@ std::string mod_action_name(const ModAction& a)
     if (a.kind == ModAction::Kind::scene_page) {
         return std::string(prefix) + (a.step == 0 ? "scene_prev" : "scene_next"); // issue #259
     }
+    if (a.kind == ModAction::Kind::gate_page) {
+        return std::string(prefix) + "gate_page"; // issue #299
+    }
     char b[32];
     if (a.kind == ModAction::Kind::target) {
         std::snprintf(b, sizeof b, "sel_target_%02u_%s", static_cast<unsigned>(a.row + 1),
@@ -1605,6 +1728,9 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
     }
     if (name == "targets") {
         return ModAction{ModAction::Kind::targets, 0};
+    }
+    if (name == "gate_page") { // issue #299
+        return ModAction{ModAction::Kind::gate_page, 0};
     }
     if (name == "scene_prev" || name == "scene_next") { // issue #259
         return ModAction{ModAction::Kind::scene_page, 0, ModCtl::count, name == "scene_prev" ? 0u : 1u};
@@ -1719,7 +1845,7 @@ std::string mod_panel_id(std::size_t modulator)
 }
 
 KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings& s, std::size_t scene_first,
-                         std::size_t scenes_shown)
+                         std::size_t scenes_shown, bool gate)
 {
     // Issue #238 (ADR 0275): reading order; issue #242 (ADR 0279): the
     // choices with the knobs, the type squares first (the header).
@@ -1737,6 +1863,11 @@ KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings&
                                        : KnobControlKind{});
         }
     };
+    if (gate) { // issue #299: its page instead of the type's settings
+        row(gate_top);
+        row(gate_bottom);
+        return p;
+    }
     if (s.type == ModType::scene) {
         // Issue #259 (ADR 0303): Default, Smooth, then the bars in view.
         row(scene_knobs);
@@ -1776,6 +1907,7 @@ bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& act
         return mod_ctl_is_choice(action.ctl) && press_mod_choice(model, action.modulator, action.ctl);
     case ModAction::Kind::step: return false; // a value action
     case ModAction::Kind::targets: ui.toggle_targets(); return false;
+    case ModAction::Kind::gate_page: ui.toggle_gate(); return false; // issue #299
     case ModAction::Kind::target: return false; // a value action (perform_mod_target_value)
     case ModAction::Kind::pickup: return false; // the app's (the mapping), ModulatorsComponent::perform
     case ModAction::Kind::type: return false;   // the panel knobs' only (issue #242)
@@ -1801,7 +1933,7 @@ bool perform_mod_value(ViewModel& model, const ModAction& action, float normal)
         return false;
     }
     const auto& s = model.modulators().settings[action.modulator];
-    if (s.type != mod_ctl_type(action.ctl)) {
+    if (!mod_ctl_fits(action.ctl, s.type)) {
         return false;
     }
     return set_mod_ctl(model, action.modulator, action.ctl, from_normal(mod_ctl_spec(action.ctl, s), normal));
@@ -1826,7 +1958,7 @@ std::optional<float> mod_knob_normal(const ViewModel& model, const ModAction& ac
         return std::nullopt;
     }
     const auto& s = model.modulators().settings[action.modulator];
-    if (s.type != mod_ctl_type(action.ctl)) {
+    if (!mod_ctl_fits(action.ctl, s.type)) {
         return std::nullopt;
     }
     return to_normal(mod_ctl_spec(action.ctl, s), mod_ctl_value(action.ctl, s));
@@ -1957,9 +2089,10 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
     d.name = std::string(name);
     // The editor (issue #121): the bank with a type selected.
     const bool scene = name == "scene" || name == "scene-page2" || name == "scene-none"; // issue #259
+    const bool gate = name == "gate" || name == "gate-step"; // issue #299
     const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note" ||
                         name == "step" || name == "targets" || name == "targets-step" || name == "targets-end" ||
-                        name.starts_with("assign") || name.starts_with("brackets") || scene;
+                        name.starts_with("assign") || name.starts_with("brackets") || scene || gate;
     const bool bank = editor || name == "bank" || name == "page2" || name == "full" || name == "off";
     if (!bank && name != "empty") {
         return std::nullopt;
@@ -1985,6 +2118,17 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
                 d.assignments.push_back(a);
             }
         }
+    }
+    if (gate) {
+        // Issue #299: M1 passes between 30 and 70%; M9 (STEP) and M11
+        // (MACRO) switch at 50%.
+        for (const std::size_t m : {std::size_t{0}, std::size_t{8}, std::size_t{10}}) {
+            put(d.bank[m], engine::GateSetting::on, 1.0f);
+        }
+        put(d.bank[0], engine::GateSetting::low, 0.3f);
+        put(d.bank[0], engine::GateSetting::high, 0.7f);
+        d.gate = name == "gate";
+        d.selected = d.gate ? 0 : 8;
     }
     if (name == "targets" || name == "targets-step" || name == "targets-end") {
         // The target list (issue #124): M1 (LFO, BI) or M9 (STEP, UNI) with
@@ -2217,11 +2361,14 @@ void demo_scene_overlay(ViewModel::ModulatorsView& view, const ViewModel::Scenes
                 out = v.value;
             }
         }
-        view.output[m] = out;
+        view.output[m] = mod_gated(s, out);
     }
 }
 
-float demo_modulator_output(const ModulatorSettings& s, std::size_t modulator, double now_ms, double bpm)
+namespace {
+
+// A type's output, before the GATE.
+float demo_type_output(const ModulatorSettings& s, std::size_t modulator, double now_ms, double bpm)
 {
     using namespace engine;
     const double beat = now_ms / 1000.0 * std::max(1.0, bpm) / 60.0;
@@ -2272,6 +2419,13 @@ float demo_modulator_output(const ModulatorSettings& s, std::size_t modulator, d
     case ModType::scene: return get(s, SceneModSetting::default_value); // demo_scene_overlay: the current scene's
     }
     return 0.0f;
+}
+
+} // namespace
+
+float demo_modulator_output(const ModulatorSettings& s, std::size_t modulator, double now_ms, double bpm)
+{
+    return mod_gated(s, demo_type_output(s, modulator, now_ms, bpm)); // issue #299
 }
 
 int demo_modulator_step(const ModulatorSettings& s, double now_ms, double bpm)

@@ -394,6 +394,17 @@ TEST_CASE("assign mode: modulator settings map by type; a modulator's own settin
     r.frame();
     CHECK(r.target(mod_ctl(0, C::lfo_rate)) == e::modulator_setting_address(0, idx(e::LfoSetting::free_hz)));
 
+    // The GATE's continuous settings, for every type; its ON is none (issue #299).
+    for (std::size_t m = 0; m < 4; ++m) {
+        CHECK(r.target(mod_ctl(m, C::gate_low)) == e::modulator_setting_address(m, idx(e::GateSetting::low)));
+        CHECK(r.target(mod_ctl(m, C::gate_low_to)) == e::modulator_setting_address(m, idx(e::GateSetting::low_to)));
+        CHECK(r.target(mod_ctl(m, C::gate_high)) == e::modulator_setting_address(m, idx(e::GateSetting::high)));
+        CHECK(r.target(mod_ctl(m, C::gate_high_to)) == e::modulator_setting_address(m, idx(e::GateSetting::high_to)));
+        CHECK(r.target(mod_ctl(m, C::gate_smooth)) == e::modulator_setting_address(m, idx(e::GateSetting::smooth_ms)));
+        CHECK_FALSE(r.target(mod_ctl(m, C::gate_on)));
+    }
+    CHECK_FALSE(r.target(mod_ctl(5, C::gate_low))); // an empty slot
+
     // Exclusion: M1's own settings aren't M1's targets, but are M2's.
     CHECK_FALSE(u::assign_target(*r.model, mod_ctl(0, C::lfo_phase), 0));
     CHECK(u::assign_target(*r.model, mod_ctl(0, C::lfo_phase), 1));

@@ -62,8 +62,8 @@ class ModPart final : public Control {
 public:
     // ed_*: the editor's number (at 1280 x 220 also the TARGETS toggle,
     // issue #124), its settings line, the scope, the placeholder for an
-    // empty slot.
-    enum class Kind { tile, info, page, height, ed_name, ed_summary, scope, ed_note };
+    // empty slot, the GATE tile (issue #299).
+    enum class Kind { tile, info, page, height, ed_name, ed_summary, scope, ed_note, ed_gate };
     ModPart(ModulatorsComponent& owner, Kind kind, int index = 0);
 
     void paint(juce::Graphics& g) override;
@@ -326,7 +326,7 @@ public:
     // none: no marker. Read each frame.
     std::function<std::optional<float>(std::size_t modulator)> pickup_hint;
     // Where taps reach the tab while assigning (tab coordinates): the tiles,
-    // PAGE and HEIGHT. A modulator's ASN zone (none when its tile isn't
+    // PAGE, HEIGHT and GATE (its settings are targets, issue #299). A modulator's ASN zone (none when its tile isn't
     // shown). STEP's shown steps as targets (their value actions).
     [[nodiscard]] std::vector<juce::Rectangle<int>> assign_pass_rects() const;
     [[nodiscard]] std::optional<juce::Rectangle<int>> asn_rect(std::size_t modulator) const;
@@ -383,6 +383,11 @@ private:
     }
     void paint_tile(juce::Graphics& g, const ModPart& part) const;
     void paint_scope(juce::Graphics& g, const ModPart& part) const;
+    void paint_gate(juce::Graphics& g, const ModPart& part) const;
+    // Issue #299: the GATE's page shows in place of the type's settings; its
+    // tile shows (at 1280 not while CLEAR, armed, has its check there).
+    [[nodiscard]] bool gate_page() const noexcept;
+    [[nodiscard]] bool gate_tile_shown() const noexcept;
     void after_change();
     void apply_layout();
     void place_editor();
@@ -403,7 +408,7 @@ private:
     const engine::Mapping* mapping_ = nullptr;
 
     std::array<std::unique_ptr<ModPart>, engine::modulator_count> tiles_;
-    std::array<std::unique_ptr<ModPart>, 7> fixed_; // info .. ed_note
+    std::array<std::unique_ptr<ModPart>, 8> fixed_; // info .. ed_gate
 
     // The editor (issue #121): its parts live in one opaque box, so the tab's
     // tiles don't each clip out every editor part when painting (JUCE clips

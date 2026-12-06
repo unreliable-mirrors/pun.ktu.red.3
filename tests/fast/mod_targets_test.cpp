@@ -121,6 +121,14 @@ TEST_CASE("mod targets: short names per domain, from the registry and the slot's
     CHECK(mod_target_name(setting(0, e::EnvSetting::attack_ms), k(ModType::env)) == "M01 ATTACK");
     CHECK(mod_target_name(e::modulator_setting_address(8, e::step_value_setting(2)), k(ModType::step)) == "M09 STEP 3");
     CHECK(mod_target_name(setting(4, e::MacroSetting::value), 0) == "M05 S1");
+    // The GATE's (issue #299), the same for every type.
+    for (const auto t : pun::ui::mod_editor_types) {
+        CHECK(mod_target_name(setting(2, e::GateSetting::low), k(t)) == "M03 GATE LOW");
+        CHECK(mod_target_name(setting(2, e::GateSetting::low_to), k(t)) == "M03 GATE LOW TO");
+        CHECK(mod_target_name(setting(2, e::GateSetting::high), k(t)) == "M03 GATE HIGH");
+        CHECK(mod_target_name(setting(2, e::GateSetting::high_to), k(t)) == "M03 GATE HIGH TO");
+        CHECK(mod_target_name(setting(2, e::GateSetting::smooth_ms), k(t)) == "M03 GATE SMOOTH");
+    }
     // SEL: the selected track instead of the pinned one; the global domains
     // ignore it.
     CHECK(mod_target_name(e::sound_address(1, e::SoundParam::cutoff), 0, true) == "SEL CUTOFF");
@@ -155,6 +163,15 @@ TEST_CASE("mod targets: a value in the target's units; none for a choice", "[ui]
           "2.00 S");
     CHECK(mod_target_value_text(e::modulator_setting_address(1, static_cast<std::size_t>(e::LfoSetting::phase_deg)),
                                 k(ModType::lfo), 0.5f) == "180 DEG");
+    // The GATE's (issue #299): percent and ms, an LFO's and a NOTE's too.
+    for (const auto t : pun::ui::mod_editor_types) {
+        const auto gate = [](e::GateSetting s) { return e::modulator_setting_address(1, static_cast<std::size_t>(s)); };
+        for (const auto s : {e::GateSetting::low, e::GateSetting::low_to, e::GateSetting::high, e::GateSetting::high_to}) {
+            CHECK(mod_target_value_text(gate(s), k(t), 0.35f) == "35%");
+        }
+        CHECK(mod_target_value_text(gate(e::GateSetting::smooth_ms), k(t), 1.0f) == "2.00 S");
+        CHECK(mod_target_value_text(gate(e::GateSetting::on), k(t), 1.0f).empty());
+    }
     // Not continuous there: no value.
     CHECK(mod_target_value_text(e::track_fx_address(0, 0, e::DistortionEffect::type), k(e::EffectType::distortion), 0.5f)
               .empty());

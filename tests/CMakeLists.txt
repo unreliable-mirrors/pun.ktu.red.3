@@ -357,6 +357,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/mod_targets_ui_test.cpp
         fast/modulators_editor_test.cpp
         fast/modulators_editor_ui_test.cpp
+        fast/modulators_gate_test.cpp
         fast/modulators_scene_test.cpp
         fast/modulators_scene_ui_test.cpp
         fast/modulators_tab_test.cpp

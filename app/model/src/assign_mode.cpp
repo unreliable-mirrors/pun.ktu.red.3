@@ -149,7 +149,7 @@ std::optional<ModAddress> modulator_target(const ViewModel& model, const ModActi
     const auto& s = model.modulators().settings[a.modulator];
     std::size_t setting = 0;
     if (a.kind == ModAction::Kind::ctl) {
-        if (a.ctl >= ModCtl::count || mod_ctl_is_choice(a.ctl) || mod_ctl_type(a.ctl) != s.type) {
+        if (a.ctl >= ModCtl::count || mod_ctl_is_choice(a.ctl) || !mod_ctl_fits(a.ctl, s.type)) {
             return std::nullopt;
         }
         setting = mod_ctl_setting(a.ctl, s);

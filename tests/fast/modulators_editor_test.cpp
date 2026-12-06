@@ -159,8 +159,10 @@ TEST_CASE("modulator editor: each type's controls", "[ui][modulators]")
     for (std::size_t i = 0; i < pun::ui::mod_ctl_count; ++i) {
         const auto c = static_cast<ModCtl>(i);
         const auto t = pun::ui::mod_ctl_type(c);
-        const auto ch = mod_type_choices(t);
-        const auto kn = mod_type_knobs(t);
+        const bool gate = pun::ui::mod_ctl_is_gate(c); // issue #299: on the GATE's page, every type's
+        CHECK(gate == (t == ModType::none));
+        const auto ch = gate ? pun::ui::mod_gate_rows().top : mod_type_choices(t);
+        const auto kn = gate ? pun::ui::mod_gate_rows().bottom : mod_type_knobs(t);
         const auto n = std::count(ch.begin(), ch.end(), c) + std::count(kn.begin(), kn.end(), c);
         CHECK(n == 1);
         CHECK_FALSE(pun::ui::mod_ctl_label(c).empty());

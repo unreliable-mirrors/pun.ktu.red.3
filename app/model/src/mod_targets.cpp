@@ -150,7 +150,8 @@ std::string midi_fx_param_name(engine::MidiFxType type, std::size_t param)
 }
 
 // A modulator setting's name: its control's label in the editor (issue
-// #121-#123): "RATE", "SMOOTH", "ATTACK", "STEP 3".
+// #121-#123): "RATE", "SMOOTH", "ATTACK", "STEP 3"; the GATE's "GATE LOW",
+// "GATE HIGH TO" for every type (issue #299).
 std::string modulator_setting_name(ModType type, std::size_t setting)
 {
     if (type == ModType::none) {
@@ -172,6 +173,12 @@ std::string modulator_setting_name(ModType type, std::size_t setting)
         }
         return {};
     };
+    if (setting >= engine::mod_type_setting_count) {
+        if (const auto g = find(mod_gate_rows().bottom); !g.empty()) {
+            return "GATE " + g;
+        }
+        return "GATE"; // its ON
+    }
     auto n = find(mod_type_knobs(type));
     if (n.empty()) {
         n = find(mod_type_choices(type));
@@ -301,6 +308,9 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
         }
     case ModDomain::modulator: {
         const auto type = static_cast<ModType>(kind);
+        if (a.param >= engine::mod_type_setting_count) { // the GATE's, the same for every type (issue #299)
+            return a.param == at(engine::GateSetting::smooth_ms) ? Fmt::ms : Fmt::pct;
+        }
         if (type == ModType::lfo) {
             return a.param == at(engine::LfoSetting::free_hz) ? Fmt::hz : Fmt::deg;
         }

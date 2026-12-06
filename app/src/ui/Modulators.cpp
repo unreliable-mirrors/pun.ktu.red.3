@@ -1064,6 +1064,20 @@ ModulatorsComponent::ModulatorsComponent(ui::ViewModel& model) : model_(model)
         after_change();
     };
     editor_.addChildComponent(*list_);
+    part(Kind::ed_gate).toFront(false); // over CLEAR's free half at 1280 (issue #299)
+}
+
+bool ModulatorsComponent::gate_page() const noexcept
+{
+    return ui_.gate_open() && selected_settings().type != ModType::none && !targets_swapped();
+}
+
+bool ModulatorsComponent::gate_tile_shown() const noexcept
+{
+    const auto& E = layout_.ed;
+    const bool over_clear = E.gate.x < E.clear.right() && E.clear.x < E.gate.right();
+    return editor_shown() && selected_settings().type != ModType::none &&
+           !(over_clear && clear_->state() == ui::TwoStepDelete::State::armed);
 }
 
 bool ModulatorsComponent::targets_swapped() const noexcept
@@ -1277,6 +1291,7 @@ void ModulatorsComponent::show_demo(const ui::ModulatorsDemo& demo)
     ui_.select(demo.selected);
     ui_.set_page(demo.page);
     ui_.set_targets_open(demo.targets); // issue #124: the list at 1280 x 220
+    ui_.set_gate_open(demo.gate);       // issue #299
     ui_.scroll_targets(static_cast<int>(demo.target_first), engine::mod_assignment_capacity, 0); // clamped next frame
     after_change();
 }
@@ -1327,7 +1342,7 @@ void ModulatorsComponent::after_change()
     // The target list (issue #124): the toggle, and the rows shown (their
     // learn hits).
     refresh_targets();
-    ed << "|" << (targets_swapped() ? 1 : 0) << "|" << static_cast<int>(rows_.size()) << ","
+    ed << "|" << (targets_swapped() ? 1 : 0) << (gate_page() ? "g|" : "|") << static_cast<int>(rows_.size()) << ","
        << static_cast<int>(ui_.target_first());
     for (std::size_t i = ui_.target_first(); i < rows_.size() && i < ui_.target_first() + ui::mod_targets::max_rows; ++i) {
         ed << (rows_[i].per_track ? "p" : "g"); // SEL shown or not moves the slider's hit
@@ -1371,8 +1386,10 @@ void ModulatorsComponent::place_editor()
     // The type's columns (ENV: 5, issue #122; STEP: 3 and its grid, #123, #285).
     const bool step = s.type == ModType::step;
     const bool scene = s.type == ModType::scene; // issue #259: 1 column and its grid
-    if (shown && (layout_.ed.columns != ui::mod_type_columns(s.type) || layout_.ed.grid.empty() == (step || scene))) {
-        layout_.ed = ui::layout_mod_editor(layout_.editor, height_, s.type);
+    const bool gate = gate_page();               // issue #299: the GATE's settings in place of the type's
+    if (shown) {
+        layout_.ed = gate ? ui::layout_mod_gate_page(layout_.editor, height_)
+                          : ui::layout_mod_editor(layout_.editor, height_, s.type);
     }
     const auto& E = layout_.ed;
     // 1280 x 220 (issue #124): the TARGETS toggle shows the list instead of
@@ -1390,9 +1407,10 @@ void ModulatorsComponent::place_editor()
     place_ed(part(Kind::scope), E.scope, body);
     place_ed(part(Kind::ed_note), E.controls, body && !ui::mod_type_has_controls(s.type));
     place_ed(*list_, targets_rect(), shown);
-    place_ed(*grid_, E.grid, body && step);
-    place_ed(*scene_grid_, E.grid, body && scene);
-    place_ed(*pager_, E.choice[0], body && scene);
+    place_ed(*grid_, E.grid, body && step && !gate);
+    place_ed(*scene_grid_, E.grid, body && scene && !gate);
+    place_ed(*pager_, E.choice[0], body && scene && !gate);
+    place_ed(part(Kind::ed_gate), E.gate, gate_tile_shown());
     for (std::size_t i = 0; i < types_.size(); ++i) {
         place_ed(*types_[i], E.types[i], shown);
         // Seven squares at 1280 are 44 px: the names a size smaller there.
@@ -1428,12 +1446,12 @@ void ModulatorsComponent::place_editor()
                 }
             }
         };
-        const auto rows = ui::mod_type_rows(s.type);
+        const auto rows = gate ? ui::mod_gate_rows() : ui::mod_type_rows(s.type);
         row(rows.top, E.choice);
         row(rows.bottom, E.knob);
     }
     // Issue #128: MACRO's Knob choice, in its empty top row.
-    place_ed(*knob_mode_, E.choice[0], controls && s.type == ModType::macro);
+    place_ed(*knob_mode_, E.choice[0], controls && s.type == ModType::macro && !gate);
     refresh_editor(true);
     build_hits();
     apply_learn_mode();
@@ -1468,12 +1486,12 @@ void ModulatorsComponent::refresh_editor(bool force)
         return;
     }
     shown_ = s;
-    for (const auto ctl : ui::mod_type_choices(s.type)) {
+    const auto show_choice = [&](ui::ModCtl ctl) {
         auto& tile = *choices_[static_cast<std::size_t>(ctl)];
         tile.set_dim(!s.on || ui::mod_ctl_dim(ctl, s));
         tile.set_index(ui::mod_ctl_index(ctl, s));
-    }
-    for (const auto ctl : ui::mod_type_knobs(s.type)) {
+    };
+    const auto show_knob = [&](ui::ModCtl ctl) {
         auto& k = *knobs_[static_cast<std::size_t>(ctl)];
         k.set_dim(!s.on || ui::mod_ctl_dim(ctl, s));
         const auto spec = ui::mod_ctl_spec(ctl, s);
@@ -1485,7 +1503,14 @@ void ModulatorsComponent::refresh_editor(bool force)
             k.set_value(ui::mod_ctl_value(ctl, s));
         }
         k.repaint(); // the readout may follow other settings (Rate with Feel)
+    };
+    if (gate_page()) { // issue #299
+        std::ranges::for_each(ui::mod_gate_rows().top, show_choice);
+        std::ranges::for_each(ui::mod_gate_rows().bottom, show_knob);
+        return;
     }
+    std::ranges::for_each(ui::mod_type_choices(s.type), show_choice);
+    std::ranges::for_each(ui::mod_type_knobs(s.type), show_knob);
 }
 
 bool ModulatorsComponent::jumps(std::size_t modulator) const noexcept
@@ -1535,7 +1560,8 @@ juce::String ModulatorsComponent::look_of(const ModPart& part) const
         if (s.type == ModType::none) {
             break;
         }
-        k << (s.on ? 1 : 0) << static_cast<int>(v.targets[m]) << "|" << str(ui::mod_tile_line(model_, m)) << "|";
+        k << (s.on ? 1 : 0) << (ui::mod_gate_on(s) ? "g" : "") << static_cast<int>(v.targets[m]) << "|"
+          << str(ui::mod_tile_line(model_, m)) << "|";
         if (layout_.mini) {
             k << ui::output_bar_fill(v.output[m], part.getWidth() - 8);
         } else {
@@ -1570,6 +1596,14 @@ juce::String ModulatorsComponent::look_of(const ModPart& part) const
         const auto& s = v.settings[m];
         k << static_cast<int>(m) << static_cast<int>(s.type) << (s.on ? 1 : 0) << "|"
           << static_cast<juce::int64>(v.traces[m].revision());
+        if (const auto lines = ui::mod_gate_lines(s)) { // issue #299
+            k << "|" << lines->low << "," << lines->high;
+        }
+        break;
+    }
+    case Kind::ed_gate: {
+        const auto& s = selected_settings();
+        k << (s.on ? 1 : 0) << (ui::mod_gate_on(s) ? 1 : 0) << (gate_page() ? 1 : 0);
         break;
     }
     }
@@ -1578,6 +1612,7 @@ juce::String ModulatorsComponent::look_of(const ModPart& part) const
 
 void ModulatorsComponent::refresh()
 {
+    part(Kind::ed_gate).setVisible(gate_tile_shown()); // CLEAR armed or back (issue #299)
     for (auto& t : tiles_) {
         if (t->isVisible()) {
             t->set_look(look_of(*t));
@@ -1628,6 +1663,10 @@ void ModulatorsComponent::part_released(const ModPart& part, ui::PressGesture::R
             ui_.toggle_targets(); // 1280 x 220 (issue #124): the list instead of the controls, or back
             bin_.cancel();
         }
+        break;
+    case Kind::ed_gate: // issue #299: the GATE's page, or back
+        ui_.toggle_gate();
+        bin_.cancel();
         break;
     default: break; // the editor's other painted parts take no taps
     }
@@ -1712,6 +1751,9 @@ void ModulatorsComponent::build_hits()
         add(layout_.mini ? at(z.body) : t, action(K::select, m)); // after ON and ASN: the rest of the tile
     }
     add(layout_.page, ui::mod_action_name({K::page, 0}));
+    if (editor_shown() && selected_settings().type != ModType::none) {
+        add(layout_.ed.gate, ui::mod_action_name({K::gate_page, 0})); // issue #299
+    }
     // The editor's controls (issue #121), by the selected modulator.
     for (std::size_t c = 0; c < ui::mod_ctl_count; ++c) {
         const juce::Component* ctl = choices_[c] != nullptr ? static_cast<const juce::Component*>(choices_[c].get())
@@ -1820,7 +1862,8 @@ std::vector<ui::KnobPanel> ModulatorsComponent::knob_panels() const
     // 0279): its type and its choices with them.
     const auto m = ui_.selected();
     // SCENE (issue #259): the bars of the page in view.
-    auto p = ui::mod_knob_panel(m, selected_settings(), ui_.scene_first(), ui_.scenes_shown(scene_count()));
+    auto p = ui::mod_knob_panel(m, selected_settings(), ui_.scene_first(), ui_.scenes_shown(scene_count()),
+                                gate_page()); // issue #299: the GATE's page
     if (p.controls.empty()) {
         return {};
     }
@@ -1896,7 +1939,7 @@ std::optional<int> ModulatorsComponent::choice_index(const ui::ModAction& action
         return std::nullopt; // empty
     case K::ctl:
         if (action.ctl >= ui::ModCtl::count || !ui::mod_ctl_is_choice(action.ctl) ||
-            ui::mod_ctl_type(action.ctl) != s.type) {
+            !ui::mod_ctl_fits(action.ctl, s.type)) {
             return std::nullopt;
         }
         return ui::mod_ctl_index(action.ctl, s);
@@ -1957,6 +2000,9 @@ std::vector<juce::Rectangle<int>> ModulatorsComponent::assign_pass_rects() const
         if (!r.empty()) {
             out.push_back(to_juce(r));
         }
+    }
+    if (gate_tile_shown()) {
+        out.push_back(to_juce(layout_.ed.gate)); // issue #299: to reach the GATE's settings
     }
     return out;
 }
@@ -2114,12 +2160,24 @@ void ModulatorsComponent::paint_tile(juce::Graphics& g, const ModPart& part) con
     const auto type = tile_type(m);
     const auto hint = pickup_hint ? pickup_hint(m) : std::nullopt; // issue #128
     const auto targets = str(ui::mod_targets_text(v.targets[m]));
+    const bool gated = ui::mod_gate_on(s); // issue #299: the mark, a filled box
+    const auto mark = [&](juce::Rectangle<int> box, const juce::String& text) {
+        g.setColour(ink);
+        g.fillRect(box);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw(g, text, box, juce::Justification::centred, false, selected ? body : theme::background);
+    };
 
     if (mini) {
         // Number and type, the live bar, ASN with its count.
         auto a = r.reduced(4, 3);
+        auto head = a.removeFromTop(15);
+        if (gated) {
+            mark(head.removeFromRight(11).withSizeKeepingCentre(11, 13), "G");
+            head.removeFromRight(2);
+        }
         g.setFont(theme::font(12.0f));
-        text_cache::draw_fitted(g, name + " " + type, a.removeFromTop(15), juce::Justification::centredLeft, 1, 0.6f, ink);
+        text_cache::draw_fitted(g, name + " " + type, head, juce::Justification::centredLeft, 1, 0.6f, ink);
         a.removeFromTop(3);
         const auto bar = a.removeFromTop(8);
         g.setColour(faint);
@@ -2181,9 +2239,13 @@ void ModulatorsComponent::paint_tile(juce::Graphics& g, const ModPart& part) con
     g.setFont(theme::font(15.0f));
     text_cache::draw(g, targets, asn.withTrimmedTop(14), juce::Justification::centred, false, ink);
     // The key settings (SCENE, issue #259: the current scene and the value now).
+    juce::Rectangle<int> line(6, zone + 2, r.getWidth() - 12, 14);
+    if (gated) {
+        mark(line.removeFromRight(32), "GATE");
+        line.removeFromRight(4);
+    }
     g.setFont(theme::font(11.0f));
-    text_cache::draw_fitted(g, str(ui::mod_tile_line(model_, m)), juce::Rectangle<int>(6, zone + 2, r.getWidth() - 12, 14),
-                            juce::Justification::centredLeft, 1, 0.6f, ink);
+    text_cache::draw_fitted(g, str(ui::mod_tile_line(model_, m)), line, juce::Justification::centredLeft, 1, 0.6f, ink);
 }
 
 void ModulatorsComponent::paint_part(juce::Graphics& g, const ModPart& part) const
@@ -2285,6 +2347,7 @@ void ModulatorsComponent::paint_part(juce::Graphics& g, const ModPart& part) con
         break;
     }
     case Kind::scope: paint_scope(g, part); break;
+    case Kind::ed_gate: paint_gate(g, part); break;
     case Kind::ed_note: {
         // STEP (#123), or an empty slot.
         theme::draw_frame(g, r, dimv);
@@ -2303,6 +2366,34 @@ void ModulatorsComponent::paint_part(juce::Graphics& g, const ModPart& part) con
         break;
     }
     }
+}
+
+void ModulatorsComponent::paint_gate(juce::Graphics& g, const ModPart& part) const
+{
+    // The GATE tile (issue #299): its name over ON (a filled box) or OFF;
+    // filled while its page shows, as the TARGETS toggle.
+    const auto r = part.getLocalBounds();
+    const auto& s = selected_settings();
+    const auto lav = s.on ? theme::lavender : theme::dim(theme::lavender);
+    const bool open = gate_page();
+    const auto ink = open ? theme::background : lav;
+    if (open) {
+        g.setColour(lav);
+        g.fillRect(r);
+    } else {
+        theme::draw_frame(g, r, lav);
+    }
+    auto a = r.reduced(4, 4);
+    g.setFont(theme::font(12.0f));
+    text_cache::draw_fitted(g, "GATE", a.removeFromTop(16), juce::Justification::centred, 1, 0.6f, ink);
+    const bool on = ui::mod_gate_on(s);
+    if (on) {
+        g.setColour(ink);
+        g.fillRect(a);
+    }
+    g.setFont(theme::font(15.0f));
+    text_cache::draw(g, on ? "ON" : "OFF", a, juce::Justification::centred, false,
+                     !on ? ink : open ? lav : theme::background);
 }
 
 void ModulatorsComponent::paint_scope(juce::Graphics& g, const ModPart& part) const
@@ -2340,6 +2431,19 @@ void ModulatorsComponent::paint_scope(juce::Graphics& g, const ModPart& part) co
     const int fill = ui::output_bar_fill(last, bar.getHeight());
     g.setColour(ink);
     g.fillRect(bar.withTop(bar.getBottom() - fill));
+    if (const auto lines = ui::mod_gate_lines(s)) {
+        // The GATE (issue #299): LOW and HIGH dashed, at the trace's heights.
+        const auto dashed = [&](float at) {
+            const int y = box.getBottom() - 3 - juce::roundToInt(at * static_cast<float>(box.getHeight() - 3));
+            for (int x = box.getX(); x < box.getRight(); x += 9) {
+                g.fillRect(x, y, std::min(5, box.getRight() - x), 2);
+            }
+        };
+        dashed(lines->low);
+        if (lines->high != lines->low) {
+            dashed(lines->high);
+        }
+    }
     draw_trace(g, trace, box, ink, 3);
     g.setFont(theme::font(10.0f)); // the texts after the shapes (see paint_tile)
     text_cache::draw(g, "SCOPE", head, juce::Justification::centredLeft, false, faint);
