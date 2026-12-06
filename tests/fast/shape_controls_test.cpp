@@ -5,7 +5,7 @@
 // pages when the rows do not fit: 1280 with A/B), what each control shows
 // for a zone (the engine's test tone: no source, its root given), the edits
 // (TIME's modes keep the sound and the snap follows them; BARS whole, SHIFT
-// halves; P-P struck without the loop; the loop on the last bar; envelope,
+// halves, 1/16 to 1/2 below a bar (issue #292), its readouts; P-P struck without the loop; the loop on the last bar; envelope,
 // tape, filter, A/B), the header's root (the zone's, not a default), tape
 // left, MIDI learn names and value actions; and end to end with an engine:
 // the keys polled, ROOT - / + and Fine by hand, REC / KEEP into B, an edit
@@ -22,6 +22,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <tuple>
 #include <vector>
@@ -241,8 +242,9 @@ TEST_CASE("shape controls: TIME as SPEED, BARS or S keeps the sound; the snap fo
     c.fine = true;
     z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 2.7f, c);
     CHECK(z.shape.bars == 2.5);
+    // Below a bar, the fractions (issue #292, ADR 0335): 0.1 is 1/8.
     z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 0.1f, c);
-    CHECK(z.shape.bars == 0.5);
+    CHECK(z.shape.bars == 0.125);
 
     // The test tone has no source: TIME changes nothing.
     const auto tone = pun::platform::make_test_tone_snapshot()->zone;
@@ -251,6 +253,129 @@ TEST_CASE("shape controls: TIME as SPEED, BARS or S keeps the sound; the snap fo
     CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::time_value, TimeMode::speed).unit == "X");
     CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::time_value, TimeMode::seconds).unit == "S");
     CHECK(pun::ui::time_label(TimeMode::bars) == "Bars");
+}
+
+TEST_CASE("shape controls: BARS steps through 1/16, 1/8, 1/4, 1/2 BAR, then whole bars; SHIFT adds the halves",
+          "[ui][shape]")
+{
+    // Issue #292 (ADR 0335). The knob's range: 1/16 to 64 bars, 1 the default.
+    const auto spec = pun::ui::shape_ctl_value_spec(ShapeCtl::time_value, TimeMode::bars);
+    CHECK(spec.min == 0.0625f);
+    CHECK(spec.max == 64.0f);
+    CHECK(spec.def == 1.0f);
+
+    // A sweep of the knob (a drag, a CC, a panel knob: a normal through the
+    // spec), up and down: every stop in order, nothing else.
+    std::vector<double> stops{0.0625, 0.125, 0.25, 0.5};
+    for (int b = 1; b <= 64; ++b) {
+        stops.push_back(static_cast<double>(b));
+    }
+    pun::ui::ShapeCtlContext c;
+    c.tempo_bpm = 120.0;
+    const auto sweep = [&](bool up, bool fine) {
+        c.fine = fine;
+        std::vector<double> seen;
+        auto z = take_zone();
+        constexpr int n = 20000;
+        for (int i = 0; i <= n; ++i) {
+            const float normal = static_cast<float>(up ? i : n - i) / static_cast<float>(n);
+            z = pun::ui::set_shape_value(z, ShapeCtl::time_value, pun::ui::from_normal(spec, normal), c);
+            if (seen.empty() || seen.back() != z.shape.bars) {
+                seen.push_back(z.shape.bars);
+            }
+        }
+        return seen;
+    };
+    CHECK(sweep(true, false) == stops);
+    auto down = stops;
+    std::reverse(down.begin(), down.end());
+    CHECK(sweep(false, false) == down);
+
+    // SHIFT: the same fractions below 1, the halves above.
+    std::vector<double> fine{0.0625, 0.125, 0.25, 0.5};
+    for (int h = 2; h <= 128; ++h) {
+        fine.push_back(h / 2.0);
+    }
+    CHECK(sweep(true, true) == fine);
+    for (const double v : {0.06, 0.09, 0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.72, 0.9, 1.2, 1.3, 1.8, 63.9, 100.0}) {
+        INFO("bars " << v);
+        const double whole = pun::ui::shape_bars_stop(v, false);
+        const double half = pun::ui::shape_bars_stop(v, true);
+        CHECK(std::find(stops.begin(), stops.end(), whole) != stops.end());
+        CHECK(std::find(fine.begin(), fine.end(), half) != fine.end());
+        if (v < 0.7) {
+            CHECK(whole == half); // below 1 SHIFT changes nothing
+        }
+    }
+    CHECK(pun::ui::shape_bars_stop(0.3, false) == 0.25);
+    CHECK(pun::ui::shape_bars_stop(0.72, false) == 1.0);
+    CHECK(pun::ui::shape_bars_stop(0.72, true) == 1.0); // no 0.75: the fractions only
+    CHECK(pun::ui::shape_bars_stop(1.3, true) == 1.5);
+    CHECK(pun::ui::shape_bars_stop(1.3, false) == 1.0);
+}
+
+TEST_CASE("shape controls: BARS reads 1/4 BAR, 1 BAR, 2 BARS, 1.5 BARS; a saved 3.75 is kept and shown",
+          "[ui][shape]")
+{
+    using pun::ui::shape_bars_text;
+    CHECK(shape_bars_text(0.0625) == "1/16 BAR");
+    CHECK(shape_bars_text(0.125) == "1/8 BAR");
+    CHECK(shape_bars_text(0.25) == "1/4 BAR");
+    CHECK(shape_bars_text(0.5) == "1/2 BAR");
+    CHECK(shape_bars_text(1.0) == "1 BAR");
+    CHECK(shape_bars_text(2.0) == "2 BARS");
+    CHECK(shape_bars_text(64.0) == "64 BARS");
+    CHECK(shape_bars_text(1.5) == "1.5 BARS");
+    CHECK(shape_bars_text(3.75) == "3.75 BARS");
+    // The tile's text in BARS; the other modes keep their numbers.
+    CHECK(pun::ui::shape_ctl_value_text(ShapeCtl::time_value, 0.25f, TimeMode::bars) == "1/4 BAR");
+    CHECK_FALSE(pun::ui::shape_ctl_value_text(ShapeCtl::time_value, 0.25f, TimeMode::speed));
+    CHECK_FALSE(pun::ui::shape_ctl_value_text(ShapeCtl::time_value, 0.25f, TimeMode::seconds));
+
+    // A value saved off the stops (a guess from the loop's length) stays.
+    auto z = take_zone();
+    z.shape.bars = 3.75;
+    pun::ui::ShapeCtlContext c;
+    c.tempo_bpm = 120.0;
+    const auto s = pun::ui::shape_ctl_states(z, {}, c);
+    CHECK(at(s, ShapeCtl::time_value).value == 3.75f);
+    CHECK(pun::ui::shape_ctl_value_text(ShapeCtl::time_value, at(s, ShapeCtl::time_value).value, TimeMode::bars) ==
+          "3.75 BARS");
+    CHECK(pun::engine::read_shape(*z.source, z.shape).bars == Approx(3.75));
+    // Another edit (the mode, the envelope) keeps it.
+    CHECK(pun::ui::set_shape_value(z, ShapeCtl::attack, 0.01f, c).shape.bars == 3.75);
+}
+
+TEST_CASE("shape controls: a 1/4-bar sound lasts 0.5 s at 120 BPM in 4/4, 0.375 s in 3/4", "[ui][shape]")
+{
+    // Issue #292 (ADR 0335, 0323): a bar is the set's meter.
+    SamplerZone z;
+    z.source = sine(48000, 220.0); // 1 s
+    z.sample = z.source;
+    z.shape.mode = TimeMode::bars;
+    pun::ui::ShapeCtlContext c;
+    c.tempo_bpm = 120.0;
+    z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 0.25f, c);
+    CHECK(z.shape.bars == 0.25);
+    auto r = pun::engine::read_shape(*z.source, z.shape);
+    CHECK(r.seconds == Approx(0.5));
+    CHECK(r.speed == Approx(2.0));
+    CHECK(r.frames == 24000);
+    CHECK(r.beats == Approx(1.0));
+
+    c.beats_per_bar = 3; // 3/4: a bar of 1.5 s, a quarter of it 0.375 s
+    z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 0.25f, c);
+    CHECK(z.shape.beats_per_bar == 3);
+    r = pun::engine::read_shape(*z.source, z.shape);
+    CHECK(r.seconds == Approx(0.375));
+    CHECK(r.beats == Approx(0.75));
+    CHECK(r.speed == Approx(1.0 / 0.375));
+
+    // 1/16 of a bar at 120 in 4/4 is 0.125 s: x8, inside the speed range.
+    c.beats_per_bar = 4;
+    z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 0.0625f, c);
+    r = pun::engine::read_shape(*z.source, z.shape);
+    CHECK(r.seconds == Approx(0.125));
 }
 
 TEST_CASE("shape controls: takes and loaded files start at SPEED 1x; a trim keeps the pitch; SHIFT snaps 1/16",

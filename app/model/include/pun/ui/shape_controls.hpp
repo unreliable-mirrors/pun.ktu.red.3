@@ -207,7 +207,19 @@ struct ShapeCtlSpec {
 // Issue #171: a tile's readout where format_value would not say it: FM
 // RATIO "×3.5" ("×3.47" off a step; padded to one width), AMOUNT 0 "OFF".
 // None for the others.
-[[nodiscard]] std::optional<std::string> shape_ctl_value_text(ShapeCtl ctl, float value);
+// Issue #292 (ADR 0335): TIME in BARS (`mode`), shape_bars_text's.
+[[nodiscard]] std::optional<std::string> shape_ctl_value_text(ShapeCtl ctl, float value,
+                                                              engine::TimeMode mode = engine::TimeMode::speed);
+// Issue #292 (ADR 0335): BARS' stops, 1/16, 1/8, 1/4, 1/2 BAR, then 1, 2,
+// 3 ... 64 BARS. The stop nearest `bars` (below 1 nearest on a log scale);
+// `fine` (SHIFT) adds the halves above 1 (1.5, 2.5 ...), the same fractions
+// below.
+inline constexpr double shape_min_bars = 1.0 / 16.0;
+inline constexpr double shape_max_bars = 64.0;
+[[nodiscard]] double shape_bars_stop(double bars, bool fine) noexcept;
+// "1/4 BAR", "1/2 BAR", "1 BAR", "2 BARS", "1.5 BARS"; off the stops a
+// decimal ("3.75 BARS").
+[[nodiscard]] std::string shape_bars_text(double bars);
 // FM RATIO's step (0.5): a drag, a CC or a free knob lands on it; SHIFT
 // (ShapeCtlContext::fine, a fine drag) sets it continuously.
 inline constexpr double fm_ratio_step = 0.5;

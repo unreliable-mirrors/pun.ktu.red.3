@@ -101,7 +101,14 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
             auto tile = std::make_unique<TileKnob>(str(spec.label), ui::shape_ctl_value_spec(c), 0.0f);
             tile->on_change = [this, c](float v) { value_changed(c, v); };
             tile->set_knob_action(ui::shape_action_name(c)); // issue #131
-            if (ui::shape_ctl_value_text(c, 0.0f)) {
+            if (c == ShapeCtl::time_value) {
+                // Issue #292 (ADR 0335): BARS "1/4 BAR", "2 BARS"; the
+                // other modes their numbers.
+                tile->set_format([this, c](float v) {
+                    const auto t = ui::shape_ctl_value_text(c, v, time_mode_);
+                    return t ? str(*t) : str(ui::format_value(ui::shape_ctl_value_spec(c, time_mode_), v));
+                });
+            } else if (ui::shape_ctl_value_text(c, 0.0f)) {
                 // Issue #171: FM RATIO "×3.5", AMOUNT 0 "OFF".
                 tile->set_format([c](float v) {
                     const auto t = ui::shape_ctl_value_text(c, v);

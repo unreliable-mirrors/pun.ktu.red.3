@@ -589,7 +589,8 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
         case engine::TimeMode::speed:
             return {static_cast<float>(engine::SoundShape::min_speed), static_cast<float>(engine::SoundShape::max_speed),
                     1.0f, 3, Curve::exponential, "X"};
-        case engine::TimeMode::bars: return {0.5f, 64.0f, 1.0f, 2, Curve::exponential, ""};
+        case engine::TimeMode::bars: // issue #292: from 1/16 of a bar
+            return {static_cast<float>(shape_min_bars), static_cast<float>(shape_max_bars), 1.0f, 2, Curve::exponential, ""};
         case engine::TimeMode::seconds: return {0.05f, 120.0f, 1.0f, 2, Curve::exponential, "S"};
         }
         break;
@@ -626,9 +627,45 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     return {};
 }
 
-std::optional<std::string> shape_ctl_value_text(ShapeCtl ctl, float value)
+double shape_bars_stop(double bars, bool fine) noexcept
+{
+    const double v = std::clamp(bars, shape_min_bars, shape_max_bars);
+    if (v < std::sqrt(0.5)) {
+        // 1/16, 1/8, 1/4, 1/2: the nearest power of two (SHIFT too).
+        return std::exp2(std::clamp(std::round(std::log2(v)), -4.0, -1.0));
+    }
+    const double step = fine ? 0.5 : 1.0;
+    return std::clamp(std::round(v / step) * step, 1.0, shape_max_bars);
+}
+
+std::string shape_bars_text(double bars)
+{
+    const auto is = [bars](double x) { return std::abs(bars - x) < 1e-6; };
+    for (const int d : {16, 8, 4, 2}) {
+        if (is(1.0 / d)) {
+            return "1/" + std::to_string(d) + " BAR";
+        }
+    }
+    if (is(1.0)) {
+        return "1 BAR";
+    }
+    if (is(std::round(bars))) {
+        return fmt("%.0f BARS", std::round(bars));
+    }
+    if (is(std::round(bars * 2.0) / 2.0)) {
+        return fmt("%.1f BARS", bars);
+    }
+    return fmt("%.2f BARS", bars);
+}
+
+std::optional<std::string> shape_ctl_value_text(ShapeCtl ctl, float value, engine::TimeMode mode)
 {
     switch (ctl) {
+    case ShapeCtl::time_value:
+        if (mode == engine::TimeMode::bars) {
+            return shape_bars_text(static_cast<double>(value));
+        }
+        return std::nullopt;
     case ShapeCtl::fm_ratio: {
         // On a step one decimal, off one (SHIFT) two; one width either way.
         const auto spec = shape_ctl_value_spec(ctl);
@@ -1173,9 +1210,9 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
         switch (shape.mode) {
         case engine::TimeMode::speed: shape.speed = v; break;
         case engine::TimeMode::bars: {
-            // Whole bars (SHIFT: halves, 0026), at the song's tempo now.
-            const double step = context.fine ? 0.5 : 1.0;
-            shape.bars = std::max(step, std::round(v / step) * step);
+            // The stops (issue #292, ADR 0335: 1/16 to 1/2, then whole bars;
+            // SHIFT: halves above 1, 0026), at the song's tempo now.
+            shape.bars = shape_bars_stop(v, context.fine);
             shape.tempo_bpm = context.tempo_bpm;
             shape.beats_per_bar = context.beats_per_bar;
             break;
