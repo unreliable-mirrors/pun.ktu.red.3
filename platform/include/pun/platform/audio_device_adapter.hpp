@@ -51,6 +51,16 @@
 //   A main device restart (rate, buffer, device) reopens the cue device; a
 //   lost one reopens when it comes back. Saved as "cueDeviceType" /
 //   "cueDeviceName" in state(), restored by open() when the device is there.
+//   Issue #288 (ADR 0330): its life goes to on_log (each open attempt and
+//   result, failures, loss, reopening, closing, and every 5 s while live a
+//   line of its counters when they changed). poll() watches it: a cue
+//   device whose callback has not run within Options::cue_watchdog_ms of
+//   opening, or stopped for that long, while the main device runs, is not
+//   running: opened at its smallest listed buffer and never called back, it
+//   is tried once more at its default buffer (and opened at that for the
+//   rest of the session once it runs); else it is closed like a lost one
+//   ("CUE device not running: <name>", cued tracks on MAIN) and retried on
+//   the next main restart or pick.
 // - Real-time priority (issue #267, ADR 0311, 0315): on Linux the first
 //   callback after each start reads the audio thread's scheduling and, when
 //   it is not real-time, asks for SCHED_FIFO once (rt_priority.hpp); poll()
@@ -151,6 +161,9 @@ struct DeviceStatus {
     juce::String cue_problem;
     std::uint64_t cue_drops = 0;
     std::uint64_t cue_underruns = 0;
+    // Issue #288: the open cue device's callbacks and frames since it opened.
+    std::uint64_t cue_callbacks = 0;
+    std::uint64_t cue_frames = 0;
     // Issue #267: the audio thread's real-time priority (Linux; empty elsewhere
     // and until the first callback after a start was checked).
     RtNotice rt_priority;
@@ -198,6 +211,11 @@ public:
         // Issue #267: the audio thread's real-time priority, checked when the
         // probe's os is Linux.
         RtPriorityProbe rt_probe;
+        // Issue #288: a cue device with no callback for this long (from its
+        // opening, or since its last), while the main device runs, is not
+        // running; its counters are logged at most this often.
+        double cue_watchdog_ms = 500.0;
+        double cue_status_interval_ms = 5000.0;
     };
 
     // The engine must outlive the adapter.
@@ -295,6 +313,10 @@ public:
     std::function<void(const OpenAttempt&)> on_attempt;
     std::function<void(const juce::String& error)> on_open_finished;
 
+    // Issue #288: a line for the log (message thread), each starting "cue
+    // device: " (the cue device's life).
+    std::function<void(const juce::String& line)> on_log;
+
     // What the adapter remembers across attempts in a session; shared with
     // the device-type wrappers (message thread only).
     struct Session;
@@ -360,7 +382,9 @@ private:
 
         CueReader reader; // reset on the message thread while the device is stopped
         std::atomic<bool> error{false};
+        // Issue #288: since it opened (reset while the device is stopped).
         std::atomic<std::uint64_t> callbacks{0};
+        std::atomic<std::uint64_t> frames_out{0};
 
     private:
         const engine::AudioThreadGuard& guard_;
@@ -373,8 +397,16 @@ private:
     [[nodiscard]] juce::AudioIODeviceType* cue_list_type();
     // Opens the chosen cue device for the open main device (closing the old
     // one); sets cue_problem_ and returns it when it does not open.
-    juce::String open_cue_device();
-    void close_cue_device() noexcept;
+    // `default_buffer`: at its default buffer, not the smallest listed
+    // (issue #288: the retry when the smallest did not run).
+    juce::String open_cue_device(bool default_buffer = false);
+    // `why`: for the log line (an open device only).
+    void close_cue_device(const char* why = nullptr) noexcept;
+    // Issue #288 (poll): the watchdog and the counters' log line; true when
+    // the cue device was closed or reopened.
+    bool watch_cue_device(double now_ms, bool main_running);
+    [[nodiscard]] juce::String cue_counters() const;
+    void cue_log(const juce::String& line);
     // Opens, reopens or closes the cue device as the main device now is.
     void update_cue_device();
     void lose_cue_device(const juce::String& why);
@@ -481,6 +513,18 @@ private:
     juce::AudioIODeviceType* cue_listened_ = nullptr;
     std::uint64_t cue_opened_for_ = 0; // prepares() when the cue device was last opened or tried
     bool cue_tried_ = false;           // an open was tried for that start
+    // Issue #288: the watchdog (the callbacks last seen, and since when),
+    // whether the open device is at its smallest listed buffer (a retry at
+    // its default is left) or on that retry, the devices ("type\nname")
+    // that ran only at their default buffer this session, and the counters'
+    // log line (last time, last text).
+    double cue_watch_ms_ = -1.0;
+    std::uint64_t cue_watch_seen_ = 0;
+    bool cue_at_smallest_ = false;
+    bool cue_on_retry_ = false;
+    juce::StringArray cue_needs_default_;
+    double cue_status_ms_ = -1.0;
+    juce::String cue_status_last_;
     // The ring as the main callback sees it, and whether that callback is
     // using it (the message thread waits for false before freeing it).
     std::atomic<CueRing*> cue_ring_{nullptr};

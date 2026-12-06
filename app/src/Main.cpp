@@ -479,6 +479,7 @@ public:
             }
         };
         adapter_->on_change = [this] { device_changed(); };
+        adapter_->on_log = [](const juce::String& line) { log(line); }; // issue #288: the cue device's life
 
         // The device opens after the window is shown (issue #8, ADR 0023):
         // one attempt per message-loop turn, each timed and logged.

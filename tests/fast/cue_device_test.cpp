@@ -136,6 +136,38 @@ void drain(Engine& engine)
     }
 }
 
+// Issue #288: the adapter's log lines, and whether one contains `text`.
+struct LogLines {
+    std::vector<juce::String> lines;
+    void attach(AudioDeviceAdapter& adapter)
+    {
+        adapter.on_log = [this](const juce::String& line) { lines.push_back(line); };
+    }
+    [[nodiscard]] bool has(const juce::String& text) const
+    {
+        return std::any_of(lines.begin(), lines.end(), [&](const juce::String& l) { return l.contains(text); });
+    }
+    [[nodiscard]] int count(const juce::String& text) const
+    {
+        return static_cast<int>(
+            std::count_if(lines.begin(), lines.end(), [&](const juce::String& l) { return l.contains(text); }));
+    }
+};
+
+// Issue #288: the UI's ticks from `from` to `to` ms, every 100 ms: the main
+// device calls back (128 frames), the cue device too if `cue_frames` > 0,
+// then poll().
+void run(AudioDeviceAdapter& adapter, double from, double to, int cue_frames)
+{
+    for (double t = from; t <= to; t += 100.0) {
+        (void)main_device(adapter).process(128);
+        if (auto* cue = dynamic_cast<FakeAudioDevice*>(adapter.cue_device()); cue != nullptr && cue_frames > 0) {
+            (void)cue->process(cue_frames);
+        }
+        adapter.poll(t);
+    }
+}
+
 } // namespace
 
 TEST_CASE("CUE ring: the fill levels, a full ring drops the block, frames pass bit for bit at one rate",
@@ -719,4 +751,228 @@ TEST_CASE("CUE device: both callbacks run under the engine's audio-thread guard 
         CHECK(glitches > 0);
     }
     CHECK(log.total() == 0);
+}
+
+TEST_CASE("CUE device that opens but never calls back: retried at its default buffer, then not running, on MAIN",
+          "[platform][device][cue]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    FakeDrivers drivers;
+    drivers.specs = speakers_and_headphones();
+    Engine engine;
+    REQUIRE(engine.set_track_cue(0, true));
+    engine.publish(pun::platform::make_test_tone_snapshot());
+    AudioDeviceAdapter adapter(engine, drivers.options());
+    LogLines log;
+    log.attach(adapter);
+    int changes = 0;
+    adapter.on_change = [&changes] { ++changes; };
+    REQUIRE(adapter.open() == "");
+    auto* type = drivers.types[pun::platform::wasapi_shared_type_name];
+    REQUIRE(adapter.set_cue_device(pun::platform::wasapi_shared_type_name, "Headphones") == "");
+    REQUIRE(adapter.cue_device() != nullptr);
+    CHECK(adapter.cue_device()->getCurrentBufferSizeSamples() == 32);
+    CHECK(log.has("cue device: chosen: \"Windows Audio\" \"Headphones\""));
+    CHECK(log.has("cue device: opening \"Windows Audio\" \"Headphones\": 48000 Hz (main 48000 Hz), buffer 32 "
+                  "(the smallest listed; default 128), 2 of 2 outputs"));
+    CHECK(log.has("cue device: opened \"Headphones\": 48000 Hz, buffer 32 (asked 32), 2 outputs"));
+
+    // Its callback never runs (the test never calls it). Within the time: nothing.
+    run(adapter, 0.0, 500.0, 0);
+    CHECK(adapter.status().cue_device_open);
+    CHECK(adapter.status().cue_problem.isEmpty());
+    // Past it: once more at its default buffer.
+    const int created = type->creations("Headphones");
+    run(adapter, 600.0, 600.0, 0);
+    REQUIRE(adapter.cue_device() != nullptr);
+    CHECK(type->creations("Headphones") == created + 1);
+    CHECK(adapter.cue_device()->getCurrentBufferSizeSamples() == 128);
+    CHECK(log.has("cue device: not running: no callback in 600 ms at buffer 32; trying its default buffer"));
+    CHECK(log.has("buffer 128 (its default, the retry; default 128)"));
+    CHECK(adapter.status().cue_problem.isEmpty());
+
+    // Not at that either: not running, like a lost device.
+    const int before = changes;
+    run(adapter, 700.0, 1300.0, 0);
+    auto s = adapter.status();
+    CHECK_FALSE(s.cue_device_open);
+    CHECK_FALSE(s.cue_live);
+    CHECK(s.cue_problem == "CUE device not running: Headphones. Cued tracks are on MAIN.");
+    CHECK(s.cue_problem.toUpperCase() == "CUE DEVICE NOT RUNNING: HEADPHONES. CUED TRACKS ARE ON MAIN.");
+    CHECK(s.cue_device_name == "Headphones"); // still the choice
+    CHECK(changes > before);
+    CHECK(engine.cue_output() == Engine::cue_output_none);
+    CHECK(log.has("cue device: not running: no callback in 600 ms since it opened"));
+    CHECK(log.has("cue device: closed \"Headphones\" (CUE device not running: Headphones) after 0 callbacks, 0 frames"));
+    CHECK(log.has("cue device: CUE device not running: Headphones. Cued tracks are on MAIN."));
+
+    // The cued track plays on MAIN.
+    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_root_key, 0.8f, 0)));
+    std::vector<float> out;
+    for (int b = 0; b < 20; ++b) {
+        append(out, main_device(adapter).process(128)[0]);
+    }
+    CHECK(peak(out, 10 * 128) > 0.01f);
+
+    // Not retried by itself; retried on the next main restart.
+    run(adapter, 1400.0, 3000.0, 0);
+    CHECK(adapter.cue_device() == nullptr);
+    main_device(adapter).restart();
+    adapter.poll(3100.0);
+    CHECK(adapter.cue_device() != nullptr);
+    CHECK(log.has("cue device: the main device started again (48000 Hz, buffer "));
+
+    SECTION("or on a new pick")
+    {
+        adapter.close();
+        REQUIRE(adapter.open() == "");
+        CHECK(adapter.status().cue_device_open);
+        REQUIRE(adapter.set_cue_device({}, {}) == "");
+        REQUIRE(adapter.set_cue_device(pun::platform::wasapi_shared_type_name, "Headphones") == "");
+        CHECK(adapter.status().cue_device_open);
+        CHECK(adapter.status().cue_problem.isEmpty());
+    }
+}
+
+TEST_CASE("CUE device that runs only at its default buffer: opens on the retry, and at that from then on",
+          "[platform][device][cue]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    FakeDrivers drivers;
+    FakeDeviceOptions picky;
+    picky.runs_only_at_default_buffer = true; // listed 32 ... 512, default 128
+    drivers.specs = {{pun::platform::wasapi_shared_type_name, {"Speakers", "Headphones"}, false, {},
+                      {{"Headphones", picky}}}};
+    Engine engine;
+    REQUIRE(engine.set_cue_mix(0.0f));
+    REQUIRE(engine.set_track_cue(0, true));
+    engine.publish(pun::platform::make_test_tone_snapshot());
+    AudioDeviceAdapter adapter(engine, drivers.options());
+    LogLines log;
+    log.attach(adapter);
+    REQUIRE(adapter.open() == "");
+    REQUIRE(adapter.set_cue_device(pun::platform::wasapi_shared_type_name, "Headphones") == "");
+    CHECK(adapter.cue_device()->getCurrentBufferSizeSamples() == 32);
+
+    run(adapter, 0.0, 600.0, 32); // called, but its callback does not run at 32
+    REQUIRE(adapter.cue_device() != nullptr);
+    CHECK(adapter.cue_device()->getCurrentBufferSizeSamples() == 128);
+    CHECK(adapter.status().cue_callbacks == 0);
+    CHECK(log.count("trying its default buffer") == 1);
+
+    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_root_key, 0.8f, 0)));
+    std::vector<float> cue_l;
+    for (int b = 0; b < 30; ++b) {
+        (void)main_device(adapter).process(128);
+        append(cue_l, cue_device(adapter).process(128)[0]);
+        adapter.poll(700.0 + 100.0 * b);
+    }
+    auto s = adapter.status();
+    CHECK(s.cue_device_open);
+    CHECK(s.cue_live);
+    CHECK(s.cue_problem.isEmpty());
+    CHECK(s.cue_device_buffer == 128);
+    CHECK(s.cue_callbacks == 30);
+    CHECK(s.cue_frames == 30 * 128);
+    CHECK(peak(cue_l) > 0.01f); // the cue plays there
+    CHECK(log.has("cue device: \"Headphones\" runs at its default buffer, 128; opened at that for the rest of the session"));
+
+    // A main restart opens it at its default buffer straight away.
+    main_device(adapter).restart();
+    adapter.poll(4000.0);
+    REQUIRE(adapter.cue_device() != nullptr);
+    CHECK(adapter.cue_device()->getCurrentBufferSizeSamples() == 128);
+    CHECK(log.has("buffer 128 (its default: it ran only at that; default 128)"));
+    run(adapter, 4100.0, 5000.0, 128);
+    CHECK(adapter.status().cue_device_open);
+    CHECK(log.count("trying its default buffer") == 1);
+}
+
+TEST_CASE("CUE device that stops calling back: not running; its counters logged while it runs",
+          "[platform][device][cue]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    FakeDrivers drivers;
+    drivers.specs = speakers_and_headphones();
+    Engine engine;
+    AudioDeviceAdapter adapter(engine, drivers.options());
+    LogLines log;
+    log.attach(adapter);
+    REQUIRE(adapter.open() == "");
+    REQUIRE(adapter.set_cue_device(pun::platform::wasapi_shared_type_name, "Headphones") == "");
+
+    run(adapter, 0.0, 5000.0, 32); // 51 ticks
+    auto s = adapter.status();
+    CHECK(s.cue_callbacks == 51);
+    CHECK(s.cue_frames == 51 * 32);
+    CHECK(log.count("cue device: \"Headphones\": ") == 1); // at 5 s
+    CHECK(log.has("cue device: \"Headphones\": 51 callbacks, 1632 frames, ")); // the main runs ahead: drops
+    CHECK(log.has(" drops, "));
+    CHECK(log.has(" underruns, "));
+    CHECK(log.has(" blocks lost to a full ring; ring "));
+
+    SECTION("the main device stopping too: not judged while it does not run")
+    {
+        for (double t = 5100.0; t <= 7000.0; t += 100.0) {
+            adapter.poll(t); // neither calls back
+        }
+        CHECK(adapter.status().cue_device_open);
+        run(adapter, 7100.0, 7400.0, 32);
+        CHECK(adapter.status().cue_device_open);
+    }
+    SECTION("callbacks stop while the main device runs")
+    {
+        run(adapter, 5100.0, 5500.0, 0);
+        CHECK(adapter.status().cue_device_open);
+        run(adapter, 5600.0, 5600.0, 0);
+        s = adapter.status();
+        CHECK_FALSE(s.cue_device_open);
+        CHECK(s.cue_problem == "CUE device not running: Headphones. Cued tracks are on MAIN.");
+        CHECK(engine.cue_output() == Engine::cue_output_none);
+        CHECK(log.has("cue device: not running: no callback for 600 ms after 51 callbacks"));
+        CHECK(log.count("trying its default buffer") == 0); // it ran: not the buffer
+        CHECK(log.has("cue device: closed \"Headphones\" (CUE device not running: Headphones) after 51 callbacks"));
+    }
+    SECTION("closing logs the counters")
+    {
+        adapter.close();
+        CHECK(log.has("cue device: closed \"Headphones\" (the main device closed) after 51 callbacks, 1632 frames"));
+    }
+}
+
+TEST_CASE("CUE device retried at its default buffer: both callbacks under the audio-thread guard",
+          "[platform][device][cue][realtime][rt-guard]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::test::ViolationLog violations;
+    {
+        EngineConfig config;
+        config.violation_handler = &pun::test::ViolationLog::record;
+        config.violation_context = &violations;
+        Engine engine(config);
+        engine.publish(pun::platform::make_test_tone_snapshot());
+        REQUIRE(engine.set_track_cue(0, true));
+        FakeDrivers drivers;
+        FakeDeviceOptions picky;
+        picky.runs_only_at_default_buffer = true;
+        drivers.specs = {{pun::platform::wasapi_shared_type_name, {"Speakers", "Headphones"}, false, {},
+                          {{"Headphones", picky}}}};
+        AudioDeviceAdapter adapter(engine, drivers.options());
+        REQUIRE(adapter.open() == "");
+        REQUIRE(adapter.set_cue_device(pun::platform::wasapi_shared_type_name, "Headphones") == "");
+        for (int i = 0; i < 200; ++i) {
+            if (i % 7 == 0) {
+                (void)engine.push_command(Command::make_note_on(static_cast<std::uint8_t>(48 + i % 24), 0.7f, 0));
+            }
+            (void)main_device(adapter).process(128, 0.25f);
+            if (auto* cue = dynamic_cast<FakeAudioDevice*>(adapter.cue_device())) {
+                (void)cue->process(i % 3 == 0 ? 96 : 128);
+            }
+            adapter.poll(50.0 * i);
+            drain(engine);
+        }
+        CHECK(adapter.status().cue_device_buffer == 128); // retried
+        CHECK(adapter.status().cue_callbacks > 100);
+    }
+    CHECK(violations.total() == 0);
 }

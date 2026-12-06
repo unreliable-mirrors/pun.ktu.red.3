@@ -216,6 +216,7 @@ AudioDeviceAdapter::AudioDeviceAdapter(engine::Engine& engine, Options options)
 AudioDeviceAdapter::~AudioDeviceAdapter()
 {
     stop_steps();
+    on_log = nullptr; // the app's log may be going
     close_cue_device();
     listen_cue_type(nullptr);
     manager_.removeChangeListener(this);
@@ -244,7 +245,7 @@ void AudioDeviceAdapter::plan(const juce::XmlElement* saved_state)
 
     // Tell the manager how many channels to open, without opening anything
     // (and without JUCE loading every driver to choose a default).
-    close_cue_device();
+    close_cue_device("the main device is opening again");
     manager_.closeAudioDevice();
     ++session_->refuse_all;
     (void)manager_.initialise(input_channels(), options_.output_channels, nullptr, false);
@@ -686,9 +687,11 @@ juce::String AudioDeviceAdapter::choose_cue(const CueChoice& choice)
 
 juce::String AudioDeviceAdapter::set_cue_device(const juce::String& type, const juce::String& name)
 {
-    close_cue_device();
+    close_cue_device("another CUE choice");
     cue_problem_.clear();
     cue_tried_ = false;
+    cue_log(name.isEmpty() ? juce::String("chosen: none")
+                           : "chosen: \"" + type + "\" \"" + name + "\"");
     if (name.isEmpty()) {
         cue_type_.clear();
         cue_name_.clear();
@@ -724,17 +727,60 @@ void AudioDeviceAdapter::listen_cue_type(juce::AudioIODeviceType* type)
     }
 }
 
-juce::String AudioDeviceAdapter::open_cue_device()
+namespace {
+
+juce::String hz(double rate)
 {
-    close_cue_device();
+    return juce::String(rate, rate == std::floor(rate) ? 0 : 1) + " Hz";
+}
+
+juce::String one_line(const juce::String& text)
+{
+    return text.replace("\r", "").replace("\n", " ").trim();
+}
+
+} // namespace
+
+void AudioDeviceAdapter::cue_log(const juce::String& line)
+{
+    if (on_log) {
+        on_log("cue device: " + line);
+    }
+}
+
+juce::String AudioDeviceAdapter::cue_counters() const
+{
+    juce::String text;
+    text << juce::String(static_cast<juce::int64>(cue_output_.callbacks.load(std::memory_order_relaxed)))
+         << " callbacks, "
+         << juce::String(static_cast<juce::int64>(cue_output_.frames_out.load(std::memory_order_relaxed))) << " frames, "
+         << juce::String(static_cast<juce::int64>(cue_output_.reader.drops())) << " drops, "
+         << juce::String(static_cast<juce::int64>(cue_output_.reader.underruns())) << " underruns";
+    if (cue_ring_owned_ != nullptr) {
+        text << ", " << juce::String(static_cast<juce::int64>(cue_ring_owned_->overflows()))
+             << " blocks lost to a full ring";
+    }
+    return text;
+}
+
+juce::String AudioDeviceAdapter::open_cue_device(bool default_buffer)
+{
+    close_cue_device("opening it again");
     cue_tried_ = true;
     cue_opened_for_ = prepares();
+    cue_watch_ms_ = -1.0;
+    cue_watch_seen_ = 0;
+    cue_at_smallest_ = false;
+    cue_on_retry_ = default_buffer;
+    cue_status_ms_ = -1.0;
+    cue_status_last_.clear();
     auto* main = manager_.getCurrentAudioDevice();
     if (main == nullptr || cue_name_.isEmpty()) {
         return {};
     }
     auto fail = [this](const juce::String& why) {
         cue_problem_ = why + ". Cued tracks are on MAIN.";
+        cue_log("not open: " + cue_problem_);
         return cue_problem_;
     };
     auto* type = find_type(cue_type_);
@@ -747,7 +793,7 @@ juce::String AudioDeviceAdapter::open_cue_device()
     }
     std::unique_ptr<juce::AudioIODevice> device(type->createDevice(cue_name_, {}));
     if (device == nullptr || device->getLastError().isNotEmpty()) {
-        const juce::String why = device != nullptr ? device->getLastError() : juce::String();
+        const juce::String why = device != nullptr ? one_line(device->getLastError()) : juce::String();
         return fail("CUE device did not open: " + cue_name_ + (why.isNotEmpty() ? " (" + why + ")" : juce::String()));
     }
     const int outputs = device->getOutputChannelNames().size();
@@ -766,19 +812,34 @@ juce::String AudioDeviceAdapter::open_cue_device()
             }
         }
     }
-    // The smallest buffer it lists; its default if that does not open.
-    int buffer = device->getDefaultBufferSize();
+    // The smallest buffer it lists; its default if that does not open
+    // (issue #288: or does not run, or did not run before this session).
+    const int default_size = device->getDefaultBufferSize();
+    int smallest = default_size;
     for (int b : device->getAvailableBufferSizes()) {
-        if (b > 0 && b < buffer) {
-            buffer = b;
+        if (b > 0 && (smallest <= 0 || b < smallest)) {
+            smallest = b;
         }
     }
+    const bool needs_default = cue_needs_default_.contains(cue_type_ + "\n" + cue_name_);
+    int buffer = default_buffer || needs_default ? default_size : smallest;
+    const juce::String which = buffer == smallest && buffer != default_size ? "the smallest listed"
+                             : default_buffer                               ? "its default, the retry"
+                             : needs_default                                ? "its default: it ran only at that"
+                                                                            : "its default";
     juce::BigInteger channels;
     channels.setRange(0, std::min(outputs, 2), true);
-    juce::String error = device->open({}, channels, rate, buffer);
-    if (error.isNotEmpty() && buffer != device->getDefaultBufferSize()) {
+    const int open_outputs = std::min(outputs, 2);
+    cue_log("opening \"" + cue_type_ + "\" \"" + cue_name_ + "\": " + hz(rate) + " (main " + hz(main_rate)
+            + "), buffer " + juce::String(buffer) + " (" + which + "; default " + juce::String(default_size)
+            + "), " + juce::String(open_outputs) + " of " + juce::String(outputs) + " outputs");
+    juce::String error = one_line(device->open({}, channels, rate, buffer));
+    if (error.isNotEmpty() && buffer != default_size) {
+        cue_log("open failed at buffer " + juce::String(buffer) + " (" + error + "); trying its default, "
+                + juce::String(default_size));
         device->close();
-        error = device->open({}, channels, rate, device->getDefaultBufferSize());
+        buffer = default_size;
+        error = one_line(device->open({}, channels, rate, buffer));
     }
     if (error.isNotEmpty()) {
         device->close();
@@ -793,6 +854,15 @@ juce::String AudioDeviceAdapter::open_cue_device()
     cue_ring_owned_ = std::make_unique<CueRing>(fill.ring_frames);
     cue_output_.reader.reset(cue_ring_owned_.get(), ratio, fill);
     cue_output_.error.store(false, std::memory_order_relaxed);
+    cue_output_.callbacks.store(0, std::memory_order_relaxed);
+    cue_output_.frames_out.store(0, std::memory_order_relaxed);
+    cue_at_smallest_ = buffer != default_size;
+    cue_log("opened \"" + cue_name_ + "\": " + hz(cue_rate) + ", buffer " + juce::String(cue_block) + " (asked "
+            + juce::String(buffer) + "), " + juce::String(device->getActiveOutputChannels().countNumberOfSetBits())
+            + " outputs, output latency " + juce::String(device->getOutputLatencyInSamples()) + "; ring "
+            + juce::String(static_cast<int>(cue_ring_owned_->capacity())) + " frames, target "
+            + juce::String(static_cast<int>(fill.target)) + "; main " + hz(main_rate) + " / "
+            + juce::String(main_block));
     device->start(&cue_output_);
     cue_device_ = std::move(device);
     cue_ring_.store(cue_ring_owned_.get(), std::memory_order_seq_cst);
@@ -801,8 +871,15 @@ juce::String AudioDeviceAdapter::open_cue_device()
     return {};
 }
 
-void AudioDeviceAdapter::close_cue_device() noexcept
+void AudioDeviceAdapter::close_cue_device(const char* why) noexcept
 {
+    if (cue_device_ != nullptr && on_log) {
+        try {
+            cue_log("closed \"" + cue_name_ + "\"" + (why != nullptr ? " (" + juce::String(why) + ")" : juce::String())
+                    + " after " + cue_counters());
+        } catch (...) { // the log is not worth a terminate
+        }
+    }
     if (cue_ring_.load(std::memory_order_seq_cst) != nullptr) {
         // The main callback stops using the ring before it is freed.
         cue_ring_.store(nullptr, std::memory_order_seq_cst);
@@ -822,8 +899,9 @@ void AudioDeviceAdapter::close_cue_device() noexcept
 
 void AudioDeviceAdapter::lose_cue_device(const juce::String& why)
 {
-    close_cue_device();
+    close_cue_device(why.toRawUTF8());
     cue_problem_ = why + ". Cued tracks are on MAIN.";
+    cue_log(cue_problem_ + " Retried when the main device restarts or it is picked again.");
     cue_tried_ = true;
     cue_opened_for_ = prepares(); // retried when it comes back or the main device restarts
 }
@@ -834,14 +912,71 @@ void AudioDeviceAdapter::update_cue_device()
         return;
     }
     if (manager_.getCurrentAudioDevice() == nullptr) {
-        close_cue_device(); // reopened with the next main device
+        close_cue_device("the main device closed"); // reopened with the next main device
         cue_tried_ = false;
         return;
     }
     if (cue_tried_ && prepares() == cue_opened_for_) {
         return; // open (or tried) for this start of the main device
     }
+    if (cue_tried_) {
+        auto* main = manager_.getCurrentAudioDevice();
+        cue_log("the main device started again (" + hz(main->getCurrentSampleRate()) + ", buffer "
+                + juce::String(main->getCurrentBufferSizeSamples()) + "): opening \"" + cue_name_ + "\" again");
+    }
     (void)open_cue_device();
+}
+
+bool AudioDeviceAdapter::watch_cue_device(double now_ms, bool main_running)
+{
+    if (cue_device_ == nullptr) {
+        return false;
+    }
+    const std::uint64_t seen = cue_output_.callbacks.load(std::memory_order_relaxed);
+    // Its counters, every few seconds when they changed.
+    if (cue_status_ms_ < 0.0) {
+        cue_status_ms_ = now_ms;
+    } else if (now_ms - cue_status_ms_ >= options_.cue_status_interval_ms) {
+        cue_status_ms_ = now_ms;
+        const juce::String counters = cue_counters();
+        if (counters != cue_status_last_) {
+            cue_status_last_ = counters;
+            const auto* ring = cue_ring_owned_.get();
+            cue_log("\"" + cue_name_ + "\": " + counters + "; ring "
+                    + juce::String(ring != nullptr ? static_cast<int>(ring->available()) : 0) + " frames (target "
+                    + juce::String(static_cast<int>(cue_output_.reader.fill().target)) + ")");
+        }
+    }
+    // Ran on the retry at its default buffer: opened at that from now on.
+    if (seen > 0 && cue_on_retry_) {
+        cue_on_retry_ = false;
+        cue_needs_default_.addIfNotAlreadyThere(cue_type_ + "\n" + cue_name_);
+        cue_log("\"" + cue_name_ + "\" runs at its default buffer, "
+                + juce::String(cue_device_->getCurrentBufferSizeSamples())
+                + "; opened at that for the rest of the session");
+    }
+    // The watchdog: no callback for a while, while the main device runs.
+    if (cue_watch_ms_ < 0.0 || seen != cue_watch_seen_ || !main_running) {
+        cue_watch_seen_ = seen;
+        cue_watch_ms_ = now_ms;
+        return false;
+    }
+    const double quiet_ms = now_ms - cue_watch_ms_;
+    if (quiet_ms <= options_.cue_watchdog_ms) {
+        return false;
+    }
+    const juce::String quiet = juce::String(juce::roundToInt(quiet_ms)) + " ms";
+    if (seen == 0 && cue_at_smallest_) {
+        cue_log("not running: no callback in " + quiet + " at buffer "
+                + juce::String(cue_device_->getCurrentBufferSizeSamples()) + "; trying its default buffer");
+        (void)open_cue_device(true);
+        return true;
+    }
+    cue_log(seen == 0 ? "not running: no callback in " + quiet + " since it opened"
+                      : "not running: no callback for " + quiet + " after "
+                            + juce::String(static_cast<juce::int64>(seen)) + " callbacks");
+    lose_cue_device("CUE device not running: " + cue_name_);
+    return true;
 }
 
 void AudioDeviceAdapter::audioDeviceListChanged()
@@ -853,6 +988,7 @@ void AudioDeviceAdapter::audioDeviceListChanged()
     if (cue_device_ != nullptr && !present) {
         lose_cue_device("CUE device lost: " + cue_name_);
     } else if (cue_device_ == nullptr && present) {
+        cue_log("\"" + cue_name_ + "\" is listed again: opening it");
         cue_tried_ = false; // back: open it again
         update_cue_device();
     } else {
@@ -888,6 +1024,7 @@ void AudioDeviceAdapter::CueOutput::audioDeviceIOCallbackWithContext(const float
     if (left != nullptr) {
         reader.read(left, right, frames);
     }
+    frames_out.fetch_add(frames, std::memory_order_relaxed); // issue #288: atomics only
     callbacks.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -908,7 +1045,8 @@ void AudioDeviceAdapter::set_inputs_allowed(bool allowed)
 juce::String AudioDeviceAdapter::set_cue_pair(int pair)
 {
     if (cue_name_.isNotEmpty()) { // issue #103: a pair (or none) replaces a cue device
-        close_cue_device();
+        close_cue_device("a pair or none chosen");
+        cue_log(pair > 0 ? "chosen: out pair " + juce::String(pair) : juce::String("chosen: none"));
         cue_type_.clear();
         cue_name_.clear();
         cue_problem_.clear();
@@ -974,7 +1112,7 @@ void AudioDeviceAdapter::close()
     opening_ = false;
     pending_ = false;
     trying_.clear();
-    close_cue_device();
+    close_cue_device("the main device closed");
     cue_tried_ = false;
     manager_.closeAudioDevice();
     last_identity_ = {};
@@ -1008,6 +1146,8 @@ DeviceStatus AudioDeviceAdapter::status() const
         s.cue_device_buffer = cue_device_->getCurrentBufferSizeSamples();
         s.cue_drops = cue_output_.reader.drops();
         s.cue_underruns = cue_output_.reader.underruns();
+        s.cue_callbacks = cue_output_.callbacks.load(std::memory_order_relaxed);
+        s.cue_frames = cue_output_.frames_out.load(std::memory_order_relaxed);
     }
     auto* device = manager_.getCurrentAudioDevice();
     if (device == nullptr) {
@@ -1074,6 +1214,10 @@ void AudioDeviceAdapter::poll(double now_ms)
         lose_cue_device("CUE device error: " + cue_name_);
         changed = true;
     }
+    // Issue #288: one that opened but does not run.
+    // The main device runs: it called back within the watchdog's time.
+    const bool main_running = running && now_ms - last_progress_ms_ <= options_.cue_watchdog_ms;
+    changed = watch_cue_device(now_ms, main_running) || changed;
     const bool cue_was_open = cue_device_ != nullptr;
     update_cue_device();
     changed = changed || cue_was_open != (cue_device_ != nullptr);

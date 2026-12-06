@@ -34,6 +34,9 @@ struct FakeDeviceOptions {
     juce::Array<double> rates{44100.0, 48000.0, 96000.0};
     juce::Array<int> buffer_sizes{32, 64, 128, 256, 512};
     int default_buffer = 128;
+    // Issue #288: opened at another buffer, the device opens but its
+    // callback never runs (process() does nothing).
+    bool runs_only_at_default_buffer = false;
 };
 
 class FakeAudioDevice final : public juce::AudioIODevice {
@@ -128,7 +131,8 @@ public:
         for (auto& c : out) {
             out_ptrs.push_back(c.data());
         }
-        if (callback_ != nullptr) {
+        const bool runs = !options_.runs_only_at_default_buffer || buffer_ == options_.default_buffer;
+        if (callback_ != nullptr && runs) {
             callback_->audioDeviceIOCallbackWithContext(in_ptrs.data(), ins, out_ptrs.data(), outs, frames, {});
         }
         return out;
