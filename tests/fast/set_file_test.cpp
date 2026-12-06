@@ -266,6 +266,63 @@ TEST_CASE("warp markers round-trip through set.json; a set without them has none
     CHECK(back.state->tracks[0].b.shape.warp.empty());
 }
 
+TEST_CASE("CHANNELS round-trips through set.json and a saved sound; files without it open STEREO",
+          "[sets][file][channels]")
+{
+    // Issue #294 (ADR 0337): "channels" in a sound's shape; STEREO is not
+    // written (as before), and a file without it opens STEREO.
+    using pun::engine::SoundChannels;
+    REQUIRE(pun::engine::SoundShape{}.channels == SoundChannels::stereo);
+    const auto old = SetFile::from_json(R"({ "format": 1, "tracks": [
+        { "a": { "shaped": true, "shape": { "mode": "bars", "bars": 2, "keep_pitch": true } } },
+        { "a": { "shaped": true, "shape": { "channels": "sideways" } } } ] })");
+    REQUIRE(old.state.has_value());
+    REQUIRE(old.state->tracks.size() == 2);
+    for (const auto& t : old.state->tracks) {
+        CHECK(t.a.shape.channels == SoundChannels::stereo); // absent, or a name it doesn't know
+        CHECK(t.b.shape.channels == SoundChannels::stereo);
+    }
+
+    pun::engine::SetState s;
+    s.tracks.resize(2);
+    CHECK(SetFile::to_json(s).find("\"channels\": \"") == std::string::npos);
+    s.tracks[0].a.shape.channels = SoundChannels::left;
+    s.tracks[0].b.shape.channels = SoundChannels::mono;
+    s.tracks[1].a.shape.channels = SoundChannels::right;
+    const std::string json = SetFile::to_json(s);
+    const juce::var root = juce::JSON::parse(juce::String::fromUTF8(json.c_str()));
+    CHECK(root["tracks"][0]["a"]["shape"]["channels"].toString() == "left");
+    CHECK(root["tracks"][0]["b"]["shape"]["channels"].toString() == "mono");
+    CHECK(root["tracks"][1]["a"]["shape"]["channels"].toString() == "right");
+    CHECK_FALSE(root["tracks"][1]["b"]["shape"].hasProperty("channels")); // STEREO: not written
+    const auto back = SetFile::from_json(json);
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->tracks.size() == 2);
+    CHECK(back.state->tracks[0].a.shape.channels == SoundChannels::left);
+    CHECK(back.state->tracks[0].b.shape.channels == SoundChannels::mono);
+    CHECK(back.state->tracks[1].a.shape.channels == SoundChannels::right);
+    CHECK(back.state->tracks[1].b.shape.channels == SoundChannels::stereo);
+
+    // A saved sound (.punk3sound): the same shape object.
+    const fs::path path = pun::test::unique_temp_path("channels", ".punk3sound");
+    pun::engine::SetState sound;
+    sound.tracks.resize(1);
+    sound.channels.resize(1);
+    sound.tracks[0].a.audio = pun::engine::Sample::make_stereo(48000.0, std::vector<float>(480, 0.25f),
+                                                               std::vector<float>(480, 0.0f));
+    sound.tracks[0].a.shape.channels = SoundChannels::right;
+    const std::string sound_json = SetFile::sound_to_json(sound);
+    CHECK(sound_json.find("\"channels\": \"right\"") != std::string::npos);
+    REQUIRE(SetFile::write_sound(path, sound).ok);
+    const auto read = SetFile::read_sound(path);
+    REQUIRE(read.state.has_value());
+    REQUIRE(read.state->tracks.size() == 1);
+    CHECK(read.state->tracks[0].a.shape.channels == SoundChannels::right);
+    CHECK(read.state->tracks[0].b.shape.channels == SoundChannels::stereo);
+    std::error_code ec;
+    fs::remove(path, ec);
+}
+
 TEST_CASE("a track's FM round-trips through set.json; a set without it opens with AMOUNT 0", "[sets][file][fm]")
 {
     // Issue #170 (ADR 0192).

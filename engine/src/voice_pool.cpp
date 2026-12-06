@@ -227,6 +227,7 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
     // before a voice is stolen for it.
     p.shift = static_cast<double>(note) - static_cast<double>(sound.root_key) + sound.fine_tune_cents / 100.0;
     p.sample = sound.sample;
+    p.channels = sound.channels; // issue #294
     p.owner = owner;
     if (p.shift == 0.0) {
         p.source = KeySource::root;
@@ -280,6 +281,7 @@ VoicePool::Pick VoicePool::pick_slice(const SoundView& sound, const void* owner,
     }
     p.source = KeySource::root;
     p.sample = sound.sample;
+    p.channels = sound.channels; // issue #294
     p.owner = owner;
     p.shift = 0.0;
     p.slice = true;
@@ -463,8 +465,8 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     filters_[slot].start(z.filter_targets, filter_level(slot));
     start_fm(slot, z.fm_targets, std::clamp(velocity, 0.0f, 1.0f)); // its FM (issue #170)
     // An oscillator is mono (issue #168).
-    filter_stereo_[slot] = (sounds(a.source) && a.sample != nullptr && a.sample->channel_count() == 2) ||
-                           (sounds(b.source) && b.sample != nullptr && b.sample->channel_count() == 2);
+    filter_stereo_[slot] = (sounds(a.source) && a.sample != nullptr && reads_stereo(*a.sample, a.channels)) ||
+                           (sounds(b.source) && b.sample != nullptr && reads_stereo(*b.sample, b.channels));
     slots_array_[slot].fresh = true; // issue #114: a modulated zone starts it again at its sub-block's values
     if (slot_idle(slot)) { // e.g. attack 0, decay 0, sustain 0: nothing to play
         return a.source;
@@ -691,7 +693,7 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
             Voice& v = l == 0 ? slots_array_[slot] : b_array_[slot];
             (void)start_layer(v, p, zone, zi, l, note, velocity, now, -1, nullptr, nullptr, 0.0);
             // A panned or stereo layer: the slot's filter runs in stereo.
-            stereo = stereo || (p.sample != nullptr && p.sample->channel_count() == 2) || p.out_l != p.out_r;
+            stereo = stereo || (p.sample != nullptr && reads_stereo(*p.sample, p.channels)) || p.out_l != p.out_r;
         }
         const std::uint64_t serial = next_serial_++;
         slots_array_[slot].serial = serial;
@@ -773,6 +775,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     // VARISPEED (issue #261): times the pitch ratio.
     const double rate = sample->sample_rate() / sample_rate_ * p.rate_scale;
     v.varispeed = p.varispeed;
+    v.channels = p.channels; // issue #294: CHANNELS, at the note on
     v.base_rate = rate;
     v.rate = reverse ? -rate : rate;
     v.feed_rate = v.rate;
@@ -1256,7 +1259,7 @@ void VoicePool::to_live(Voice& v, const Sample* sample, const void* owner, doubl
     const Sample* const heard = v.sample;
     v.source = KeySource::live;
     ShifterState& state = *v.shifter; // taken by legato()
-    const bool stereo = sample->channel_count() == 2;
+    const bool stereo = reads_stereo(*sample, v.channels); // issue #294: CHANNELS
     PitchShifter& shifter = stereo ? state.stereo : state.mono;
     const std::uint32_t n = shifter.aligned_frames(); // == shifter_lead_
     const std::int64_t at = v.frames_played;
@@ -1460,7 +1463,7 @@ std::uint32_t VoicePool::render_landing(Voice& v, float* left, float* right, std
 
 std::uint32_t VoicePool::render_live(Voice& v, float* left, float* right, std::uint32_t frames, bool xf) noexcept
 {
-    const bool stereo = v.sample->channel_count() == 2;
+    const bool stereo = reads_stereo(*v.sample, v.channels); // issue #294: CHANNELS
     switch (v.resampler) {
     case ResamplerKind::linear:
         if (xf) {
@@ -1928,6 +1931,7 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
     info.out_left = v.out_l;
     info.out_right = v.out_r;
     info.varispeed = v.source != KeySource::osc && v.varispeed; // issue #261
+    info.channels = v.source != KeySource::osc ? v.channels : SoundChannels::stereo; // issue #294
     return info;
 }
 
@@ -2064,12 +2068,22 @@ namespace {
 // the audition voice (issue #105).
 using Seam = LoopSeam;
 
+// CHANNELS (issue #294): a read of channel c, or with `sum` set (MONO) the
+// average of c and sum. A stereo read passes nullptr (known at compile time).
 template <Resampler R>
-[[nodiscard]] inline float read_seam(R& resampler, const float* c, double position, double rate, const Seam& seam,
-                                     float w) noexcept
+[[nodiscard]] inline float read_one(R& resampler, const float* c, const float* sum, double position,
+                                    double rate) noexcept
 {
     const float a = resampler.read(c, position, rate);
-    return w == 1.0f ? a : a * w + resampler.read(c, position - seam.length, rate) * (1.0f - w);
+    return sum == nullptr ? a : 0.5f * (a + resampler.read(sum, position, rate));
+}
+
+template <Resampler R>
+[[nodiscard]] inline float read_seam(R& resampler, const float* c, double position, double rate, const Seam& seam,
+                                     float w, const float* sum = nullptr) noexcept
+{
+    const float a = read_one(resampler, c, sum, position, rate);
+    return w == 1.0f ? a : a * w + read_one(resampler, c, sum, position - seam.length, rate) * (1.0f - w);
 }
 
 // A FWD / REV loop's step: a read that steps over the end (forward) or below
@@ -2165,8 +2179,11 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
                                             std::uint32_t frames) noexcept
 {
     const Sample& sample = *v.sample;
-    const float* c0 = sample.channel(0);
-    const float* c1 = sample.channel(1);
+    // CHANNELS (issue #294): L / R read one channel, MONO both (m1).
+    const ChannelReads reads = channel_reads(sample, v.channels);
+    const float* c0 = reads.c0;
+    const float* c1 = reads.c1;
+    const float* m1 = Stereo ? nullptr : reads.sum;
     // Playable positions are (-1, frames): the last frame interpolates
     // towards the trailing guard zero (the first one, in reverse, towards
     // the leading one). A slice (issue #183): (its first frame - 1, its end),
@@ -2253,12 +2270,12 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
             if (main_in) {
                 if constexpr (Looped) {
                     const float w = seam.weight(rp);
-                    l += read_seam(resampler, c0, rp, rate, seam, w) * main_gain;
+                    l += read_seam(resampler, c0, rp, rate, seam, w, m1) * main_gain;
                     if constexpr (Stereo) {
                         r += read_seam(resampler, c1, rp, rate, seam, w) * main_gain;
                     }
                 } else {
-                    l += resampler.read(c0, rp, rate) * main_gain;
+                    l += read_one(resampler, c0, m1, rp, rate) * main_gain;
                     if constexpr (Stereo) {
                         r += resampler.read(c1, rp, rate) * main_gain;
                     }
@@ -2271,12 +2288,12 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
                 }
                 if constexpr (Looped) {
                     const float w = old_seam.weight(tq);
-                    l += read_seam(resampler, c0, tq, v.turn_rate, old_seam, w) * old_gain;
+                    l += read_seam(resampler, c0, tq, v.turn_rate, old_seam, w, m1) * old_gain;
                     if constexpr (Stereo) {
                         r += read_seam(resampler, c1, tq, v.turn_rate, old_seam, w) * old_gain;
                     }
                 } else {
-                    l += resampler.read(c0, tq, v.turn_rate) * old_gain;
+                    l += read_one(resampler, c0, m1, tq, v.turn_rate) * old_gain;
                     if constexpr (Stereo) {
                         r += resampler.read(c1, tq, v.turn_rate) * old_gain;
                     }
@@ -2309,7 +2326,7 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
             }
             if constexpr (Looped) {
                 const float w = seam.weight(rp);
-                const float l = read_seam(resampler, c0, rp, rate, seam, w);
+                const float l = read_seam(resampler, c0, rp, rate, seam, w, m1);
                 if constexpr (Stereo) {
                     left[i] += l * gain * out_l;
                     right[i] += read_seam(resampler, c1, rp, rate, seam, w) * gain * out_r;
@@ -2320,7 +2337,7 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
                 }
                 position = pp ? position + rate : wrap(position, rate, loop);
             } else {
-                const float l = resampler.read(c0, rp, rate);
+                const float l = read_one(resampler, c0, m1, rp, rate);
                 if constexpr (Stereo) {
                     left[i] += l * gain * out_l;
                     right[i] += resampler.read(c1, rp, rate) * gain * out_r;
@@ -2347,8 +2364,11 @@ template <Resampler R, bool Stereo, bool Looped>
 void VoicePool::feed(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept
 {
     const Sample& sample = *v.sample;
-    const float* c0 = sample.channel(0);
-    const float* c1 = sample.channel(1);
+    // CHANNELS (issue #294): a mono shifter is fed L, R or MONO (m1).
+    const ChannelReads reads = channel_reads(sample, v.channels);
+    const float* c0 = reads.c0;
+    const float* c1 = reads.c1;
+    const float* m1 = Stereo ? nullptr : reads.sum;
     const double end = static_cast<double>(sample.frames());
     float* f0 = feed_[0].data();
     float* f1 = feed_[1].data();
@@ -2369,12 +2389,12 @@ void VoicePool::feed(Voice& v, R& resampler, std::uint32_t frames, std::int64_t 
         if (inside(position, end)) {
             if constexpr (Looped) {
                 const float w = seam.weight(position);
-                f0[i] = read_seam(resampler, c0, position, rate, seam, w);
+                f0[i] = read_seam(resampler, c0, position, rate, seam, w, m1);
                 if constexpr (Stereo) {
                     f1[i] = read_seam(resampler, c1, position, rate, seam, w);
                 }
             } else {
-                f0[i] = resampler.read(c0, position, rate);
+                f0[i] = read_one(resampler, c0, m1, position, rate);
                 if constexpr (Stereo) {
                     f1[i] = resampler.read(c1, position, rate);
                 }
@@ -2395,14 +2415,14 @@ void VoicePool::feed(Voice& v, R& resampler, std::uint32_t frames, std::int64_t 
                 const Seam old_seam = v.turn_looped ? seam : Seam{};
                 const float w = old_seam.weight(tp);
                 f0[i] = f0[i] * (1.0f - x) +
-                        (turn_in ? read_seam(resampler, c0, tp, v.turn_rate, old_seam, w) * x : 0.0f);
+                        (turn_in ? read_seam(resampler, c0, tp, v.turn_rate, old_seam, w, m1) * x : 0.0f);
                 if constexpr (Stereo) {
                     f1[i] = f1[i] * (1.0f - x) +
                             (turn_in ? read_seam(resampler, c1, tp, v.turn_rate, old_seam, w) * x : 0.0f);
                 }
                 v.turn_position = v.turn_looped ? wrap(tp, v.turn_rate, loop) : tp + v.turn_rate;
             } else {
-                f0[i] = f0[i] * (1.0f - x) + (turn_in ? resampler.read(c0, tp, v.turn_rate) * x : 0.0f);
+                f0[i] = f0[i] * (1.0f - x) + (turn_in ? read_one(resampler, c0, m1, tp, v.turn_rate) * x : 0.0f);
                 if constexpr (Stereo) {
                     f1[i] = f1[i] * (1.0f - x) + (turn_in ? resampler.read(c1, tp, v.turn_rate) * x : 0.0f);
                 }
@@ -2435,7 +2455,7 @@ void VoicePool::feed_any(Voice& v, R& resampler, std::uint32_t frames, std::int6
 
 void VoicePool::start_shifter(Voice& v, double start, bool resumed) noexcept
 {
-    const bool stereo = v.sample->channel_count() == 2;
+    const bool stereo = reads_stereo(*v.sample, v.channels); // issue #294: CHANNELS
     PitchShifter& shifter = stereo ? v.shifter->stereo : v.shifter->mono;
     const bool reverse = v.feed_rate < 0.0;
     const double last = static_cast<double>(v.sample->frames() - 1);
@@ -2528,10 +2548,13 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
     // power against the shifter's output; xf counts it in or out.
     [[maybe_unused]] const float* x0 = nullptr;
     [[maybe_unused]] const float* x1 = nullptr;
+    [[maybe_unused]] const float* xm = nullptr; // issue #294: MONO's second channel
     [[maybe_unused]] const bool xf_in = v.landing == Landing::fading_in;
     if constexpr (Xf) {
-        x0 = v.xf_sample->channel(0);
-        x1 = v.xf_sample->channel(Stereo ? 1 : 0);
+        const ChannelReads reads = channel_reads(*v.xf_sample, v.channels); // issue #294: CHANNELS
+        x0 = reads.c0;
+        x1 = reads.c1;
+        xm = Stereo ? nullptr : reads.sum;
     }
     const double end = static_cast<double>(v.sample->frames());
     const double declick = static_cast<double>(declick_frames_);
@@ -2626,7 +2649,7 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
                 }
                 const Seam seam = fold ? seam_of(loop) : Seam{};
                 const float w = seam.weight(rp);
-                pl = read_seam(resampler, x0, rp, rate, seam, w);
+                pl = read_seam(resampler, x0, rp, rate, seam, w, xm);
                 if constexpr (Stereo) {
                     pr = read_seam(resampler, x1, rp, rate, seam, w);
                 }
@@ -2848,7 +2871,7 @@ std::uint32_t VoicePool::render_sample(Voice& v, float* left, float* right, std:
         return v.landing == Landing::none ? render_live(v, left, right, frames, false)
                                           : render_landing(v, left, right, frames); // issue #293
     }
-    const bool stereo = v.sample->channel_count() == 2;
+    const bool stereo = reads_stereo(*v.sample, v.channels); // issue #294: CHANNELS
     switch (v.resampler) {
     case ResamplerKind::linear:
         return stereo ? render_plain_any<LinearResampler, true>(v, v.linear, left, right, frames)

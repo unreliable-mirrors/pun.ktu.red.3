@@ -464,11 +464,15 @@ bool Engine::try_copy_locked(const PendingTake& take)
             return true;
         }
     }
+    float side_peak[2] = {0.0f, 0.0f};
     for (std::uint32_t c = 0; c < channels; ++c) {
         for (const float x : data[c]) {
-            info.peak = std::max(info.peak, std::abs(x));
+            side_peak[c] = std::max(side_peak[c], std::abs(x));
         }
+        info.peak = std::max(info.peak, side_peak[c]);
     }
+    info.peak_left = side_peak[0];
+    info.peak_right = channels == 2 ? side_peak[1] : side_peak[0];
     if (n <= 0 || !(info.peak >= take_silence_)) {
         info.result = TakeResult::nothing_to_keep;
         post_take_locked(info, m.track);
@@ -479,7 +483,13 @@ bool Engine::try_copy_locked(const PendingTake& take)
     info.sound = channels == 2 ? Sample::make_stereo(rate, data[0], data[1]) : Sample::make_mono(rate, data[0]);
     // SPEED 1x (ADR 0148): the take as is, its tempo stored with the shape;
     // a trim changes the duration, never the pitch.
-    const SoundShape shape = take_shape(n, rate, m.tempo_bpm, m.beats_per_bar);
+    SoundShape shape = take_shape(n, rate, m.tempo_bpm, m.beats_per_bar);
+    // Issue #294 (ADR 0337): a stereo SOUND IN take with one side silent
+    // plays the other on both (an input pair with a source on one input).
+    if (channels == 2 && take.kind == SourceKind::input) {
+        info.channels = take_channels(info.peak_left, info.peak_right);
+        shape.channels = info.channels;
+    }
     info.shape = shape;
     info.result = TakeResult::kept;
     info.id = next_take_id_++;
@@ -548,7 +558,8 @@ void Engine::post_take_locked(const TakeInfo& info, std::uint32_t track)
     std::lock_guard shape_lock(shape_mutex_); // key_events_'s producers hold it
     if (!key_events_.try_push(Event::make_take(track, info.result, info.bars, clamp32(info.frames),
                                                clamp32(info.padded_frames), info.end,
-                                               static_cast<std::uint8_t>(index(info.into))))) {
+                                               static_cast<std::uint8_t>(index(info.into)),
+                                               static_cast<std::uint8_t>(info.channels)))) { // issue #294
         dropped_events_.fetch_add(1, std::memory_order_relaxed);
     }
 }

@@ -401,6 +401,7 @@ constexpr std::array<const char*, 2> resamplers{"linear", "sinc"};
 constexpr std::array<const char*, 3> directions{"forward", "reverse", "ping_pong"};
 constexpr std::array<const char*, 2> tape_modes{"restart", "resume"};
 constexpr std::array<const char*, 2> play_modes{"keys", "slices"}; // issue #183
+constexpr std::array<const char*, 4> sound_channels{"stereo", "left", "right", "mono"}; // issue #294
 // Issue #168: "none" is never written (a sample sound has no "osc").
 constexpr std::array<const char*, engine::osc_wave_count> osc_waves{"none", "sine", "triangle", "saw", "square", "noise"};
 static_assert(static_cast<int>(engine::OscWave::noise) == 5);
@@ -474,6 +475,9 @@ juce::var sound_to_json(const engine::SetSound& s, const std::vector<NamedSample
     shape->setProperty("tempo_bpm", s.shape.tempo_bpm);
     shape->setProperty("beats_per_bar", static_cast<int>(s.shape.beats_per_bar));
     shape->setProperty("keep_pitch", s.shape.keep_pitch); // issue #188
+    if (s.shape.channels != engine::SoundChannels::stereo) { // issue #294 (ADR 0337): absent = STEREO, as older files
+        shape->setProperty("channels", enum_name(s.shape.channels, sound_channels));
+    }
     if (!s.shape.warp.empty()) { // issue #190: [source frame, beat] pairs; none: not written
         juce::Array<juce::var> warp;
         for (const engine::WarpMarker& m : s.shape.warp.markers()) {
@@ -575,6 +579,7 @@ void sound_from_json(const juce::var& o, engine::SetSound& s)
         sh.tempo_bpm = number_or(shape, "tempo_bpm", sh.tempo_bpm);
         sh.beats_per_bar = count_or(shape, "beats_per_bar", sh.beats_per_bar);
         sh.keep_pitch = bool_or(shape, "keep_pitch", false);
+        sh.channels = enum_or(shape, "channels", sound_channels, engine::SoundChannels::stereo); // issue #294
         // Issue #190: warp markers; a set without them has none.
         if (const auto* list = shape["warp"].getArray()) {
             std::vector<engine::WarpMarker> markers;

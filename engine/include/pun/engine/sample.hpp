@@ -59,4 +59,54 @@ private:
     std::vector<float> data_[max_channels];
 };
 
+// CHANNELS (issue #294, ADR 0337): how a voice reads a stereo sample, a
+// setting of the sound's shape (SoundShape::channels). STEREO plays it as
+// is; L plays the left channel on both sides, R the right; MONO plays
+// (L + R) / 2 on both. A mono sample ignores it. The sample is never
+// changed: the voices choose what they read.
+enum class SoundChannels : std::uint8_t {
+    stereo,
+    left,
+    right,
+    mono,
+};
+
+// What a read of `sample` with `channels` takes (audio thread, no
+// allocation). stereo: c0 is the left side, c1 the right; otherwise one
+// signal for both sides: c0, plus `sum` (MONO's second channel; nullptr:
+// none) averaged with it.
+struct ChannelReads {
+    const float* c0 = nullptr;
+    const float* c1 = nullptr;
+    const float* sum = nullptr;
+    bool stereo = false;
+};
+
+[[nodiscard]] inline ChannelReads channel_reads(const Sample& sample, SoundChannels channels) noexcept
+{
+    const float* l = sample.channel(0);
+    if (sample.channel_count() < 2) {
+        return {l, l, nullptr, false};
+    }
+    const float* r = sample.channel(1);
+    switch (channels) {
+    case SoundChannels::left:
+        return {l, l, nullptr, false};
+    case SoundChannels::right:
+        return {r, r, nullptr, false};
+    case SoundChannels::mono:
+        return {l, r, r, false};
+    case SoundChannels::stereo:
+        break;
+    }
+    return {l, r, nullptr, true};
+}
+
+// True if a read of `sample` with `channels` is two sides (a stereo sample
+// played STEREO); else it is one signal sent to both.
+[[nodiscard]] inline bool reads_stereo(const Sample& sample, SoundChannels channels) noexcept
+{
+    return sample.channel_count() == 2 && channels == SoundChannels::stereo;
+}
+
 } // namespace pun::engine

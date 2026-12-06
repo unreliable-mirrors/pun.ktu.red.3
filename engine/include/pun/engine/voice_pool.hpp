@@ -237,6 +237,16 @@
 // the slide's start; the voice stays on its zone and sample (as tape would)
 // even past the zone's key range.
 //
+// CHANNELS (issue #294, ADR 0337, SoundShape::channels): a sample layer
+// takes its sound's CHANNELS at its note on (SoundView::channels). On a
+// stereo sample anything but STEREO reads one signal and plays it on both
+// sides, as a mono sample does: L the left channel, R the right, MONO
+// (L + R) / 2. Every read follows it: the root and cached / stale copies
+// (the same copies, stereo as rendered), a live shifter's feed (a mono
+// shifter), GLIDE's move onto a shifter and a landing's plain read. A
+// slot whose layers all read one signal filters in mono. Keymap zones and
+// oscillators have no CHANNELS (STEREO).
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -379,6 +389,9 @@ struct VoiceInfo {
     // VARISPEED (issue #261): the layer reads its keymap zone's sample at the
     // pitch ratio (rate above includes it).
     bool varispeed = false;
+    // CHANNELS (issue #294): what the layer reads of a stereo sample, taken
+    // at its note on (a keymap zone's or an oscillator's: STEREO).
+    SoundChannels channels = SoundChannels::stereo;
 };
 
 class VoicePool {
@@ -875,6 +888,11 @@ private:
         // varispeed_glide_step frames.
         bool varispeed = false;
         double base_rate = 0.0;
+        // CHANNELS (issue #294, ADR 0337): what it reads of a stereo sample
+        // (its root, a copy, a live shifter's feed, a landing's plain read);
+        // anything but STEREO reads one signal for both sides (a mono read,
+        // a mono shifter).
+        SoundChannels channels = SoundChannels::stereo;
         // A landing slide (issue #293, ADR 0334): what the live layer plays
         // once its slide lands (land_*; land_source none: nothing ready), and
         // the read the crossfade is with (xf_*, taken from land_* as it
@@ -1221,6 +1239,7 @@ private:
         // VARISPEED (issue #261): the sample read at rate_scale x its rate.
         bool varispeed = false;
         double rate_scale = 1.0;
+        SoundChannels channels = SoundChannels::stereo; // issue #294: the sound's CHANNELS
     };
     [[nodiscard]] Pick pick(const SoundView& sound, const void* owner, const PitchSet* pitches, std::uint8_t note,
                             bool may_play_uncached, std::size_t free_shifters) const noexcept;

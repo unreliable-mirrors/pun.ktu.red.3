@@ -104,7 +104,29 @@ struct TakeInfo {
     std::shared_ptr<const Sample> sound; // kept: the take (the zone's source)
     SoundShape shape;             // kept: the shape it was published with (SPEED 1x, at the take's tempo)
     SoundSlot into = SoundSlot::a; // the sound it was kept into: A (STOP) or B (STOP INTO B, issue #17)
+    // A silent side (issue #294, ADR 0337): each side's peak (right = left
+    // for a mono take), and the CHANNELS the kept take was set to: L or R
+    // when it is a stereo SOUND IN take whose other side peaks below
+    // take_silent_side_peak throughout and this one doesn't (the app shows
+    // ONE SIDE SILENT: PLAYING L ON BOTH); else STEREO (both sides silent
+    // too). Master takes and imported sounds are not checked.
+    float peak_left = 0.0f;
+    float peak_right = 0.0f;
+    SoundChannels channels = SoundChannels::stereo;
+    [[nodiscard]] bool one_side_silent() const noexcept { return channels != SoundChannels::stereo; }
 };
+
+// -60 dBFS: a side of a stereo take that never reaches it is silent (issue #294).
+inline constexpr float take_silent_side_peak = 0.001f;
+
+// Any thread. The CHANNELS a stereo take with these side peaks plays with:
+// the side with the signal when the other is silent, else STEREO.
+[[nodiscard]] constexpr SoundChannels take_channels(float peak_left, float peak_right) noexcept
+{
+    const bool left = peak_left >= take_silent_side_peak;
+    const bool right = peak_right >= take_silent_side_peak;
+    return left == right ? SoundChannels::stereo : left ? SoundChannels::left : SoundChannels::right;
+}
 
 
 // Any thread. The shape a take is published with (SPEED 1x, ADR 0148):

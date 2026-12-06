@@ -104,7 +104,7 @@ void Engine::audition_apply(const AuditionRequest& request) noexcept
         if (sound == nullptr) {
             return;
         }
-        audition_[0].start(*sound, request.region);
+        audition_[0].start(*sound, request.region, view.channels); // issue #294: CHANNELS
         audition_owner_[0] = audition_[0].active() ? snapshot : nullptr;
         return;
     }

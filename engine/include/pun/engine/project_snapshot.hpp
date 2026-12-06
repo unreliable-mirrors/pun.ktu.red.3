@@ -169,6 +169,7 @@ struct SoundView {
     OscSettings osc; // issue #168
     const SoundSlices* slices = nullptr; // issue #183; nullptr: KEYS
     const Keymap* keymap = nullptr;      // issue #196: a KEYMAP (sample nullptr); the oscillator wins
+    SoundChannels channels = SoundChannels::stereo; // issue #294: its CHANNELS (the shape's)
 };
 
 // True if the sound plays: an oscillator, a keymap or a sample.
@@ -296,11 +297,11 @@ struct SamplerZone {
 {
     if (slot == SoundSlot::a) {
         return {zone.sample.get(), zone.source.get(), &zone.shape_readout, &zone.loop, zone.root_key,
-                zone.fine_tune_cents, zone.osc, &zone.slices, keymap_of(zone, slot)};
+                zone.fine_tune_cents, zone.osc, &zone.slices, keymap_of(zone, slot), zone.shape.channels};
     }
     const SamplerSound& b = zone.b;
     return {b.sample.get(), b.source.get(), &b.shape_readout, &b.loop, b.root_key, b.fine_tune_cents, b.osc, &b.slices,
-            keymap_of(zone, slot)};
+            keymap_of(zone, slot), b.shape.channels};
 }
 
 // True if the zone's sound in `slot` plays (an oscillator, a keymap or a sample).

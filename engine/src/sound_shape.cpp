@@ -50,6 +50,17 @@ const char* warp_refusal_name(WarpRefusal why) noexcept
     return "?";
 }
 
+const char* sound_channels_name(SoundChannels channels) noexcept
+{
+    switch (channels) {
+    case SoundChannels::stereo: return "STEREO";
+    case SoundChannels::left: return "L";
+    case SoundChannels::right: return "R";
+    case SoundChannels::mono: return "MONO";
+    }
+    return "?";
+}
+
 std::size_t select_warp(std::span<const WarpMarker> markers, std::int64_t start, std::int64_t end, double beats,
                         std::int64_t frames, std::span<WarpMarker> out, std::span<WarpRefusal> why) noexcept
 {

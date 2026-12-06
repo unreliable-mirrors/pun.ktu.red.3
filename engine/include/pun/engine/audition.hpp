@@ -50,7 +50,9 @@ public:
 
     // Plays `region` of `sound` from its start (replacing what it played,
     // at once: the Engine fades the old one out in another voice).
-    void start(const Sample& sound, const AuditionRegion& region) noexcept;
+    // `channels`: the sound's CHANNELS (issue #294), as the voices read it.
+    void start(const Sample& sound, const AuditionRegion& region,
+               SoundChannels channels = SoundChannels::stereo) noexcept;
     // The region moves (start: jump; end: the wrap). The X-Fade stays the
     // one start() was given. Nothing while idle or fading.
     void move(std::int64_t start, std::int64_t end) noexcept;
@@ -74,6 +76,7 @@ private:
     LoopPoints loop_;
     LoopSeam seam_;
     double crossfade_ = 0.0; // as given to start()
+    SoundChannels channels_ = SoundChannels::stereo;
     double position_ = 0.0;
     double rate_ = 1.0;
     double engine_rate_ = 48000.0;

@@ -15,7 +15,7 @@ void AuditionVoice::prepare(double engine_rate) noexcept
     stop_now();
 }
 
-void AuditionVoice::start(const Sample& sound, const AuditionRegion& region) noexcept
+void AuditionVoice::start(const Sample& sound, const AuditionRegion& region, SoundChannels channels) noexcept
 {
     const LoopPoints loop = loop_points(static_cast<double>(region.start), static_cast<double>(region.end),
                                         region.crossfade, sound.frames());
@@ -24,6 +24,7 @@ void AuditionVoice::start(const Sample& sound, const AuditionRegion& region) noe
         return;
     }
     sound_ = &sound;
+    channels_ = channels;
     loop_ = loop;
     seam_ = seam_of(loop_);
     crossfade_ = region.crossfade;
@@ -70,9 +71,15 @@ void AuditionVoice::render_add(const SincResampler& resampler, float* left, floa
     if (sound_ == nullptr) {
         return;
     }
-    const float* c0 = sound_->channel(0);
-    const float* c1 = sound_->channel(1);
-    const bool stereo = sound_->channel_count() > 1;
+    const ChannelReads reads = channel_reads(*sound_, channels_); // issue #294: CHANNELS
+    const float* c0 = reads.c0;
+    const float* c1 = reads.c1;
+    const float* sum = reads.sum;
+    const bool stereo = reads.stereo;
+    const auto read = [&](double p) {
+        const float a = resampler.read(c0, p, rate_);
+        return sum == nullptr ? a : 0.5f * (a + resampler.read(sum, p, rate_));
+    };
     const double rate = rate_;
     const double length = seam_.length;
     const float inv_fade = 1.0f / static_cast<float>(fade_frames_);
@@ -86,10 +93,10 @@ void AuditionVoice::render_add(const SincResampler& resampler, float* left, floa
             }
         }
         const float w = seam_.weight(position);
-        float l = resampler.read(c0, position, rate);
+        float l = read(position);
         float r = stereo ? resampler.read(c1, position, rate) : l;
         if (w != 1.0f) {
-            l = l * w + resampler.read(c0, position - length, rate) * (1.0f - w);
+            l = l * w + read(position - length) * (1.0f - w);
             r = stereo ? r * w + resampler.read(c1, position - length, rate) * (1.0f - w) : l;
         }
         left[i] += l * gain;

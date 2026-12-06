@@ -169,6 +169,11 @@ struct TakeEvent {
     TakeResult result;
     std::uint8_t bars;
     std::uint8_t sound;          // kept into: 0 A, 1 B (STOP INTO B, issue #17)
+    // Issue #294 (ADR 0337): the CHANNELS a kept SOUND IN take was set to,
+    // as SoundChannels (sample.hpp): 0 STEREO; 1 L, 2 R when its other side
+    // was silent (below -60 dBFS throughout: the app shows ONE SIDE
+    // SILENT: PLAYING L ON BOTH). Also TakeInfo::channels.
+    std::uint8_t channels;
     std::uint32_t frames;        // the take's length
     std::uint32_t padded_frames; // silence at its start (the buffer was not full yet)
 };
@@ -581,10 +586,12 @@ struct Event {
 
     [[nodiscard]] static constexpr Event make_take(std::uint32_t track, TakeResult result, std::uint32_t bars,
                                                   std::uint32_t frames, std::uint32_t padded_frames,
-                                                  std::int64_t sample_time = 0, std::uint8_t sound = 0) noexcept
+                                                  std::int64_t sample_time = 0, std::uint8_t sound = 0,
+                                                  std::uint8_t channels = 0) noexcept
     {
         Event e{EventType::take, sample_time, {}};
-        e.payload.take = TakeEvent{track, result, static_cast<std::uint8_t>(bars), sound, frames, padded_frames};
+        e.payload.take = TakeEvent{track, result, static_cast<std::uint8_t>(bars), sound, channels,
+                                   frames, padded_frames};
         return e;
     }
 

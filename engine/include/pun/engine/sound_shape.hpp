@@ -135,8 +135,18 @@ struct SoundShape {
     // None (the default, and a set without them) renders as before.
     WarpMarkers warp;
 
+    // CHANNELS (issue #294, ADR 0337; sample.hpp): which channels of a
+    // stereo sound the voices play. It doesn't change the render (cached
+    // and shaped copies stay stereo; the voices pick what they read). A
+    // note takes it at its note on. STEREO for new sounds and for sets and
+    // sounds saved without it.
+    SoundChannels channels = SoundChannels::stereo;
+
     friend bool operator==(const SoundShape&, const SoundShape&) = default;
 };
+
+// "STEREO", "L", "R", "MONO".
+[[nodiscard]] const char* sound_channels_name(SoundChannels channels) noexcept;
 
 // A setting resolved against its source: what render_shape() renders, and
 // the readouts.
