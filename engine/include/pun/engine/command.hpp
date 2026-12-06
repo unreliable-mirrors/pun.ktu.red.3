@@ -39,6 +39,7 @@ enum class CommandType : std::uint8_t {
     chain,        // the SONG CHAIN: play from a step, jump, next / previous, RESUME (issue #145)
     analysis_tap, // a spectrum analysis tap starts or stops (issue #223; Engine::add_analysis_tap, drop_analysis_tap)
     join_track,   // DUPLICATE: a track's copy joins what the original plays, in sync (issue #232; Engine::duplicate_track)
+    set_beats_per_bar, // the meter, 3/4 or 4/4, from the grid's next bar line (issue #281, ADR 0323)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -78,6 +79,12 @@ struct TransportCommand {
 
 struct SetTempoCommand {
     double bpm; // quarter notes per minute; the clock ignores values it cannot follow
+};
+
+// The meter (issue #281, ADR 0323): beats (quarter notes) per bar, 3 or 4;
+// the clock ignores other values. It starts at the grid's next bar line.
+struct SetBeatsPerBarCommand {
+    std::uint32_t beats_per_bar;
 };
 
 // STOP pressed on a track (issue #14, ADR 0021). Not armed: arms, and the
@@ -250,6 +257,7 @@ struct Command {
         SetParameterCommand set_parameter;
         TransportCommand transport;
         SetTempoCommand set_tempo;
+        SetBeatsPerBarCommand set_beats_per_bar;
         StopTakeCommand stop_take;
         PlayClipCommand play_clip;
         LaunchClipCommand launch_clip;
@@ -305,6 +313,14 @@ struct Command {
     {
         Command c{CommandType::set_tempo, sample_offset, {}};
         c.payload.set_tempo = SetTempoCommand{bpm};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_set_beats_per_bar(std::uint32_t beats_per_bar,
+                                                                  std::uint32_t sample_offset = 0) noexcept
+    {
+        Command c{CommandType::set_beats_per_bar, sample_offset, {}};
+        c.payload.set_beats_per_bar = SetBeatsPerBarCommand{beats_per_bar};
         return c;
     }
 

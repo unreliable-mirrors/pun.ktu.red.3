@@ -1429,10 +1429,20 @@ public:
     // Any thread: the transport tempo as last seen by the audio thread (for
     // a duration in bars, which records the tempo when it is set; ADR 0026).
     [[nodiscard]] double tempo_bpm() const noexcept { return tempo_bpm_.load(std::memory_order_relaxed); }
+    // The meter (ADR 0323): of the bar in progress, as the audio thread last
+    // saw it (it changes when a new meter lands on its bar line).
     [[nodiscard]] std::uint32_t beats_per_bar() const noexcept
     {
         return beats_per_bar_.load(std::memory_order_relaxed);
     }
+    // Any thread: the meter from the grid's next bar line on (differs from
+    // beats_per_bar() while a change waits for its bar line), and the meter
+    // anchor: the grid beat (a bar line) where the current meter started.
+    [[nodiscard]] std::uint32_t next_beats_per_bar() const noexcept
+    {
+        return next_beats_per_bar_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::int64_t meter_beat() const noexcept { return meter_beat_.load(std::memory_order_relaxed); }
     // Any thread: the bar grid's beat position (issue #19) at the first frame
     // of the last block, for a bar.beat readout. Runs whether or not the
     // transport plays; exact boundaries come as beat events.
@@ -2740,6 +2750,9 @@ private:
     std::atomic<std::uint64_t> schedule_overflows_{0};
     std::atomic<double> tempo_bpm_{120.0};
     std::atomic<std::uint32_t> beats_per_bar_{4};
+    std::atomic<std::uint32_t> next_beats_per_bar_{4};
+    std::atomic<std::int64_t> meter_beat_{0};
+    void store_meter() noexcept; // audio thread: the three readouts above, from the clock's grid
     // SETS (issue #135): the set as asked for on the control thread, and its
     // revision (read from any thread).
     void note_set_command(const Command& command) noexcept;
@@ -2786,6 +2799,7 @@ private:
     // housekeeping thread too). followed_tempo_bpm_: the one KEEP PITCH
     // last followed (with shape_mutex_ held to change it).
     std::atomic<double> set_tempo_bpm_{120.0};
+    std::atomic<std::uint32_t> set_beats_per_bar_{4}; // the meter asked for (ADR 0323), control side
     std::atomic<double> followed_tempo_bpm_{120.0};
     std::atomic<std::uint64_t> set_revision_{0};
     std::atomic<double> grid_beat_position_{0.0};

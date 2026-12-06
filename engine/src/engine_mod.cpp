@@ -829,8 +829,8 @@ bool Engine::fx_process_modulated(std::size_t t, std::uint32_t frames, const Eff
         for (std::size_t i = 0; i < fx_mod_size; ++i) {
             sums[i] = off[i] != nullptr ? off[i][k] : 0.0f;
         }
-        const EffectTime piece{time.beat_position + time.beats_per_frame * offset, time.beats_per_frame,
-                               time.playing};
+        EffectTime piece = time;
+        piece.beat_position = time.beat_position + time.beats_per_frame * offset;
         FxKeys keys = fx_keys_; // issue #256: the keys at this sub-block
         keys.offset = offset;
         if (fx_[t]->process(bus(t, 0) + offset, bus(t, 1) + offset, n, has_input, fx_scratch_, piece, sums, &keys)) {

@@ -296,7 +296,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     }
     pool_.prepare(sample_rate); // held snapshots are no longer used: retired at the next block
     tempo_bpm_.store(clock_->state().tempo_bpm, std::memory_order_relaxed);
-    beats_per_bar_.store(clock_->state().beats_per_bar, std::memory_order_relaxed);
+    store_meter();
     transport_beat_position_.store(clock_->state().beat_position, std::memory_order_relaxed);
     grid_beat_position_.store(clock_->grid().beat_position, std::memory_order_relaxed);
     posted_voice_count_ = 0;
@@ -1648,13 +1648,14 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
 
     const TransportState at_start = clock_->state();
     tempo_bpm_.store(at_start.tempo_bpm, std::memory_order_relaxed);
-    beats_per_bar_.store(at_start.beats_per_bar, std::memory_order_relaxed);
+    store_meter();
     transport_beat_position_.store(at_start.beat_position, std::memory_order_relaxed);
     transport_mode_.store(at_start.playing                             ? transport_playing
                           : at_start.armed || count_in_ != CountIn::none ? transport_armed // the count-in (issue #78)
                                                                           : transport_stopped,
                           std::memory_order_relaxed);
-    count_in_left_.store(count_in_ == CountIn::waiting    ? count_in_bars_now_ * std::max<std::uint32_t>(1, at_start.beats_per_bar)
+    // A waiting count-in counts the bars of the meter from the next bar line (ADR 0323).
+    count_in_left_.store(count_in_ == CountIn::waiting    ? count_in_bars_now_ * std::max<std::uint32_t>(1, clock_->grid().next_beats_per_bar)
                          : count_in_ == CountIn::counting ? count_in_beats_
                                                           : 0u,
                          std::memory_order_relaxed);
@@ -1754,9 +1755,10 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     if (analysis_pre_ > 0) {
         write_analysis_taps(AnalysisPoint::track_pre, nullptr, nullptr, frames);
     }
-    const EffectTime fx_time{block_beat,
-                             frames > 0 ? (clock_->grid().beat_position - block_beat) / frames : 0.0,
-                             clock_->state().playing};
+    const GridState fx_grid = clock_->grid(); // ADR 0323: the meter, for rates in bars
+    const EffectTime fx_time{block_beat, frames > 0 ? (fx_grid.beat_position - block_beat) / frames : 0.0,
+                             clock_->state().playing, fx_grid.beats_per_bar,
+                             static_cast<double>(fx_grid.meter_beat)};
     // COMP's KEY (issue #256, ADR 0300): key tracks run first, and leave
     // their bus after the chain in their key buffer (engine_fx_keys.cpp).
     plan_fx_order(frames);
@@ -2686,6 +2688,13 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
             post_transport(now);
         }
         break;
+    case CommandType::set_beats_per_bar:
+        // ADR 0323: from the grid's next bar line; the readout and a
+        // transport event follow when it lands there (advance_clock).
+        if (clock_->set_beats_per_bar(command.payload.set_beats_per_bar.beats_per_bar)) {
+            next_beats_per_bar_.store(clock_->grid().next_beats_per_bar, std::memory_order_relaxed);
+        }
+        break;
     case CommandType::stop_take:
         if (command.payload.stop_take.rec) {
             take_rec_pressed(command.payload.stop_take.track, command.payload.stop_take.into, now); // issue #98
@@ -2753,6 +2762,14 @@ void Engine::post_transport(std::int64_t now) noexcept
     post(Event::make_transport(s.tempo_bpm, s.beats_per_bar, s.playing, s.armed || count_in_ != CountIn::none, now));
 }
 
+void Engine::store_meter() noexcept
+{
+    const GridState g = clock_->grid();
+    beats_per_bar_.store(g.beats_per_bar, std::memory_order_relaxed);
+    next_beats_per_bar_.store(g.next_beats_per_bar, std::memory_order_relaxed);
+    meter_beat_.store(g.meter_beat, std::memory_order_relaxed);
+}
+
 void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
 {
     // Each pass advances at least one frame, so a clock whose grid misbehaves
@@ -2764,7 +2781,8 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
             break;
         }
         const auto at = pos + static_cast<std::uint32_t>(to_beat);
-        post(Event::make_beat(static_cast<std::uint32_t>(g.next_bar()), g.next_beat_in_bar(), g.beats_per_bar,
+        post(Event::make_beat(static_cast<std::uint32_t>(g.next_bar()), g.next_beat_in_bar(),
+                              g.next_boundary_beats_per_bar(), // ADR 0323: a new meter from its bar line
                               static_cast<float>(g.next_tempo_bpm), sample_time_ + at));
         if (g.next_beat_in_bar() == 0) {
             bar_lines_[bar_line_count_ % bar_history] = sample_time_ + at;
@@ -2781,7 +2799,12 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
         const bool armed = g.next_beat_in_bar() == 0 && before.armed;
         clock_->advance(at + 1 - pos); // past the boundary's frame
         const bool started = armed && clock_->state().playing;
-        if (started) {
+        // ADR 0323: a new meter landed on this bar line.
+        const bool new_meter = clock_->grid().beats_per_bar != g.beats_per_bar;
+        if (new_meter) {
+            store_meter();
+        }
+        if (started || new_meter) {
             post_transport(sample_time_ + at);
         }
         // CLICK (issue #78): on this beat while the transport plays from it,
@@ -3191,7 +3214,8 @@ AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
     const StepLength step = clip ? clip->step() : options.new_step;
     const bool playing = clip && now.playing == clip->id();
 
-    const AddLastWindow window = add_last_window(grid_beat_position(), bars, playing, now.origin_beat);
+    const AddLastWindow window = add_last_window(grid_beat_position(), bars, playing, now.origin_beat,
+                                                 beats_per_bar(), static_cast<double>(meter_beat()));
     result.from_beat = window.from_beat;
     result.to_beat = window.to_beat;
     const double half_step = static_cast<double>(ticks_per_step(step)) / (2.0 * static_cast<double>(ticks_per_beat));

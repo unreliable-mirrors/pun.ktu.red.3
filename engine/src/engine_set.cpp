@@ -636,6 +636,13 @@ void Engine::note_set_command(const Command& command) noexcept
             set_tempo_bpm_ = bpm;
             bump_set_revision();
         }
+    } else if (command.type == CommandType::set_beats_per_bar) {
+        // The meter (ADR 0323): 3 or 4; the clock refuses others.
+        const std::uint32_t meter = command.payload.set_beats_per_bar.beats_per_bar;
+        if (valid_beats_per_bar(meter) && meter != set_beats_per_bar_) {
+            set_beats_per_bar_ = meter;
+            bump_set_revision();
+        }
     }
 }
 
@@ -1118,8 +1125,8 @@ SetState Engine::capture_set() const
 {
     SetState state;
     state.transport.tempo_bpm = set_tempo_bpm_;
-    state.transport.beats_per_bar = beats_per_bar();
-    state.transport.beat_unit = 4; // the engine is 4/4 only for now
+    state.transport.beats_per_bar = set_beats_per_bar_; // the meter asked for (ADR 0323), as the tempo
+    state.transport.beat_unit = 4; // a beat is a quarter note (ADR 0323)
     state.transport.launch_quantize = launch_quantize();
     {
         std::lock_guard lock(shape_mutex_);
@@ -1197,7 +1204,14 @@ bool Engine::restore_set(const SetState& state)
     if (s.transport.tempo_bpm != set_tempo_bpm_) {
         ok = push_command(Command::make_set_tempo(s.transport.tempo_bpm)) && ok;
     }
-    // The metre: kept in the set, not applied (the clock is 4/4 only).
+    // The meter (ADR 0323): 3/4 or 4/4 (any other loads as 4/4), from the
+    // grid's next bar line.
+    {
+        const std::uint32_t meter = s.transport.beats_per_bar == 3 ? 3u : 4u;
+        if (meter != set_beats_per_bar_) {
+            ok = push_command(Command::make_set_beats_per_bar(meter)) && ok;
+        }
+    }
     set_launch_quantize(s.transport.launch_quantize); // bumps only on a change
     // Clips and scenes (issue #138) first: what plays stops before the
     // tracks' sounds change under it.

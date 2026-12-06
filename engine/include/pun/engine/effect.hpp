@@ -61,6 +61,10 @@ struct EffectTime {
     // Issue #217: the transport plays over the block (DELAY's and REVERB's,
     // #218, Tail on Stop acts on its fall). Effects that don't care ignore it.
     bool playing = false;
+    // The meter (ADR 0323): beats per bar, for rates in bars, and the grid
+    // beat (a bar line) where it started, so bar-long cycles meet its bar lines.
+    std::uint32_t beats_per_bar = 4;
+    double meter_beat = 0.0;
 };
 
 [[nodiscard]] bool valid_effect_type(EffectType type) noexcept;
@@ -886,8 +890,10 @@ public:
     static constexpr float max_phase_degrees = 360.0f;
     static constexpr double edge_seconds = 0.002; // the slew limit: a full swing (2) per 2 ms
 
-    // One cycle, in grid beats (quarter notes), of a division and feel.
-    [[nodiscard]] static double cycle_beats(int division_index, int feel_index) noexcept;
+    // One cycle, in grid beats (quarter notes), of a division and feel; the
+    // BARS divisions are bars of `beats_per_bar` beats (ADR 0323).
+    [[nodiscard]] static double cycle_beats(int division_index, int feel_index,
+                                            std::uint32_t beats_per_bar = 4) noexcept;
     // A division and feel as text ("4 BARS", "1 BAR T", "1/8D").
     [[nodiscard]] static const char* division_name(int division_index, int feel_index) noexcept;
     // A periodic shape's value at cycle position `at` (wrapped), -1..1
@@ -925,7 +931,8 @@ private:
 
     // Parameters (set_params).
     bool free_ = false;
-    double cycle_beats_ = 2.0;
+    int division_ = default_division;
+    int feel_ = 0;
     double hz_ = 0.5;
     float depth_target_ = 0.5f;
     int shape_ = sine;

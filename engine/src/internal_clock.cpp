@@ -47,6 +47,15 @@ TransportState InternalClock::state() const noexcept
     s.beats_per_bar = beats_per_bar_;
     s.playing = playing_;
     s.armed = armed_;
+    if (playing_) {
+        if (meter_beat_ > start_beat_) {
+            s.meter_beat = static_cast<double>(meter_beat_ - start_beat_);
+            s.meter_bar = meter_bar_ - start_bar_;
+        }
+    } else {
+        s.meter_beat = stopped_meter_beat_;
+        s.meter_bar = stopped_meter_bar_;
+    }
     return s;
 }
 
@@ -56,6 +65,9 @@ GridState InternalClock::grid() const noexcept
     g.tempo_bpm = grid_tempo_bpm_;
     g.next_tempo_bpm = grid_pending_tempo_bpm_;
     g.beats_per_bar = beats_per_bar_;
+    g.next_beats_per_bar = pending_beats_per_bar_;
+    g.meter_beat = meter_beat_;
+    g.meter_bar = meter_bar_;
     g.next_beat = grid_next_beat_;
     g.frames_to_next_beat = grid_next_beat_frame_ - grid_frame_;
     if (grid_next_beat_ > 0) {
@@ -71,11 +83,18 @@ void InternalClock::advance(std::uint32_t frames) noexcept
 {
     const std::int64_t end = grid_frame_ + frames;
     std::int64_t played_from = playing_ ? grid_frame_ : end;
-    // Every beat whose frame is now rendered: an armed transport starts on it
-    // if it is a bar line; the tempo asked for since the last beat starts
-    // there, and the following beat is placed from it.
+    // Every beat whose frame is now rendered: the meter asked for starts on
+    // it if it is a bar line (ADR 0323), and an armed transport too; the
+    // tempo asked for since the last beat starts there, and the following
+    // beat is placed from it.
     while (grid_next_beat_frame_ < end) {
-        if (armed_ && beats_per_bar_ > 0 && grid_next_beat_ % static_cast<std::int64_t>(beats_per_bar_) == 0) {
+        const bool bar_line = is_bar_line(grid_next_beat_);
+        if (bar_line && pending_beats_per_bar_ != beats_per_bar_) {
+            meter_bar_ = bar_of(grid_next_beat_);
+            meter_beat_ = grid_next_beat_;
+            beats_per_bar_ = pending_beats_per_bar_;
+        }
+        if (armed_ && bar_line) {
             begin_playing(grid_next_beat_);
             played_from = grid_next_beat_frame_;
         }
@@ -97,8 +116,7 @@ bool InternalClock::start() noexcept
     if (playing_ || armed_) {
         return false; // PLAY again while armed stays armed
     }
-    const bool on_bar_line = grid_next_beat_frame_ == grid_frame_ && beats_per_bar_ > 0 &&
-                             grid_next_beat_ % static_cast<std::int64_t>(beats_per_bar_) == 0;
+    const bool on_bar_line = grid_next_beat_frame_ == grid_frame_ && is_bar_line(grid_next_beat_);
     if (on_bar_line) {
         begin_playing(grid_next_beat_);
     } else {
@@ -110,7 +128,10 @@ bool InternalClock::start() noexcept
 bool InternalClock::stop() noexcept
 {
     if (playing_) {
-        stopped_beat_ = state().beat_position;
+        const TransportState s = state();
+        stopped_beat_ = s.beat_position;
+        stopped_meter_beat_ = s.meter_beat;
+        stopped_meter_bar_ = s.meter_bar;
         playing_ = false;
         return true;
     }
@@ -130,10 +151,32 @@ bool InternalClock::set_tempo(double bpm) noexcept
     return true;
 }
 
+bool InternalClock::set_beats_per_bar(std::uint32_t beats_per_bar) noexcept
+{
+    if (!valid_beats_per_bar(beats_per_bar)) {
+        return false;
+    }
+    pending_beats_per_bar_ = beats_per_bar; // from the grid's next bar line in the old meter
+    return true;
+}
+
 std::int64_t InternalClock::grid_beat_frame(std::int64_t beat) const noexcept
 {
     const double frames_per_beat = 60.0 * sample_rate_ / grid_tempo_bpm_;
     return grid_anchor_frame_ + std::llround(static_cast<double>(beat - grid_anchor_beat_) * frames_per_beat);
+}
+
+bool InternalClock::is_bar_line(std::int64_t beat) const noexcept
+{
+    return beats_per_bar_ > 0 &&
+           clock_detail::floor_mod(beat - meter_beat_, static_cast<std::int64_t>(beats_per_bar_)) == 0;
+}
+
+std::int64_t InternalClock::bar_of(std::int64_t beat) const noexcept
+{
+    return beats_per_bar_ == 0
+               ? 0
+               : meter_bar_ + clock_detail::floor_div(beat - meter_beat_, static_cast<std::int64_t>(beats_per_bar_));
 }
 
 void InternalClock::begin_playing(std::int64_t beat) noexcept
@@ -141,8 +184,11 @@ void InternalClock::begin_playing(std::int64_t beat) noexcept
     armed_ = false;
     playing_ = true;
     start_beat_ = beat;
+    start_bar_ = bar_of(beat);
     position_ = 0;
     stopped_beat_ = 0.0;
+    stopped_meter_beat_ = 0.0;
+    stopped_meter_bar_ = 0;
 }
 
 } // namespace pun::engine

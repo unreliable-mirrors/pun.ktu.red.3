@@ -6,6 +6,7 @@
 
 #include <pun/engine/effect.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 namespace pun::engine {
@@ -63,11 +64,13 @@ float glide(float from, float to, float frac) noexcept
 
 } // namespace
 
-double AutopanEffect::cycle_beats(int division_index, int feel_index) noexcept
+double AutopanEffect::cycle_beats(int division_index, int feel_index, std::uint32_t beats_per_bar) noexcept
 {
-    // 4 BARS = 16 beats, 2 BARS = 8, 1 BAR = 4, 1/2 = 2, ... 1/32 = 0.125.
+    // 4 BARS, 2 BARS, 1 BAR: that many bars of the meter (ADR 0323; 16, 8 and
+    // 4 beats in 4/4, 12, 6 and 3 in 3/4); 1/2 = 2 beats, ... 1/32 = 0.125.
     const int d = division_index < 0 ? 0 : division_index >= division_count ? division_count - 1 : division_index;
-    const double straight = 16.0 / static_cast<double>(1 << d);
+    const double bar = static_cast<double>(beats_per_bar > 0 ? beats_per_bar : 4u);
+    const double straight = d <= 2 ? bar * static_cast<double>(4 >> d) : 16.0 / static_cast<double>(1 << d);
     switch (feel_index) {
     case 1: return straight * 2.0 / 3.0; // triplet
     case 2: return straight * 1.5;       // dotted
@@ -161,8 +164,8 @@ void AutopanEffect::set_params(const EffectParams& params) noexcept
 {
     const auto& v = params.values;
     free_ = index_param(v[rate_mode], 2, 0) == 1;
-    cycle_beats_ = cycle_beats(index_param(v[division], division_count, default_division),
-                               index_param(v[feel], feel_count, 0));
+    division_ = index_param(v[division], division_count, default_division);
+    feel_ = index_param(v[feel], feel_count, 0);
     hz_ = static_cast<double>(clamp_param(v[free_hz], min_hz, max_hz, default_hz));
     depth_target_ = clamp_param(v[depth], 0.0f, 1.0f, 0.5f);
     shape_ = index_param(v[shape], shape_count, sine);
@@ -194,8 +197,12 @@ void AutopanEffect::process(float* left, float* right, std::uint32_t frames) noe
         start = free_pos_ + phase_;
         free_pos_ += step * static_cast<double>(frames);
     } else {
-        start = (time_.beat_position - anchor_beat_) / cycle_beats_ + phase_;
-        step = time_.beats_per_frame / cycle_beats_;
+        // ADR 0323: the rates in bars follow the meter, and the cycles count
+        // from where it started (or a later restart), so they meet its bar lines.
+        const double cycle = cycle_beats(division_, feel_, time_.beats_per_bar);
+        const double origin = std::max(anchor_beat_, time_.meter_beat);
+        start = (time_.beat_position - origin) / cycle + phase_;
+        step = time_.beats_per_frame / cycle;
     }
     if (!primed_) {
         depth_ = depth_target_;

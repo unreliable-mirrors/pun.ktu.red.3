@@ -120,7 +120,8 @@ void Engine::click_beat(const GridState& g, std::uint32_t at, bool started) noex
     bool count = false;
     if (count_in_ == CountIn::waiting && bar_line) {
         count_in_ = CountIn::counting;
-        count_in_beats_ = count_in_bars_now_ * std::max<std::uint32_t>(1, g.beats_per_bar);
+        // ADR 0323: bars of the meter from this bar line on.
+        count_in_beats_ = count_in_bars_now_ * std::max<std::uint32_t>(1, g.next_boundary_beats_per_bar());
     }
     if (count_in_ == CountIn::counting) {
         count = true;

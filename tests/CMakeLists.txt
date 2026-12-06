@@ -154,6 +154,7 @@ pun_add_test_suite(tests_fast fast
     fast/key_detect_test.cpp
     fast/licence_headers_test.cpp
     fast/loop_test.cpp
+    fast/meter_test.cpp
     fast/offline_harness_test.cpp
     fast/played_notes_test.cpp
     fast/add_last_test.cpp

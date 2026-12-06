@@ -539,6 +539,30 @@ void settle(pun::engine::Engine& engine)
 
 } // namespace
 
+TEST_CASE("a set saved in 3/4 opens in 3/4 through a set file", "[sets][file][meter]")
+{
+    TempDir t;
+    const fs::path path = t.dir / "Waltz.punk3";
+    pun::engine::Engine a(manual_config());
+    a.prepare(48000.0, 512);
+    REQUIRE(a.push_command(pun::engine::Command::make_set_beats_per_bar(3)));
+    REQUIRE(SetFile::write(path, a.capture_set()).ok);
+
+    const auto read = SetFile::read(path);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->transport.beats_per_bar == 3);
+    CHECK(read.state->transport.beat_unit == 4);
+    pun::engine::Engine b(manual_config());
+    b.prepare(48000.0, 512);
+    REQUIRE(b.restore_set(*read.state));
+    std::vector<float> l(512);
+    std::vector<float> r(512);
+    float* outputs[] = {l.data(), r.data()};
+    b.render(outputs, 2, 512); // the first frame is bar 0's bar line: from there
+    CHECK(b.beats_per_bar() == 3);
+    CHECK(b.capture_set().transport.beats_per_bar == 3);
+}
+
 TEST_CASE("every field of a set's tracks round-trips through a .punset file, the audio bit-exact", "[sets][file]")
 {
     TempDir t;

@@ -96,9 +96,12 @@ struct AddLastWindow {
 // The window for a clip of `bars` bars at a press at grid beat
 // `press_beat`. `playing`: the clip plays on the track, its tick 0 last
 // at grid beat `origin_beat`; else the grid's bars (bar lines at multiples
-// of a bar from grid beat 0).
+// of a bar from grid beat 0). Not playing, the grid's bars are of
+// `beats_per_bar` beats from the meter anchor `meter_beat` (ADR 0323); the
+// window is the clip's length either way (`bars` bars of the clip's 4 beats).
 [[nodiscard]] AddLastWindow add_last_window(double press_beat, std::uint32_t bars, bool playing,
-                                            double origin_beat) noexcept;
+                                            double origin_beat, std::uint32_t beats_per_bar = clip_beats_per_bar,
+                                            double meter_beat = 0.0) noexcept;
 
 // The played notes (any order; Engine::notes_played over
 // [from_beat - half a step, to_beat) gives every candidate) placed in a

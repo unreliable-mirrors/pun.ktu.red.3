@@ -22,6 +22,26 @@
 
 namespace pun::engine {
 
+// The meters a set may have (ADR 0323): 4/4 and 3/4, a beat a quarter note.
+[[nodiscard]] constexpr bool valid_beats_per_bar(std::uint32_t beats_per_bar) noexcept
+{
+    return beats_per_bar == 3 || beats_per_bar == 4;
+}
+
+namespace clock_detail {
+// Floor division and modulo for a positive divisor.
+[[nodiscard]] constexpr std::int64_t floor_div(std::int64_t a, std::int64_t b) noexcept
+{
+    const std::int64_t q = a / b;
+    return (a % b != 0 && a < 0) ? q - 1 : q;
+}
+[[nodiscard]] constexpr std::int64_t floor_mod(std::int64_t a, std::int64_t b) noexcept
+{
+    const std::int64_t m = a % b;
+    return m < 0 ? m + b : m;
+}
+} // namespace clock_detail
+
 // Where the transport is, at one sample. The transport follows the bar
 // grid (issue #30, ADR 0061): PLAY starts it on the grid's next bar line,
 // and while it plays its beat position is the grid's, counted from that bar
@@ -30,14 +50,21 @@ struct TransportState {
     std::int64_t sample_position = 0; // frames played since the last start (held while stopped)
     double beat_position = 0.0;       // quarter-note beats since the last start (held while stopped)
     double tempo_bpm = 120.0;         // the tempo asked for: grid and transport follow it from the next beat
-    std::uint32_t beats_per_bar = 4;  // time signature numerator (stub: always 4/4 for now)
+    std::uint32_t beats_per_bar = 4;  // time signature numerator: the meter of the bar in progress (ADR 0323)
     bool playing = false;
     bool armed = false;               // PLAY pressed; starts on the grid's next bar line
+    // The meter anchor (ADR 0323) in transport beats and bars: where the
+    // current meter started, or 0 when it started before the last start.
+    double meter_beat = 0.0;
+    std::int64_t meter_bar = 0;
 
-    // Bars since the origin, fractional (bar 0 is the first bar).
+    // Bars since the origin, fractional (bar 0 is the first bar), counted
+    // from the meter anchor.
     [[nodiscard]] constexpr double bar_position() const noexcept
     {
-        return beats_per_bar == 0 ? 0.0 : beat_position / static_cast<double>(beats_per_bar);
+        return beats_per_bar == 0 ? 0.0
+                                  : static_cast<double>(meter_bar) +
+                                        (beat_position - meter_beat) / static_cast<double>(beats_per_bar);
     }
 };
 
@@ -46,10 +73,15 @@ struct TransportState {
 // plays. Beat boundaries fall on whole frames; between two of them the beat
 // position moves linearly. A tempo change moves the grid from the next beat
 // on: the beat in progress keeps its length and the bar count never jumps.
+//
+// The meter (ADR 0323): bar lines, bar numbers and the beat in the bar count
+// from the meter anchor (meter_beat, a bar line, is bar meter_bar), where
+// the current meter started; a new meter starts at the next bar line of the
+// old one, so the bar count never jumps either.
 struct GridState {
     double beat_position = 0.0;            // beats since the grid's origin, at the next frame
     double tempo_bpm = 120.0;              // the tempo of the beat in progress
-    std::uint32_t beats_per_bar = 4;
+    std::uint32_t beats_per_bar = 4;       // the meter of the bar in progress
     std::int64_t next_beat = 0;            // index of the next beat boundary (beat 0 is the origin)
     std::int64_t frames_to_next_beat = 0;  // frames from the next frame to it: 0 = the next frame is that beat
     double next_tempo_bpm = 120.0;         // the tempo from the next beat on (a change waits for it)
@@ -57,20 +89,37 @@ struct GridState {
     // issue #32: clips place ticks within it). 0: unknown (before beat 0, or a
     // clock that doesn't say; the engine then estimates it from the tempo).
     std::int64_t beat_frames = 0;
+    // The meter from the next bar line on (a change waits for it; ADR 0323).
+    std::uint32_t next_beats_per_bar = 4;
+    // The meter anchor: the beat (a bar line) where the current meter started, and its bar.
+    std::int64_t meter_beat = 0;
+    std::int64_t meter_bar = 0;
 
     [[nodiscard]] constexpr double bar_position() const noexcept
     {
-        return beats_per_bar == 0 ? 0.0 : beat_position / static_cast<double>(beats_per_bar);
+        return beats_per_bar == 0 ? 0.0
+                                  : static_cast<double>(meter_bar) +
+                                        (beat_position - static_cast<double>(meter_beat)) /
+                                            static_cast<double>(beats_per_bar);
     }
     // The next boundary's bar (0-based) and beat within it (0 = the bar line).
     [[nodiscard]] constexpr std::int64_t next_bar() const noexcept
     {
-        return beats_per_bar == 0 ? 0 : next_beat / static_cast<std::int64_t>(beats_per_bar);
+        return beats_per_bar == 0
+                   ? 0
+                   : meter_bar + clock_detail::floor_div(next_beat - meter_beat, static_cast<std::int64_t>(beats_per_bar));
     }
     [[nodiscard]] constexpr std::uint32_t next_beat_in_bar() const noexcept
     {
         return beats_per_bar == 0 ? 0u
-                                  : static_cast<std::uint32_t>(next_beat % static_cast<std::int64_t>(beats_per_bar));
+                                  : static_cast<std::uint32_t>(clock_detail::floor_mod(
+                                        next_beat - meter_beat, static_cast<std::int64_t>(beats_per_bar)));
+    }
+    // The meter from the next boundary on: the new one when that boundary is
+    // the bar line a change waits for.
+    [[nodiscard]] constexpr std::uint32_t next_boundary_beats_per_bar() const noexcept
+    {
+        return next_beat_in_bar() == 0 ? next_beats_per_bar : beats_per_bar;
     }
 };
 
@@ -109,6 +158,13 @@ public:
     virtual bool start() noexcept = 0;
     virtual bool stop() noexcept = 0;
     virtual bool set_tempo(double bpm) noexcept = 0;
+    // The meter (ADR 0323): from the grid's next bar line in the old meter. A
+    // clock that follows an outside source may refuse it (the default).
+    virtual bool set_beats_per_bar(std::uint32_t beats_per_bar) noexcept
+    {
+        (void)beats_per_bar;
+        return false;
+    }
 };
 
 // The engine's own transport: starts stopped at position 0, 120 BPM, 4/4.
@@ -156,10 +212,19 @@ public:
     // [min_tempo_bpm, max_tempo_bpm] (and NaN).
     bool set_tempo(double bpm) noexcept override;
 
+    // ADR 0323: 3 or 4 (others refused). Takes effect at the grid's next bar
+    // line in the old meter, playing or not: the bar in progress finishes in
+    // the old meter, and bar numbers carry on. A request at a bar line's own
+    // frame starts there; the latest request before the bar line wins (the
+    // current meter again cancels a change).
+    bool set_beats_per_bar(std::uint32_t beats_per_bar) noexcept override;
+
     [[nodiscard]] double sample_rate() const noexcept { return sample_rate_; }
 
 private:
     [[nodiscard]] std::int64_t grid_beat_frame(std::int64_t beat) const noexcept;
+    [[nodiscard]] bool is_bar_line(std::int64_t beat) const noexcept;
+    [[nodiscard]] std::int64_t bar_of(std::int64_t beat) const noexcept;
     void begin_playing(std::int64_t beat) noexcept;
 
     // The bar grid, in its own frames (every frame advanced, playing or not).
@@ -176,8 +241,16 @@ private:
     // The transport, on the grid.
     std::int64_t position_ = 0;          // frames played since the last start
     std::int64_t start_beat_ = 0;        // the grid beat (a bar line) the transport last started on
+    std::int64_t start_bar_ = 0;         // its bar
     double stopped_beat_ = 0.0;          // the transport beat held while stopped
+    double stopped_meter_beat_ = 0.0;    // and its meter anchor (transport beats, bars)
+    std::int64_t stopped_meter_bar_ = 0;
+    // The meter (ADR 0323): the current one, the one asked for (from the
+    // next bar line), and the anchor where the current one started.
     std::uint32_t beats_per_bar_ = 4;
+    std::uint32_t pending_beats_per_bar_ = 4;
+    std::int64_t meter_beat_ = 0;
+    std::int64_t meter_bar_ = 0;
     bool playing_ = false;
     bool armed_ = false;
 };
