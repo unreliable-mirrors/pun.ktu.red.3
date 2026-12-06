@@ -856,7 +856,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         click_route_.addItem("CLK>MAIN", 2);
         click_route_.setSelectedId(engine_.click_route() == engine::Engine::ClickRoute::main ? 2 : 1,
                                    juce::dontSendNotification);
-        click_route_.setTooltip("Click route: CUE (MAIN while there is no cue pair) or MAIN");
+        click_route_.setTooltip("Click route: CUE (MAIN while CUE OUT is NONE or not live) or MAIN");
         click_route_.onChange = [this] {
             engine_.set_click_route(click_route_.getSelectedId() == 2 ? engine::Engine::ClickRoute::main
                                                                        : engine::Engine::ClickRoute::cue);

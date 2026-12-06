@@ -686,6 +686,10 @@ public:
                     view_model_->report_outputs(cue_outputs_view(*adapter_));
                     post_cue_problem(adapter_->status());
                 }
+                // SETTINGS' CUE OUT in step with MASTER (issue #287).
+                if (settings_window_ != nullptr && settings_window_->isVisible()) {
+                    settings_window_->content().refresh_cue();
+                }
                 if (!demo_tracks_) { // the demo sets its own
                     const auto status = adapter_->status();
                     view_model_->report_input_channels(status.open ? status.input_channels : -1);
@@ -698,21 +702,7 @@ public:
         // MASTER's CUE output picker (issue #87): the device adapter opens the
         // pair, or another output device (issue #104); saved with the device
         // settings.
-        frame.master_tab().on_pick_cue = [this](const ui::OutputChoice& choice) {
-            const auto error = pick_cue(*adapter_, choice);
-            if (error.isNotEmpty() && main_window_ != nullptr) {
-                // A device's error is its cue problem: shown now, also when it is the one shown before.
-                const auto text = choice.is_device() ? error.toUpperCase() : "CUE: " + error.toUpperCase();
-                main_window_->content().post_message(text, ui::MessageKind::failure);
-                cue_problem_watch_.shown(cue_problem_text(adapter_->status()));
-            }
-            log("cue " + juce::String(juce::CharPointer_UTF8(choice.name.c_str()))
-                + (error.isNotEmpty() ? ": " + error : juce::String()));
-            if (!demo_master_) {
-                view_model_->report_outputs(cue_outputs_view(*adapter_));
-            }
-            save_settings();
-        };
+        frame.master_tab().on_pick_cue = [this](const ui::OutputChoice& choice) { (void)pick_cue_output(choice); };
         log("window shown at " + since_start() + " (" + juce::String(frame.getWidth()) + "x"
             + juce::String(frame.getHeight()) + ", type " + theme::type_family() + ")");
 
@@ -1045,7 +1035,7 @@ private:
         utility_window_->toFront(true);
     }
 
-    // SETTINGS from the set menu (issue #79): the device, MIDI inputs, cue pair.
+    // SETTINGS from the set menu (issue #79): the device, MIDI inputs, CUE OUT.
     // Issue #274: the first time a track takes its sound from an input (SOUND
     // IN needs the input), the input permission is asked for (Android; granted
     // elsewhere). The UI tick, four times a second.
@@ -1065,10 +1055,38 @@ private:
         }
     }
 
+    // A CUE OUT pick, from MASTER's picker or SETTINGS (issue #287): the
+    // device adapter opens the pair or the other output device; an error on
+    // the bar; MASTER and SETTINGS show it; saved with the device settings.
+    juce::String pick_cue_output(const ui::OutputChoice& choice)
+    {
+        const auto error = pick_cue(*adapter_, choice);
+        if (error.isNotEmpty() && main_window_ != nullptr) {
+            // A device's error is its cue problem: shown now, also when it is the one shown before.
+            const auto text = choice.is_device() ? error.toUpperCase() : "CUE: " + error.toUpperCase();
+            main_window_->content().post_message(text, ui::MessageKind::failure);
+            cue_problem_watch_.shown(cue_problem_text(adapter_->status()));
+        }
+        log("cue " + juce::String(juce::CharPointer_UTF8(choice.name.c_str()))
+            + (error.isNotEmpty() ? ": " + error : juce::String()));
+        if (!demo_master_) {
+            view_model_->report_outputs(cue_outputs_view(*adapter_));
+        }
+        if (settings_window_ != nullptr) {
+            settings_window_->content().refresh_cue();
+        }
+        save_settings();
+        return error;
+    }
+
     void open_settings()
     {
         if (settings_window_ == nullptr) {
             settings_window_ = std::make_unique<SettingsWindow>(visible_name, *adapter_, main_window_.get());
+            // CUE OUT (issue #287): MASTER's pick, saved the same way.
+            settings_window_->content().on_pick_cue = [this](const ui::OutputChoice& choice) {
+                return pick_cue_output(choice);
+            };
             settings_window_->on_close = [this] {
                 if (main_window_ != nullptr) {
                     main_window_->toFront(true);
@@ -1121,6 +1139,9 @@ private:
             }
         }
         post_cue_problem(status);
+        if (settings_window_ != nullptr) {
+            settings_window_->content().refresh_cue();
+        }
         const juce::String now = describe(adapter_->status());
         if (now != last_logged_status_) {
             log(now);

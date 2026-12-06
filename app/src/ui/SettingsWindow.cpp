@@ -3,8 +3,12 @@
 
 #include "SettingsWindow.h"
 
+#include "CueOutputs.h"
 #include "Theme.h"
 #include "WindowPlacement.h"
+
+#include <algorithm>
+#include <utility>
 
 namespace pun::app {
 
@@ -55,21 +59,14 @@ SettingsComponent::SettingsComponent(platform::AudioDeviceAdapter& adapter)
 {
     setLookAndFeel(look_.get());
     addAndMakeVisible(selector_);
-    cue_label_.setText("CUE PAIR", juce::dontSendNotification);
+    cue_label_.setText("CUE OUT", juce::dontSendNotification);
     addAndMakeVisible(cue_label_);
-    cue_pair_.onChange = [this] {
-        const int id = cue_pair_.getSelectedId();
-        if (id <= 0) {
-            return; // NEEDS 4 OUTS
-        }
-        const juce::String error = adapter_.set_cue_pair(id - 1); // id 1: none
-        cue_note_.setText(error.isNotEmpty() ? "CUE: " + error : juce::String(), juce::dontSendNotification);
-    };
-    addAndMakeVisible(cue_pair_);
+    cue_box_.onChange = [this] { pick(cue_box_.getSelectedId()); };
+    addAndMakeVisible(cue_box_);
     cue_note_.setColour(juce::Label::textColourId, theme::lavender);
     addAndMakeVisible(cue_note_);
     adapter_.manager().addChangeListener(this);
-    update_cue();
+    refresh_cue();
     setSize(640, 620);
 }
 
@@ -81,29 +78,60 @@ SettingsComponent::~SettingsComponent()
 
 void SettingsComponent::changeListenerCallback(juce::ChangeBroadcaster*)
 {
-    update_cue();
+    refresh_cue();
 }
 
-void SettingsComponent::update_cue()
+void SettingsComponent::pick(int id)
 {
-    const auto s = adapter_.status();
-    const int outputs = s.open ? s.device_outputs : 0;
-    if (outputs != cue_outputs_seen_) {
-        cue_outputs_seen_ = outputs;
-        cue_pair_.clear(juce::dontSendNotification);
-        if (s.cue_available) {
-            cue_pair_.addItem("NONE", 1);
-            for (int p = 1; 2 * p + 2 <= outputs; ++p) {
-                cue_pair_.addItem("OUT " + juce::String(2 * p + 1) + "/" + juce::String(2 * p + 2), p + 1);
-            }
-        } else {
-            cue_pair_.setTextWhenNothingSelected("NEEDS 4 OUTS");
+    if (id <= 0 || static_cast<std::size_t>(id) > cue_choices_.size()) {
+        return; // nothing chosen (NEEDS 4 OUTS, a lost device)
+    }
+    const auto choice = cue_choices_[static_cast<std::size_t>(id - 1)];
+    const juce::String error = on_pick_cue ? on_pick_cue(choice) : pick_cue(adapter_, choice);
+    // A device's error is its cue problem (shown from the status too).
+    pick_note_ = error.isEmpty() ? juce::String()
+                 : choice.is_device() ? error.toUpperCase()
+                                      : "CUE: " + error.toUpperCase();
+    refresh_cue();
+}
+
+void SettingsComponent::refresh_cue()
+{
+    const auto view = cue_outputs_view(adapter_);
+    // As MASTER's picker: NONE, the pairs, the other output devices; nothing
+    // to pick with neither a pair nor another device (NEEDS 4 OUTS).
+    const bool available = view.cue_available();
+    auto choices = available ? ui::cue_output_choices(view) : std::vector<ui::OutputChoice>{};
+    const auto same = [](const ui::OutputChoice& a, const ui::OutputChoice& b) {
+        return a.pair == b.pair && a.name == b.name && a.device == b.device;
+    };
+    if (!std::equal(choices.begin(), choices.end(), cue_choices_.begin(), cue_choices_.end(), same)) {
+        cue_choices_ = std::move(choices);
+        cue_box_.clear(juce::dontSendNotification);
+        for (std::size_t i = 0; i < cue_choices_.size(); ++i) {
+            cue_box_.addItem(juce::String(juce::CharPointer_UTF8(cue_choices_[i].name.c_str())),
+                             static_cast<int>(i) + 1);
         }
     }
-    if (s.cue_available && cue_pair_.getSelectedId() != s.cue_pair + 1) {
-        cue_pair_.setSelectedId(s.cue_pair + 1, juce::dontSendNotification);
+    int selected = 0;
+    for (std::size_t i = 0; i < cue_choices_.size(); ++i) {
+        if (ui::cue_choice_selected(view, cue_choices_[i])) {
+            selected = static_cast<int>(i) + 1;
+            break;
+        }
     }
-    cue_pair_.setEnabled(s.cue_available);
+    // Nothing selected: why ("NEEDS 4 OUTS", "NO DEVICE"), or the chosen
+    // device that is not listed now (lost).
+    cue_box_.setTextWhenNothingSelected(juce::String(juce::CharPointer_UTF8(ui::cue_output_text(view).c_str())));
+    if (cue_box_.getSelectedId() != selected) {
+        cue_box_.setSelectedId(selected, juce::dontSendNotification);
+    }
+    cue_box_.setEnabled(available);
+    const auto problem = cue_problem_text(adapter_.status());
+    const juce::String note = !problem.empty() ? juce::String(juce::CharPointer_UTF8(problem.c_str())) : pick_note_;
+    if (cue_note_.getText() != note) {
+        cue_note_.setText(note, juce::dontSendNotification);
+    }
 }
 
 void SettingsComponent::paint(juce::Graphics& g)
@@ -121,7 +149,7 @@ void SettingsComponent::resized()
     area.removeFromTop(32);
     auto cue = area.removeFromBottom(44);
     cue_label_.setBounds(cue.removeFromLeft(120));
-    cue_pair_.setBounds(cue.removeFromLeft(200).reduced(0, 4));
+    cue_box_.setBounds(cue.removeFromLeft(260).reduced(0, 4));
     cue.removeFromLeft(12);
     cue_note_.setBounds(cue);
     area.removeFromBottom(8);

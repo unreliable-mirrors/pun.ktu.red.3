@@ -374,6 +374,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/scenes_view_ui_test.cpp
         fast/set_session_test.cpp
         fast/set_session_ui_test.cpp
+        fast/settings_cue_ui_test.cpp
         fast/shape_controls_test.cpp
         fast/shape_panels_test.cpp
         fast/shape_panels_ui_test.cpp
