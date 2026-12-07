@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 unreliable-mirrors
 
-# Makes the Windows installer, pun.ktu.red.3-<version>-windows.msi (issue #308,
-# ADR 0352), with what Windows has: the Windows Installer API and makecab. It
-# only writes the MSI; it installs nothing.
+# Makes the Windows installer, pun.ktu.red.3-<version>-windows.msi (issues #308
+# and #311, ADR 0352 and 0353), with what Windows has: the Windows Installer
+# API and makecab. It only writes the MSI; it installs nothing.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-msi.ps1 `
 #       -Version 3.0.1 -Files <folder> -Out <path>\pun.ktu.red.3-3.0.1-windows.msi
@@ -19,13 +19,17 @@
 # - For the current user only, without an admin prompt: the files go into
 #   %LOCALAPPDATA%\Programs\pun.ktu.red.3, plus a Start menu shortcut,
 #   "pun.ktu.red.3" (a file name can't hold the "/" of pun.ktu.red/3).
+# - Or into another folder, chosen in its first window, or silently with
+#   msiexec /i <msi> /qn APPDIR="D:\Music". A folder that isn't named
+#   pun.ktu.red.3 gets one of that name inside. The folder is kept in HKCU, so
+#   the next version goes there too; if it changes, the old one is cleared.
 # - Every build is its own product with the same upgrade code: it replaces an
 #   older or equal version, and refuses to replace a newer one.
 # - It never closes a running app and never restarts Windows. With its window
 #   (a double click) it asks to close the app and try again. Silent (/qn), the
 #   new version goes in while the running app plays on from the old exe, set
 #   aside by Windows and deleted at the next restart.
-# - Uninstalling removes these files, the shortcut and one registry value;
+# - Uninstalling removes these files, the shortcut and two registry values;
 #   the folder only if it's empty. Settings, sounds, packs and sets stay.
 #
 # Tested by scripts\test-msi.ps1, on GitHub's runner only.
@@ -44,6 +48,31 @@ $componentCode = '{E8A675EC-7C55-44A6-8557-0A5ACEC639CE}'
 
 $name = 'pun.ktu.red/3'
 $shortcut = 'pun.ktu.red.3'
+$own = 'pun.ktu.red.3' # the name of the app's own folder
+
+# Run by the first window's Install, as the user: can the folder be made and
+# written? (Windows Installer itself only finds out halfway.) It leaves nothing
+# behind. Where scripts are blocked, the window takes the folder unchecked.
+$checkFolder = @'
+var files = new ActiveXObject("Scripting.FileSystemObject");
+var dir = Session.Property("APPDIR").replace(/\\+$/, ""), made = [], no = "";
+function make(d) {
+    if (files.FolderExists(d)) return;
+    make(files.GetParentFolderName(d));
+    files.CreateFolder(d);
+    made.push(d);
+}
+try {
+    if (!/^([a-z]:|\\\\[^\\]+\\[^\\]+)\\/i.test(dir)) throw "not a full path";
+    make(dir);
+    var test = files.BuildPath(dir, files.GetTempName());
+    files.CreateTextFile(test, false).Close();
+    files.DeleteFile(test);
+} catch (e) { no = "1"; }
+while (made.length) { try { files.DeleteFolder(made.pop()); } catch (e) { } }
+Session.Property("FolderNo") = no;
+'@
+$key = 'Software\unreliable-mirrors\pun.ktu.red.3'
 
 if ($Version -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$' -or
     [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255 -or [int]$Matches[3] -gt 65535) {
@@ -146,7 +175,7 @@ try {
         , @('ARPURLINFOABOUT', 'https://pun.ktu.red/3')
         , @('ARPNOMODIFY', '1')
         # No ALLUSERS: for the current user.
-        , @('SecureCustomProperties', 'NEWERFOUND;OLDERFOUND')
+        , @('SecureCustomProperties', 'NEWERFOUND;OLDERFOUND;APPDIR;PREVIOUSDIR')
         # The files always land, whatever the versions of those on disk.
         , @('REINSTALLMODE', 'amus')
         # No Restart Manager: in a silent install it closes the app, which may be
@@ -155,21 +184,33 @@ try {
         , @('REBOOT', 'ReallySuppress')
         , @('DefaultUIFont', 'Body')
         , @('ErrorDialog', 'ErrorDlg')
+        , @('CheckFolderScript', $checkFolder)
     )
 
-    # One component: files in a user's profile need a key path in HKCU.
+    # One component: files in a user's profile need a key path in HKCU, and the
+    # folder may be anywhere.
     Add-Table 'Directory' 1 @('Directory CHAR(72) NOT NULL', 'Directory_Parent CHAR(72)', 'DefaultDir CHAR(255) NOT NULL LOCALIZABLE') @(
         , @('TARGETDIR', $null, 'SourceDir')
         , @('LocalAppDataFolder', 'TARGETDIR', '.')
         , @('ProgramMenuFolder', 'TARGETDIR', '.')
         , @('ProgramsDir', 'LocalAppDataFolder', 'Programs')
-        , @('AppDir', 'ProgramsDir', 'PUN3|pun.ktu.red.3')
+        , @('APPDIR', 'ProgramsDir', "PUN3|$own")
     )
     Add-Table 'Component' 1 @('Component CHAR(72) NOT NULL', 'ComponentId CHAR(38)', 'Directory_ CHAR(72) NOT NULL', 'Attributes SHORT NOT NULL', 'Condition CHAR(255)', 'KeyPath CHAR(72)') @(
-        , @('App', $componentCode, 'AppDir', (4 + 256), $null, 'KeyPath') # registry key path, 64-bit
+        , @('App', $componentCode, 'APPDIR', (4 + 256), $null, 'KeyPath') # registry key path, 64-bit
     )
     Add-Table 'Registry' 1 @('Registry CHAR(72) NOT NULL', 'Root SHORT NOT NULL', 'Key CHAR(255) NOT NULL LOCALIZABLE', 'Name CHAR(255) LOCALIZABLE', 'Value LONGCHAR LOCALIZABLE', 'Component_ CHAR(72) NOT NULL') @(
-        , @('KeyPath', 1, 'Software\unreliable-mirrors\pun.ktu.red.3', 'InstalledVersion', '[ProductVersion]', 'App') # HKCU
+        , @('KeyPath', 1, $key, 'InstalledVersion', '[ProductVersion]', 'App') # HKCU
+        , @('Folder', 1, $key, 'InstallFolder', '[APPDIR]', 'App')
+    )
+    # Windows Installer doesn't remember the folder: every later run (upgrade,
+    # repair, uninstall) reads it here.
+    Add-Table 'Signature' 1 @('Signature CHAR(72) NOT NULL', 'FileName CHAR(255) NOT NULL', 'MinVersion CHAR(20)', 'MaxVersion CHAR(20)', 'MinSize LONG', 'MaxSize LONG', 'MinDate LONG', 'MaxDate LONG', 'Languages CHAR(255)') @()
+    Add-Table 'RegLocator' 1 @('Signature_ CHAR(72) NOT NULL', 'Root SHORT NOT NULL', 'Key CHAR(255) NOT NULL', 'Name CHAR(255)', 'Type SHORT') @(
+        , @('Folder', 1, $key, 'InstallFolder', 2) # the value as it is
+    )
+    Add-Table 'AppSearch' 2 @('Property CHAR(72) NOT NULL', 'Signature_ CHAR(72) NOT NULL') @(
+        , @('PREVIOUSDIR', 'Folder')
     )
     Add-Table 'Feature' 1 @('Feature CHAR(38) NOT NULL', 'Feature_Parent CHAR(38)', 'Title CHAR(64) LOCALIZABLE', 'Description CHAR(255) LOCALIZABLE', 'Display SHORT', 'Level SHORT NOT NULL', 'Directory_ CHAR(72)', 'Attributes SHORT NOT NULL') @(
         , @('Main', $null, $name, $null, 1, 1, $null, (8 + 16)) # never advertised, never absent
@@ -196,11 +237,15 @@ try {
         , @(1, $payload.Count, $null, '#app.cab', $null, $null)
     )
     Add-Table 'Shortcut' 1 @('Shortcut CHAR(72) NOT NULL', 'Directory_ CHAR(72) NOT NULL', 'Name CHAR(128) NOT NULL LOCALIZABLE', 'Component_ CHAR(72) NOT NULL', 'Target CHAR(72) NOT NULL', 'Arguments CHAR(255)', 'Description CHAR(255) LOCALIZABLE', 'Hotkey SHORT', 'Icon_ CHAR(72)', 'IconIndex SHORT', 'ShowCmd SHORT', 'WkDir CHAR(72)') @(
-        , @('StartMenu', 'ProgramMenuFolder', "PUN3|$shortcut", 'App', '[#app.exe]', $null, $name, $null, $null, $null, 1, 'AppDir')
+        , @('StartMenu', 'ProgramMenuFolder', "PUN3|$shortcut", 'App', '[#app.exe]', $null, $name, $null, $null, $null, 1, 'APPDIR')
     )
     # On uninstall, our folder goes if it's empty. Never "Programs" itself.
     Add-Table 'RemoveFile' 1 @('FileKey CHAR(72) NOT NULL', 'Component_ CHAR(72) NOT NULL', 'FileName CHAR(255) LOCALIZABLE', 'DirProperty CHAR(72) NOT NULL', 'InstallMode SHORT NOT NULL') @(
-        , @('AppDir', 'App', $null, 'AppDir', 2)
+        , @('AppDir', 'App', $null, 'APPDIR', 2)
+        # Moved to another folder: ours go from the old one. (An upgrade has
+        # removed them by now; the very same MSI again hasn't.)
+        foreach ($f in $payload) { , @("Old_$($f.Key)", 'App', $f.Name, 'MovedFrom', 1) }
+        , @('OldDir', 'App', $null, 'MovedFrom', 1)
     )
 
     # ---- upgrades ----------------------------------------------------------
@@ -216,13 +261,28 @@ try {
         , @('RefuseDowngrade', 19, $null, $newer)
         # The very same MSI again: put everything back, instead of doing nothing.
         , @('InstallAgain', 51, 'REINSTALL', 'ALL')
+        , @('KeepFolder', 51, 'APPDIR', '[PREVIOUSDIR]')
+        , @('EndFolder', 51, 'APPDIR', '[APPDIR]\')
+        , @('OwnFolder', 51, 'APPDIR', "[APPDIR]$own\")
+        , @('MoveFolder', 51, 'MovedFrom', '[PREVIOUSDIR]')
+        , @('CheckFolder', (53 + 64), 'CheckFolderScript', $null) # JScript in a property; go on if it can't run
     )
+    # Uninstalling goes by the folder in the registry, whatever APPDIR says.
+    $keep = 'PREVIOUSDIR AND (NOT APPDIR OR REMOVE)'
+    # Always a folder of our own, so nobody else's files are in it.
+    $noEnd = 'NOT ({0} >> "\")'
+    $notOwn = 'NOT ({0} ~>> "\' + $own + '\")'
     $again = 'Installed AND NOT REINSTALL AND NOT REMOVE AND NOT RESUME'
 
     $sequenceColumns = @('Action CHAR(72) NOT NULL', 'Condition CHAR(255)', 'Sequence SHORT')
     Add-Table 'InstallExecuteSequence' 1 $sequenceColumns @(
         , @('FindRelatedProducts', $null, 25)
         , @('RefuseDowngrade', 'NEWERFOUND', 50)
+        , @('AppSearch', $null, 60)
+        , @('KeepFolder', $keep, 70)
+        , @('EndFolder', "APPDIR AND NOT REMOVE AND $($noEnd -f 'APPDIR')", 71)
+        , @('OwnFolder', "APPDIR AND NOT REMOVE AND $($notOwn -f 'APPDIR')", 72)
+        , @('MoveFolder', 'PREVIOUSDIR AND APPDIR AND NOT REMOVE AND NOT (PREVIOUSDIR ~= APPDIR)', 73)
         , @('LaunchConditions', $null, 100)
         , @('InstallAgain', $again, 150)
         , @('CostInitialize', $null, 800)
@@ -251,23 +311,32 @@ try {
         , @('FailedDlg', $null, -3)
         , @('FindRelatedProducts', $null, 25)
         , @('NewerDlg', 'NEWERFOUND', 50)
+        , @('AppSearch', $null, 60)
+        , @('KeepFolder', $keep, 70)
+        , @('EndFolder', "APPDIR AND NOT REMOVE AND $($noEnd -f 'APPDIR')", 71)
+        , @('OwnFolder', "APPDIR AND NOT REMOVE AND $($notOwn -f 'APPDIR')", 72)
         , @('LaunchConditions', $null, 100)
         , @('InstallAgain', $again, 150)
         , @('CostInitialize', $null, 800)
         , @('FileCost', $null, 900)
         , @('CostFinalize', $null, 1000)
+        , @('FolderDlg', 'NOT REMOVE AND NOT RESUME', 1100)
         , @('ProgressDlg', $null, 1280)
         , @('ExecuteAction', $null, 1300)
     )
 
     # ---- the windows -------------------------------------------------------
-    # A double click installs at once: progress, then "it's installed".
+    # A double click asks for the folder, then: progress, "it's installed".
     Add-Table 'TextStyle' 1 @('TextStyle CHAR(72) NOT NULL', 'FaceName CHAR(32) NOT NULL', 'Size SHORT NOT NULL', 'Color LONG', 'StyleBits SHORT') @(
         , @('Body', 'Segoe UI', 9, $null, $null)
     )
     $title = "$name [ProductVersion]"
+    $noAccess = "Windows doesn't allow writing in [2] without administrator rights. Cancel leaves everything as it was."
     Add-Table 'Dialog' 1 @('Dialog CHAR(72) NOT NULL', 'HCentering SHORT NOT NULL', 'VCentering SHORT NOT NULL', 'Width SHORT NOT NULL', 'Height SHORT NOT NULL', 'Attributes LONG', 'Title CHAR(128) LOCALIZABLE', 'Control_First CHAR(50) NOT NULL', 'Control_Default CHAR(50)', 'Control_Cancel CHAR(50)') @(
         # visible 1, modal 2, minimize 4, keep the progress window 16, error 65536
+        , @('FolderDlg', 50, 50, 280, 110, 7, $title, 'Install', 'Install', 'Cancel')
+        , @('NoFolderDlg', 50, 50, 280, 110, 3, $title, 'OK', 'OK', 'OK')
+        , @('BrowseDlg', 50, 50, 280, 200, 3, $title, 'List', 'OK', 'Cancel')
         , @('ProgressDlg', 50, 50, 280, 90, 5, $title, 'Cancel', $null, 'Cancel')
         , @('DoneDlg', 50, 50, 280, 90, 7, $title, 'Close', 'Close', 'Close')
         , @('FailedDlg', 50, 50, 280, 90, 7, $title, 'Close', 'Close', 'Close')
@@ -276,6 +345,20 @@ try {
         , @('ErrorDlg', 50, 50, 280, 110, 65543, $title, 'ErrorText', $null, $null)
     )
     Add-Table 'Control' 2 @('Dialog_ CHAR(72) NOT NULL', 'Control CHAR(50) NOT NULL', 'Type CHAR(20) NOT NULL', 'X SHORT NOT NULL', 'Y SHORT NOT NULL', 'Width SHORT NOT NULL', 'Height SHORT NOT NULL', 'Attributes LONG', 'Property CHAR(50)', 'Text LONGCHAR LOCALIZABLE', 'Control_Next CHAR(50)', 'Help CHAR(50) LOCALIZABLE') @(
+        , @('FolderDlg', 'Text', 'Text', 12, 12, 256, 12, 3, $null, "Install $name for you only, in this folder:", $null, $null)
+        , @('FolderDlg', 'Path', 'PathEdit', 12, 28, 190, 17, 3, 'APPDIR', $null, 'Change', $null)
+        , @('FolderDlg', 'Change', 'PushButton', 208, 28, 60, 17, 3, $null, 'Change...', 'Install', $null)
+        , @('FolderDlg', 'Note', 'Text', 12, 52, 256, 24, 3, $null, "If you choose another folder, the app gets its own folder in it: $own.", $null, $null)
+        , @('FolderDlg', 'Install', 'PushButton', 142, 84, 60, 17, 3, $null, 'Install', 'Cancel', $null)
+        , @('FolderDlg', 'Cancel', 'PushButton', 208, 84, 60, 17, 3, $null, 'Cancel', 'Path', $null)
+        , @('NoFolderDlg', 'Text', 'Text', 12, 12, 256, 66, 3, $null, "$name can't go into that folder: Windows doesn't allow writing there without administrator rights.`r`n`r`nPlease choose another one.", $null, $null)
+        , @('NoFolderDlg', 'OK', 'PushButton', 208, 84, 60, 17, 3, $null, 'OK', $null, $null)
+        , @('BrowseDlg', 'Drive', 'DirectoryCombo', 12, 12, 190, 80, (3 + 131072), 'BROWSEDIR', $null, 'Up', $null) # fixed drives
+        , @('BrowseDlg', 'Up', 'PushButton', 208, 12, 60, 17, 3, $null, 'Up', 'List', $null)
+        , @('BrowseDlg', 'List', 'DirectoryList', 12, 34, 256, 110, 7, 'BROWSEDIR', $null, 'Path', $null)
+        , @('BrowseDlg', 'Path', 'PathEdit', 12, 150, 256, 17, 3, 'BROWSEDIR', $null, 'OK', $null)
+        , @('BrowseDlg', 'OK', 'PushButton', 142, 174, 60, 17, 3, $null, 'OK', 'Cancel', $null)
+        , @('BrowseDlg', 'Cancel', 'PushButton', 208, 174, 60, 17, 3, $null, 'Cancel', 'Drive', $null)
         , @('ProgressDlg', 'Text', 'Text', 12, 12, 256, 14, 3, $null, 'One moment...', $null, $null)
         , @('ProgressDlg', 'Bar', 'ProgressBar', 12, 32, 256, 10, 65537, $null, $null, $null, $null)
         , @('ProgressDlg', 'Cancel', 'PushButton', 208, 64, 60, 17, 3, $null, 'Cancel', $null, $null)
@@ -296,6 +379,22 @@ try {
         }
     )
     Add-Table 'ControlEvent' 6 @('Dialog_ CHAR(72) NOT NULL', 'Control_ CHAR(50) NOT NULL', 'Event CHAR(50) NOT NULL', 'Argument CHAR(255) NOT NULL', 'Condition CHAR(255)', 'Ordering SHORT') @(
+        , @('FolderDlg', 'Change', '[BROWSEDIR]', '[APPDIR]', '1', 1)
+        , @('FolderDlg', 'Change', 'SpawnDialog', 'BrowseDlg', '1', 2)
+        , @('FolderDlg', 'Install', '[APPDIR]', '[APPDIR]\', ($noEnd -f 'APPDIR'), 1)
+        , @('FolderDlg', 'Install', '[APPDIR]', "[APPDIR]$own\", ($notOwn -f 'APPDIR'), 2)
+        , @('FolderDlg', 'Install', 'DoAction', 'CheckFolder', '1', 3)
+        , @('FolderDlg', 'Install', 'SpawnDialog', 'NoFolderDlg', 'FolderNo', 4)
+        , @('FolderDlg', 'Install', 'SetTargetPath', 'APPDIR', 'NOT FolderNo', 5)
+        , @('FolderDlg', 'Install', 'EndDialog', 'Return', 'NOT FolderNo', 6)
+        , @('NoFolderDlg', 'OK', 'EndDialog', 'Return', '1', 1)
+        , @('FolderDlg', 'Cancel', 'EndDialog', 'Exit', '1', 1)
+        , @('BrowseDlg', 'Up', 'DirectoryListUp', '0', '1', 1)
+        , @('BrowseDlg', 'OK', '[BROWSEDIR]', '[BROWSEDIR]\', ($noEnd -f 'BROWSEDIR'), 1)
+        , @('BrowseDlg', 'OK', '[BROWSEDIR]', "[BROWSEDIR]$own\", ($notOwn -f 'BROWSEDIR'), 2)
+        , @('BrowseDlg', 'OK', '[APPDIR]', '[BROWSEDIR]', '1', 3)
+        , @('BrowseDlg', 'OK', 'EndDialog', 'Return', '1', 4)
+        , @('BrowseDlg', 'Cancel', 'EndDialog', 'Return', '1', 1)
         , @('ProgressDlg', 'Cancel', 'EndDialog', 'Exit', '1', 1)
         , @('DoneDlg', 'Close', 'EndDialog', 'Return', '1', 1)
         , @('FailedDlg', 'Close', 'EndDialog', 'Exit', '1', 1)
@@ -312,6 +411,10 @@ try {
     )
     Add-Table 'EventMapping' 3 @('Dialog_ CHAR(72) NOT NULL', 'Control_ CHAR(50) NOT NULL', 'Event CHAR(50) NOT NULL', 'Attribute CHAR(50) NOT NULL') @(
         , @('ProgressDlg', 'Bar', 'SetProgress', 'Progress')
+        , @('BrowseDlg', 'Drive', 'IgnoreChange', 'IgnoreChange') # a folder only highlighted in the list
+    )
+    Add-Table 'Error' 1 @('Error SHORT NOT NULL', 'Message LONGCHAR LOCALIZABLE') @(
+        , @(1303, $noAccess)
     )
     # Windows Installer lists the programs in use here; without the table it
     # skips the FilesInUse window.

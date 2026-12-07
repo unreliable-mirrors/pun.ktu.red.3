@@ -141,8 +141,8 @@ jobs:
           ctest --preset debug -L rt-guard --parallel $env:NUMBER_OF_PROCESSORS
 
       # The installer (ADR 0352, issue #308): MSIs of the release exe and of
-      # small dummies, really installed, upgraded and uninstalled. About a
-      # minute; it runs here only, never on a person's PC.
+      # small dummies, really installed, upgraded and uninstalled. About two
+      # minutes; it runs here only, never on a person's PC.
       - name: Installer (MSI)
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-msi.ps1 `

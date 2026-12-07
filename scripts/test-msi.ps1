@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 unreliable-mirrors
 
-# Tests the Windows installer (scripts\make-msi.ps1; issue #308, ADR 0352) by
-# really installing and uninstalling it, so it runs on GitHub's own runners
-# only, never on a person's PC: it stops anywhere else. CI's Windows job runs:
+# Tests the Windows installer (scripts\make-msi.ps1; issues #308 and #311,
+# ADR 0352 and 0353) by really installing and uninstalling it, so it runs on
+# GitHub's own runners only, never on a person's PC: it stops anywhere else.
+# CI's Windows job runs:
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msi.ps1 -Exe <the built exe> -Logs <folder>
 #
@@ -50,7 +51,18 @@ public static class Win {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
-    static string Text(IntPtr w) { var s = new StringBuilder(2048); GetWindowText(w, s, 2048); return s.ToString(); }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr w, uint m, IntPtr a, StringBuilder s, uint f, uint ms, out IntPtr r);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool PostMessageW(IntPtr w, uint m, IntPtr a, IntPtr b);
+    static string Class(IntPtr w) { var s = new StringBuilder(256); GetClassName(w, s, 256); return s.ToString(); }
+    static bool IsEdit(IntPtr w) { return Class(w).ToLowerInvariant().Contains("edit"); }
+    static string Text(IntPtr w) {
+        var s = new StringBuilder(2048);
+        IntPtr r;
+        if (IsEdit(w)) SendMessageTimeoutW(w, 0x000D, (IntPtr)2048, s, 2, 2000, out r); // WM_GETTEXT: another process' edit field
+        else GetWindowText(w, s, 2048);
+        return s.ToString();
+    }
     static List<IntPtr> Parts(int pid) {
         var all = new List<IntPtr>();
         EnumWindows((w, l) => {
@@ -67,6 +79,28 @@ public static class Win {
         var s = new StringBuilder();
         foreach (var w in Parts(pid)) s.Append('[').Append(Text(w)).Append("] ");
         return s.ToString();
+    }
+    static IntPtr Find(int pid, string kind) {
+        foreach (var w in Parts(pid)) if (kind == "edit" ? IsEdit(w) : Class(w) == kind) return w;
+        return IntPtr.Zero;
+    }
+    static void Focus(IntPtr w) {
+        PostMessageW(w, 0x0201, (IntPtr)1, (IntPtr)0x00020002); // a mouse click
+        PostMessageW(w, 0x0202, IntPtr.Zero, (IntPtr)0x00020002);
+    }
+    public static string Path(int pid) { var w = Find(pid, "edit"); return w == IntPtr.Zero ? "" : Text(w); }
+    // As a person does: click into the field, select all, type.
+    public static bool Type(int pid, string text) {
+        var w = Find(pid, "edit");
+        if (w == IntPtr.Zero) return false;
+        Focus(w);
+        PostMessageW(w, 0x00B1, IntPtr.Zero, (IntPtr)(-1)); // EM_SETSEL
+        foreach (var c in text) PostMessageW(w, 0x0102, (IntPtr)c, (IntPtr)1); // WM_CHAR
+        return true;
+    }
+    public static bool Key(int pid, string kind, int key) {
+        var w = Find(pid, kind);
+        return w != IntPtr.Zero && PostMessageW(w, 0x0100, (IntPtr)key, (IntPtr)1); // WM_KEYDOWN
     }
     public static bool Click(int pid, string button) {
         foreach (var w in Parts(pid))
@@ -133,6 +167,28 @@ function Wait-Window($p, [string]$text) {
     throw "FAILED: no window says '$text'; seen: $seen"
 }
 function Push-Button($p, [string]$button) { Assert ([Win]::Click($p.Id, $button)) "pressed '$button'" }
+function Set-Path($p, [string]$path) {
+    Assert ([Win]::Type($p.Id, $path)) "typed $path"
+    Start-Sleep -Milliseconds 500
+    Assert ([Win]::Path($p.Id) -eq $path) "the field has $([Win]::Path($p.Id))"
+}
+# A double click: the first window, with the folder it should offer.
+function Open-Msi([string]$what, $version, [string]$folder) {
+    $p = Start-Msi $what "/i $($version.Msi)"
+    Wait-Window $p 'for you only, in this folder' | Out-Null
+    Assert ([Win]::Path($p.Id).TrimEnd('\') -eq $folder) "it offers $([Win]::Path($p.Id))"
+    $p
+}
+function Close-Done($p) {
+    Wait-Window $p 'find it in the Start menu as pun.ktu.red.3'
+    Push-Button $p 'Close'
+    Wait-Msi $p 0
+}
+# Where the app is from here on.
+function Use-Folder([string]$folder) {
+    $script:appDir = $folder
+    $script:appExe = Join-Path $folder 'pun.ktu.red.3.exe'
+}
 function Start-App([string]$arguments = '') {
     $p = if ($arguments) { Start-Process $appExe -ArgumentList $arguments -PassThru } else { Start-Process $appExe -PassThru }
     for ($i = 0; $i -lt 300; $i++) {
@@ -161,6 +217,10 @@ function Test-Installed([string]$from, [string]$version) {
         Use-Com $installer GetProperty ProductInfo @($codes[0], $_) }
     Assert ($shown -eq $version -and $name -eq 'pun.ktu.red/3') "Windows lists $name $shown"
     Assert ($assignment -eq '0') 'for this user, not the whole machine'
+    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+    Assert ($target -eq $appExe) "the shortcut opens $target"
+    $stored = (Get-ItemProperty 'HKCU:\Software\unreliable-mirrors\pun.ktu.red.3').InstallFolder
+    Assert ($stored -eq "$appDir\") "the registry has $stored"
 }
 function Test-Uninstalled {
     Assert ((Get-Product).Count -eq 0) 'nothing is installed'
@@ -231,10 +291,10 @@ try {
     $names = (Get-ChildItem $appDir | Sort-Object Name | ForEach-Object Name) -join ', '
     Assert ($names -eq 'CONTENT-LICENSE.txt, LICENSE.txt, pun.ktu.red.3.exe, SOURCE.txt, THIRD-PARTY-NOTICES.txt') "in ${appDir}: $names"
     Assert (Test-Path -LiteralPath $link) "the Start menu has $link"
-    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
-    Assert ($target -eq $appExe) "the shortcut opens $target"
     Set-Content $note 'mine'
 
+    # The first MSI (#308) didn't store its folder: the usual one, then.
+    Remove-ItemProperty 'HKCU:\Software\unreliable-mirrors\pun.ktu.red.3' InstallFolder
     Invoke-Msi 'Upgrade' "/i $($b.Msi) /qn"
     Test-Installed $b.Dir '1.0.2'
     Invoke-Msi 'Same version, another build' "/i $($c.Msi) /qn"
@@ -265,7 +325,8 @@ try {
     Invoke-Msi 'Upgrade to the real app' "/i $($e.Msi) /qn"
     Test-Installed $e.Dir '1.1.0'
     $app = Start-App $realArguments
-    $p = Start-Msi 'With windows while the real app runs, cancelled' "/i $($f.Msi)"
+    $p = Open-Msi 'With windows while the real app runs, cancelled' $f $appDir
+    Push-Button $p 'Install'
     Wait-Window $p 'is running. Close it when'
     Test-Alive $app
     Push-Button $p 'Cancel'
@@ -278,13 +339,12 @@ try {
     Stop-App $app
 
     $app = Start-App
-    $p = Start-Msi 'With windows, the app closed when asked' "/i $($e.Msi)"
+    $p = Open-Msi 'With windows, the app closed when asked' $e $appDir
+    Push-Button $p 'Install'
     Wait-Window $p 'is running. Close it when'
     Stop-App $app
     Push-Button $p 'Try again'
-    Wait-Window $p 'find it in the Start menu as pun.ktu.red.3'
-    Push-Button $p 'Close'
-    Wait-Msi $p 0
+    Close-Done $p
     Test-Installed $e.Dir '1.1.0'
 
     $app = Start-App $realArguments
@@ -305,6 +365,114 @@ try {
     Test-Uninstalled
     Assert (-not (Test-Path $appDir)) 'the empty folder is gone'
     Assert (Test-Path $programs) "the Programs folder isn't"
+
+    # ---- another folder ----------------------------------------------------
+    $default = $appDir
+    $place = Join-Path $env:SystemDrive 'pun folders'
+    $music = Join-Path $place 'Music'
+    $other = Join-Path $place 'Other'
+    $locked = Join-Path $place 'Locked'
+    New-Item -ItemType Directory -Force $music, $other, $locked | Out-Null
+    $neighbour = Join-Path $music 'LICENSE.txt' # even with a name of ours
+    Set-Content $neighbour 'the neighbour'
+    & icacls $locked /deny "$($env:USERNAME):(OI)(CI)(WD,AD)" /Q | Out-Null # like Program Files for a user who isn't an admin
+
+    $p = Open-Msi 'First window, cancelled' $a $default
+    Push-Button $p 'Cancel'
+    Wait-Msi $p 1602
+    Assert (-not (Test-Path $default)) 'nothing was installed'
+
+    $p = Open-Msi 'A folder that can not be written' $a $default
+    Set-Path $p $locked
+    Push-Button $p 'Install'
+    Wait-Window $p "doesn't allow writing"
+    Push-Button $p 'OK'
+    Start-Sleep 1
+    Assert (-not (Get-ChildItem $locked)) 'nothing is left there'
+    Set-Path $p 'not a path'
+    Push-Button $p 'Install'
+    Wait-Window $p 'is unavailable' # Windows Installer's own
+    Push-Button $p 'OK'
+    Start-Sleep 1
+    Set-Path $p $music
+    Assert ([Win]::Key($p.Id, 'edit', 13)) 'pressed Enter'
+    Close-Done $p
+    Use-Folder (Join-Path $music 'pun.ktu.red.3')
+    Test-Installed $a.Dir '1.0.1'
+    Assert (-not (Test-Path $default)) 'nothing in the usual folder'
+
+    Invoke-Msi 'A silent upgrade keeps the folder' "/i $($b.Msi) /qn"
+    Test-Installed $b.Dir '1.0.2'
+
+    $old = $appDir
+    $app = Start-App
+    $p = Open-Msi 'An upgrade to another folder, with Change, while the app runs' $c $appDir
+    Push-Button $p 'Change...'
+    Wait-Window $p '[Up]'
+    Push-Button $p 'Up'
+    Start-Sleep 1
+    Save-Screen 'up'
+    Assert ([Win]::Path($p.Id).TrimEnd('\') -eq $music) "Up goes to $([Win]::Path($p.Id))"
+    Push-Button $p 'Up'
+    Start-Sleep 1
+    foreach ($key in 36, 40, 40) { [void][Win]::Key($p.Id, 'SysListView32', $key) } # Home, Down, Down: Locked, Music, Other
+    Start-Sleep 1
+    Save-Screen 'other'
+    Assert ([Win]::Path($p.Id).TrimEnd('\') -eq $other) "highlighted: $([Win]::Path($p.Id))"
+    Push-Button $p 'OK'
+    Start-Sleep 1
+    Save-Screen 'back'
+    Use-Folder (Join-Path $other 'pun.ktu.red.3')
+    Assert ([Win]::Path($p.Id).TrimEnd('\') -eq $appDir) "the first window has $([Win]::Path($p.Id))"
+    Push-Button $p 'Install'
+    Wait-Window $p 'is running. Close it when'
+    Test-Alive $app
+    Stop-App $app
+    Push-Button $p 'Try again'
+    Close-Done $p
+    Test-Installed $c.Dir '1.0.2'
+    Assert (-not (Test-Path $old)) 'the old folder is gone'
+    Assert ((Get-Content $neighbour) -eq 'the neighbour') "the neighbour's file is there"
+
+    Invoke-Msi 'Silent, to a folder that can not be written' "/i $($d.Msi) /qn APPDIR=`"$locked`"" 1603
+    Test-Installed $c.Dir '1.0.2'
+
+    $old = $appDir
+    $p = Open-Msi 'The very same MSI again, to another folder' $c $appDir
+    Set-Path $p $music
+    $app = Start-App
+    Push-Button $p 'Install'
+    Wait-Window $p 'is running. Close it when'
+    Test-Alive $app
+    Stop-App $app
+    Push-Button $p 'Try again'
+    Close-Done $p
+    Use-Folder (Join-Path $music 'pun.ktu.red.3')
+    Test-Installed $c.Dir '1.0.2'
+    Assert (-not (Test-Path $old)) 'the old folder is gone'
+
+    $old = $appDir
+    $app = Start-App
+    Invoke-Msi 'Silent, the very same MSI again, to another folder, while the app runs' "/i $($c.Msi) /qn APPDIR=`"$other`"" 0, 3010
+    Test-Alive $app
+    Stop-App $app
+    Use-Folder (Join-Path $other 'pun.ktu.red.3')
+    Test-Installed $c.Dir '1.0.2'
+    Assert (-not (Test-Path $old)) 'the old folder is gone'
+
+    $old = $appDir
+    Invoke-Msi 'Silent upgrade to a folder of its own' "/i $($d.Msi) /qn APPDIR=`"$music\PUN.ktu.red.3`""
+    Use-Folder (Join-Path $music 'pun.ktu.red.3')
+    Test-Installed $d.Dir '1.0.10'
+    Assert (-not (Test-Path $old)) 'the old folder is gone'
+
+    Set-Content (Join-Path $appDir 'my own file.txt') 'mine'
+    Invoke-Msi 'Uninstall, whatever APPDIR says' "/x $($d.Msi) /qn APPDIR=`"$other`""
+    Test-Uninstalled
+    Assert ((Get-ChildItem $appDir | ForEach-Object Name) -eq 'my own file.txt') "only the user's own file is left in the folder"
+    Assert ((Get-Content $neighbour) -eq 'the neighbour') "the neighbour's file is there"
+    Write-Host "  left: $((Get-ChildItem $place -Recurse | ForEach-Object FullName) -join ', ')"
+    Use-Folder $default
 
     # The runner's own user is an administrator with UAC off, so a user who
     # isn't one installs it too. (Windows Server lets such users install only
@@ -328,6 +496,17 @@ try {
         $there = Test-Path "$env:SystemDrive\Users\puntest\AppData\Local\Programs\pun.ktu.red.3\pun.ktu.red.3.exe"
         Assert ($there -eq ($action -eq 'i')) "in that user's own folder: $there"
     }
+    # Program Files, which that user really can't write.
+    $p = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "/i $($a.Msi)" -Credential $credential -LoadUserProfile -WorkingDirectory $work -PassThru
+    [void]$p.Handle
+    Wait-Window $p 'for you only, in this folder'
+    Set-Path $p $env:ProgramFiles
+    Push-Button $p 'Install'
+    Wait-Window $p "doesn't allow writing"
+    Push-Button $p 'OK'
+    Start-Sleep 1
+    Push-Button $p 'Cancel'
+    Wait-Msi $p 1602
     Write-Host "The installer works ($([int]$watch.Elapsed.TotalSeconds) s)."
 } catch {
     Write-Host "$_`n$($_.ScriptStackTrace)"
