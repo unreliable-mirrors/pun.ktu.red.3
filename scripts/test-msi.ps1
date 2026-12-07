@@ -386,9 +386,10 @@ try {
     Wait-Window $p "doesn't allow writing"
     Push-Button $p 'OK'
     Start-Sleep 1
+    Assert (-not (Get-ChildItem $locked)) 'nothing is left there'
     Set-Path $p 'not a path'
     Push-Button $p 'Install'
-    Wait-Window $p 'OK'
+    Wait-Window $p "isn't a full path"
     Push-Button $p 'OK'
     Start-Sleep 1
     Set-Path $p $music

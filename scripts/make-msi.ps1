@@ -45,6 +45,29 @@ $componentCode = '{E8A675EC-7C55-44A6-8557-0A5ACEC639CE}'
 $name = 'pun.ktu.red/3'
 $shortcut = 'pun.ktu.red.3'
 $own = 'pun.ktu.red.3' # the name of the app's own folder
+
+# Run by the first window's Install, as the user: can the folder be made and
+# written? (Windows Installer itself only finds out halfway.) It leaves nothing
+# behind. Where scripts are blocked, the window takes the folder unchecked.
+$checkFolder = @'
+var files = new ActiveXObject("Scripting.FileSystemObject");
+var dir = Session.Property("APPDIR").replace(/\+$/, ""), made = [], no = "";
+function make(d) {
+    if (files.FolderExists(d)) return;
+    make(files.GetParentFolderName(d));
+    files.CreateFolder(d);
+    made.push(d);
+}
+try {
+    if (!/^([a-z]:|\\[^\]+\[^\]+)\/i.test(dir)) throw "not a full path";
+    make(dir);
+    var test = files.BuildPath(dir, files.GetTempName());
+    files.CreateTextFile(test, false).Close();
+    files.DeleteFile(test);
+} catch (e) { no = "1"; }
+while (made.length) { try { files.DeleteFolder(made.pop()); } catch (e) { } }
+Session.Property("FolderNo") = no;
+'@
 $key = 'Software\unreliable-mirrors\pun.ktu.red.3'
 
 if ($Version -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$' -or
@@ -157,6 +180,7 @@ try {
         , @('REBOOT', 'ReallySuppress')
         , @('DefaultUIFont', 'Body')
         , @('ErrorDialog', 'ErrorDlg')
+        , @('CheckFolderScript', $checkFolder)
     )
 
     # One component: files in a user's profile need a key path in HKCU, and the
@@ -237,6 +261,7 @@ try {
         , @('EndFolder', 51, 'APPDIR', '[APPDIR]\')
         , @('OwnFolder', 51, 'APPDIR', "[APPDIR]$own\")
         , @('MoveFolder', 51, 'MovedFrom', '[PREVIOUSDIR]')
+        , @('CheckFolder', (53 + 64), 'CheckFolderScript', $null) # JScript in a property; go on if it can't run
     )
     # Uninstalling goes by the folder in the registry, whatever APPDIR says.
     $keep = 'PREVIOUSDIR AND (NOT APPDIR OR REMOVE)'
@@ -302,10 +327,11 @@ try {
         , @('Body', 'Segoe UI', 9, $null, $null)
     )
     $title = "$name [ProductVersion]"
-    $noAccess = "Windows doesn't allow writing in [2] without administrator rights. Please choose another folder."
+    $noAccess = "Windows doesn't allow writing in [2] without administrator rights. Cancel leaves everything as it was."
     Add-Table 'Dialog' 1 @('Dialog CHAR(72) NOT NULL', 'HCentering SHORT NOT NULL', 'VCentering SHORT NOT NULL', 'Width SHORT NOT NULL', 'Height SHORT NOT NULL', 'Attributes LONG', 'Title CHAR(128) LOCALIZABLE', 'Control_First CHAR(50) NOT NULL', 'Control_Default CHAR(50)', 'Control_Cancel CHAR(50)') @(
         # visible 1, modal 2, minimize 4, keep the progress window 16, error 65536
         , @('FolderDlg', 50, 50, 280, 110, 7, $title, 'Install', 'Install', 'Cancel')
+        , @('NoFolderDlg', 50, 50, 280, 110, 3, $title, 'OK', 'OK', 'OK')
         , @('BrowseDlg', 50, 50, 280, 200, 3, $title, 'List', 'OK', 'Cancel')
         , @('ProgressDlg', 50, 50, 280, 90, 5, $title, 'Cancel', $null, 'Cancel')
         , @('DoneDlg', 50, 50, 280, 90, 7, $title, 'Close', 'Close', 'Close')
@@ -321,6 +347,8 @@ try {
         , @('FolderDlg', 'Note', 'Text', 12, 52, 256, 24, 3, $null, "In any other folder, the app makes a folder of its own, $own.", $null, $null)
         , @('FolderDlg', 'Install', 'PushButton', 142, 84, 60, 17, 3, $null, 'Install', 'Cancel', $null)
         , @('FolderDlg', 'Cancel', 'PushButton', 208, 84, 60, 17, 3, $null, 'Cancel', 'Path', $null)
+        , @('NoFolderDlg', 'Text', 'Text', 12, 12, 256, 66, 3, $null, "$name can't go into [APPDIR]`r`n`r`nWindows doesn't allow writing there without administrator rights, or it isn't a full path like D:Music. Please choose another folder.", $null, $null)
+        , @('NoFolderDlg', 'OK', 'PushButton', 208, 84, 60, 17, 3, $null, 'OK', $null, $null)
         , @('BrowseDlg', 'Drive', 'DirectoryCombo', 12, 12, 190, 80, (3 + 131072), 'BROWSEDIR', $null, 'Up', $null) # fixed drives
         , @('BrowseDlg', 'Up', 'PushButton', 208, 12, 60, 17, 3, $null, 'Up', 'List', $null)
         , @('BrowseDlg', 'List', 'DirectoryList', 12, 34, 256, 110, 7, 'BROWSEDIR', $null, 'Path', $null)
@@ -351,9 +379,11 @@ try {
         , @('FolderDlg', 'Change', 'SpawnDialog', 'BrowseDlg', '1', 2)
         , @('FolderDlg', 'Install', '[APPDIR]', '[APPDIR]\', ($noEnd -f 'APPDIR'), 1)
         , @('FolderDlg', 'Install', '[APPDIR]', "[APPDIR]$own\", ($notOwn -f 'APPDIR'), 2)
-        # Tries to write there; if it can't, it says so and the window stays.
-        , @('FolderDlg', 'Install', 'SetTargetPath', 'APPDIR', '1', 3)
-        , @('FolderDlg', 'Install', 'EndDialog', 'Return', '1', 4)
+        , @('FolderDlg', 'Install', 'DoAction', 'CheckFolder', '1', 3)
+        , @('FolderDlg', 'Install', 'SpawnDialog', 'NoFolderDlg', 'FolderNo', 4)
+        , @('FolderDlg', 'Install', 'SetTargetPath', 'APPDIR', 'NOT FolderNo', 5)
+        , @('FolderDlg', 'Install', 'EndDialog', 'Return', 'NOT FolderNo', 6)
+        , @('NoFolderDlg', 'OK', 'EndDialog', 'Return', '1', 1)
         , @('FolderDlg', 'Cancel', 'EndDialog', 'Exit', '1', 1)
         , @('BrowseDlg', 'Up', 'DirectoryListUp', '0', '1', 1)
         , @('BrowseDlg', 'OK', '[BROWSEDIR]', '[BROWSEDIR]\', ($noEnd -f 'BROWSEDIR'), 1)
