@@ -15,15 +15,17 @@
 #            while), logcat.txt (the whole log from the launch on),
 #            crash.txt (the lines that failed the check, if any),
 #            gl-assertions.txt (JUCE's OpenGL assertions, counted, if any),
-#            events.txt (what the system did to the app's activity) and
-#            screenshot-changed.png (after the settings changed).
+#            events.txt (what the system did to the app's activity),
+#            screenshot-changed.png (after the settings changed) and
+#            quit.txt (the log from the back button on).
 #
 # Then it changes the device's settings under the running app (dark mode,
 # theme colours, text size, bold text, display size, language) and checks
 # that the app keeps running (issue #310); they go back to Android's
-# defaults afterwards.
+# defaults afterwards. Last it quits the app with the back button, which
+# must end it without a crash (issue #314).
 #
-# Exit 0 when the app started cleanly. Needs adb on PATH and, for the
+# Exit 0 when the app started and quit cleanly. Needs adb on PATH and, for the
 # screenshots' checks, ImageMagick's identify and convert on the host.
 
 set -eu
@@ -83,6 +85,14 @@ bottom_brightness() {
 
 has_focus() {
     adb shell dumpsys window | tr -d '\r' | grep -q "mCurrentFocus=.*$package"
+}
+
+# crash_lines <log>. A crash: a Java exception that ends the process, a
+# native signal or abort in the app's process (its tombstone names it), JUCE's
+# assertions breaking into the (absent) debugger, an ANR, or the system
+# reporting it died.
+crash_lines() {
+    grep -E "Process: $package|Fatal signal.*\($package\)|>>> $package <<<|ANR in $package|Process $package .*has died|libjuce_jni.*(abort|Abort|SIGSEGV|SIGABRT)|$package.*(SIGSEGV|SIGABRT|SIGILL|SIGTRAP)" "$1" || true
 }
 
 app_pid() {
@@ -251,11 +261,7 @@ if grep -E " $package *: System.exit called" "$out/logcat.txt"; then
     cat "$out/events.txt"
 fi
 
-# A crash: a Java exception that ends the process, a native signal or abort
-# in the app's process (its tombstone names it), JUCE's assertions breaking
-# into the (absent) debugger, an ANR, or the system reporting it died.
-grep -E "Process: $package|Fatal signal.*\($package\)|>>> $package <<<|ANR in $package|Process $package .*has died|libjuce_jni.*(abort|Abort|SIGSEGV|SIGABRT)|$package.*(SIGSEGV|SIGABRT|SIGILL|SIGTRAP)" \
-    "$out/logcat.txt" > "$out/crash.txt" || true
+crash_lines "$out/logcat.txt" > "$out/crash.txt"
 if [ -s "$out/crash.txt" ]; then
     fail "the log has a crash:"
     cat "$out/crash.txt"
@@ -284,11 +290,42 @@ if [ -n "$pid" ]; then
     grep -E "^[0-9-]+ [0-9:.]+ +$pid " "$out/logcat.txt" | grep -vE " (V|D) (OpenGLRenderer|EGL_emulation|HostConnection|gralloc|eglCodecCommon|Gralloc4)" | tail -n 80 || true
 fi
 
+# Issue #314: the back button finishes the activity; JUCE then runs the app's
+# shutdown and ends the process with System.exit. A crash on the way gives a
+# crash notice after a normal quit. (Not `am force-stop`: it kills the
+# process, and none of that runs.)
 echo "== Quit"
+if [ -n "$(app_pid)" ] && has_focus; then
+    adb shell log -t pun-smoke quit
+    adb shell input keyevent KEYCODE_BACK
+    i=0
+    while [ $i -lt 20 ] && [ -n "$(app_pid)" ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+    still=$(app_pid)
+    sleep 3 # the system's report of a crash comes after the process is gone
+    adb logcat -d -v threadtime | tr -d '\r' | sed -n '/ pun-smoke *: quit/,$p' > "$out/quit.txt"
+    # "has died" is also what the system logs after a normal exit.
+    crash=$(crash_lines "$out/quit.txt" | grep -v "Process $package .*has died" || true)
+    if [ -n "$crash" ]; then
+        fail "the app crashed while quitting:"
+        echo "$crash"
+        grep -E " F DEBUG *: +#[0-9]+ pc" "$out/quit.txt" | head -n 40 || true
+    elif [ -n "$still" ]; then
+        fail "the app is still running 20 s after the back button"
+    elif ! grep -E " $package *: System.exit called, status: 0" "$out/quit.txt"; then
+        fail "the app ended without its normal exit (no System.exit in the log)"
+    else
+        echo "quit cleanly"
+    fi
+else
+    fail "the app isn't running in front, so quitting wasn't tested"
+fi
 adb shell am force-stop "$package"
 
 if [ $failed -ne 0 ]; then
     echo "The smoke test failed."
     exit 1
 fi
-echo "The smoke test passed: the app started, drew its frame with text, full screen, and ran for $run_seconds s without a crash."
+echo "The smoke test passed: the app started, drew its frame with text, full screen, ran for $run_seconds s and quit without a crash."

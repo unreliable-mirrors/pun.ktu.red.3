@@ -139,6 +139,20 @@ TEST_CASE("layer cache: a settled part is drawn from its picture with the same p
     CHECK(direct.getPixelAt(50 + 40, 30 + 30) != theme::background);
 }
 
+TEST_CASE("layer cache: a closing context takes every picture, and the parts make them again", "[layer_cache]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    SoftwareLayers software;
+    Frame f;
+    settle(f);
+    const auto before = f.paint();
+    layer_cache::context_closing(f.root);
+    CHECK_FALSE(layer_cache::is_current(f.part));
+    CHECK(layer_cache::has_layer(f.part));
+    settle(f);
+    CHECK(differing_pixels(before, f.paint()) == 0);
+}
+
 TEST_CASE("layer cache: a part's own repaint makes it paint directly until it settles", "[layer_cache]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
