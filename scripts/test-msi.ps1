@@ -389,7 +389,7 @@ try {
     Assert (-not (Get-ChildItem $locked)) 'nothing is left there'
     Set-Path $p 'not a path'
     Push-Button $p 'Install'
-    Wait-Window $p "isn't a full path"
+    Wait-Window $p 'is unavailable' # Windows Installer's own
     Push-Button $p 'OK'
     Start-Sleep 1
     Set-Path $p $music

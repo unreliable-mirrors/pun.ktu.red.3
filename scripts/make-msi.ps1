@@ -347,7 +347,7 @@ try {
         , @('FolderDlg', 'Note', 'Text', 12, 52, 256, 24, 3, $null, "In any other folder, the app makes a folder of its own, $own.", $null, $null)
         , @('FolderDlg', 'Install', 'PushButton', 142, 84, 60, 17, 3, $null, 'Install', 'Cancel', $null)
         , @('FolderDlg', 'Cancel', 'PushButton', 208, 84, 60, 17, 3, $null, 'Cancel', 'Path', $null)
-        , @('NoFolderDlg', 'Text', 'Text', 12, 12, 256, 66, 3, $null, "$name can't go into that folder: Windows doesn't allow writing there without administrator rights, or it isn't a full path like D:\Music.`r`n`r`nPlease choose another one.", $null, $null)
+        , @('NoFolderDlg', 'Text', 'Text', 12, 12, 256, 66, 3, $null, "$name can't go into that folder: Windows doesn't allow writing there without administrator rights.`r`n`r`nPlease choose another one.", $null, $null)
         , @('NoFolderDlg', 'OK', 'PushButton', 208, 84, 60, 17, 3, $null, 'OK', $null, $null)
         , @('BrowseDlg', 'Drive', 'DirectoryCombo', 12, 12, 190, 80, (3 + 131072), 'BROWSEDIR', $null, 'Up', $null) # fixed drives
         , @('BrowseDlg', 'Up', 'PushButton', 208, 12, 60, 17, 3, $null, 'Up', 'List', $null)
