@@ -51,7 +51,7 @@ $own = 'pun.ktu.red.3' # the name of the app's own folder
 # behind. Where scripts are blocked, the window takes the folder unchecked.
 $checkFolder = @'
 var files = new ActiveXObject("Scripting.FileSystemObject");
-var dir = Session.Property("APPDIR").replace(/\+$/, ""), made = [], no = "";
+var dir = Session.Property("APPDIR").replace(/\\+$/, ""), made = [], no = "";
 function make(d) {
     if (files.FolderExists(d)) return;
     make(files.GetParentFolderName(d));
@@ -59,7 +59,7 @@ function make(d) {
     made.push(d);
 }
 try {
-    if (!/^([a-z]:|\\[^\]+\[^\]+)\/i.test(dir)) throw "not a full path";
+    if (!/^([a-z]:|\\\\[^\\]+\\[^\\]+)\\/i.test(dir)) throw "not a full path";
     make(dir);
     var test = files.BuildPath(dir, files.GetTempName());
     files.CreateTextFile(test, false).Close();
