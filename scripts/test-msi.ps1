@@ -373,7 +373,7 @@ try {
     New-Item -ItemType Directory -Force $music, $other, $locked | Out-Null
     $neighbour = Join-Path $music 'LICENSE.txt' # even with a name of ours
     Set-Content $neighbour 'the neighbour'
-    & icacls $locked /deny "$($env:USERNAME):(OI)(CI)(W)" /Q | Out-Null # like Program Files for a user who isn't an admin
+    & icacls $locked /deny "$($env:USERNAME):(OI)(CI)(WD,AD)" /Q | Out-Null # like Program Files for a user who isn't an admin
 
     $p = Open-Msi 'First window, cancelled' $a $default
     Push-Button $p 'Cancel'
