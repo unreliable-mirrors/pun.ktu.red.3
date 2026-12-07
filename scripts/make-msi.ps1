@@ -313,6 +313,9 @@ try {
     Add-Table 'EventMapping' 3 @('Dialog_ CHAR(72) NOT NULL', 'Control_ CHAR(50) NOT NULL', 'Event CHAR(50) NOT NULL', 'Attribute CHAR(50) NOT NULL') @(
         , @('ProgressDlg', 'Bar', 'SetProgress', 'Progress')
     )
+    # Windows Installer lists the programs in use here; without the table it
+    # skips the FilesInUse window.
+    Add-Table 'ListBox' 2 @('Property CHAR(72) NOT NULL', 'Order SHORT NOT NULL', 'Value CHAR(64) NOT NULL', 'Text CHAR(64) LOCALIZABLE') @()
 
     # ---- the cabinet's stream and the summary ------------------------------
     $record = Invoke-Com $installer 'CreateRecord' @(1)
