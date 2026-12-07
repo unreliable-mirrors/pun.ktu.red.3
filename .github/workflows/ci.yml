@@ -145,8 +145,8 @@ jobs:
       # minute; it runs here only, never on a person's PC.
       - name: Installer (MSI)
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts	est-msi.ps1 `
-            -Exe buildeleasepppp_artefactsReleasepun.ktu.red.3.exe -Logs buildmsi-logs
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-msi.ps1 `
+            -Exe build/release/app/app_artefacts/Release/pun.ktu.red.3.exe -Logs build/msi-logs
           exit $LASTEXITCODE
 
       - name: Keep the installer's logs

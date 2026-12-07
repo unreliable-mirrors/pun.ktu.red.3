@@ -21,7 +21,7 @@ To hear the engine without a device, render it offline to a WAV file: `.\build\r
 
 The `debug-asan` preset builds the engine and tests only (no JUCE) with AddressSanitizer. Configuring fails if the `engine` target links JUCE or anything from `platform/`/`app/`, or sees their include paths.
 
-The Windows installer, `pun.ktu.red.3-<version>-windows.msi`, is made by `scripts/make-msi.ps1` (ADR 0352) with what Windows has, the Windows Installer API and makecab: `powershell -NoProfile -ExecutionPolicy Bypass -File scriptsmake-msi.ps1 -Version 3.0.1 -Files <folder with the exe, the licence files and SOURCE.txt> -Out <file.msi>`. It installs for the current user, without an admin prompt, and never closes a running app. `scripts/test-msi.ps1` installs, upgrades and uninstalls it, on GitHub's runners only (CI's Windows job).
+The Windows installer, `pun.ktu.red.3-<version>-windows.msi`, is made by `scripts/make-msi.ps1` (ADR 0352) with what Windows has, the Windows Installer API and makecab: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-msi.ps1 -Version 3.0.1 -Files <folder with the exe, the licence files and SOURCE.txt> -Out <file.msi>`. It installs for the current user, without an admin prompt, and never closes a running app. `scripts/test-msi.ps1` installs, upgrades and uninstalls it, on GitHub's runners only (CI's Windows job).
 
 ## Building (Linux, GCC)
 
