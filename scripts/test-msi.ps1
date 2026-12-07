@@ -293,6 +293,8 @@ try {
     Assert (Test-Path -LiteralPath $link) "the Start menu has $link"
     Set-Content $note 'mine'
 
+    # The first MSI (#308) didn't store its folder: the usual one, then.
+    Remove-ItemProperty 'HKCU:\Software\unreliable-mirrors\pun.ktu.red.3' InstallFolder
     Invoke-Msi 'Upgrade' "/i $($b.Msi) /qn"
     Test-Installed $b.Dir '1.0.2'
     Invoke-Msi 'Same version, another build' "/i $($c.Msi) /qn"
@@ -438,14 +440,22 @@ try {
     $old = $appDir
     $p = Open-Msi 'The very same MSI again, to another folder' $c $appDir
     Set-Path $p $music
+    $app = Start-App
     Push-Button $p 'Install'
+    Wait-Window $p 'is running. Close it when'
+    Test-Alive $app
+    Stop-App $app
+    Push-Button $p 'Try again'
     Close-Done $p
     Use-Folder (Join-Path $music 'pun.ktu.red.3')
     Test-Installed $c.Dir '1.0.2'
     Assert (-not (Test-Path $old)) 'the old folder is gone'
 
     $old = $appDir
-    Invoke-Msi 'Silent, the very same MSI again, to another folder' "/i $($c.Msi) /qn APPDIR=`"$other`""
+    $app = Start-App
+    Invoke-Msi 'Silent, the very same MSI again, to another folder, while the app runs' "/i $($c.Msi) /qn APPDIR=`"$other`"" 0, 3010
+    Test-Alive $app
+    Stop-App $app
     Use-Folder (Join-Path $other 'pun.ktu.red.3')
     Test-Installed $c.Dir '1.0.2'
     Assert (-not (Test-Path $old)) 'the old folder is gone'
@@ -486,6 +496,17 @@ try {
         $there = Test-Path "$env:SystemDrive\Users\puntest\AppData\Local\Programs\pun.ktu.red.3\pun.ktu.red.3.exe"
         Assert ($there -eq ($action -eq 'i')) "in that user's own folder: $there"
     }
+    # Program Files, which that user really can't write.
+    $p = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "/i $($a.Msi)" -Credential $credential -LoadUserProfile -WorkingDirectory $work -PassThru
+    [void]$p.Handle
+    Wait-Window $p 'for you only, in this folder'
+    Set-Path $p $env:ProgramFiles
+    Push-Button $p 'Install'
+    Wait-Window $p "doesn't allow writing"
+    Push-Button $p 'OK'
+    Start-Sleep 1
+    Push-Button $p 'Cancel'
+    Wait-Msi $p 1602
     Write-Host "The installer works ($([int]$watch.Elapsed.TotalSeconds) s)."
 } catch {
     Write-Host "$_`n$($_.ScriptStackTrace)"

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 unreliable-mirrors
 
-# Makes the Windows installer, pun.ktu.red.3-<version>-windows.msi (issue #308,
-# ADR 0352), with what Windows has: the Windows Installer API and makecab. It
+# Makes the Windows installer, pun.ktu.red.3-<version>-windows.msi (issues #308
+# and #311, ADR 0352 and 0353), with what Windows has: the Windows Installer API and makecab. It
 # only writes the MSI; it installs nothing.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-msi.ps1 `
@@ -19,13 +19,17 @@
 # - For the current user only, without an admin prompt: the files go into
 #   %LOCALAPPDATA%\Programs\pun.ktu.red.3, plus a Start menu shortcut,
 #   "pun.ktu.red.3" (a file name can't hold the "/" of pun.ktu.red/3).
+# - Or into another folder, chosen in its first window, or silently with
+#   msiexec /i <msi> /qn APPDIR="D:\Music". A folder that isn't named
+#   pun.ktu.red.3 gets one of that name inside. The folder is kept in HKCU, so
+#   the next version goes there too; if it changes, the old one is cleared.
 # - Every build is its own product with the same upgrade code: it replaces an
 #   older or equal version, and refuses to replace a newer one.
 # - It never closes a running app and never restarts Windows. With its window
 #   (a double click) it asks to close the app and try again. Silent (/qn), the
 #   new version goes in while the running app plays on from the old exe, set
 #   aside by Windows and deleted at the next restart.
-# - Uninstalling removes these files, the shortcut and one registry value;
+# - Uninstalling removes these files, the shortcut and two registry values;
 #   the folder only if it's empty. Settings, sounds, packs and sets stay.
 #
 # Tested by scripts\test-msi.ps1, on GitHub's runner only.
@@ -344,7 +348,7 @@ try {
         , @('FolderDlg', 'Text', 'Text', 12, 12, 256, 12, 3, $null, "Install $name for you only, in this folder:", $null, $null)
         , @('FolderDlg', 'Path', 'PathEdit', 12, 28, 190, 17, 3, 'APPDIR', $null, 'Change', $null)
         , @('FolderDlg', 'Change', 'PushButton', 208, 28, 60, 17, 3, $null, 'Change...', 'Install', $null)
-        , @('FolderDlg', 'Note', 'Text', 12, 52, 256, 24, 3, $null, "In any other folder, the app makes a folder of its own, $own.", $null, $null)
+        , @('FolderDlg', 'Note', 'Text', 12, 52, 256, 24, 3, $null, "If you choose another folder, the app gets its own folder in it: $own.", $null, $null)
         , @('FolderDlg', 'Install', 'PushButton', 142, 84, 60, 17, 3, $null, 'Install', 'Cancel', $null)
         , @('FolderDlg', 'Cancel', 'PushButton', 208, 84, 60, 17, 3, $null, 'Cancel', 'Path', $null)
         , @('NoFolderDlg', 'Text', 'Text', 12, 12, 256, 66, 3, $null, "$name can't go into that folder: Windows doesn't allow writing there without administrator rights.`r`n`r`nPlease choose another one.", $null, $null)
