@@ -13,8 +13,15 @@
 # <out-dir>  default build/android-smoke: screenshot.png (the frame after it
 #            drew), screenshot-later.png (once more after the app has run a
 #            while), logcat.txt (the whole log from the launch on),
-#            crash.txt (the lines that failed the check, if any) and
-#            gl-assertions.txt (JUCE's OpenGL assertions, counted, if any).
+#            crash.txt (the lines that failed the check, if any),
+#            gl-assertions.txt (JUCE's OpenGL assertions, counted, if any),
+#            events.txt (what the system did to the app's activity) and
+#            screenshot-changed.png (after the settings changed).
+#
+# Then it changes the device's settings under the running app (dark mode,
+# theme colours, text size, bold text, display size, language) and checks
+# that the app keeps running (issue #310); they go back to Android's
+# defaults afterwards.
 #
 # Exit 0 when the app started cleanly. Needs adb on PATH and, for the
 # screenshots' checks, ImageMagick's identify and convert on the host.
@@ -78,6 +85,47 @@ has_focus() {
     adb shell dumpsys window | tr -d '\r' | grep -q "mCurrentFocus=.*$package"
 }
 
+app_pid() {
+    adb shell pidof "$package" | tr -d '\r' || true
+}
+
+# What the system did to the app's activity and process (the events log). A
+# relaunch's last field is the configuration change it was for
+# (ActivityInfo.CONFIG_*, in hex).
+app_events() {
+    adb logcat -b events -d -v threadtime | tr -d '\r' \
+        | grep -E "(wm_(create|relaunch|restart|destroy|finish|on_create|on_destroy)[a-z_]*|am_(proc_start|proc_died|kill|crash|anr)) *:.*($package|android\.app\.Activity)" || true
+}
+
+# The configuration the activity runs with.
+app_config() {
+    adb shell dumpsys activity activities | tr -d '\r' \
+        | awk -v p="$package/" '/[*] Hist/ { mine = index($0, p) } mine && !done && /CurrentConfiguration=/ { print; done = 1 }'
+}
+
+# change <name> <adb shell command>: the app must take the change and go on
+# in the same process. It is started again if it didn't, so that every
+# change is tried.
+change() {
+    old_pid=$(app_pid)
+    old_config=$(app_config)
+    adb shell "$2" >/dev/null
+    sleep 5
+    new_pid=$(app_pid)
+    new_config=$(app_config)
+    if [ -z "$old_pid" ] || [ "$new_pid" != "$old_pid" ]; then
+        fail "$1: the app quit by itself"
+        app_events | tail -n 8
+        adb shell am start -W -n "$component" >/dev/null
+        sleep 5
+    elif [ "$new_config" = "$old_config" ]; then
+        fail "$1: the activity's configuration didn't change, so nothing was tested"
+    else
+        echo "$1: still running"
+    fi
+    echo "$new_config"
+}
+
 echo "== Device"
 adb shell getprop ro.build.version.release | tr -d '\r' | sed 's/^/Android /'
 adb shell getprop ro.product.cpu.abi | tr -d '\r' | sed 's/^/ABI /'
@@ -94,6 +142,8 @@ adb shell settings put secure immersive_mode_confirmations confirmed
 
 echo "== Launch"
 adb logcat -c
+adb logcat -b events -G 4M
+adb logcat -b events -c
 # The launcher activity, as the home screen starts it.
 component=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
     -c android.intent.category.LAUNCHER "$package" | tr -d '\r' | tail -n 1)
@@ -162,7 +212,7 @@ sleep "$run_seconds"
 screenshot "$out/screenshot-later.png"
 echo "screenshot later: $(colours "$out/screenshot-later.png") colours"
 
-pid=$(adb shell pidof "$package" | tr -d '\r' || true)
+pid=$(app_pid)
 if [ -n "$pid" ]; then
     echo "process: $package, pid $pid"
 else
@@ -173,7 +223,33 @@ focus=$(adb shell dumpsys window | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedA
 echo "$focus"
 echo "$focus" | grep -q "mCurrentFocus=.*$package" || fail "the app's window doesn't have the focus (a dialog, or another app, is in front)"
 
+# Issue #310: a change the manifest's configChanges doesn't list makes the
+# system recreate the activity, and JUCE ends the process when its activity
+# is destroyed. Android changes some of these by itself (dark mode at
+# sunset, the theme colours after a boot or with the wallpaper).
+echo "== The device's settings change"
+[ -n "$(app_pid)" ] || { adb shell am start -W -n "$component" >/dev/null; sleep 5; }
+change "dark mode" "cmd uimode night yes"
+change "theme colours" "settings put secure theme_customization_overlay_packages '{\"android.theme.customization.system_palette\":\"B1611C\",\"android.theme.customization.accent_color\":\"B1611C\",\"android.theme.customization.color_source\":\"preset\"}'"
+change "text size" "settings put system font_scale 1.3"
+change "bold text" "settings put secure font_weight_adjustment 300"
+change "display size" "wm density 280"
+change "language (right to left)" "cmd locale set-app-locales $package --locales ar-EG"
+screenshot "$out/screenshot-changed.png"
+n=$(colours "$out/screenshot-changed.png")
+echo "screenshot after the changes: $n colours"
+[ "$n" -ge 256 ] || fail "the frame isn't drawn after the changes ($n colours)"
+adb shell "cmd locale set-app-locales $package --locales ''; wm density reset; settings delete secure font_weight_adjustment; settings put system font_scale 1.0; settings delete secure theme_customization_overlay_packages; cmd uimode night no" >/dev/null || true
+sleep 5
+
 adb logcat -d -v threadtime > "$out/logcat.txt"
+app_events > "$out/events.txt"
+
+# Issue #310: an exit that nobody asked for and that is no crash.
+if grep -E " $package *: System.exit called" "$out/logcat.txt"; then
+    fail "the app quit by itself (System.exit, not a crash); the activity's events:"
+    cat "$out/events.txt"
+fi
 
 # A crash: a Java exception that ends the process, a native signal or abort
 # in the app's process (its tombstone names it), JUCE's assertions breaking

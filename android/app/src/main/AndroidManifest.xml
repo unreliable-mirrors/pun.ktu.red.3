@@ -44,10 +44,14 @@
         android:hardwareAccelerated="false">
 
         <!-- Landscape either way up; full screen, no action bar: the app
-             draws its own frame. -->
+             draws its own frame.
+             configChanges: every change there is. One that isn't listed makes
+             Android recreate the activity, and JUCE ends the process when its
+             activity is destroyed: new theme colours (assetsPaths), the text
+             or display size or the language quit the app (issue #310). -->
         <activity
             android:name="android.app.Activity"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|navigation|smallestScreenSize|screenLayout|uiMode"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontScale|fontWeightAdjustment|assetsPaths"
             android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
             android:launchMode="singleTask"
