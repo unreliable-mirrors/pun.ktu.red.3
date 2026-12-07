@@ -123,6 +123,18 @@ change() {
     sleep 5
     new_pid=$(app_pid)
     new_config=$(app_config)
+    # A slow emulator can take longer (the theme colours took 9 s in #314).
+    i=0
+    while [ $i -lt 25 ] && [ -n "$new_pid" ] && [ "$new_pid" = "$old_pid" ] && [ "$new_config" = "$old_config" ]; do
+        sleep 1
+        new_pid=$(app_pid)
+        new_config=$(app_config)
+        i=$((i + 1))
+    done
+    if [ $i -gt 0 ]; then # it has just changed: the app gets a moment to take it
+        sleep 3
+        new_pid=$(app_pid)
+    fi
     if [ -z "$old_pid" ] || [ "$new_pid" != "$old_pid" ]; then
         fail "$1: the app quit by itself"
         app_events | tail -n 8
