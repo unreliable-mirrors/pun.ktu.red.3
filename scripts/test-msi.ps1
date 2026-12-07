@@ -81,6 +81,11 @@ function Assert($condition, [string]$what) {
     if (-not $condition) { throw "FAILED: $what" }
     Write-Host "  ok: $what"
 }
+# The Windows Installer API, late bound and with bare arguments, as in make-msi.ps1.
+function Use-Com($object, [string]$kind, [string]$name, [object[]]$arguments = @()) {
+    $bare = [object[]]@($arguments | ForEach-Object { $_.PSObject.BaseObject })
+    $object.GetType().InvokeMember($name, $kind, $null, $object, $bare)
+}
 function Get-Hash([string]$path) { (Get-FileHash -LiteralPath $path).Hash }
 
 $script:step = 0
@@ -148,7 +153,7 @@ function Test-Alive($p) {
 function Stop-App($p) { $p.Kill(); $p.WaitForExit() }
 
 # The installed products with our upgrade code.
-function Get-Product { , @($installer.GetType().InvokeMember('RelatedProducts', 'GetProperty', $null, $installer, @($upgradeCode)) | ForEach-Object { $_ }) }
+function Get-Product { , @(Use-Com $installer GetProperty RelatedProducts @($upgradeCode) | ForEach-Object { $_ }) }
 function Test-Installed([string]$from, [string]$version) {
     Assert ((Get-Hash $appExe) -eq (Get-Hash (Join-Path $from 'pun.ktu.red.3.exe'))) "the exe is $version's own"
     $codes = Get-Product
@@ -195,17 +200,17 @@ try {
 
     Write-Host 'In the MSI: for the user, no elevation'
     $installer = New-Object -ComObject WindowsInstaller.Installer
-    $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($e.Path, 0))
-    $summary = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db, @(0))
-    $word = $summary.GetType().InvokeMember('Property', 'GetProperty', $null, $summary, @(15))
-    $template = $summary.GetType().InvokeMember('Property', 'GetProperty', $null, $summary, @(7))
+    $db = Use-Com $installer InvokeMethod OpenDatabase @($e.Path, 0)
+    $summary = Use-Com $db GetProperty SummaryInformation @(0)
+    $word = Use-Com $summary GetProperty Property @(15)
+    $template = Use-Com $summary GetProperty Property @(7)
     Assert (($word -band 8) -eq 8) "the no-elevation bit is set (Word Count $word)"
     Assert ($template -eq 'x64;1033') "the template is $template"
     $properties = @{}
-    $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @('SELECT `Property`, `Value` FROM `Property`'))
-    [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
-    while ($r = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
-        $key, $value = 1, 2 | ForEach-Object { $r.GetType().InvokeMember('StringData', 'GetProperty', $null, $r, @($_)) }
+    $view = Use-Com $db InvokeMethod OpenView @('SELECT `Property`, `Value` FROM `Property`')
+    [void](Use-Com $view InvokeMethod Execute)
+    while ($r = Use-Com $view InvokeMethod Fetch) {
+        $key, $value = 1, 2 | ForEach-Object { Use-Com $r GetProperty StringData @($_) }
         $properties[$key] = $value
     }
     Assert (-not $properties.ContainsKey('ALLUSERS') -and -not $properties.ContainsKey('MSIINSTALLPERUSER')) 'no ALLUSERS'
