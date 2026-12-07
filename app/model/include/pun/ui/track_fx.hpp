@@ -32,6 +32,7 @@
 
 #include <pun/engine/effect.hpp>
 #include <pun/engine/fx_chain.hpp>
+#include <pun/engine/mod_matrix.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
@@ -130,12 +131,20 @@ struct TfxCtlSpec {
 [[nodiscard]] std::size_t track_fx_main_count(engine::EffectType type) noexcept; // those not second
 [[nodiscard]] std::optional<std::size_t> track_fx_control_index(engine::EffectType type, std::string_view key) noexcept;
 [[nodiscard]] std::vector<std::string> track_fx_ctl_choices(engine::EffectType type, std::size_t ctl);
-// The range depends on the settings (TREMOLO's Rate: synced steps or FREE Hz).
+// Issue #305 (ADR 0348): TREMOLO's and AUTOPAN's Rate Mode, 0 SYNC, 1 FREE,
+// 2 MOD (the slot's rate source moves it); 0 for the other types.
+[[nodiscard]] int track_fx_rate_mode(const engine::FxSlotStatus& slot) noexcept;
+[[nodiscard]] bool track_fx_rate_mod(const engine::FxSlotStatus& slot) noexcept;
+// The modulator bank's settings (ModulatorsView::settings), for the texts of
+// a Rate on MOD ("M9 STEP", rate_source.hpp); empty: the number alone ("M9").
+using ModSettingsSpan = std::span<const engine::ModulatorSettings>;
+// The range depends on the settings (TREMOLO's Rate: synced steps, FREE Hz or MOD's source).
 [[nodiscard]] ValueSpec track_fx_ctl_value_spec(const engine::FxSlotStatus& slot, std::size_t ctl);
 // A tile's readout where format_value would not say it (TREMOLO's 1/16T,
 // BITCRUSHER's rate at the engine's sample rate); nullopt: format_value.
 [[nodiscard]] std::optional<std::string> track_fx_value_text(const engine::FxSlotStatus& slot, std::size_t ctl,
-                                                             float value, double sample_rate);
+                                                             float value, double sample_rate,
+                                                             ModSettingsSpan modulators = {});
 // A tile's readout fitted to its width: under 56 px a trailing " DB" goes,
 // so "+4.5 DB" reads "+4.5" in a 44 px tile (EQ's gains, issue #228).
 [[nodiscard]] std::string fit_tile_text(std::string text, int tile_w);
@@ -160,14 +169,15 @@ struct SyncRate {
 struct TfxCtlState {
     int index = 0;       // choices
     float value = 0.0f;  // tiles, in the ValueSpec's units
-    bool dim = false;    // 40%: not in use
+    bool dim = false;    // 40%: not in use, its value kept (Shape, Phase, On Scene Launch in Rate MOD); no mod target
     friend bool operator==(const TfxCtlState&, const TfxCtlState&) = default;
 };
 [[nodiscard]] TfxCtlState track_fx_ctl_state(const engine::FxSlotStatus& slot, std::size_t ctl);
 
 // The writes for a control set by the player: (parameter index, value), or
-// (mix_index, Mix 0..1).
+// (mix_index, Mix 0..1), or (rate_source_index, MOD's source 0..15).
 inline constexpr std::size_t mix_index = engine::effect_param_count; // 8: the slot's Mix
+inline constexpr std::size_t rate_source_index = mix_index + 1;      // 9: the slot's rate source (issue #305)
 using TfxWrites = std::vector<std::pair<std::size_t, float>>;
 [[nodiscard]] TfxWrites track_fx_set_choice(const engine::FxSlotStatus& slot, std::size_t ctl, int index);
 [[nodiscard]] TfxWrites track_fx_set_value(const engine::FxSlotStatus& slot, std::size_t ctl, float value);
@@ -206,9 +216,11 @@ struct CompKeyOption {
 // "08 BIT · 12.0K · 50%", "LP · 1000 HZ · RESO 0.20", "AGE 40% · 2 MS LATE",
 // "1/8D · FB 35% · ST" / "375 MS · FB 35% · PING", "2.0 S · PRE 10 MS" /
 // "FROZEN · 2.0 S · PRE 10 MS"; COMP (issue #257) "4.0:1 · -18.0 DB · KEY
-// T03" (no KEY while SELF; `row` names the key track); "OFF · ..." when off.
+// T03" (no KEY while SELF; `row` names the key track); TREMOLO and AUTOPAN
+// on MOD "M9 STEP · 62%" (issue #305); "OFF · ..." when off.
 [[nodiscard]] std::string track_fx_summary(const engine::FxSlotStatus& slot, double sample_rate,
-                                           const TrackList* row = nullptr, std::size_t own_track = max_tracks);
+                                           const TrackList* row = nullptr, std::size_t own_track = max_tracks,
+                                           ModSettingsSpan modulators = {});
 
 // One slot as drawn (compared to repaint only on a change).
 struct TrackFxSlotLook {
@@ -226,7 +238,7 @@ struct TrackFxSlotLook {
 [[nodiscard]] TrackFxSlotLook track_fx_slot_look(std::size_t slot, const engine::FxSlotStatus& status, bool bypass,
                                                  const std::array<float, 2>& peak, double sample_rate,
                                                  float gr_db = 0.0f, const TrackList* row = nullptr,
-                                                 std::size_t own_track = max_tracks);
+                                                 std::size_t own_track = max_tracks, ModSettingsSpan modulators = {});
 
 // LO-FI (issue #193, ADR 0222 / 0225): a band knob's readout from its 0..1
 // value: "OPEN" at 0, else the corner, "640HZ" / "4.2K" (LOW-PASS 20 kHz
@@ -248,7 +260,11 @@ struct TrackFxSlotLook {
 // its band, with AGE, captioned "LO-FI · 2 MS LATE"). AUTOPAN (issue #215)
 // has no curves: a left-right line (`pan_line`), its swing either side of
 // the centre (`reach`, DEPTH 0..1) and a dot drawn live at autopan_position(),
-// captioned "PAN · L50 TO R50".
+// captioned "PAN · L50 TO R50". On MOD (issue #305) the caption names the
+// source, "M9 STEP · L50 TO R50"; TREMOLO's is "GAIN · M9 STEP" and its
+// curve the source's moving trace, drawn live (`mod_trace`) from full level
+// down to 1 - Depth (`reach` is Depth); with the source OFF or empty a line
+// at full level.
 // DELAY (issue #220) has its taps: each repeat's level (0..1, the first 1,
 // then Feedback per repeat) as a bar at even steps; with PING the even
 // repeats (the right side) dashed. Captioned "TAPS 375 MS APART · FB 35%"
@@ -269,6 +285,7 @@ struct FxPicture {
     std::vector<float> b;
     std::string caption;
     bool pan_line = false;
+    bool mod_trace = false;
     float reach = 0.0f;
     std::vector<float> taps;  // DELAY
     bool taps_ping = false;   // the even taps dashed
@@ -284,7 +301,7 @@ struct FxPicture {
 };
 // `sample_rate`: the engine's, for EQ's curve (issue #228).
 [[nodiscard]] FxPicture track_fx_picture(const engine::FxSlotStatus& slot, std::size_t points, double tempo_bpm = 120.0,
-                                         double sample_rate = 48000.0);
+                                         double sample_rate = 48000.0, ModSettingsSpan modulators = {});
 // DELAY's repeat time in ms (synced at `tempo_bpm`, or FREE), 1..2000.
 [[nodiscard]] double delay_time_ms(const engine::FxSlotStatus& slot, double tempo_bpm) noexcept;
 // The log axis's x (0..1) of a frequency, 20 Hz .. 20 kHz, clamped; and back.
@@ -297,9 +314,10 @@ struct FxPicture {
 // cycle anchored at beat 0 (locked to the bar; a scene launch's restart
 // re-anchors the engine's cycle there, which the picture doesn't follow);
 // FREE at `free_cycles`, the cycles the picture's own clock has run; RANDOM
-// from `seed` (track_fx_seed). 0 for another type.
+// from `seed` (track_fx_seed). MOD (issue #305): from `source`
+// (rate_source_output), 0 left .. 1 right, none the centre. 0 for another type.
 [[nodiscard]] float autopan_position(const engine::FxSlotStatus& slot, double grid_beat, double free_cycles,
-                                     std::uint64_t seed) noexcept;
+                                     std::uint64_t seed, std::optional<float> source = std::nullopt) noexcept;
 // The seed the engine gives the effect in a track's slot (FxChain, issue
 // #192: the chain seeded by its track, splitmix64 of that and the slot).
 [[nodiscard]] std::uint64_t track_fx_seed(std::size_t track, std::size_t slot) noexcept;
@@ -774,7 +792,8 @@ struct TrackFxAction {
 // A learned control's new value on a slot of the hidden page, which its
 // peek head shows for a moment instead of turning the page (ADR 0248):
 // "DRIVE +18.0 DB", "SHAPE TRI".
-[[nodiscard]] std::string track_fx_flash_text(const engine::FxSlotStatus& slot, std::size_t ctl, double sample_rate);
+[[nodiscard]] std::string track_fx_flash_text(const engine::FxSlotStatus& slot, std::size_t ctl, double sample_rate,
+                                              ModSettingsSpan modulators = {});
 
 // ---------------------------------------------------------------------------
 // Debug (--demo-track-fx=<state>): effects and channel settings on the
@@ -784,7 +803,7 @@ struct TrackFxDemo {
     std::string name;
     std::vector<std::pair<std::size_t, engine::EffectType>> fx;               // slot, type
     std::vector<std::size_t> off;                                             // slots turned off
-    std::vector<std::pair<std::size_t, std::pair<std::size_t, float>>> params; // slot, (index or mix_index, value)
+    std::vector<std::pair<std::size_t, std::pair<std::size_t, float>>> params; // slot, (index, mix_index or rate_source_index, value)
     bool bypass = false;
     bool comp = false;           // COMP ON (Thresh -30, Ratio 4)
     float comp_gr_db = 0.0f;     // the view state's GR
@@ -815,6 +834,9 @@ struct TrackFxDemo {
     std::vector<std::pair<std::size_t, float>> fx_gr;
     // Issue #257: the TRACKS row for the demo, named in order (empty: as it is).
     std::vector<std::string> row;
+    // Issue #305: modulators in the bank (modulator, settings), their outputs
+    // made up (no device needed).
+    std::vector<std::pair<std::size_t, engine::ModulatorSettings>> modulators;
 };
 // Issue #231: the settings a new effect of `type` starts with (its
 // defaults: ON, Mix, parameters), as the engine makes it.

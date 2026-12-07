@@ -660,9 +660,22 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         for (const auto& [slot, p] : d.params) {
             if (p.first == ui::mix_index) {
                 (void)model_.set_track_fx_mix(sel, slot, p.second);
+            } else if (p.first == ui::rate_source_index) { // issue #305
+                (void)model_.set_track_fx_rate_source(sel, slot, static_cast<std::size_t>(p.second));
             } else {
                 (void)model_.set_track_fx_param(sel, slot, p.first, p.second);
             }
+        }
+        for (const auto& [m, settings] : d.modulators) { // issue #305
+            (void)model_.set_modulator(m, settings);
+        }
+        if (!d.modulators.empty()) {
+            model_.set_modulators_overlay([](ui::ViewModel::ModulatorsView& v, double now) {
+                for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+                    v.output[m] = ui::demo_modulator_output(v.settings[m], m, now, 120.0);
+                    v.sounding[m] = v.settings[m].type != engine::ModType::none && v.settings[m].on;
+                }
+            });
         }
         (void)model_.set_track_fx_bypass(sel, d.bypass);
         if (d.comp) {

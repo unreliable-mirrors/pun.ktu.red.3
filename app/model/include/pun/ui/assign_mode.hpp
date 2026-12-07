@@ -48,7 +48,9 @@
 //                                   RATIO, FINE, AMOUNT, FEEDBACK and its
 //                                   envelope's tiles and VEL (#171)
 //   TRACK FX   trackfx_[tNN_]fxS_<key>  the one parameter the tile writes now
-//                                   (track_fx_set_value), if the effect's spec
+//                                   (track_fx_set_value; none while the effect
+//                                   doesn't use it: Rate MOD's Rate and Phase,
+//                                   issue #305), if the effect's spec
 //                                   says it's continuous; Mix is param 8
 //              trackfx_[tNN_]comp_* the track compressor; level, pan the
 //                                   channel (no sends since ADR 0245)

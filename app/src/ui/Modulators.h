@@ -57,6 +57,10 @@ namespace pun::app {
 
 class ModulatorsComponent;
 
+// A modulator's trace across `box` (its bottom 0, its top 1), `thick` px
+// wide; TRACK FX draws TREMOLO's level on Rate MOD with it (issue #305).
+void draw_trace(juce::Graphics& g, const ui::ModTrace& trace, juce::Rectangle<int> box, juce::Colour c, int thick = 2);
+
 // A painted part of the tab.
 class ModPart final : public Control {
 public:

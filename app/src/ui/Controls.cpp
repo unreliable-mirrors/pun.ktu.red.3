@@ -464,6 +464,14 @@ float TileKnob::drag_position(const juce::MouseEvent& e) const
     return -e.position.y;
 }
 
+void TileKnob::set_source(bool source)
+{
+    if (source != source_) {
+        source_ = source;
+        repaint();
+    }
+}
+
 void TileKnob::paint(juce::Graphics& g)
 {
     g.fillAll(theme::background);
@@ -471,7 +479,10 @@ void TileKnob::paint(juce::Graphics& g)
     const juce::Colour c = ink();
     const float n = normal();
     const float o = ui::fill_origin(spec_);
-    const auto y_of = [&](float v) { return juce::roundToInt(static_cast<float>(tile.getBottom()) - v * static_cast<float>(tile.getHeight())); };
+    // A source (issue #305): its place in M1..M16 fills under the two lines only, never through them.
+    constexpr int source_text_h = 36;
+    const int fill_h = tile.getHeight() - (source_ ? source_text_h : 0);
+    const auto y_of = [&](float v) { return juce::roundToInt(static_cast<float>(tile.getBottom()) - v * static_cast<float>(fill_h)); };
 
     // The fill: its height is the value (from the middle when bipolar).
     const int top = y_of(std::max(n, o));
@@ -485,9 +496,25 @@ void TileKnob::paint(juce::Graphics& g)
 
     // The value on the tile's top line; while dragged, inverted.
     const bool dragged = dragging();
-    const auto value_row = tile.reduced(dragged ? 3 : 1).removeFromTop(20);
+    const auto value_row = tile.reduced(dragged ? 3 : 1).removeFromTop(source_ ? 34 : 20);
     g.setFont(theme::font(15.0f));
-    if (dragged) {
+    if (source_) {
+        // M9 over STEP (issue #305): a 44 px tile has no room for both on one line.
+        const auto text = value_text();
+        auto type_row = value_row.reduced(2, 1);
+        const auto name_row = type_row.removeFromTop(18);
+        const auto lavender = dim() || unavailable() ? theme::dim(theme::lavender) : theme::lavender;
+        if (dragged) {
+            g.setColour(lavender);
+            g.fillRect(value_row);
+        }
+        const auto text_ink = dragged ? theme::background : lavender;
+        text_cache::draw_fitted(g, text.upToFirstOccurrenceOf(" ", false, false), name_row, juce::Justification::centred, 1,
+                                0.7f, text_ink);
+        g.setFont(theme::font(13.0f));
+        text_cache::draw_fitted(g, text.fromFirstOccurrenceOf(" ", false, false), type_row, juce::Justification::centred, 1,
+                                0.7f, text_ink);
+    } else if (dragged) {
         g.setColour(c);
         g.fillRect(value_row);
         text_cache::draw_fitted(g, value_text(), value_row.reduced(3, 0), juce::Justification::centred, 1, 0.7f,

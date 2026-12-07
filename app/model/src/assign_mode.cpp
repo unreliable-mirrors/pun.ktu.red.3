@@ -111,6 +111,9 @@ std::optional<ModAddress> track_fx_target(const ViewModel& model, const TrackFxA
     if (!ctl || track_fx_controls(slot.type)[*ctl].kind != TfxCtlKind::tile) {
         return std::nullopt;
     }
+    if (track_fx_ctl_state(slot, *ctl).dim) {
+        return std::nullopt; // not in use: Phase in Rate MOD (issue #305)
+    }
     const auto spec = track_fx_ctl_value_spec(slot, *ctl);
     const auto param = single_param(track_fx_set_value(slot, *ctl, spec.min));
     if (!param) {

@@ -3,10 +3,12 @@
 
 #include "TrackFx.h"
 
+#include "Modulators.h"
 #include "TextCache.h"
 #include "Theme.h"
 
 #include <pun/engine/delay_effect.hpp>
+#include <pun/ui/rate_source.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -934,8 +936,17 @@ void TrackFxComponent::update_pan_dots(double now_ms)
     last_tick_ms_ = now_ms;
     const auto& v = view();
     const double beat = model_.grid_beat_position();
+    const auto& mods = model_.modulators();
     for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
         const auto& s = v.chain.slots[i];
+        if (s.type == EffectType::tremolo && ui::track_fx_rate_mod(s) && pictures_[i]->isShowing()) {
+            // Issue #305: the source's trace moved on (30 Hz).
+            const auto rev = mods.traces[s.rate_source % engine::modulator_count].revision();
+            if (rev != trace_drawn_[i]) {
+                trace_drawn_[i] = rev;
+                pictures_[i]->repaint();
+            }
+        }
         if (s.type != EffectType::autopan) {
             free_cycles_[i] = 0.0;
             pan_pos_[i] = 0.0f;
@@ -944,7 +955,9 @@ void TrackFxComponent::update_pan_dots(double now_ms)
         free_cycles_[i] += ui::autopan_free_hz(s) * dt;
         // Off or bypassed it doesn't move the sound: the dot rests in the centre.
         const bool live = s.on && !v.chain.bypass;
-        pan_pos_[i] = live ? ui::autopan_position(s, beat, free_cycles_[i], ui::track_fx_seed(v.track, i)) : 0.0f;
+        pan_pos_[i] = live ? ui::autopan_position(s, beat, free_cycles_[i], ui::track_fx_seed(v.track, i),
+                                                  ui::rate_source_output(mods, s.rate_source))
+                           : 0.0f;
         auto& p = *pictures_[i];
         if (!p.isShowing()) {
             dot_drawn_[i] = {};
@@ -962,16 +975,42 @@ void TrackFxComponent::paint_picture_live(juce::Graphics& g, const TfxPart& part
 {
     const auto i = static_cast<std::size_t>(part.index());
     const auto& v = view();
-    if (i >= ui::track_fx_slots || v.chain.slots[i].type != EffectType::autopan) {
+    if (i >= ui::track_fx_slots) {
         return;
     }
     const auto& s = v.chain.slots[i];
     const auto ink = s.on && !v.chain.bypass ? colour_ : theme::dim(colour_);
+    if (s.type == EffectType::tremolo && ui::track_fx_rate_mod(s)) {
+        // Issue #305: the level, from the source's trace: 100% at the top, 0%
+        // down by Depth, in the box draw_picture draws its curves in.
+        const auto& mods = model_.modulators();
+        const auto pic = ui::track_fx_picture(s, 2, 120.0, v.sample_rate, mods.settings);
+        if (pic.mod_trace) {
+            constexpr int thick = 2;
+            auto box = part.getLocalBounds().withTrimmedTop(16).reduced(3);
+            box.setHeight(thick + juce::roundToInt(pic.reach * static_cast<float>(box.getHeight() - thick)));
+            draw_trace(g, mods.traces[s.rate_source % engine::modulator_count], box,
+                       shown_pick() == i ? theme::dim(colour_) : ink, thick);
+        }
+        return;
+    }
+    if (s.type != EffectType::autopan) {
+        return;
+    }
     const auto dot = pan_dot_bounds(part.getLocalBounds(), pan_pos_[i]).toFloat().reduced(2.0f);
     g.setColour(theme::background);
     g.fillEllipse(dot.expanded(2.0f)); // a ring of background: the dot stands off the line
     g.setColour(ink);
     g.fillEllipse(dot);
+}
+
+std::string TrackFxComponent::rate_key(const engine::FxSlotStatus& slot) const
+{
+    if (!engine::effect_has_rate_source(slot.type)) {
+        return {};
+    }
+    return ui::track_fx_rate_mod(slot) ? ui::rate_source_text(slot.rate_source, model_.modulators().settings)
+                                       : std::to_string(ui::track_fx_rate_mode(slot));
 }
 
 engine::FxSlotStatus TrackFxComponent::picture_slot(std::size_t slot) const
@@ -1096,7 +1135,7 @@ void TrackFxComponent::rebuild_slot(std::size_t slot)
             };
             knob->set_format([this, slot, i, k = knob.get()](float value) {
                 const auto& st = view().chain.slots[slot];
-                if (const auto t = ui::track_fx_value_text(st, i, value, view().sample_rate)) {
+                if (const auto t = ui::track_fx_value_text(st, i, value, view().sample_rate, model_.modulators().settings)) {
                     return str(ui::fit_tile_text(*t, k->getWidth())); // EQ's "+4.5 DB" reads "+4.5" at 44 px
                 }
                 return str(ui::format_value(ui::track_fx_ctl_value_spec(st, i), value));
@@ -1300,6 +1339,7 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         for (const float p : s.params.values) {
             k << "," << p;
         }
+        k << "|" << str(rate_key(s)); // issue #305: the source, its type and ON
         if (s.type == EffectType::delay) {
             k << "|" << model_.state().transport.tempo_bpm; // issue #220: the caption's synced ms
         }
@@ -1371,7 +1411,7 @@ void TrackFxComponent::refresh(bool force)
     for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
         // Issue #257: COMP's GR and its KEY by the row's number.
         looks_[i] = ui::track_fx_slot_look(i, v.chain.slots[i], v.chain.bypass, tv.fx_peak[i], v.sample_rate,
-                                           tv.fx_gr_db[i], &tracks, t);
+                                           tv.fx_gr_db[i], &tracks, t, model_.modulators().settings);
     }
     for (auto& p : key_options_) {
         if (p->isVisible()) {
@@ -1428,10 +1468,15 @@ void TrackFxComponent::refresh(bool force)
         const auto& st = v.chain.slots[i];
         const auto specs = ui::track_fx_controls(sc.type);
         const bool dim = !st.on || v.chain.bypass || picked == i; // picked: dim while it moves (issue #230)
+        // Issue #305: another Rate Mode or source (or its type, its ON) is
+        // another range or text, also where the value is the same number.
+        auto rate = rate_key(st);
+        const bool rate_changed = rate != sc.rate;
+        sc.rate = std::move(rate);
         for (std::size_t k = 0; k < sc.controls.size() && k < specs.size(); ++k) {
             auto* c = sc.controls[k].get();
-            c->set_dim(dim);
             if (is_key_ctl(sc.type, k)) {
+                c->set_dim(dim);
                 // Issue #257: the KEY by the row's number, the key track's name and colour.
                 int key = ui::comp_key(st);
                 if (key == static_cast<int>(t) + 1) {
@@ -1445,7 +1490,8 @@ void TrackFxComponent::refresh(bool force)
                 continue;
             }
             const auto s = ui::track_fx_ctl_state(st, k);
-            if (!force && s == sc.shown[k]) {
+            c->set_dim(dim || s.dim);
+            if (!force && !rate_changed && s == sc.shown[k]) {
                 continue;
             }
             if (specs[k].kind == TfxCtlKind::choice) {
@@ -1457,7 +1503,10 @@ void TrackFxComponent::refresh(bool force)
                 auto* knob = static_cast<ValueControl*>(c);
                 const auto spec = ui::track_fx_ctl_value_spec(st, k);
                 if (spec.min != knob->spec().min || spec.max != knob->spec().max || spec.unit != knob->spec().unit) {
-                    knob->set_spec(spec); // TREMOLO's Rate: synced steps or FREE Hz
+                    knob->set_spec(spec); // TREMOLO's Rate: synced steps, FREE Hz or MOD's source
+                }
+                if (specs[k].key == "rate") {
+                    static_cast<TileKnob*>(c)->set_source(ui::track_fx_rate_mod(st)); // issue #305
                 }
                 if (!knob->dragging()) {
                     knob->set_value(s.value);
@@ -1511,6 +1560,8 @@ void TrackFxComponent::write(std::size_t t, std::size_t slot, const ui::TfxWrite
     for (const auto& [index, value] : writes) {
         if (index == ui::mix_index) {
             (void)model_.set_track_fx_mix(t, slot, value);
+        } else if (index == ui::rate_source_index) { // issue #305
+            (void)model_.set_track_fx_rate_source(t, slot, ui::rate_source_at(value));
         } else {
             (void)model_.set_track_fx_param(t, slot, index, value);
         }
@@ -1825,7 +1876,8 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
         // slot's peek head shows the new value for a moment.
         if (wrote && t == selected && action.slot < ui::track_fx_slots &&
             ui::track_fx_page_of(action.slot) != ui_.page()) {
-            flash_[action.slot] = str(ui::track_fx_flash_text(view().chain.slots[action.slot], *ctl, view().sample_rate));
+            flash_[action.slot] = str(ui::track_fx_flash_text(view().chain.slots[action.slot], *ctl, view().sample_rate,
+                                                                  model_.modulators().settings));
             flash_until_[action.slot] = std::max(0.0, last_tick_ms_) + 1500.0;
         }
         break;
@@ -1996,7 +2048,8 @@ void TrackFxComponent::set_choice(const ui::TrackFxAction& action, int option)
         // On the hidden page the page stays; the peek head shows the new value
         // for a moment (issue #219, as perform()).
         if (t == selected && ui::track_fx_page_of(action.slot) != ui_.page()) {
-            flash_[action.slot] = str(ui::track_fx_flash_text(view().chain.slots[action.slot], *ctl, view().sample_rate));
+            flash_[action.slot] = str(ui::track_fx_flash_text(view().chain.slots[action.slot], *ctl, view().sample_rate,
+                                                                  model_.modulators().settings));
             flash_until_[action.slot] = std::max(0.0, last_tick_ms_) + 1500.0;
         }
     } else {
@@ -2502,7 +2555,7 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
         const auto ink = s.on && !v.chain.bypass && !picked ? colour_ : theme::dim(colour_);
         // EQ's curve (issue #228) more finely: drawn once per look, as every picture.
         auto pic = ui::track_fx_picture(s, s.type == EffectType::eq ? 192 : 120, model_.state().transport.tempo_bpm,
-                                        v.sample_rate);
+                                        v.sample_rate, model_.modulators().settings);
         if (s.type == EffectType::eq) {
             pic.caption += " \xc2\xb7 " + track_label_.toStdString() + " SPECTRUM"; // issue #225: faint behind the curve
         }

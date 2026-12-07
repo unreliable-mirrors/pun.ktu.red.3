@@ -5,6 +5,7 @@
 
 #include <pun/engine/comp_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
+#include <pun/ui/rate_source.hpp>
 #include <pun/ui/tracks_row.hpp>
 
 #include <algorithm>
@@ -463,9 +464,13 @@ std::optional<std::size_t> number(std::string_view s) noexcept
 }
 
 // TREMOLO's and AUTOPAN's Rate Mode (the same index).
+constexpr int rate_mode_free = 1;
+static_assert(TremoloEffect::rate_mod == 2 && AutopanEffect::rate_mod == TremoloEffect::rate_mod &&
+              AutopanEffect::rate_mode_count == TremoloEffect::rate_mode_count);
+
 bool tremolo_free(const FxSlotStatus& s) noexcept
 {
-    return param(s, TremoloEffect::rate_mode) >= 0.5f;
+    return track_fx_rate_mode(s) == rate_mode_free;
 }
 
 // TREMOLO's or AUTOPAN's rate settings (issue #215: the same tiles, their own ranges).
@@ -509,8 +514,11 @@ int feel_of(const FxSlotStatus& s) noexcept
     return iparam(s, TremoloEffect::feel, 0, TremoloEffect::feel_count - 1);
 }
 
-std::string tremolo_rate_text(const FxSlotStatus& s)
+std::string tremolo_rate_text(const FxSlotStatus& s, ModSettingsSpan modulators)
 {
+    if (track_fx_rate_mod(s)) {
+        return rate_source_text(s.rate_source, modulators); // issue #305
+    }
     if (tremolo_free(s)) {
         return fixed(std::clamp(param(s, TremoloEffect::free_hz), rate_min_hz(s), rate_max_hz(s)), 2) + " HZ";
     }
@@ -579,6 +587,18 @@ const char* comp_key(EndCtl c) noexcept
 }
 
 } // namespace
+
+int track_fx_rate_mode(const FxSlotStatus& s) noexcept
+{
+    return engine::effect_has_rate_source(s.type)
+               ? iparam(s, TremoloEffect::rate_mode, 0, TremoloEffect::rate_mode_count - 1)
+               : 0;
+}
+
+bool track_fx_rate_mod(const FxSlotStatus& s) noexcept
+{
+    return track_fx_rate_mode(s) == TremoloEffect::rate_mod;
+}
 
 std::string track_fx_name(EffectType type)
 {
@@ -815,6 +835,9 @@ std::vector<std::string> track_fx_ctl_choices(EffectType type, std::size_t ctl)
         add(shape_names);
     } else if (key == "ratemode") {
         out = {"SYNC", "FREE"};
+        if (engine::effect_has_rate_source(type)) {
+            out.emplace_back("MOD"); // issue #305; DELAY has none (ADR 0348)
+        }
     } else if (key == "launch") {
         out = {"RESTART", "RUN ON"};
     } else if (key == "type") {
@@ -927,6 +950,9 @@ ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
     if (const auto p = comp_param(slot, ctl); p && *p != CompEffect::key) {
         return comp_spec(*p); // issue #257: the channel COMP's; KEY HPF in Hz, OFF at its bottom
     }
+    if (key == "rate" && track_fx_rate_mod(slot)) {
+        return rate_source_spec(); // issue #305: M1..M16
+    }
     if (key == "rate") {
         const bool pan = is_autopan(slot);
         if (tremolo_free(slot)) {
@@ -976,7 +1002,8 @@ ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
     return ValueSpec{};
 }
 
-std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::size_t ctl, float value, double sample_rate)
+std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::size_t ctl, float value, double sample_rate,
+                                               ModSettingsSpan modulators)
 {
     const auto key = key_of(slot.type, ctl);
     if (is_delay(slot)) { // issue #220: "1/8D" or "375MS"; HP / LP in Hz, OFF at their ends
@@ -1023,6 +1050,9 @@ std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::si
             return eq_q_text(value);
         }
         return eq_gain_param(*p) ? eq_gain_text(value) : eq_hz_text(value);
+    }
+    if (key == "rate" && track_fx_rate_mod(slot)) {
+        return rate_source_text(rate_source_at(value), modulators); // issue #305
     }
     if (key == "rate" && !tremolo_free(slot)) {
         const auto rates = sync_rates_of(slot);
@@ -1119,8 +1149,12 @@ TfxCtlState track_fx_ctl_state(const FxSlotStatus& slot, std::size_t ctl)
         }
         return s;
     }
+    // Issue #305 (ADR 0348): what MOD doesn't use.
+    s.dim = track_fx_rate_mod(slot) && (key == "shape" || key == "phase" || key == "launch");
     if (const auto p = lofi_param(slot, ctl)) {
         s.value = std::clamp(param(slot, *p), 0.0f, 1.0f) * 100.0f;
+    } else if (key == "rate" && track_fx_rate_mod(slot)) {
+        s.value = static_cast<float>(slot.rate_source);
     } else if (key == "rate") {
         s.value = tremolo_free(slot) ? std::clamp(param(slot, TremoloEffect::free_hz), rate_min_hz(slot), rate_max_hz(slot))
                                      : static_cast<float>(step_in(sync_rates_of(slot), division_of(slot), feel_of(slot)));
@@ -1134,7 +1168,7 @@ TfxCtlState track_fx_ctl_state(const FxSlotStatus& slot, std::size_t ctl)
     } else if (key == "mix") {
         s.value = slot.mix * 100.0f;
     } else if (key == "ratemode") {
-        s.index = tremolo_free(slot) ? 1 : 0;
+        s.index = track_fx_rate_mode(slot);
     } else if (key == "launch") {
         s.index = param(slot, TremoloEffect::on_scene_launch) >= 0.5f ? 0 : 1;
     } else if (key == "drive") {
@@ -1279,6 +1313,9 @@ TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float va
         return {{*p, *p == CompEffect::key_hpf && v < comp_hpf_snap_hz ? CompEffect::hpf_off_hz : v}};
     }
     if (key == "rate") {
+        if (track_fx_rate_mod(slot)) { // issue #305: the SYNC and FREE rates stay
+            return {{rate_source_index, static_cast<float>(rate_source_at(v))}};
+        }
         if (tremolo_free(slot)) {
             return {{TremoloEffect::free_hz, v}};
         }
@@ -1319,18 +1356,23 @@ TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float va
     return {};
 }
 
-std::string track_fx_summary(const FxSlotStatus& s, double sample_rate, const TrackList* row, std::size_t own_track)
+std::string track_fx_summary(const FxSlotStatus& s, double sample_rate, const TrackList* row, std::size_t own_track,
+                             ModSettingsSpan modulators)
 {
+    // Issue #305: on MOD the shape isn't in use.
+    const auto shape_text = [&s](std::string_view name) {
+        return track_fx_rate_mod(s) ? std::string() : std::string(dot) + std::string(name);
+    };
     std::string text;
     switch (s.type) {
     case EffectType::tremolo:
-        text = tremolo_rate_text(s) + std::string(dot) +
-               std::string(shape_names[static_cast<std::size_t>(iparam(s, TremoloEffect::shape, 0, 4))]) +
+        text = tremolo_rate_text(s, modulators) +
+               shape_text(shape_names[static_cast<std::size_t>(iparam(s, TremoloEffect::shape, 0, 4))]) +
                std::string(dot) + percent(param(s, TremoloEffect::depth));
         break;
     case EffectType::autopan: // issue #215: "1/2 · SINE · 50%"
-        text = tremolo_rate_text(s) + std::string(dot) +
-               std::string(pan_shape_names[static_cast<std::size_t>(iparam(s, AutopanEffect::shape, 0, AutopanEffect::shape_count - 1))]) +
+        text = tremolo_rate_text(s, modulators) +
+               shape_text(pan_shape_names[static_cast<std::size_t>(iparam(s, AutopanEffect::shape, 0, AutopanEffect::shape_count - 1))]) +
                std::string(dot) + percent(std::clamp(param(s, AutopanEffect::depth), 0.0f, 1.0f));
         break;
     case EffectType::distortion:
@@ -1431,7 +1473,7 @@ std::string lofi_latency_text(double sample_rate)
 
 TrackFxSlotLook track_fx_slot_look(std::size_t slot, const FxSlotStatus& status, bool bypass,
                                    const std::array<float, 2>& peak, double sample_rate, float gr_db,
-                                   const TrackList* row, std::size_t own_track)
+                                   const TrackList* row, std::size_t own_track, ModSettingsSpan modulators)
 {
     TrackFxSlotLook l;
     if (status.type == EffectType::none) {
@@ -1439,7 +1481,7 @@ TrackFxSlotLook track_fx_slot_look(std::size_t slot, const FxSlotStatus& status,
     }
     l.empty = false;
     l.name = (slot < 9 ? "0" : "") + std::to_string(slot + 1) + " " + track_fx_name(status.type);
-    l.summary = track_fx_summary(status, sample_rate, row, own_track);
+    l.summary = track_fx_summary(status, sample_rate, row, own_track, modulators);
     l.on = status.on;
     l.bypassed = bypass;
     l.meter = segment_meter(std::max(peak[0], peak[1]));
@@ -1478,7 +1520,8 @@ double log_axis_hz(float x) noexcept
     return 20.0 * std::pow(1000.0, static_cast<double>(std::clamp(x == x ? x : 0.0f, 0.0f, 1.0f)));
 }
 
-FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tempo_bpm, double sample_rate)
+FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tempo_bpm, double sample_rate,
+                           ModSettingsSpan modulators)
 {
     FxPicture p;
     points = std::max<std::size_t>(points, 2);
@@ -1488,6 +1531,20 @@ FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tem
     switch (s.type) {
     case EffectType::tremolo: {
         const float depth = std::clamp(param(s, TremoloEffect::depth), 0.0f, 1.0f);
+        if (track_fx_rate_mod(s)) { // issue #305: the source's trace, live; both sides the same
+            const std::size_t m = s.rate_source;
+            p.b.clear();
+            p.guides = {1.0f - depth};
+            p.reach = depth;
+            p.mod_trace = m < modulators.size() && modulators[m].type != engine::ModType::none && modulators[m].on;
+            if (p.mod_trace) {
+                p.a.clear();
+            } else {
+                std::fill(p.a.begin(), p.a.end(), 1.0f); // no movement: full level
+            }
+            p.caption = "GAIN" + std::string(dot) + rate_source_text(m, modulators);
+            break;
+        }
         const int shape = iparam(s, TremoloEffect::shape, 0, TremoloEffect::shape_count - 1);
         const double lead = std::clamp(param(s, TremoloEffect::stereo_phase), 0.0f, 180.0f) / 360.0;
         for (std::size_t i = 0; i < points; ++i) {
@@ -1594,7 +1651,8 @@ FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tem
         p.pan_line = true;
         p.reach = std::clamp(param(s, AutopanEffect::depth), 0.0f, 1.0f);
         const int pct = static_cast<int>(std::lround(p.reach * 100.0f));
-        p.caption = "PAN" + std::string(dot) +
+        p.caption = (track_fx_rate_mod(s) ? rate_source_text(s.rate_source, modulators) : std::string("PAN")) +
+                    std::string(dot) +
                     (pct == 0 ? std::string("C") : "L" + std::to_string(pct) + " TO R" + std::to_string(pct));
         break;
     }
@@ -1689,12 +1747,16 @@ FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tem
     return p;
 }
 
-float autopan_position(const FxSlotStatus& s, double grid_beat, double free_cycles, std::uint64_t seed) noexcept
+float autopan_position(const FxSlotStatus& s, double grid_beat, double free_cycles, std::uint64_t seed,
+                       std::optional<float> source) noexcept
 {
     if (s.type != EffectType::autopan) {
         return 0.0f;
     }
     const float depth = std::clamp(param(s, AutopanEffect::depth), 0.0f, 1.0f);
+    if (track_fx_rate_mod(s)) { // issue #305
+        return source ? depth * (2.0f * std::clamp(*source, 0.0f, 1.0f) - 1.0f) : 0.0f;
+    }
     const double phase = static_cast<double>(std::clamp(param(s, AutopanEffect::phase), 0.0f, AutopanEffect::max_phase_degrees)) / 360.0;
     // As AutopanEffect::process: the cycle's position (unwrapped, RANDOM counts the cycles).
     const double at = tremolo_free(s) ? free_cycles + phase
@@ -2919,7 +2981,7 @@ bool is_track_fx_value_action(std::string_view name)
                  a->kind == TrackFxAction::Kind::end_knob);
 }
 
-std::string track_fx_flash_text(const FxSlotStatus& slot, std::size_t ctl, double sample_rate)
+std::string track_fx_flash_text(const FxSlotStatus& slot, std::size_t ctl, double sample_rate, ModSettingsSpan modulators)
 {
     const auto specs = track_fx_controls(slot.type);
     if (ctl >= specs.size()) {
@@ -2934,7 +2996,7 @@ std::string track_fx_flash_text(const FxSlotStatus& slot, std::size_t ctl, doubl
         const auto i = static_cast<std::size_t>(std::max(0, st.index));
         return i < choices.size() ? label + " " + choices[i] : label;
     }
-    const auto text = track_fx_value_text(slot, ctl, st.value, sample_rate);
+    const auto text = track_fx_value_text(slot, ctl, st.value, sample_rate, modulators);
     return label + " " + (text ? *text : format_value(track_fx_ctl_value_spec(slot, ctl), st.value));
 }
 
@@ -2989,6 +3051,28 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
                     {0, {A::phase, 90.0f}},   {1, {A::rate_mode, 1.0f}},  {1, {A::free_hz, 0.35f}},
                     {1, {A::depth, 1.0f}},    {1, {A::shape, 5.0f}},      {1, {A::phase, 180.0f}},
                     {1, {mix_index, 0.85f}}};
+    } else if (name == "ratemod") {
+        // Issue #305: a TREMOLO on M9 (a STEP), an AUTOPAN on M12 (a RANDOM),
+        // a TREMOLO on M3 (OFF), an AUTOPAN on M16 (EMPTY).
+        using A = AutopanEffect;
+        d.fx = {{0, T::tremolo}, {1, T::autopan}, {2, T::tremolo}, {3, T::autopan}};
+        constexpr std::array<float, 4> sources{8.0f, 11.0f, 2.0f, 15.0f};
+        for (std::size_t slot = 0; slot < sources.size(); ++slot) {
+            d.params.push_back({slot, {A::rate_mode, static_cast<float>(A::rate_mod)}});
+            d.params.push_back({slot, {rate_source_index, sources[slot]}});
+            d.params.push_back({slot, {A::depth, 0.8f}});
+        }
+        auto steps = engine::default_modulator_settings(engine::ModType::step);
+        constexpr std::array<float, 8> drawn{1.0f, 0.2f, 0.6f, 0.0f, 0.9f, 0.9f, 0.3f, 0.7f};
+        for (std::size_t k = 0; k < drawn.size(); ++k) {
+            steps.values[engine::step_value_setting(k)] = drawn[k];
+        }
+        auto off_lfo = engine::default_modulator_settings(engine::ModType::lfo);
+        off_lfo.on = false;
+        auto rnd = engine::default_modulator_settings(engine::ModType::random);
+        rnd.values[static_cast<std::size_t>(engine::RandomSetting::trigger)] =
+            static_cast<float>(engine::RandomTrigger::grid);
+        d.modulators = {{8, steps}, {2, off_lfo}, {11, rnd}};
     } else if (name == "delayreverb") {
         // Issue #220: DELAY synced with PING; DELAY FREE with HP, LP, Tail on
         // Stop off; REVERB; REVERB frozen.

@@ -485,6 +485,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         }
         constexpr int free_id = 1 + T::division_count * T::feel_count;
         trem_rate_.addItem("FREE", free_id);
+        trem_rate_.addItem("MOD", free_id + 1); // issue #305; the source is TRACK FX's Rate tile
         trem_rate_.onChange = [this] {
             const int id = trem_rate_.getSelectedId();
             if (id <= 0) {
@@ -492,6 +493,8 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             }
             if (id == free_id) {
                 set_edited_fx_param(T::rate_mode, 1.0f);
+            } else if (id == free_id + 1) {
+                set_edited_fx_param(T::rate_mode, static_cast<float>(T::rate_mod));
             } else {
                 set_edited_fx_param(T::rate_mode, 0.0f);
                 set_edited_fx_param(T::division, static_cast<float>((id - 1) / T::feel_count));
@@ -2218,10 +2221,12 @@ void DeviceSetupComponent::update_tremolo_controls()
         return;
     }
     const auto& v = slot.params.values;
-    const bool free = v[T::rate_mode] >= 0.5f;
+    const int mode = static_cast<int>(std::lround(v[T::rate_mode]));
+    const bool free = mode == 1;
     const int division = std::clamp(static_cast<int>(std::lround(v[T::division])), 0, T::division_count - 1);
     const int feel = std::clamp(static_cast<int>(std::lround(v[T::feel])), 0, T::feel_count - 1);
-    trem_rate_.setSelectedId(free ? 1 + T::division_count * T::feel_count : 1 + division * T::feel_count + feel,
+    constexpr int free_id = 1 + T::division_count * T::feel_count;
+    trem_rate_.setSelectedId(mode == T::rate_mod ? free_id + 1 : free ? free_id : 1 + division * T::feel_count + feel,
                              juce::dontSendNotification);
     trem_hz_.setValue(static_cast<double>(v[T::free_hz]), juce::dontSendNotification);
     trem_hz_.setEnabled(free);

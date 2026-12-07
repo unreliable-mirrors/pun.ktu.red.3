@@ -18,7 +18,8 @@
 //   per-track domains only) and a two-step bin. A row whose target adds
 //   nothing is dimmed with its reason ("EMPTY SLOT", "CHOICE", "NO TRACK",
 //   "NO SOUND", "OFF"; an LFO's Rate of the mode it isn't in: "LFO IS FREE",
-//   "LFO IS SYNCED").
+//   "LFO IS SYNCED"; TREMOLO's and AUTOPAN's Rate and Phase on MOD: "RATE IS
+//   MOD", issue #305).
 // - A synced length (issue #301, ADR 0345; "M02 RATE", "M09 LENGTH", "M07
 //   EVERY") reads the lengths its range reaches, as its control writes them
 //   ("1/4 .. 1/16"), and as its value the one playing.
@@ -118,7 +119,7 @@ struct ModTargetRow {
     bool known = false;    // from a readout
     bool active = true;
     std::string reason;    // inactive: "EMPTY SLOT", "CHOICE", "NO TRACK", "NO SOUND", "OFF",
-                           // "LFO IS FREE", "LFO IS SYNCED" (issue #301)
+                           // "LFO IS FREE", "LFO IS SYNCED" (issue #301), "RATE IS MOD" (issue #305)
     bool per_track = false; // SEL offered
     ModStripe stripe = ModStripe::track;
     std::size_t track = 0; // the stripe's track (SEL: the selected one)
@@ -135,6 +136,7 @@ struct ModTargetContext {
     // synced length it plays (ModulatorsView::length).
     const engine::ModulatorSettings* modulator = nullptr;
     int length = -1;
+    bool rate_mod = false; // issue #305: the target's TRACK FX slot has its Rate on MOD
 };
 // One row from its assignment, the readout's entry for it (nullptr before
 // one) and the type in the target's slot (the readout's kind when there is

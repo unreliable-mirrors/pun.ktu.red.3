@@ -10,6 +10,7 @@
 #include <pun/engine/midi_fx.hpp>
 #include <pun/engine/reverb_network.hpp>
 #include <pun/engine/track_compressor.hpp>
+#include <pun/ui/track_fx.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -438,6 +439,15 @@ std::string_view idle_rate(const ModAddress& a, std::uint8_t kind, const engine:
     return a.param == at(engine::LfoSetting::free_hz) && !free ? "LFO IS SYNCED" : std::string_view{};
 }
 
+// Issue #305 (ADR 0348): TREMOLO's and AUTOPAN's FREE Rate and Phase, which
+// do nothing while the Rate is on MOD.
+bool rate_mod_idles(const ModAddress& a, std::uint8_t kind) noexcept
+{
+    using T = engine::TremoloEffect; // AUTOPAN's the same indices (track_fx.cpp)
+    return a.domain == ModDomain::track_fx && engine::effect_has_rate_source(static_cast<engine::EffectType>(kind)) &&
+           (a.param == T::free_hz || a.param == T::stereo_phase);
+}
+
 // The n-th assignment of a modulator in bank order.
 std::optional<engine::ModAssignment> nth(const ViewModel& model, std::size_t modulator, std::size_t row)
 {
@@ -679,6 +689,8 @@ ModTargetRow mod_target_row(const engine::ModAssignment& a, const engine::ModAss
         r.reason = "CHOICE";
     } else if (const auto idle = idle_rate(a.target, r.kind, context.modulator); !idle.empty()) {
         r.reason = idle;
+    } else if (context.rate_mod && rate_mod_idles(a.target, r.kind)) {
+        r.reason = "RATE IS MOD";
     } else if (readout != nullptr && !readout->active) {
         r.reason = a.target.domain == ModDomain::sound ? "NO SOUND" : "OFF";
     }
@@ -740,6 +752,13 @@ std::vector<ModTargetRow> mod_target_rows(const ViewModel& model, std::size_t mo
         const bool setting = a.target.domain == ModDomain::modulator && a.target.slot < engine::modulator_count;
         c.modulator = setting ? &v.settings[a.target.slot] : nullptr;
         c.length = setting ? v.length[a.target.slot] : -1;
+        c.rate_mod = false;
+        if (rate_mod_idles(a.target, kind)) {
+            const auto where = r != nullptr ? r->resolved : resolved_of(a, c);
+            const auto& shown = model.track_fx();
+            const auto chain = shown.track == where.track ? shown.chain : model.track_fx_of(where.track).chain;
+            c.rate_mod = where.slot < chain.slots.size() && track_fx_rate_mod(chain.slots[where.slot]);
+        }
         rows.push_back(mod_target_row(a, r, kind, c));
     }
     return rows;

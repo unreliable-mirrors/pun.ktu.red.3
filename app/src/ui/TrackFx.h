@@ -66,6 +66,10 @@
 //   the add strip's room (SELF, the TRACKS row's tracks with their names and
 //   colours, this track and those not in use dotted; CANCEL, Esc or folding
 //   close it); its GR first on the head's settings line, live.
+// - Rate MOD (issue #305, ADR 0348): on TREMOLO and AUTOPAN the Rate tile
+//   picks the modulator (M9 over STEP, OFF or EMPTY); Shape, Phase and On
+//   Scene Launch dim; at 400 TREMOLO's picture is the modulator's moving
+//   trace, AUTOPAN's dot follows it.
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/track_fx.hpp, unit tested.
 
@@ -265,6 +269,7 @@ private:
         std::vector<std::unique_ptr<Control>> controls;
         std::vector<ui::TfxCtlState> shown;
         ui::TrackFxSlotLayout layout;
+        std::string rate; // issue #305: the Rate Mode shown, on MOD with its source ("M9 STEP")
     };
     struct Hit {
         ui::Rect rect;
@@ -272,6 +277,8 @@ private:
         int pick = -1; // issue #230: a slot's name, learning, picks it too
     };
 
+    // Issue #305: "M9 STEP" on Rate MOD, else the Rate Mode's number ("" without one).
+    [[nodiscard]] std::string rate_key(const engine::FxSlotStatus& slot) const;
     [[nodiscard]] std::size_t track() const noexcept;
     [[nodiscard]] const ui::ViewModel::TrackFxView& view() const noexcept { return model_.track_fx(); }
     void rebuild_slot(std::size_t slot);
@@ -375,6 +382,8 @@ private:
     std::array<double, ui::track_fx_slots> free_cycles_{};
     std::array<juce::Rectangle<int>, ui::track_fx_slots> dot_drawn_{};
     double last_tick_ms_ = -1.0;
+    // Issue #305: the trace drawn in a TREMOLO's picture on Rate MOD (its revision).
+    std::array<std::uint64_t, ui::track_fx_slots> trace_drawn_{};
 
     // Issue #225: VIEW, the spectrum, its heads and PRE / POST.
     std::unique_ptr<TfxPart> view_tile_, spec_taps_;

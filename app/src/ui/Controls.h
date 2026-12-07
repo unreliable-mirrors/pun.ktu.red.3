@@ -196,10 +196,17 @@ private:
 class TileKnob final : public ValueControl {
 public:
     using ValueControl::ValueControl;
+    // Issue #305 (ADR 0348): the tile picks a modulator (an effect's Rate on
+    // MOD): "M9 STEP" in lavender on two lines, M9 over STEP.
+    void set_source(bool source);
+    [[nodiscard]] bool source() const noexcept { return source_; }
+    // The value as written on the tile.
+    [[nodiscard]] juce::String shown_text() const { return value_text(); }
     void paint(juce::Graphics& g) override;
 
 private:
     [[nodiscard]] float drag_position(const juce::MouseEvent& e) const override;
+    bool source_ = false;
 };
 
 class SliderKnob final : public ValueControl {

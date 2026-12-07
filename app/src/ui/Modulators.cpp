@@ -165,11 +165,13 @@ void draw_learn_boxes(juce::Graphics& g, const std::vector<LearnBox>& boxes)
     }
 }
 
+} // namespace
+
 // The trace: a polyline `thick` px wide of filled rectangles (integer
 // geometry, no path), each spanning from the point before to this one. A
 // run of level steps (S&H, STEP, RANDOM, MACRO) fills as one rectangle: the
 // same pixels, fewer rectangles (issue #121).
-void draw_trace(juce::Graphics& g, const ui::ModTrace& trace, juce::Rectangle<int> box, juce::Colour c, int thick = 2)
+void draw_trace(juce::Graphics& g, const ui::ModTrace& trace, juce::Rectangle<int> box, juce::Colour c, int thick)
 {
     const auto pts = ui::trace_points(trace, box.getWidth(), box.getHeight() - thick + 1);
     g.setColour(c);
@@ -196,6 +198,8 @@ void draw_trace(juce::Graphics& g, const ui::ModTrace& trace, juce::Rectangle<in
         g.fillRect(run);
     }
 }
+
+namespace {
 
 std::string action(ui::ModAction::Kind kind, std::size_t m)
 {

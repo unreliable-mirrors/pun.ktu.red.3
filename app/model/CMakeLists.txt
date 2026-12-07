@@ -30,6 +30,7 @@ add_library(ui_model STATIC
     src/mod_brackets.cpp
     src/mod_targets.cpp
     src/panel_knobs.cpp
+    src/rate_source.cpp
     src/modulators.cpp
     src/note_name.cpp
     src/own_sounds.cpp
