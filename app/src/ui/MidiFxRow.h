@@ -104,6 +104,7 @@ private:
     void rebuild();
     void apply(bool force);
     [[nodiscard]] juce::String strip_look() const;
+    [[nodiscard]] bool rate_mod() const noexcept { return ui::midi_fx_rate_mod(type_, status_.params); } // issue #306
 
     MidiFxRowComponent& owner_;
     engine::MidiFxType type_ = engine::MidiFxType::none;
@@ -115,6 +116,7 @@ private:
     std::string hint_;
     juce::Colour colour_;
     ui::MidiFxDetailLayout layout_;
+    bool laid_rate_mod_ = false;
     std::vector<std::unique_ptr<Control>> controls_;
     std::vector<ui::MidiFxCtlState> shown_;
     juce::String head_look_;
@@ -157,7 +159,13 @@ public:
     // while the row shows (the open detail lists itself as well).
     [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
     // "midifx_fx2": its ON, then its knob controls (kinds included).
-    [[nodiscard]] static ui::KnobPanel knob_panel(std::size_t slot, engine::MidiFxType type);
+    // `rate_mod`: the ARP's source in its Rate's place (issue #306).
+    [[nodiscard]] static ui::KnobPanel knob_panel(std::size_t slot, engine::MidiFxType type, bool rate_mod = false);
+    // The modulator bank's settings, for the ARP's source.
+    [[nodiscard]] std::span<const engine::ModulatorSettings> modulators() const noexcept
+    {
+        return model_.modulators().settings;
+    }
     // The row shows slot `slot`'s tile (no strip in its place).
     [[nodiscard]] bool shows_tile(std::size_t slot) const;
 

@@ -55,7 +55,9 @@
 //              trackfx_[tNN_]comp_* the track compressor; level, pan the
 //                                   channel (no sends since ADR 0245)
 //   MIDI FX    midifx_[tNN_]fxS_<key>   the one parameter the tile writes
-//                                   (midi_fx_set_value), if continuous
+//                                   (midi_fx_set_value), if continuous; none
+//                                   for the ARP's Gate and Swing in Rate MOD
+//                                   (issue #306)
 //   MASTER     master_<ctl>         the master COMP and LIMIT (Ceiling,
 //                                   Release), the master Level. Not
 //                                   Lookahead, the CUE or the click

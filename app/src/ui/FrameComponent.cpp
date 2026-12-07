@@ -527,9 +527,25 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     midi_fx_row_.on_detail_changed = [this] { apply_layout(); };
     // --demo-midi-fx: a real chain on the selected track (engine state), an
     // arp's steps in the view state.
+    // A demo's modulators, their outputs made up (issues #305, #306).
+    const auto demo_modulators = [this](const std::vector<std::pair<std::size_t, engine::ModulatorSettings>>& bank) {
+        if (bank.empty()) {
+            return;
+        }
+        for (const auto& [m, settings] : bank) {
+            (void)model_.set_modulator(m, settings);
+        }
+        model_.set_modulators_overlay([](ui::ViewModel::ModulatorsView& v, double now) {
+            for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+                v.output[m] = ui::demo_modulator_output(v.settings[m], m, now, 120.0);
+                v.sounding[m] = v.settings[m].type != engine::ModType::none && v.settings[m].on;
+            }
+        });
+    };
     if (options_.demo_midi_fx) {
         const auto& d = *options_.demo_midi_fx;
         const auto sel = model_.state().selected;
+        demo_modulators(d.modulators);
         for (const auto type : d.chain) {
             (void)model_.add_midi_fx(sel, type);
         }
@@ -666,17 +682,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
                 (void)model_.set_track_fx_param(sel, slot, p.first, p.second);
             }
         }
-        for (const auto& [m, settings] : d.modulators) { // issue #305
-            (void)model_.set_modulator(m, settings);
-        }
-        if (!d.modulators.empty()) {
-            model_.set_modulators_overlay([](ui::ViewModel::ModulatorsView& v, double now) {
-                for (std::size_t m = 0; m < engine::modulator_count; ++m) {
-                    v.output[m] = ui::demo_modulator_output(v.settings[m], m, now, 120.0);
-                    v.sounding[m] = v.settings[m].type != engine::ModType::none && v.settings[m].on;
-                }
-            });
-        }
+        demo_modulators(d.modulators); // issue #305
         (void)model_.set_track_fx_bypass(sel, d.bypass);
         if (d.comp) {
             (void)model_.set_track_comp_on(sel, true);

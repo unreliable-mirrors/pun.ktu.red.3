@@ -346,9 +346,14 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 arp_rate_.addItem(A::division_name(d, f), 1 + d * A::feel_count + f);
             }
         }
+        constexpr int arp_mod_id = 1 + A::division_count * A::feel_count;
+        arp_rate_.addItem("MOD", arp_mod_id); // issue #306; the source is the MIDI FX row's Rate tile
         arp_rate_.onChange = [this] {
             const int id = arp_rate_.getSelectedId();
-            if (id > 0) {
+            if (id == arp_mod_id) {
+                set_edited_midi_fx_param(A::rate_mode, static_cast<float>(A::rate_mod));
+            } else if (id > 0) {
+                set_edited_midi_fx_param(A::rate_mode, static_cast<float>(A::rate_sync));
                 set_edited_midi_fx_param(A::division, static_cast<float>((id - 1) / A::feel_count));
                 set_edited_midi_fx_param(A::feel, static_cast<float>((id - 1) % A::feel_count));
             }
@@ -2035,8 +2040,10 @@ void DeviceSetupComponent::update_arp_controls()
         return std::clamp(static_cast<int>(std::lround(v[i])), lo, hi);
     };
     arp_mode_.setSelectedId(1 + index(A::mode, 0, A::mode_count - 1), juce::dontSendNotification);
-    arp_rate_.setSelectedId(1 + index(A::division, 0, A::division_count - 1) * A::feel_count +
-                                index(A::feel, 0, A::feel_count - 1),
+    const bool rate_mod = index(A::rate_mode, A::rate_sync, A::rate_mod) == A::rate_mod;
+    arp_rate_.setSelectedId(1 + (rate_mod ? A::division_count * A::feel_count
+                                          : index(A::division, 0, A::division_count - 1) * A::feel_count +
+                                                index(A::feel, 0, A::feel_count - 1)),
                             juce::dontSendNotification);
     arp_octaves_.setSelectedId(index(A::octaves, 1, A::max_octaves), juce::dontSendNotification);
     arp_gate_.setValue(static_cast<double>(v[A::gate]) * 100.0, juce::dontSendNotification);

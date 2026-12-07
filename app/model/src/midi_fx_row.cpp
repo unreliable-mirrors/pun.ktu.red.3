@@ -4,6 +4,7 @@
 #include <pun/ui/midi_fx_row.hpp>
 
 #include <pun/ui/note_name.hpp>
+#include <pun/ui/rate_source.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -73,16 +74,35 @@ int offset_shift(const MidiFxParams& p) noexcept
 // ---------------------------------------------------------------------------
 // The controls
 
-constexpr std::array<MidiFxCtlSpec, 7> arp_controls{{
+// The source (issue #306) takes the Rate's place on MOD. Velocity and Rate
+// Mode come last: the seven before them keep their panel knobs.
+constexpr std::array<MidiFxCtlSpec, 10> arp_controls{{
     {"mode", "Mode", FxCtlKind::choice, 120},
     {"rate", "Rate", FxCtlKind::choice, 72},
+    {"source", "Rate", FxCtlKind::tile, 72},
     {"feel", "Feel", FxCtlKind::choice, 104},
     {"octaves", "Octaves", FxCtlKind::choice, 88},
     {"gate", "Gate", FxCtlKind::tile, 72},
     {"swing", "Swing", FxCtlKind::tile, 72},
     {"latch", "Latch", FxCtlKind::choice, 72},
+    {"velocity", "Velocity", FxCtlKind::tile, 72},
+    {"ratemode", "Rate Mode", FxCtlKind::choice, 80},
 }};
-enum ArpCtl : std::size_t { a_mode, a_rate, a_feel, a_octaves, a_gate, a_swing, a_latch };
+enum ArpCtl : std::size_t {
+    a_mode, a_rate, a_source, a_feel, a_octaves, a_gate, a_swing, a_latch, a_velocity, a_ratemode
+};
+static_assert(ArpMidiEffect::source_count == static_cast<int>(engine::modulator_count));
+
+std::size_t arp_source(const MidiFxParams& p) noexcept
+{
+    return static_cast<std::size_t>(iparam(p, ArpMidiEffect::source, 0, ArpMidiEffect::source_count - 1));
+}
+
+// The ARP's Rate and its source share a place: the one not shown.
+bool control_hidden(MidiFxType type, std::size_t ctl, bool rate_mod) noexcept
+{
+    return type == MidiFxType::arp && ctl == (rate_mod ? a_rate : a_source);
+}
 
 constexpr std::array<MidiFxCtlSpec, 8> chord_controls{{
     {"shape", "Shape", FxCtlKind::choice, 96},
@@ -113,7 +133,8 @@ constexpr std::array<MidiFxCtlSpec, 3> glide_controls{{
 }};
 enum GlideCtl : std::size_t { g_time, g_sync, g_hold };
 
-constexpr std::array<std::string_view, 6> value_keys{"gate", "swing", "strum", "tilt", "offset", "glide_time"};
+constexpr std::array<std::string_view, 8> value_keys{"gate",  "swing", "velocity", "source",
+                                                     "strum", "tilt",  "offset",   "glide_time"};
 
 int glide_sync(const MidiFxParams& p) noexcept
 {
@@ -262,7 +283,24 @@ std::string notes_text(const std::vector<std::uint8_t>& notes, std::size_t max)
 // ---------------------------------------------------------------------------
 // The row
 
-std::string midi_fx_settings(MidiFxType type, const MidiFxParams& p)
+bool midi_fx_rate_mod(MidiFxType type, const MidiFxParams& p) noexcept
+{
+    return type == MidiFxType::arp &&
+           iparam(p, ArpMidiEffect::rate_mode, ArpMidiEffect::rate_sync, ArpMidiEffect::rate_mod) ==
+               ArpMidiEffect::rate_mod;
+}
+
+bool midi_fx_resting(const engine::MidiFxSlotStatus& slot, std::span<const engine::ModulatorSettings> modulators) noexcept
+{
+    if (!midi_fx_rate_mod(slot.type, slot.params)) {
+        return false;
+    }
+    const auto source = arp_source(slot.params);
+    return source < modulators.size() && (modulators[source].type == engine::ModType::none || !modulators[source].on);
+}
+
+std::string midi_fx_settings(MidiFxType type, const MidiFxParams& p,
+                             std::span<const engine::ModulatorSettings> modulators)
 {
     std::string s;
     switch (type) {
@@ -270,8 +308,12 @@ std::string midi_fx_settings(MidiFxType type, const MidiFxParams& p)
         const int octaves = iparam(p, ArpMidiEffect::octaves, 1, ArpMidiEffect::max_octaves);
         s += ArpMidiEffect::mode_name(iparam(p, ArpMidiEffect::mode, 0, ArpMidiEffect::mode_count - 1));
         s += dot;
-        s += ArpMidiEffect::division_name(iparam(p, ArpMidiEffect::division, 0, ArpMidiEffect::division_count - 1),
-                                          iparam(p, ArpMidiEffect::feel, 0, ArpMidiEffect::feel_count - 1));
+        if (midi_fx_rate_mod(type, p)) {
+            s += rate_source_text(arp_source(p), modulators); // issue #306
+        } else {
+            s += ArpMidiEffect::division_name(iparam(p, ArpMidiEffect::division, 0, ArpMidiEffect::division_count - 1),
+                                              iparam(p, ArpMidiEffect::feel, 0, ArpMidiEffect::feel_count - 1));
+        }
         s += dot;
         s += std::to_string(octaves) + " OCT";
         break;
@@ -335,11 +377,12 @@ std::string midi_fx_glide_hint(const engine::MidiFxChainStatus& chain, std::size
 
 MidiFxTileLook midi_fx_tile_look(const engine::MidiFxSlotStatus& slot, const MidiFxStepView& steps,
                                  const std::vector<std::uint8_t>& in, const std::vector<std::uint8_t>& out, bool open,
-                                 bool bypass, std::string_view hint)
+                                 bool bypass, std::string_view hint,
+                                 std::span<const engine::ModulatorSettings> modulators)
 {
     MidiFxTileLook t;
     t.name = midi_fx_name(slot.type);
-    t.settings = midi_fx_settings(slot.type, slot.params);
+    t.settings = midi_fx_settings(slot.type, slot.params, modulators);
     t.on = slot.on;
     t.open = open;
     t.bypassed = bypass;
@@ -364,7 +407,9 @@ MidiFxTileLook midi_fx_tile_look(const engine::MidiFxSlotStatus& slot, const Mid
     }
     switch (slot.type) {
     case MidiFxType::arp:
-        if (steps.playing && steps.steps > 0) {
+        if (midi_fx_resting(slot, modulators)) {
+            t.now = "RESTING"; // issue #306; the settings say why ("M3 OFF")
+        } else if (steps.playing && steps.steps > 0) {
             t.steps = steps.steps;
             t.step = steps.step;
             t.now = "STEP " + std::to_string(steps.step + 1) + "/" + std::to_string(steps.steps) + " " +
@@ -794,6 +839,10 @@ std::vector<std::string> midi_fx_ctl_choices(MidiFxType type, std::size_t ctl)
         case a_feel: out = {"STRAIGHT", "TRIPLET", "DOTTED"}; break;
         case a_octaves: out = {"1", "2", "3", "4"}; break;
         case a_latch: out = {"OFF", "ON"}; break;
+        case a_ratemode:
+            out = {ArpMidiEffect::rate_mode_name(ArpMidiEffect::rate_sync),
+                   ArpMidiEffect::rate_mode_name(ArpMidiEffect::rate_mod)};
+            break;
         default: break;
         }
         break;
@@ -852,6 +901,12 @@ ValueSpec midi_fx_ctl_value_spec(MidiFxType type, std::size_t ctl)
         if (ctl == a_swing) {
             return spec(50.0f, 75.0f, 50.0f, "%");
         }
+        if (ctl == a_velocity) {
+            return spec(0.0f, 100.0f, 100.0f, "%");
+        }
+        if (ctl == a_source) {
+            return rate_source_spec();
+        }
         break;
     case MidiFxType::chord:
         if (ctl == c_strum) {
@@ -877,11 +932,14 @@ ValueSpec midi_fx_ctl_value_spec(MidiFxType type, std::size_t ctl)
     return {};
 }
 
-MidiFxCtlState midi_fx_ctl_state(MidiFxType type, std::size_t ctl, const MidiFxParams& p)
+MidiFxCtlState midi_fx_ctl_state(MidiFxType type, std::size_t ctl, const MidiFxParams& p,
+                                 std::span<const engine::ModulatorSettings> modulators)
 {
     MidiFxCtlState s;
     switch (type) {
     case MidiFxType::arp:
+        // Issue #306: what MOD doesn't use.
+        s.dim = midi_fx_rate_mod(type, p) && (ctl == a_feel || ctl == a_gate || ctl == a_swing);
         switch (ctl) {
         case a_mode: s.index = iparam(p, ArpMidiEffect::mode, 0, ArpMidiEffect::mode_count - 1); break;
         case a_rate: s.index = iparam(p, ArpMidiEffect::division, 0, ArpMidiEffect::division_count - 1); break;
@@ -892,6 +950,12 @@ MidiFxCtlState midi_fx_ctl_state(MidiFxType type, std::size_t ctl, const MidiFxP
         case a_latch:
             s.index = iparam(p, ArpMidiEffect::latch, 0, 1);
             s.active = s.index == 1;
+            break;
+        case a_velocity: s.value = 100.0f * p.values[ArpMidiEffect::velocity]; break;
+        case a_ratemode: s.index = midi_fx_rate_mod(type, p) ? 1 : 0; break;
+        case a_source:
+            s.value = static_cast<float>(arp_source(p));
+            s.text = rate_source_text(arp_source(p), modulators);
             break;
         default: break;
         }
@@ -968,6 +1032,7 @@ MidiFxWrites midi_fx_set_choice(MidiFxType type, std::size_t ctl, int index)
         case a_feel: return {{ArpMidiEffect::feel, f}};
         case a_octaves: return {{ArpMidiEffect::octaves, f + 1.0f}};
         case a_latch: return {{ArpMidiEffect::latch, f}};
+        case a_ratemode: return {{ArpMidiEffect::rate_mode, std::min(f, static_cast<float>(ArpMidiEffect::rate_mod))}};
         default: break;
         }
         break;
@@ -1011,6 +1076,12 @@ MidiFxWrites midi_fx_set_value(MidiFxType type, std::size_t ctl, float value)
         if (ctl == a_swing) {
             return {{ArpMidiEffect::swing, v / 100.0f}};
         }
+        if (ctl == a_velocity) {
+            return {{ArpMidiEffect::velocity, v / 100.0f}};
+        }
+        if (ctl == a_source) {
+            return {{ArpMidiEffect::source, static_cast<float>(rate_source_at(v))}};
+        }
         break;
     case MidiFxType::chord:
         if (ctl == c_strum) {
@@ -1035,6 +1106,17 @@ MidiFxWrites midi_fx_set_value(MidiFxType type, std::size_t ctl, float value)
     return {};
 }
 
+MidiFxWrites midi_fx_press_choice(MidiFxType type, std::size_t ctl, const MidiFxParams& p)
+{
+    if (ctl == a_rate && midi_fx_rate_mod(type, p)) {
+        const int source = next_choice(static_cast<int>(arp_source(p)), ArpMidiEffect::source_count);
+        return {{ArpMidiEffect::source, static_cast<float>(source)}};
+    }
+    const int next = next_choice(midi_fx_ctl_state(type, ctl, p).index,
+                                 static_cast<int>(midi_fx_ctl_choices(type, ctl).size()));
+    return midi_fx_set_choice(type, ctl, next);
+}
+
 MidiFxWrites midi_fx_tap(MidiFxType type, std::size_t ctl, const MidiFxParams& p)
 {
     if (type == MidiFxType::chord && ctl == c_capture) {
@@ -1054,7 +1136,7 @@ MidiFxWrites midi_fx_tap(MidiFxType type, std::size_t ctl, const MidiFxParams& p
     return {};
 }
 
-MidiFxDetailLayout layout_midi_fx_detail(int width, MidiFxType type)
+MidiFxDetailLayout layout_midi_fx_detail(int width, MidiFxType type, bool rate_mod)
 {
     using namespace midi_fx_detail;
     MidiFxDetailLayout l;
@@ -1064,12 +1146,21 @@ MidiFxDetailLayout layout_midi_fx_detail(int width, MidiFxType type)
     const int avail = std::max(0, width - x0 - 8);
     const auto controls = midi_fx_controls(type);
     int sum = 0;
-    for (const auto& c : controls) {
-        sum += c.width;
+    int shown = 0;
+    for (std::size_t i = 0; i < controls.size(); ++i) {
+        if (!control_hidden(type, i, rate_mod)) {
+            sum += controls[i].width;
+            ++shown;
+        }
     }
-    const int gaps = controls.empty() ? 0 : static_cast<int>(controls.size() - 1) * gap;
+    const int gaps = std::max(0, shown - 1) * gap;
     int x = x0;
-    for (const auto& c : controls) {
+    for (std::size_t i = 0; i < controls.size(); ++i) {
+        if (control_hidden(type, i, rate_mod)) {
+            l.controls.emplace_back();
+            continue;
+        }
+        const auto& c = controls[i];
         int w = c.width;
         if (sum + gaps > avail && sum > 0) {
             w = std::max(min_target_px, (c.width * (avail - gaps)) / sum);
@@ -1082,12 +1173,12 @@ MidiFxDetailLayout layout_midi_fx_detail(int width, MidiFxType type)
     return l;
 }
 
-std::vector<std::size_t> midi_fx_knob_controls(MidiFxType type)
+std::vector<std::size_t> midi_fx_knob_controls(MidiFxType type, bool rate_mod)
 {
     std::vector<std::size_t> out;
     const auto specs = midi_fx_controls(type);
     for (std::size_t i = 0; i < specs.size(); ++i) {
-        if (specs[i].kind != FxCtlKind::tap) {
+        if (specs[i].kind != FxCtlKind::tap && !control_hidden(type, i, rate_mod)) {
             out.push_back(i); // tiles and choices (issue #239, ADR 0279); not CAPTURE, the nudges
         }
     }
@@ -1122,15 +1213,22 @@ std::vector<StepSegment> step_segments(const MidiFxStepView& steps, std::size_t 
 
 std::vector<std::string> midi_fx_strip_lines(const engine::MidiFxSlotStatus& slot, const MidiFxStepView& steps,
                                              const std::vector<std::uint8_t>& in, const std::vector<std::uint8_t>& out,
-                                             std::string_view hint)
+                                             std::string_view hint, std::span<const engine::ModulatorSettings> modulators)
 {
     std::vector<std::string> lines;
     const std::string io = "IN " + notes_text(in, 6) + "  >  OUT " + notes_text(out, 8);
     switch (slot.type) {
     case MidiFxType::arp:
-        if (steps.playing && steps.steps > 0) {
+        if (midi_fx_resting(slot, modulators)) { // issue #306
+            const auto source = arp_source(slot.params);
+            lines.push_back(rate_source_text(source, {}) +
+                            (modulators[source].type == engine::ModType::none ? " IS EMPTY" : " IS OFF") +
+                            ": THE ARP RESTS");
+        } else if (steps.playing && steps.steps > 0) {
             lines.push_back("STEP " + std::to_string(steps.step + 1) + "/" + std::to_string(steps.steps) + "  " +
                             note_name(steps.pitch));
+        } else if (midi_fx_rate_mod(slot.type, slot.params) && !in.empty()) {
+            lines.push_back("WAITING FOR " + rate_source_text(arp_source(slot.params), modulators) + " TO REACH 50%");
         } else if (slot.params.values[ArpMidiEffect::latch] >= 0.5f) {
             lines.push_back("LATCH ON: PLAY TO HOLD NOTES");
         } else {
@@ -1311,6 +1409,20 @@ std::optional<MidiFxDemo> parse_midi_fx_demo(std::string_view name)
         d.chain = {T::arp, T::chord};
         d.params = {{0, {ArpMidiEffect::mode, 2.0f}}, {0, {ArpMidiEffect::octaves, 2.0f}},
                     {0, {ArpMidiEffect::gate, 0.75f}}, {0, {ArpMidiEffect::swing, 0.58f}}};
+        d.open = 0;
+        d.steps = true;
+        d.keys = {60, 64, 67};
+    } else if (name == "arpmod" || name == "arpmodoff") { // issue #306
+        const bool off = name == "arpmodoff";
+        d.chain = {T::arp, T::chord};
+        d.params = {{0, {ArpMidiEffect::mode, 2.0f}},
+                    {0, {ArpMidiEffect::octaves, 2.0f}},
+                    {0, {ArpMidiEffect::velocity, 0.8f}},
+                    {0, {ArpMidiEffect::rate_mode, static_cast<float>(ArpMidiEffect::rate_mod)}},
+                    {0, {ArpMidiEffect::source, off ? 2.0f : 8.0f}}};
+        auto lfo = engine::default_modulator_settings(engine::ModType::lfo);
+        lfo.on = false;
+        d.modulators = {{2, lfo}, {8, engine::default_modulator_settings(engine::ModType::step)}};
         d.open = 0;
         d.steps = true;
         d.keys = {60, 64, 67};

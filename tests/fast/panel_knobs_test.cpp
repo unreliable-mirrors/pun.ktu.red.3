@@ -290,16 +290,19 @@ TEST_CASE("panel knobs: a TRACK FX slot's tiles in reading order, the 400 row's 
     CHECK(u::track_fx_knob_controls(1920, H::normal, 0, T::none).empty());
 
     // MIDI FX: the tile knobs and the choices in the order shown (issue #239:
-    // ARP's Mode, Rate, Feel, Octaves, Gate, Swing, Latch); not the taps.
-    const auto midi_keys = [](e::MidiFxType type) {
+    // ARP's Mode, Rate, Feel, Octaves, Gate, Swing, Latch; issue #306:
+    // Velocity, Rate Mode, and on MOD the source on the Rate's knob); not the taps.
+    const auto midi_keys = [](e::MidiFxType type, bool rate_mod = false) {
         std::vector<std::string> out;
-        for (const auto c : u::midi_fx_knob_controls(type)) {
+        for (const auto c : u::midi_fx_knob_controls(type, rate_mod)) {
             out.emplace_back(u::midi_fx_controls(type)[c].key);
         }
         return out;
     };
     CHECK(midi_keys(e::MidiFxType::arp) ==
-          std::vector<std::string>{"mode", "rate", "feel", "octaves", "gate", "swing", "latch"});
+          std::vector<std::string>{"mode", "rate", "feel", "octaves", "gate", "swing", "latch", "velocity", "ratemode"});
+    CHECK(midi_keys(e::MidiFxType::arp, true) ==
+          std::vector<std::string>{"mode", "source", "feel", "octaves", "gate", "swing", "latch", "velocity", "ratemode"});
     CHECK(midi_keys(e::MidiFxType::chord) ==
           std::vector<std::string>{"shape", "inversion", "voicing", "strum", "sync", "direction", "tilt"}); // no CAPTURE
     CHECK(midi_keys(e::MidiFxType::offset) == std::vector<std::string>{"offset", "units"});            // no nudges

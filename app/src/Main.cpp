@@ -61,7 +61,7 @@
 //                        "-zooming" set the wave's view, then "-p<n>" shows the
 //                        controls' page n, e.g. ab-zoom-p2), playheads in the view state
 //   --demo-midi-fx=<s>   debug: a MIDI FX chain on the selected track (engine state) in a state of the row
-//                        (empty, n1-n4, arp, chord, armed, offset, off, bypass, latch, edit, add, replace)
+//                        (empty, n1-n4, arp, arpmod, arpmodoff, chord, armed, offset, off, bypass, latch, edit, add, replace)
 //   --demo-clip-bar=<s>  debug: a sound and a clip on the selected track in a CLIP BAR state (steps, empty,
 //                        playing, armed, rec, linked, copy, recent, undo, heard; issue #85; quarter,
 //                        half, bar: steps at 1/4, 1/2, 1 BAR, issue #132)

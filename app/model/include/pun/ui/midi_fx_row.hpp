@@ -30,10 +30,16 @@
 // - MIDI learn: app actions by slot that follow the selected track
 //   ("midifx_fx2_gate"), or pinned to an engine track ("midifx_t03_fx1_latch");
 //   knobs are value actions (a CC sets them, every move).
+// - The ARP's Rate on MOD (issue #306, ADR 0348): the Rate tile is a knob
+//   that picks the modulator ("source", M1..M16, rate_source.hpp) in the
+//   choice's place; Feel, Gate and Swing are dimmed and keep their values.
+//   A learned press on Rate steps what the tile shows: the division, or on
+//   MOD the modulator.
 //
 // Message thread only.
 
 #include <pun/engine/midi_fx.hpp>
+#include <pun/engine/mod_matrix.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/view_state.hpp>
@@ -83,9 +89,18 @@ struct MidiFxFlow {
 // ---------------------------------------------------------------------------
 // The row
 
-// The key settings line: "UP-DN · 1/16 · 2 OCT", "MAJ · INV 1 · OPEN",
-// "+7 ST" / "+1 OCT", "80 MS" / "1/16 · HOLD".
-[[nodiscard]] std::string midi_fx_settings(engine::MidiFxType type, const engine::MidiFxParams& params);
+// Issue #306 (ADR 0348). The ARP's Rate is on MOD (false for other types).
+[[nodiscard]] bool midi_fx_rate_mod(engine::MidiFxType type, const engine::MidiFxParams& params) noexcept;
+// The ARP rests: its Rate is on MOD and the source is empty or OFF.
+// `modulators`, here and below: the bank's settings (ModulatorsView::settings);
+// empty: not known (no rest, "M9" alone).
+[[nodiscard]] bool midi_fx_resting(const engine::MidiFxSlotStatus& slot,
+                                   std::span<const engine::ModulatorSettings> modulators) noexcept;
+
+// The key settings line: "UP-DN · 1/16 · 2 OCT" (on MOD "UP-DN · M9 STEP ·
+// 2 OCT"), "MAJ · INV 1 · OPEN", "+7 ST" / "+1 OCT", "80 MS" / "1/16 · HOLD".
+[[nodiscard]] std::string midi_fx_settings(engine::MidiFxType type, const engine::MidiFxParams& params,
+                                           std::span<const engine::ModulatorSettings> modulators = {});
 
 // GLIDE's hint (ADR 0205): an ARP or CHORD after the GLIDE in `slot` makes
 // notes of its own, which don't glide: "ARP AFTER: NO GLIDE" (the first one
@@ -96,7 +111,8 @@ struct MidiFxFlow {
 struct MidiFxTileLook {
     std::string name;      // "ARP"
     std::string settings;  // the key settings
-    std::string now;       // what goes through now: "STEP 3/8 E4", "C3 > C3 E3 G3", "PLAY A CHORD";
+    std::string now;       // what goes through now: "STEP 3/8 E4", "C3 > C3 E3 G3", "PLAY A CHORD",
+                           // "RESTING" (midi_fx_resting);
                            // GLIDE's hint when it has one ("ARP AFTER: NO GLIDE")
     bool on = true;        // off: 40% with a hollow square
     bool open = false;     // its detail is open: the only filled tile
@@ -111,7 +127,8 @@ struct MidiFxTileLook {
 [[nodiscard]] MidiFxTileLook midi_fx_tile_look(const engine::MidiFxSlotStatus& slot, const MidiFxStepView& steps,
                                                const std::vector<std::uint8_t>& in,
                                                const std::vector<std::uint8_t>& out, bool open, bool bypass,
-                                               std::string_view hint = {});
+                                               std::string_view hint = {},
+                                               std::span<const engine::ModulatorSettings> modulators = {});
 
 namespace midi_fx_row {
 inline constexpr int pad = 4;        // above and below the tiles
@@ -299,17 +316,23 @@ struct MidiFxCtlState {
     int index = 0;       // choices
     float value = 0.0f;  // tiles, in the ValueSpec's units
     bool active = false; // a latched LATCH, an armed CAPTURE: inverted
-    bool dim = false;    // 40%: not in use (Strum in ms while synced)
-    std::string text;    // a tap button's word; a tile's readout when set (GLIDE's Time synced: "1/16")
+    bool dim = false;    // 40%: not in use (Strum in ms while synced; the ARP's Feel, Gate, Swing on MOD)
+    std::string text;    // a tap button's word; a tile's readout when set (GLIDE's Time synced: "1/16";
+                         // the ARP's source: "M9 STEP")
     friend bool operator==(const MidiFxCtlState&, const MidiFxCtlState&) = default;
 };
 [[nodiscard]] MidiFxCtlState midi_fx_ctl_state(engine::MidiFxType type, std::size_t ctl,
-                                               const engine::MidiFxParams& params);
+                                               const engine::MidiFxParams& params,
+                                               std::span<const engine::ModulatorSettings> modulators = {});
 
 // The parameter writes (index, value) for a control set by the player.
 using MidiFxWrites = std::vector<std::pair<std::size_t, float>>;
 [[nodiscard]] MidiFxWrites midi_fx_set_choice(engine::MidiFxType type, std::size_t ctl, int index);
 [[nodiscard]] MidiFxWrites midi_fx_set_value(engine::MidiFxType type, std::size_t ctl, float value);
+// A learned press on a choice: the next option, round to the first; the
+// ARP's Rate on MOD: the next modulator (issue #306).
+[[nodiscard]] MidiFxWrites midi_fx_press_choice(engine::MidiFxType type, std::size_t ctl,
+                                                const engine::MidiFxParams& params);
 // A tap: CAPTURE arms or disarms, OFFSET's -1 / +1 / 0 nudge (by an octave
 // in OCTAVES).
 [[nodiscard]] MidiFxWrites midi_fx_tap(engine::MidiFxType type, std::size_t ctl, const engine::MidiFxParams& params);
@@ -326,18 +349,20 @@ inline constexpr int bottom = 8;
 
 struct MidiFxDetailLayout {
     Rect head;                  // the effect's name, its slot, ON / OFF
-    std::vector<Rect> controls; // in midi_fx_controls() order
+    std::vector<Rect> controls; // in midi_fx_controls() order; empty: not shown (the ARP's Rate or its source)
     Rect strip;                 // the step strip, the chord, IN -> OUT
 };
 // The detail of an effect of `type` in a `width` x 160 block (block
 // coordinates). Controls narrower than their width only when the block
-// is (never under 44 px).
-[[nodiscard]] MidiFxDetailLayout layout_midi_fx_detail(int width, engine::MidiFxType type);
+// is (never under 44 px). `rate_mod` (midi_fx_rate_mod): the ARP's source
+// in its Rate's place.
+[[nodiscard]] MidiFxDetailLayout layout_midi_fx_detail(int width, engine::MidiFxType type, bool rate_mod = false);
 // Issue #236 (ADR 0275): a slot's controls on panel knobs, as indices into
 // midi_fx_controls(): its tile knobs and (issue #239, ADR 0279) its choices
 // in the order shown (the taps left out: CAPTURE, the nudges). The slot's
-// panel puts its ON before them.
-[[nodiscard]] std::vector<std::size_t> midi_fx_knob_controls(engine::MidiFxType type);
+// panel puts its ON before them. The ARP's Rate, or with `rate_mod` its
+// source, is on the same knob (issue #306).
+[[nodiscard]] std::vector<std::size_t> midi_fx_knob_controls(engine::MidiFxType type, bool rate_mod = false);
 
 // The ARP's step strip: one segment per step of the pattern (a window of at
 // most `max` around the step playing), with the pitch seen there.
@@ -352,12 +377,14 @@ struct StepSegment {
 // The detail's strip lines for the CHORD and the OFFSET (and the ARP's
 // line over its segments): e.g. "IN C3  >  OUT C3 E3 G3", "CHORD 0 4 7";
 // GLIDE's: "MONO · SLIDE 80 MS", then its hint (midi_fx_glide_hint) in
-// place of IN -> OUT when it has one.
+// place of IN -> OUT when it has one; the ARP's on MOD names the modulator
+// it waits for, or why it rests ("M3 IS OFF: THE ARP RESTS").
 [[nodiscard]] std::vector<std::string> midi_fx_strip_lines(const engine::MidiFxSlotStatus& slot,
                                                            const MidiFxStepView& steps,
                                                            const std::vector<std::uint8_t>& in,
                                                            const std::vector<std::uint8_t>& out,
-                                                           std::string_view hint = {});
+                                                           std::string_view hint = {},
+                                                           std::span<const engine::ModulatorSettings> modulators = {});
 
 // ---------------------------------------------------------------------------
 // MIDI learn (0059: SEL FX 1-4 and their controls follow the selected track
@@ -378,7 +405,7 @@ struct MidiFxAction {
 // "midifx_copy", "midifx_paste", "midifx_undo" (never pinned).
 [[nodiscard]] std::string midi_fx_action_name(const MidiFxAction& action);
 [[nodiscard]] std::optional<MidiFxAction> parse_midi_fx_action(std::string_view name);
-// A knob (Gate, Swing, Strum, Vel Tilt, Offset, Time): learned as a value action.
+// A knob (Gate, Swing, Velocity, the ARP's source, Strum, Vel Tilt, Offset, Time): learned as a value action.
 [[nodiscard]] bool is_midi_fx_value_action(std::string_view name);
 
 // ---------------------------------------------------------------------------
@@ -401,12 +428,16 @@ struct MidiFxDemo {
     // UNDO held).
     std::optional<engine::MidiFxType> clipboard;
     std::optional<std::size_t> paste_at;
+    // Issue #306: modulators in the bank (modulator, settings), their outputs
+    // made up (as TrackFxDemo's).
+    std::vector<std::pair<std::size_t, engine::ModulatorSettings>> modulators;
 };
 // empty, n1, n2, n3, n4, arp, chord, armed, offset, off, bypass, latch, edit, add, replace,
 // glide (GLIDE, then an ARP: the hint); issue #234: pasteadd (n2 with + ADD
 // and an ARP on the clipboard: PASTE ARP first), pasteedit (edit with it:
 // COPY, PASTE ARP), pasted (n3, the ARP pasted over slot 2's CHORD: the note
-// beside it and UNDO), pasted4 (n4, pasted over slot 4: the note before it).
+// beside it and UNDO), pasted4 (n4, pasted over slot 4: the note before it);
+// issue #306: arpmod (an ARP on M9, a STEP), arpmodoff (on M3, OFF: resting).
 [[nodiscard]] std::optional<MidiFxDemo> parse_midi_fx_demo(std::string_view name);
 // The arp's steps for the demo (an UP-DN C3 E3 G3 2 OCT, 1/16 at 120 BPM).
 void demo_midi_fx_steps(ViewState& state, std::size_t track, double now_ms);

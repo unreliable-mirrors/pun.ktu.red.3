@@ -137,6 +137,9 @@ std::optional<ModAddress> midi_fx_target(const ViewModel& model, const MidiFxAct
     if (!ctl || midi_fx_controls(type)[*ctl].kind != FxCtlKind::tile) {
         return std::nullopt;
     }
+    if (type == engine::MidiFxType::arp && midi_fx_ctl_state(type, *ctl, chain.slots[a.slot].params).dim) {
+        return std::nullopt; // not in use: Gate and Swing in Rate MOD (issue #306)
+    }
     const auto param = single_param(midi_fx_set_value(type, *ctl, midi_fx_ctl_value_spec(type, *ctl).min));
     if (!param || engine::midi_fx_mod_spec(type, *param) == nullptr) {
         return std::nullopt;

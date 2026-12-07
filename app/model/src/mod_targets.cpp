@@ -10,6 +10,7 @@
 #include <pun/engine/midi_fx.hpp>
 #include <pun/engine/reverb_network.hpp>
 #include <pun/engine/track_compressor.hpp>
+#include <pun/ui/midi_fx_row.hpp>
 #include <pun/ui/track_fx.hpp>
 
 #include <algorithm>
@@ -100,7 +101,8 @@ constexpr std::array<std::string_view, 8> eq_names{"LOW CUT",  "LOW GAIN", "LOW 
 constexpr std::array<std::string_view, 8> slot_comp_names{"THRESH", "RATIO",  "ATTACK", "RELEASE",
                                                           "MAKEUP", "KNEE",   "KEY",    "KEY HPF"};
 // MIDI FX by type (midi_fx.hpp).
-constexpr std::array<std::string_view, 7> arp_names{"MODE", "DIVISION", "FEEL", "OCTAVES", "GATE", "SWING", "LATCH"};
+constexpr std::array<std::string_view, 8> arp_names{"MODE", "DIVISION", "FEEL",  "OCTAVES",
+                                                    "GATE", "SWING",    "LATCH", "VELOCITY"}; // issue #304
 constexpr std::array<std::string_view, 8> chord_names{"SHAPE",      "INVERSION", "VOICING",  "STRUM",
                                                       "STRUM SYNC", "STRUM DIR", "VEL TILT", "CUSTOM"};
 constexpr std::array<std::string_view, 2> offset_names{"OFFSET", "MODE"};
@@ -440,9 +442,14 @@ std::string_view idle_rate(const ModAddress& a, std::uint8_t kind, const engine:
 }
 
 // Issue #305 (ADR 0348): TREMOLO's and AUTOPAN's FREE Rate and Phase, which
-// do nothing while the Rate is on MOD.
+// do nothing while the Rate is on MOD; the ARP's Gate and Swing (issue #306).
 bool rate_mod_idles(const ModAddress& a, std::uint8_t kind) noexcept
 {
+    if (a.domain == ModDomain::midi_fx) {
+        using A = engine::ArpMidiEffect;
+        return static_cast<engine::MidiFxType>(kind) == engine::MidiFxType::arp &&
+               (a.param == A::gate || a.param == A::swing);
+    }
     using T = engine::TremoloEffect; // AUTOPAN's the same indices (track_fx.cpp)
     return a.domain == ModDomain::track_fx && engine::effect_has_rate_source(static_cast<engine::EffectType>(kind)) &&
            (a.param == T::free_hz || a.param == T::stereo_phase);
@@ -755,9 +762,15 @@ std::vector<ModTargetRow> mod_target_rows(const ViewModel& model, std::size_t mo
         c.rate_mod = false;
         if (rate_mod_idles(a.target, kind)) {
             const auto where = r != nullptr ? r->resolved : resolved_of(a, c);
-            const auto& shown = model.track_fx();
-            const auto chain = shown.track == where.track ? shown.chain : model.track_fx_of(where.track).chain;
-            c.rate_mod = where.slot < chain.slots.size() && track_fx_rate_mod(chain.slots[where.slot]);
+            if (a.target.domain == ModDomain::midi_fx) {
+                const auto chain = model.track_midi_fx(where.track);
+                c.rate_mod = where.slot < chain.slots.size() &&
+                             midi_fx_rate_mod(chain.slots[where.slot].type, chain.slots[where.slot].params);
+            } else {
+                const auto& shown = model.track_fx();
+                const auto chain = shown.track == where.track ? shown.chain : model.track_fx_of(where.track).chain;
+                c.rate_mod = where.slot < chain.slots.size() && track_fx_rate_mod(chain.slots[where.slot]);
+            }
         }
         rows.push_back(mod_target_row(a, r, kind, c));
     }

@@ -6,7 +6,7 @@
 // A Rate's MOD source (issue #305, ADR 0348): the modulator, M1..M16, an
 // effect's Rate follows. The effect's Rate control picks it (a stepped tile
 // knob, 0..15) and reads it with its type. TREMOLO and AUTOPAN (TRACK FX)
-// use it.
+// and the ARP (MIDI FX, issue #306) use it.
 
 #include <pun/engine/mod_matrix.hpp>
 #include <pun/ui/controls.hpp>

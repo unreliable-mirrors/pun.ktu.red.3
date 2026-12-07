@@ -262,12 +262,17 @@ void MidiFxRowComponent::after_change()
     ui_.validate_paste(chain()); // issue #234
     const auto t = track();
     static const std::array<ui::MidiFxStepView, ui::midi_fx_slots> no_steps{};
-    const auto& steps = t < ui::max_tracks ? model_.state().tracks[t].fx_steps : no_steps;
+    auto steps = t < ui::max_tracks ? model_.state().tracks[t].fx_steps : no_steps;
+    for (std::size_t i = 0; i < ui::midi_fx_slots; ++i) {
+        // Issue #306: an ARP whose source went empty or OFF plays nothing (its last step was never ended).
+        steps[i].playing = steps[i].playing && !ui::midi_fx_resting(chain().slots[i], modulators());
+    }
     flow_ = ui::midi_fx_flow(chain(), steps, keys_);
     for (std::size_t i = 0; i < ui::midi_fx_slots; ++i) {
         hints_[i] = i < n ? ui::midi_fx_glide_hint(chain(), i) : std::string{};
         looks_[i] = i < n ? ui::midi_fx_tile_look(chain().slots[i], steps[i], flow_.in[i], flow_.out[i],
-                                                  ui_.open() && *ui_.open() == i, chain().bypass, hints_[i])
+                                                  ui_.open() && *ui_.open() == i, chain().bypass, hints_[i],
+                                                  modulators())
                           : ui::MidiFxTileLook{};
     }
     const bool open = detail_open();
@@ -581,9 +586,7 @@ void MidiFxRowComponent::perform(const ui::MidiFxAction& action, const engine::A
             break;
         case FxCtlKind::choice:
             if (press) {
-                const int next = ui::next_choice(ui::midi_fx_ctl_state(s.type, *ctl, s.params).index,
-                                                 static_cast<int>(ui::midi_fx_ctl_choices(s.type, *ctl).size()));
-                write(t, action.slot, ui::midi_fx_set_choice(s.type, *ctl, next));
+                write(t, action.slot, ui::midi_fx_press_choice(s.type, *ctl, s.params));
             }
             break;
         case FxCtlKind::tap:
@@ -679,19 +682,21 @@ void MidiFxRowComponent::set_choice(const ui::MidiFxAction& action, int option)
     after_change();
 }
 
-ui::KnobPanel MidiFxRowComponent::knob_panel(std::size_t slot, MidiFxType type)
+ui::KnobPanel MidiFxRowComponent::knob_panel(std::size_t slot, MidiFxType type, bool rate_mod)
 {
-    // The kinds by type, worked out once (message thread only).
-    static std::vector<std::pair<MidiFxType, std::vector<ui::KnobControlKind>>> kinds_by_type;
-    auto it = std::find_if(kinds_by_type.begin(), kinds_by_type.end(), [&](const auto& k) { return k.first == type; });
+    // The kinds by type (and the ARP's Rate Mode), worked out once (message thread only).
+    const std::pair<MidiFxType, bool> cache_key{type, rate_mod};
+    static std::vector<std::pair<std::pair<MidiFxType, bool>, std::vector<ui::KnobControlKind>>> kinds_by_type;
+    auto it = std::find_if(kinds_by_type.begin(), kinds_by_type.end(),
+                           [&](const auto& k) { return k.first == cache_key; });
     if (it == kinds_by_type.end()) {
         std::vector<ui::KnobControlKind> kinds;
-        for (const auto c : ui::midi_fx_knob_controls(type)) {
+        for (const auto c : ui::midi_fx_knob_controls(type, rate_mod)) {
             kinds.push_back(ui::midi_fx_controls(type)[c].kind == FxCtlKind::choice
                                 ? ui::choice_kind(ui::midi_fx_ctl_choices(type, c))
                                 : ui::KnobControlKind{});
         }
-        kinds_by_type.emplace_back(type, std::move(kinds));
+        kinds_by_type.emplace_back(cache_key, std::move(kinds));
         it = kinds_by_type.end() - 1;
     }
     ui::KnobPanel p;
@@ -704,7 +709,7 @@ ui::KnobPanel MidiFxRowComponent::knob_panel(std::size_t slot, MidiFxType type)
     on.slot = slot;
     p.add(ui::midi_fx_action_name(on), ui::KnobControlKind::toggle());
     const auto specs = ui::midi_fx_controls(type);
-    const auto ctls = ui::midi_fx_knob_controls(type);
+    const auto ctls = ui::midi_fx_knob_controls(type, rate_mod);
     for (std::size_t k = 0; k < ctls.size(); ++k) {
         ui::MidiFxAction a;
         a.kind = ui::MidiFxAction::Kind::control;
@@ -728,7 +733,7 @@ std::vector<ui::KnobPanel> MidiFxRowComponent::knob_panels() const
         if (type == MidiFxType::none) {
             continue;
         }
-        auto p = knob_panel(i, type);
+        auto p = knob_panel(i, type, ui::midi_fx_rate_mod(type, chain().slots[i].params));
         if (shows_tile(i)) {
             const auto& t = layout_.tiles[i];
             p.areas.push_back(ui::Rect{t.x - 2, t.y - 2, t.w + 4, t.h + 4}); // the gap round it too
@@ -1205,6 +1210,7 @@ void MidiFxDetailComponent::rebuild()
         case FxCtlKind::tile: {
             auto knob = std::make_unique<TileKnob>(str(s.label), ui::midi_fx_ctl_value_spec(type_, i), 0.0f);
             knob->on_change = [this, i](float v) { owner_.detail_value(slot_, i, v); };
+            knob->set_source(s.key == "source"); // issue #306: M9 over STEP, lavender
             c = std::move(knob);
             break;
         }
@@ -1237,7 +1243,7 @@ std::vector<ui::KnobPanel> MidiFxDetailComponent::knob_panels() const
     if (!open || *open != slot_ || type_ == MidiFxType::none || !isVisible() || getHeight() <= 0) {
         return {};
     }
-    auto p = MidiFxRowComponent::knob_panel(slot_, type_);
+    auto p = MidiFxRowComponent::knob_panel(slot_, type_, rate_mod());
     p.areas.push_back(ui::Rect{0, 0, getWidth(), getHeight()});
     // The ON: the row's ON square wears its tag while the row shows the
     // slot's tile; else the head's ON / OFF line (at its right end, clear of
@@ -1248,7 +1254,7 @@ std::vector<ui::KnobPanel> MidiFxDetailComponent::knob_panels() const
         const auto on = on_line();
         p.control_rects.push_back(ui::Rect{on.getX(), on.getY(), on.getWidth(), on.getHeight()});
     }
-    for (const auto c : ui::midi_fx_knob_controls(type_)) {
+    for (const auto c : ui::midi_fx_knob_controls(type_, rate_mod())) {
         const auto* ctl = c < controls_.size() ? controls_[c].get() : nullptr;
         const auto b = ctl != nullptr && ctl->isVisible() ? ctl->getBounds() : juce::Rectangle<int>();
         p.control_rects.push_back(ui::Rect{b.getX(), b.getY(), b.getWidth(), b.getHeight()});
@@ -1294,10 +1300,13 @@ void MidiFxDetailComponent::update(std::size_t slot, const engine::MidiFxSlotSta
         repaint();
     }
     apply(rebuilt);
+    if (rate_mod() != laid_rate_mod_) {
+        resized(); // issue #306: the ARP's source in its Rate's place, or back
+    }
     // The head and the strip repaint only when what they show changes.
     juce::String head;
-    head << static_cast<int>(slot) << str(ui::midi_fx_settings(type_, status_.params)) << (status_.on ? 1 : 0)
-         << static_cast<int>(colour_.getARGB());
+    head << static_cast<int>(slot) << str(ui::midi_fx_settings(type_, status_.params, owner_.modulators()))
+         << (status_.on ? 1 : 0) << static_cast<int>(colour_.getARGB());
     if (head != head_look_) {
         head_look_ = head;
         repaint(to_juce(layout_.head));
@@ -1312,7 +1321,7 @@ void MidiFxDetailComponent::update(std::size_t slot, const engine::MidiFxSlotSta
 juce::String MidiFxDetailComponent::strip_look() const
 {
     juce::String k;
-    for (const auto& line : ui::midi_fx_strip_lines(status_, steps_, in_, out_, hint_)) {
+    for (const auto& line : ui::midi_fx_strip_lines(status_, steps_, in_, out_, hint_, owner_.modulators())) {
         k << str(line) << "|";
     }
     if (type_ == MidiFxType::arp) {
@@ -1328,7 +1337,7 @@ void MidiFxDetailComponent::apply(bool force)
 {
     const auto specs = ui::midi_fx_controls(type_);
     for (std::size_t i = 0; i < controls_.size(); ++i) {
-        const auto s = ui::midi_fx_ctl_state(type_, i, status_.params);
+        const auto s = ui::midi_fx_ctl_state(type_, i, status_.params, owner_.modulators());
         if (!force && s == shown_[i]) {
             continue;
         }
@@ -1347,7 +1356,7 @@ void MidiFxDetailComponent::apply(bool force)
                 knob->set_value(s.value);
             }
             if (s.text != shown_[i].text || force) {
-                // GLIDE's Time while synced reads the note value.
+                // GLIDE's Time while synced reads the note value; the ARP's source "M9 STEP".
                 if (s.text.empty()) {
                     knob->set_format({});
                 } else {
@@ -1369,7 +1378,8 @@ void MidiFxDetailComponent::apply(bool force)
 
 void MidiFxDetailComponent::resized()
 {
-    layout_ = ui::layout_midi_fx_detail(getWidth(), type_);
+    laid_rate_mod_ = rate_mod();
+    layout_ = ui::layout_midi_fx_detail(getWidth(), type_, laid_rate_mod_);
     const auto specs = ui::midi_fx_controls(type_);
     for (std::size_t i = 0; i < controls_.size() && i < layout_.controls.size(); ++i) {
         auto r = to_juce(layout_.controls[i]);
@@ -1377,6 +1387,7 @@ void MidiFxDetailComponent::resized()
             r = r.withTrimmedTop(ui::midi_fx_detail::label_h); // the label line is drawn here
         }
         controls_[i]->setBounds(r);
+        controls_[i]->setVisible(!layout_.controls[i].empty());
     }
     repaint();
 }
@@ -1424,8 +1435,8 @@ void MidiFxDetailComponent::paint(juce::Graphics& g)
         text_cache::draw_fitted(g, str(ui::midi_fx_name(type_)), r.removeFromTop(28), juce::Justification::centredLeft, 1,
                                 0.7f, ink);
         g.setFont(theme::font(12.0f));
-        text_cache::draw_fitted(g, str(ui::midi_fx_settings(type_, status_.params)), r.removeFromTop(34),
-                                juce::Justification::topLeft, 2, 0.7f, ink);
+        text_cache::draw_fitted(g, str(ui::midi_fx_settings(type_, status_.params, owner_.modulators())),
+                                r.removeFromTop(34), juce::Justification::topLeft, 2, 0.7f, ink);
         text_cache::draw(g, status_.on ? "ON" : "OFF", on_line(), juce::Justification::topLeft, false, ink);
     }
     // The taps' label lines (the knobs and choices draw their own); a label
@@ -1444,7 +1455,7 @@ void MidiFxDetailComponent::paint(juce::Graphics& g)
     }
     // The strip.
     const auto strip = to_juce(layout_.strip);
-    const auto lines = ui::midi_fx_strip_lines(status_, steps_, in_, out_, hint_);
+    const auto lines = ui::midi_fx_strip_lines(status_, steps_, in_, out_, hint_, owner_.modulators());
     const bool armed = type_ == MidiFxType::chord && ui::midi_fx_ctl_state(type_, 1, status_.params).active;
     if (armed) {
         g.setColour(theme::dim(colour_));
@@ -1504,6 +1515,9 @@ void MidiFxDetailComponent::paintOverChildren(juce::Graphics& g)
     }
     const auto specs = ui::midi_fx_controls(type_);
     for (std::size_t i = 0; i < specs.size() && i < layout_.controls.size(); ++i) {
+        if (layout_.controls[i].empty()) {
+            continue; // the ARP's Rate or its source, the one not shown
+        }
         ui::MidiFxAction a;
         a.kind = ui::MidiFxAction::Kind::control;
         a.slot = slot_;

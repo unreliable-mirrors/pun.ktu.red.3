@@ -98,6 +98,10 @@ TEST_CASE("midi fx row: the row and the detail fit 44 px targets at 1280 and 192
             REQUIRE(d.controls.size() == pun::ui::midi_fx_controls(type).size());
             for (std::size_t i = 0; i < d.controls.size(); ++i) {
                 const auto& r = d.controls[i];
+                if (type == MidiFxType::arp && i == ctl(type, "source")) {
+                    CHECK(r.empty()); // in the Rate's place on MOD only (issue #306)
+                    continue;
+                }
                 CHECK(r.w >= 44);
                 CHECK(r.h == pun::ui::midi_fx_detail::row_h);
                 CHECK(r.right() <= width);
@@ -212,7 +216,7 @@ TEST_CASE("midi fx row: each effect's controls show and write its parameters", "
 {
     // ARP.
     auto p = pun::engine::default_midi_fx_params(MidiFxType::arp);
-    CHECK(pun::ui::midi_fx_controls(MidiFxType::arp).size() == 7);
+    CHECK(pun::ui::midi_fx_controls(MidiFxType::arp).size() == 10); // the Rate and its source share a place
     CHECK(pun::ui::midi_fx_ctl_state(MidiFxType::arp, ctl(MidiFxType::arp, "rate"), p).index == 2); // 1/16
     CHECK(pun::ui::midi_fx_ctl_choices(MidiFxType::arp, ctl(MidiFxType::arp, "mode")).size() == 5);
     CHECK(pun::ui::midi_fx_ctl_state(MidiFxType::arp, ctl(MidiFxType::arp, "gate"), p).value == Approx(50.0f));
