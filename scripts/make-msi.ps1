@@ -23,8 +23,8 @@
 #   older or equal version, and refuses to replace a newer one.
 # - It never closes a running app and never restarts Windows. With its window
 #   (a double click) it asks to close the app and try again. Silent (/qn), the
-#   new files go in beside the running app, which plays on, and msiexec
-#   returns 3010: the old exe is cleaned up at the next restart.
+#   new version goes in while the running app plays on from the old exe, set
+#   aside by Windows and deleted at the next restart.
 # - Uninstalling removes these files, the shortcut and one registry value;
 #   the folder only if it's empty. Settings, sounds, packs and sets stay.
 #
@@ -149,9 +149,9 @@ try {
         , @('SecureCustomProperties', 'NEWERFOUND;OLDERFOUND')
         # The files always land, whatever the versions of those on disk.
         , @('REINSTALLMODE', 'amus')
-        # The Restart Manager only says who uses the files. It never closes
-        # the app: it may be on stage.
-        , @('MSIRESTARTMANAGERCONTROL', 'DisableShutdown')
+        # No Restart Manager: in a silent install it closes the app, which may be
+        # on stage. (Without it, Windows Installer still sees that it runs.)
+        , @('MSIRESTARTMANAGERCONTROL', 'Disable')
         , @('REBOOT', 'ReallySuppress')
         , @('DefaultUIFont', 'Body')
         , @('ErrorDialog', 'ErrorDlg')
@@ -272,7 +272,7 @@ try {
         , @('DoneDlg', 50, 50, 280, 90, 7, $title, 'Close', 'Close', 'Close')
         , @('FailedDlg', 50, 50, 280, 90, 7, $title, 'Close', 'Close', 'Close')
         , @('NewerDlg', 50, 50, 280, 90, 7, $title, 'Close', 'Close', 'Close')
-        , @('FilesInUse', 50, 50, 280, 140, 23, $title, 'Retry', 'Retry', 'Cancel') # the name Windows Installer looks for
+        , @('FilesInUse', 50, 50, 280, 90, 23, $title, 'Retry', 'Retry', 'Cancel') # the name Windows Installer looks for
         , @('ErrorDlg', 50, 50, 280, 110, 65543, $title, 'ErrorText', $null, $null)
     )
     Add-Table 'Control' 2 @('Dialog_ CHAR(72) NOT NULL', 'Control CHAR(50) NOT NULL', 'Type CHAR(20) NOT NULL', 'X SHORT NOT NULL', 'Y SHORT NOT NULL', 'Width SHORT NOT NULL', 'Height SHORT NOT NULL', 'Attributes LONG', 'Property CHAR(50)', 'Text LONGCHAR LOCALIZABLE', 'Control_Next CHAR(50)', 'Help CHAR(50) LOCALIZABLE') @(
@@ -287,9 +287,8 @@ try {
         , @('NewerDlg', 'Text', 'Text', 12, 12, 256, 48, 3, $null, $newer, $null, $null)
         , @('NewerDlg', 'Close', 'PushButton', 208, 64, 60, 17, 3, $null, 'Close', $null, $null)
         , @('FilesInUse', 'Text', 'Text', 12, 12, 256, 38, 3, $null, "$name is running. Close it when you're ready, then choose Try again. Cancel leaves everything as it is.", $null, $null)
-        , @('FilesInUse', 'List', 'ListBox', 12, 54, 256, 50, 3, 'FilesInUseProcess', $null, 'Retry', $null)
-        , @('FilesInUse', 'Retry', 'PushButton', 142, 114, 60, 17, 3, $null, 'Try again', 'Cancel', $null)
-        , @('FilesInUse', 'Cancel', 'PushButton', 208, 114, 60, 17, 3, $null, 'Cancel', 'List', $null)
+        , @('FilesInUse', 'Retry', 'PushButton', 142, 64, 60, 17, 3, $null, 'Try again', 'Cancel', $null)
+        , @('FilesInUse', 'Cancel', 'PushButton', 208, 64, 60, 17, 3, $null, 'Cancel', 'Retry', $null)
         , @('ErrorDlg', 'ErrorText', 'Text', 12, 12, 256, 66, 3, $null, $null, $null, $null)
         # Windows Installer shows the buttons an error needs, and places them.
         foreach ($b in @('Abort', 'Cancel', 'Ignore', 'No', 'Ok', 'Retry', 'Yes')) {
@@ -314,7 +313,6 @@ try {
     Add-Table 'EventMapping' 3 @('Dialog_ CHAR(72) NOT NULL', 'Control_ CHAR(50) NOT NULL', 'Event CHAR(50) NOT NULL', 'Attribute CHAR(50) NOT NULL') @(
         , @('ProgressDlg', 'Bar', 'SetProgress', 'Progress')
     )
-    Add-Table 'ListBox' 2 @('Property CHAR(72) NOT NULL', 'Order SHORT NOT NULL', 'Value CHAR(64) NOT NULL', 'Text CHAR(64) LOCALIZABLE') @()
 
     # ---- the cabinet's stream and the summary ------------------------------
     $record = Invoke-Com $installer 'CreateRecord' @(1)
@@ -347,7 +345,7 @@ try {
     # The exe is signed before this script runs, so the zip has the same one.
     # ========================================================================
 
-    Move-Item -LiteralPath $msi $Out -Force
+    Copy-Item -LiteralPath $msi $Out -Force # not moved: it gets its new folder's permissions
     Write-Host "$Out`: $((Get-Item -LiteralPath $Out).Length) bytes"
 } finally {
     foreach ($c in $coms) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($c) } catch { } }

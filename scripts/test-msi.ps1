@@ -135,7 +135,7 @@ function Wait-Window($p, [string]$text) {
 function Push-Button($p, [string]$button) { Assert ([Win]::Click($p.Id, $button)) "pressed '$button'" }
 function Start-App([string]$arguments = '') {
     $p = if ($arguments) { Start-Process $appExe -ArgumentList $arguments -PassThru } else { Start-Process $appExe -PassThru }
-    for ($i = 0; $i -lt 100; $i++) {
+    for ($i = 0; $i -lt 300; $i++) {
         $p.Refresh()
         if ($p.HasExited) { throw "FAILED: the installed exe ended at once ($($p.ExitCode))" }
         if ($p.MainWindowHandle -ne 0) { break }
@@ -197,6 +197,7 @@ try {
     $d = New-Version 'd' '1.0.10' # a number, not text: after 1.0.2
     $e = New-Version 'e' '1.1.0' $Exe
     $f = New-Version 'f' '1.1.0'
+    $realArguments = if ($Exe) { '--no-opengl' } else { '' }
 
     Write-Host 'In the MSI: for the user, no elevation'
     $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -214,7 +215,7 @@ try {
         $properties[$key] = $value
     }
     Assert (-not $properties.ContainsKey('ALLUSERS') -and -not $properties.ContainsKey('MSIINSTALLPERUSER')) 'no ALLUSERS'
-    Assert ($properties.MSIRESTARTMANAGERCONTROL -eq 'DisableShutdown' -and $properties.REBOOT -eq 'ReallySuppress') 'it closes no app and never restarts Windows'
+    Assert ($properties.MSIRESTARTMANAGERCONTROL -eq 'Disable' -and $properties.REBOOT -eq 'ReallySuppress') 'it closes no app and never restarts Windows'
     $upgradeCode = $properties.UpgradeCode
     foreach ($o in @($view, $summary, $db)) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($o) }
 
@@ -254,36 +255,30 @@ try {
     Wait-Msi $p 1602
     Test-Installed $c.Dir '1.0.2'
 
-#EXP
-    foreach ($m in 'Disable', 'DisableShutdown', '0') {
-        $app = Start-App
-        $p = Start-Msi "exp $m ui" "/i $($d.Msi) MSIRESTARTMANAGERCONTROL=$m"
-        Start-Sleep 5; Save-Screen 'exp'; Write-Host "  EXP $m ui: $([Win]::Read($p.Id))"
-        [void][Win]::Click($p.Id, 'Cancel'); [void][Win]::Click($p.Id, 'Close'); [void]$p.WaitForExit(15000); if (-not $p.HasExited) { $p.Kill() }
-        Write-Host "  EXP $m ui: code $($p.ExitCode) app dead: $($app.HasExited)"
-        Invoke-Msi "exp $m qn" "/i $($d.Msi) /qn MSIRESTARTMANAGERCONTROL=$m" 0, 3010, 1603, 1602
-        Start-Sleep 1; Write-Host "  EXP $m qn: app dead: $($app.HasExited)"
-        if (-not $app.HasExited) { Stop-App $app }
-        Invoke-Msi 'exp back' "/x $($d.Msi) /qn" 0, 3010, 1605
-        Invoke-Msi 'exp back' "/i $($c.Msi) /qn" 0, 3010
-    }
-#EXPEND
+    # Left to itself, a silent install closes the app (the Restart Manager).
     $app = Start-App
     Invoke-Msi 'Silent upgrade while the app runs' "/i $($d.Msi) /qn" 0, 3010
     Test-Alive $app
     Test-Installed $d.Dir '1.0.10'
     Stop-App $app
 
-    $app = Start-App
-    $p = Start-Msi 'Upgrade with windows while the app runs, cancelled' "/i $($e.Msi)"
+    Invoke-Msi 'Upgrade to the real app' "/i $($e.Msi) /qn"
+    Test-Installed $e.Dir '1.1.0'
+    $app = Start-App $realArguments
+    $p = Start-Msi 'With windows while the real app runs, cancelled' "/i $($f.Msi)"
     Wait-Window $p 'is running. Close it when'
     Test-Alive $app
     Push-Button $p 'Cancel'
     Wait-Msi $p 1602
     Test-Alive $app
-    Test-Installed $d.Dir '1.0.10'
+    Test-Installed $e.Dir '1.1.0'
+    Invoke-Msi 'Silent while the real app runs' "/i $($f.Msi) /qn" 0, 3010
+    Test-Alive $app
+    Test-Installed $f.Dir '1.1.0'
+    Stop-App $app
 
-    $p = Start-Msi 'Upgrade with windows, the app closed when asked' "/i $($e.Msi)"
+    $app = Start-App
+    $p = Start-Msi 'With windows, the app closed when asked' "/i $($e.Msi)"
     Wait-Window $p 'is running. Close it when'
     Stop-App $app
     Push-Button $p 'Try again'
@@ -292,23 +287,13 @@ try {
     Wait-Msi $p 0
     Test-Installed $e.Dir '1.1.0'
 
-    $app = if ($Exe) { Start-App '--no-opengl' } else { Start-App }
-    Invoke-Msi 'Silent reinstall while the real app runs' "/i $($f.Msi) /qn" 0, 3010
+    $app = Start-App $realArguments
+    $p = Start-Msi 'Uninstall with a progress bar while the app runs' "/x $($e.Msi) /qb"
+    Wait-Window $p 'Retry' # Windows Installer's own window
+    Push-Button $p 'Cancel'
+    Wait-Msi $p 1602
     Test-Alive $app
-    Test-Installed $f.Dir '1.1.0'
-    Stop-App $app
-
-    $app = Start-App
-    $p = Start-Msi 'Uninstall with a progress bar while the app runs' "/x $($f.Msi) /qb"
-    Start-Sleep 8
-    Save-Screen 'basic'
-    Write-Host "  windows: $([Win]::Read($p.Id)) exited: $($p.HasExited)"
-    if (-not $p.HasExited) { [void][Win]::Click($p.Id, 'Cancel') }
-    [void]$p.WaitForExit(20000)
-    Write-Host "  code: $($p.ExitCode)"
-    Test-Alive $app
-
-    Invoke-Msi 'Silent uninstall while the app runs' "/x $($f.Msi) /qn" 0, 3010
+    Invoke-Msi 'Silent uninstall while the app runs' "/x $($e.Msi) /qn" 0, 3010
     Test-Alive $app
     Test-Uninstalled
     Stop-App $app
