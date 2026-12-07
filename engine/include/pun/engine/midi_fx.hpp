@@ -128,6 +128,9 @@ struct MidiFxTime {
     double tempo_bpm = 120.0;
     bool playing = false;               // the transport
     double song_beat = 0.0;             // the transport's beat position (while playing)
+    // advance() only (issue #303): the modulators that are high (bit m: M(m+1)
+    // on and at 50% or more, ModMatrix::high()) in the sub-block `now` is in.
+    std::uint32_t mod_high = 0;
 };
 
 // A fixed-capacity output buffer (no allocation once made).
@@ -213,6 +216,13 @@ public:
     virtual void advance(const MidiFxTime& /*time*/, MidiNoteOut& /*out*/) noexcept {}
     // The sample time of the earliest event held for later (midi_fx_never: none).
     [[nodiscard]] virtual std::int64_t next_due() const noexcept { return midi_fx_never; }
+    // Follows a modulator (issue #303, ADR 0348: the ARP's rate MOD), read
+    // from MidiFxTime::mod_high in advance(). Fixed by set_params().
+    [[nodiscard]] virtual bool follows_mod() const noexcept { return false; }
+    // ... and has notes to play with it now: the chain's owner calls
+    // advance() at every modulation sub-block's first frame, and after every
+    // frame's notes, whatever next_due() says (a rise isn't known ahead).
+    [[nodiscard]] virtual bool mod_wake() const noexcept { return false; }
     // BYPASS (issue #55, ADR 0059 "BYPASS pauses the latch"): the chain
     // calls pause() instead of reset() on the effects that leave the running
     // chain because BYPASS turned on, and resume() instead of reset() on
@@ -239,7 +249,11 @@ public:
 //   octaves   1 (default) .. 4;
 //   gate      0.01 .. 1 of the step (default 0.5); 1 is legato;
 //   swing     0.5 (default, straight) .. 0.75: every second step is late;
-//   latch     0 off (default), 1 on.
+//   latch     0 off (default), 1 on;
+//   rate_mode 0 SYNC (default), 1 MOD (issue #303, ADR 0348; see below);
+//   source    MOD's modulator, 0..15: M1 (default) .. M16.
+// rate_mode and source are choices, past the modulation targets
+// (midi_fx_mod_params). 7 and 8 are free.
 // Note order with notes n (sorted by pitch, or in the order they were
 // played for AS PLAYED) over k octaves: U = n, n + 12, ... n + 12(k-1),
 // notes above 127 left out (C E G, 2 oct: C E G C' E' G').
@@ -257,14 +271,25 @@ public:
 // it, or a clip's chord, starts from its pattern's first note).
 // Latch: see the ADR (keys after all were up replace, added keys join,
 // LATCH off stops at the next step).
+// MOD: the source's rhythm instead of the grid's. While there are notes to
+// play, one sounds exactly while the source is high (MidiFxTime::mod_high):
+// each rise plays the pattern's next note, the drop ends it. Keys pressed
+// while it is high, with nothing playing, start at once. The last key up
+// (no LATCH; or LATCH off with no key down) ends the note and the pattern at
+// once; one key of several leaves the note until the drop. Division, feel,
+// gate and swing do nothing. A change of rate_mode or source ends the note
+// sounding; if the (new) source is high the next one starts.
 class ArpMidiEffect final : public MidiEffect {
 public:
-    enum Param : std::size_t { mode = 0, division = 1, feel = 2, octaves = 3, gate = 4, swing = 5, latch = 6 };
+    enum Param : std::size_t { mode = 0, division = 1, feel = 2, octaves = 3, gate = 4, swing = 5, latch = 6,
+                             rate_mode = 9, source = 10 };
+    enum RateMode : int { rate_sync = 0, rate_mod = 1 };
     enum Mode : int { up = 0, down = 1, up_down = 2, random = 3, as_played = 4 };
     static constexpr int mode_count = 5;
     static constexpr int division_count = 4;
     static constexpr int feel_count = 3;
     static constexpr int max_octaves = 4;
+    static constexpr int source_count = 16; // the modulators (modulator_count)
     static constexpr float min_gate = 0.01f;
     static constexpr float min_swing = 0.5f;
     static constexpr float max_swing = 0.75f;
@@ -277,6 +302,8 @@ public:
     [[nodiscard]] static const char* division_name(int division_index, int feel_index) noexcept;
     // "UP", "DOWN", "UP-DN", "RANDOM", "AS PLAYED".
     [[nodiscard]] static const char* mode_name(int mode_index) noexcept;
+    // "SYNC", "MOD".
+    [[nodiscard]] static const char* rate_mode_name(int rate_mode_index) noexcept;
     [[nodiscard]] static MidiFxParams defaults() noexcept;
 
     ArpMidiEffect() noexcept { reset(); }
@@ -289,6 +316,8 @@ public:
     void advance(const MidiFxTime& time, MidiNoteOut& out) noexcept override;
     [[nodiscard]] std::int64_t next_due() const noexcept override { return next_due_; }
     [[nodiscard]] bool stepping() const noexcept override { return running_; }
+    [[nodiscard]] bool follows_mod() const noexcept override { return mod_; }
+    [[nodiscard]] bool mod_wake() const noexcept override { return mod_ && set_count_ > 0; }
 
     // The RANDOM sequence's seed, from the next reset() on (and now).
     void seed(std::uint64_t s) noexcept
@@ -313,6 +342,11 @@ private:
     [[nodiscard]] double step_beat(std::int64_t s) const noexcept;
     [[nodiscard]] std::int64_t first_step(const MidiFxTime& time) const noexcept;
     void play_step(std::int64_t frame, const MidiFxTime& time, MidiNoteOut& out) noexcept;
+    void play_next(MidiNoteOut& out) noexcept;   // the pattern's next note (there is one)
+    void drop_unheld() noexcept;                 // LATCH off: the notes no key holds go
+    void stop(MidiNoteOut& out) noexcept;        // nothing left to play: the note ends, the pattern starts over
+    void take_cut(MidiNoteOut& out) noexcept;
+    void advance_mod(const MidiFxTime& time, MidiNoteOut& out) noexcept;
     void end_sounding(MidiNoteOut& out) noexcept;
     void add(std::uint8_t pitch, float velocity) noexcept;
     void remove(std::uint8_t pitch) noexcept;
@@ -329,6 +363,8 @@ private:
     float swing_ = 0.5f;
     bool latch_ = false;
     double step_len_ = 0.25; // beats
+    bool mod_ = false;       // rate MOD
+    int source_ = 0;
 
     // Notes: the arp's set (played order) and the keys down.
     std::array<Entry, 128> set_{};
@@ -346,6 +382,7 @@ private:
     // Stepping.
     bool running_ = false;
     bool regrid_ = false;     // find the next step again at the next advance
+    bool cut_ = false;        // rate_mode or source changed: the note sounding ends at the next note() or advance()
     std::int64_t step_ = 0;   // the next step's index on the grid
     std::size_t pos_ = 0;     // the next step's place in the pattern
     int sounding_ = -1;       // the pitch sounding, -1: none
@@ -748,10 +785,15 @@ public:
     // after the frame's notes: what fell due on this frame may wait for it
     // (next_due() <= time.now; issue #153).
     void note(const MidiNote& n, const MidiFxTime& time, MidiNoteSink& sink) noexcept;
-    // Every effect's events due by time.now, in chain order.
+    // Every effect's events due by time.now, in chain order. An effect that
+    // follows a modulator reads time.mod_high (issue #303).
     void advance(const MidiFxTime& time, MidiNoteSink& sink) noexcept;
     // The earliest pending event of the running chain (midi_fx_never: none).
     [[nodiscard]] std::int64_t next_due() const noexcept;
+    // Issue #303: a running effect follows a modulator (as of the last
+    // sync()); one has notes to play with it (MidiEffect::mod_wake).
+    [[nodiscard]] bool follows_mod() const noexcept { return follows_mod_; }
+    [[nodiscard]] bool mod_wake() const noexcept;
     // PANIC: every effect's panic(), every held note forgotten (no note
     // offs: the engine releases every voice). The effects not running
     // (OFF, or paused under BYPASS: a latched arp) get panic() too. With a
@@ -830,6 +872,7 @@ private:
     bool bypass_run_ = false;         // BYPASS as last taken up
     const MidiFxChainSnapshot* snap_ = nullptr; // the snapshot taken up last
     std::size_t count_ = 0;
+    bool follows_mod_ = false;        // issue #303
     std::array<Held, midi_fx_slot_count + 1> held_{};
     std::array<MidiNoteOut, midi_fx_slot_count> out_{};
     std::array<float, midi_fx_mod_size> mod_sums_{}; // issue #115

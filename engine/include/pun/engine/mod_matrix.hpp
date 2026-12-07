@@ -616,6 +616,10 @@ public:
     // The modulator's output (0..1) in the last evaluated sub-block, after
     // its GATE.
     [[nodiscard]] float output(std::size_t m) const noexcept { return state_[m].output(); }
+    // Issue #303 (ADR 0348: the ARP's rate MOD): the modulators that are
+    // high in the last evaluated sub-block (bit m): on, of a type that runs,
+    // and their output at 50% or more.
+    [[nodiscard]] std::uint32_t high() const noexcept { return high_; }
     // A STEP modulator's playing step (0..count-1) in the last evaluated
     // sub-block; -1 for other types and before its first sub-block.
     [[nodiscard]] int step_index(std::size_t m) const noexcept
@@ -857,6 +861,7 @@ private:
     std::uint32_t frames_ = 0;
     std::uint32_t sub_count_ = 0;
     std::uint32_t evaluated_ = 0; // sub-blocks done in this block
+    std::uint32_t high_ = 0;      // issue #303
     std::uint32_t last_span_ = mod_sub_block; // the last evaluated sub-block's frames (the gates' glides)
     // Issue #300: the grid's beat at the first frames of the last two
     // sub-blocks evaluated (the latest first; beats_known_ of them) and the

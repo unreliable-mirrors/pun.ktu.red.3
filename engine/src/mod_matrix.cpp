@@ -588,6 +588,7 @@ void ModMatrix::prepare(double sample_rate, std::uint32_t max_block_size, const 
     set_mask_ = 0;
     set_pending_ = false;
     set_slot_count_ = 0;
+    high_ = 0;
     running_ = false;
     // No grid yet: beat 0 at 120 BPM until the first set_time().
     time_frame_ = 0;
@@ -1591,12 +1592,16 @@ void ModMatrix::evaluate(std::uint32_t k) noexcept
     if (set_pending_) {
         apply_setting_sums(); // the sums of the sub-block before (issue #117)
     }
+    high_ = 0;
     if (running_) {
         for (std::size_t m = 0; m < modulator_count; ++m) { // bank order, M1 first
             if (state_[m].type != ModType::none) {
                 run(m, start, n);
                 if (state_[m].gate_on) {
                     run_gate(m, n);
+                }
+                if (state_[m].sounding && state_[m].output() >= 0.5f) {
+                    high_ |= std::uint32_t{1} << m; // issue #303
                 }
             }
         }
@@ -1740,6 +1745,7 @@ void ModMatrix::advance(std::uint32_t to) noexcept
         // starts from the next one.
         evaluated_ = std::min(sub_count_, std::max(evaluated_, (to + mod_sub_block - 1) / mod_sub_block));
         beats_known_ = 0;
+        high_ = 0;
         if (set_mask_ != 0 || set_pending_) { // no modulator typed: nothing left on a setting (issue #117)
             for (Values& s : set_sum_) {
                 s.fill(0.0f);

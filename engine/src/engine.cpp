@@ -256,6 +256,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
         m->prepare(sample_rate);
     }
     midi_fx_running_ = 0;
+    midi_fx_following_ = 0;
     for (std::size_t t = 0; t < track_count_; ++t) { // issue #47: the channel's smoothing time
         comps_[t].prepare(sample_rate, std::max<std::uint32_t>(ramp, 1));
     }
@@ -1665,11 +1666,14 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     {
         const MidiFxTime t0 = midi_fx_time(sample_time_);
         std::size_t running = 0;
+        std::size_t following = 0;
         for (std::size_t t = 0; t < track_count_; ++t) {
             midi_fx_[t]->sync(t0, midi_sinks_[t]);
             running += midi_fx_[t]->running() > 0 ? 1 : 0;
+            following += midi_fx_[t]->follows_mod() ? 1 : 0;
         }
         midi_fx_running_ = running;
+        midi_fx_following_ = following;
     }
 
     const TransportState at_start = clock_->state();
@@ -2554,17 +2558,35 @@ MidiFxTime Engine::midi_fx_time(std::int64_t now) const noexcept
 std::uint32_t Engine::midi_fx_advance(std::uint32_t pos, std::uint32_t end) noexcept
 {
     const std::int64_t now = sample_time_ + pos;
-    const MidiFxTime time = midi_fx_time(now);
+    MidiFxTime time = midi_fx_time(now);
     std::int64_t next = midi_fx_never;
     for (std::size_t t = 0; t < track_count_; ++t) {
         MidiFxChain& chain = *midi_fx_[t];
-        if (chain.running() == 0) {
+        if (chain.running() == 0 || chain.follows_mod()) {
             continue;
         }
         if (chain.next_due() <= now) {
             chain.advance(time, midi_sinks_[t]);
         }
         next = std::min(next, chain.next_due());
+    }
+    if (midi_fx_following_ > 0) { // issue #303
+        mod_.advance(pos + 1); // the sub-block this frame is in
+        midi_fx_mod_update();  // a note a rise plays takes this sub-block's values, as the rise is
+        time.mod_high = mod_.high();
+        for (std::size_t t = 0; t < track_count_; ++t) {
+            MidiFxChain& chain = *midi_fx_[t];
+            if (!chain.follows_mod()) {
+                continue;
+            }
+            if (chain.next_due() <= now || chain.mod_wake()) {
+                chain.advance(time, midi_sinks_[t]);
+            }
+            next = std::min(next, chain.next_due());
+            if (chain.mod_wake()) {
+                end = std::min(end, (pos / mod_sub_block + 1) * mod_sub_block);
+            }
+        }
     }
     if (next == midi_fx_never) {
         return end;

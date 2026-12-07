@@ -1206,6 +1206,32 @@ TEST_CASE("a CHORD's played order round-trips through set.json; an old set has n
     CHECK(p[C::order_mask] == 0.0f);
 }
 
+TEST_CASE("an ARP's rate MOD and source round-trip through set.json; an old set opens in SYNC", "[sets][file][arp-mod]")
+{
+    using A = pun::engine::ArpMidiEffect; // issue #303
+    SetState s = rich_mixer();
+    auto& slot = s.channels[2].midi_fx.slots[1];
+    slot.type = pun::engine::MidiFxType::arp;
+    slot.on = true;
+    slot.params = pun::engine::default_midi_fx_params(slot.type).values;
+    slot.params[A::rate_mode] = static_cast<float>(A::rate_mod);
+    slot.params[A::source] = 15.0f; // M16
+    const std::string text = SetFile::to_json(s);
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(*read.state == s);
+
+    // A set saved before #289 (9 parameters).
+    juce::var json = juce::JSON::parse(juce::String(text));
+    juce::var params = json["channels"][2]["midi_fx"]["slots"][1]["params"];
+    params.getArray()->removeRange(9, 2);
+    const auto old = SetFile::from_json(juce::JSON::toString(json).toStdString());
+    REQUIRE(old.state.has_value());
+    const auto& p = old.state->channels[2].midi_fx.slots[1].params;
+    CHECK(p[A::rate_mode] == static_cast<float>(A::rate_sync));
+    CHECK(p[A::source] == 0.0f);
+}
+
 TEST_CASE("a LO-FI effect round-trips through set.json as type lofi", "[sets][file][lofi]")
 {
     using pun::engine::LofiEffect;

@@ -2371,6 +2371,7 @@ private:
     std::vector<std::unique_ptr<MidiFxChain>> midi_fx_;
     std::vector<TrackNoteSink> midi_sinks_;
     std::size_t midi_fx_running_ = 0; // audio thread: tracks whose chain runs an effect
+    std::size_t midi_fx_following_ = 0; // ... and those where one follows a modulator (issue #303)
     // Audio thread. A note of the track (live or clip) into its chain.
     void track_note(std::uint32_t track, std::uint8_t note, float velocity, bool on, std::int64_t now) noexcept;
     // The chain's output into the instrument.
@@ -2382,7 +2383,12 @@ private:
     }
     [[nodiscard]] MidiFxTime midi_fx_time(std::int64_t now) const noexcept;
     // Every running chain's events due at block frame `pos`; returns the
-    // frame (<= end) of the next one.
+    // frame (<= end) of the next one. The chains with an effect that follows
+    // a modulator (issue #303, ADR 0348: the ARP's rate MOD) come last, after
+    // the sub-block at `pos` is evaluated, so a rise is heard on that
+    // sub-block's first frame; their own notes reach the modulators from the
+    // next sub-block on. While one has notes to play, the stretch ends at the
+    // next sub-block at the latest.
     [[nodiscard]] std::uint32_t midi_fx_advance(std::uint32_t pos, std::uint32_t end) noexcept;
     std::uint64_t keys_not_cached_ = 0;
     std::uint32_t posted_voice_count_ = 0;
