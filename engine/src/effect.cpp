@@ -215,6 +215,11 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
     }
 }
 
+bool effect_has_rate_source(EffectType type) noexcept
+{
+    return type == EffectType::tremolo || type == EffectType::autopan;
+}
+
 std::unique_ptr<Effect> make_effect(EffectType type)
 {
     switch (type) {
@@ -356,12 +361,15 @@ void TremoloEffect::reset() noexcept
     gain_[0] = 1.0f;
     gain_[1] = 1.0f;
     primed_ = false;
+    follower_.stop();
 }
 
 void TremoloEffect::set_params(const EffectParams& params) noexcept
 {
     const auto& v = params.values;
-    free_ = index_param(v[rate_mode], 2, 0) == 1;
+    const int mode = index_param(v[rate_mode], rate_mode_count, 0);
+    free_ = mode == 1;
+    mod_ = mode == rate_mod;
     cycle_beats_ = cycle_beats(index_param(v[division], division_count, 2), index_param(v[feel], feel_count, 0));
     hz_ = static_cast<double>(clamp_param(v[free_hz], min_hz, max_hz, 4.0f));
     depth_target_ = clamp_param(v[depth], 0.0f, 1.0f, 0.5f);
@@ -379,11 +387,53 @@ void TremoloEffect::restart() noexcept
     free_phase_ = 0.0;
 }
 
+void TremoloEffect::follow(const float* source, float* left, float* right, std::uint32_t frames) noexcept
+{
+    if (!primed_) {
+        depth_ = depth_target_;
+    }
+    const float d0 = depth_;
+    const float d1 = depth_target_;
+    depth_ = d1;
+    if (d0 == 0.0f && d1 == 0.0f && gain_[0] == 1.0f && gain_[1] == 1.0f) {
+        primed_ = true;
+        follower_.stop();
+        return; // depth 0, settled: exactly as it is
+    }
+
+    const float ramp = (d1 - d0) / static_cast<float>(frames);
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        if (i % rate_source_span == 0) {
+            const float v = source != nullptr ? source[i / rate_source_span] : rate_source_none;
+            follower_.go(v >= 0.0f ? v : 1.0f); // no source: full level
+        }
+        const float d = i + 1 == frames ? d1 : d0 + ramp * static_cast<float>(i + 1);
+        const float target = 1.0f - d * (1.0f - follower_.next());
+        if (primed_) {
+            gain_[0] = slew(gain_[0], target, max_step_);
+            gain_[1] = slew(gain_[1], target, max_step_);
+        } else {
+            gain_[0] = target;
+            gain_[1] = target;
+            primed_ = true;
+        }
+        left[i] *= gain_[0];
+        right[i] *= gain_[1];
+    }
+}
+
 void TremoloEffect::process(float* left, float* right, std::uint32_t frames) noexcept
 {
+    const float* const source = source_;
+    source_ = nullptr; // this call's only
     if (frames == 0) {
         return;
     }
+    if (mod_) {
+        follow(source, left, right, frames);
+        return;
+    }
+    follower_.stop();
     // Where the cycle is at the block's first frame, and how far it moves
     // per frame.
     double start = 0.0;
@@ -438,6 +488,7 @@ void TremoloEffect::copy_state_from(const Effect& other) noexcept
     gain_[0] = o.gain_[0];
     gain_[1] = o.gain_[1];
     primed_ = o.primed_;
+    follower_ = o.follower_;
     time_ = o.time_;
 }
 

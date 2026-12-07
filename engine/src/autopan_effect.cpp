@@ -157,13 +157,16 @@ void AutopanEffect::reset() noexcept
     free_pos_ = 0.0;
     pos_ = 0.0f;
     primed_ = false;
+    follower_.stop();
     random_valid_ = false;
 }
 
 void AutopanEffect::set_params(const EffectParams& params) noexcept
 {
     const auto& v = params.values;
-    free_ = index_param(v[rate_mode], 2, 0) == 1;
+    const int mode = index_param(v[rate_mode], rate_mode_count, 0);
+    free_ = mode == 1;
+    mod_ = mode == rate_mod;
     division_ = index_param(v[division], division_count, default_division);
     feel_ = index_param(v[feel], feel_count, 0);
     hz_ = static_cast<double>(clamp_param(v[free_hz], min_hz, max_hz, default_hz));
@@ -183,11 +186,59 @@ void AutopanEffect::restart() noexcept
     random_valid_ = false;
 }
 
+void AutopanEffect::follow(const float* source, float* left, float* right, std::uint32_t frames) noexcept
+{
+    if (!primed_) {
+        depth_ = depth_target_;
+    }
+    const float d0 = depth_;
+    const float d1 = depth_target_;
+    depth_ = d1;
+    if (d0 == 0.0f && d1 == 0.0f && pos_ == 0.0f) {
+        primed_ = true;
+        follower_.stop();
+        return; // depth 0, settled in the centre: exactly as it is
+    }
+
+    const float ramp = (d1 - d0) / static_cast<float>(frames);
+    float last = pos_;
+    std::array<float, 4> m = pan_matrix(pos_);
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        if (i % rate_source_span == 0) {
+            const float v = source != nullptr ? source[i / rate_source_span] : rate_source_none;
+            follower_.go(v >= 0.0f ? v : 0.5f); // no source: the centre
+        }
+        const float d = i + 1 == frames ? d1 : d0 + ramp * static_cast<float>(i + 1);
+        const float target = d * (2.0f * follower_.next() - 1.0f);
+        if (primed_) {
+            pos_ = slew(pos_, target, max_step_);
+        } else {
+            pos_ = target;
+            primed_ = true;
+        }
+        if (pos_ != last) {
+            m = pan_matrix(pos_);
+            last = pos_;
+        }
+        const float l = left[i];
+        const float r = right[i];
+        left[i] = m[0] * l + m[1] * r;
+        right[i] = m[2] * l + m[3] * r;
+    }
+}
+
 void AutopanEffect::process(float* left, float* right, std::uint32_t frames) noexcept
 {
+    const float* const source = source_;
+    source_ = nullptr; // this call's only
     if (frames == 0) {
         return;
     }
+    if (mod_) {
+        follow(source, left, right, frames);
+        return;
+    }
+    follower_.stop();
     // Where the cycle is at the block's first frame (unwrapped: RANDOM counts
     // the cycles), and how far it moves per frame.
     double start = 0.0;
@@ -262,6 +313,7 @@ void AutopanEffect::copy_state_from(const Effect& other) noexcept
     free_pos_ = o.free_pos_;
     pos_ = o.pos_;
     primed_ = o.primed_;
+    follower_ = o.follower_;
     time_ = o.time_;
     seed_ = o.seed_;
     random_cycle_ = o.random_cycle_;

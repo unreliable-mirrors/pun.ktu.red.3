@@ -1000,6 +1000,10 @@ public:
     bool set_track_fx_on(std::size_t track, std::size_t slot, bool on);
     bool set_track_fx_mix(std::size_t track, std::size_t slot, float mix); // 0..1, clamped
     bool set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value);
+    // Rate MOD (issue #302, ADR 0348): the modulator (0..15: M1..M16) a
+    // TREMOLO or an AUTOPAN follows while its rate_mode is 2 (MOD); kept in
+    // the other modes. False for another type or modulator.
+    bool set_track_fx_rate_source(std::size_t track, std::size_t slot, std::size_t modulator);
     // Chain BYPASS: the effects keep running, the track hears its bus dry.
     bool set_track_fx_bypass(std::size_t track, bool on);
     // A scene launch (issue #43; scenes will call it): the track's effects

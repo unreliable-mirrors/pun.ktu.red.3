@@ -123,6 +123,7 @@ pun_add_test_suite(tests_fast fast
     fast/bitcrusher_test.cpp
     fast/lofi_test.cpp
     fast/autopan_test.cpp
+    fast/rate_mod_test.cpp
     fast/delay_effect_test.cpp
     fast/eq_test.cpp
     fast/comp_effect_test.cpp

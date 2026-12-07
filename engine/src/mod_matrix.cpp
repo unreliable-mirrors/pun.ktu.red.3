@@ -578,6 +578,7 @@ void ModMatrix::prepare(double sample_rate, std::uint32_t max_block_size, const 
     sample_rate_ = sample_rate > 0.0 ? sample_rate : 48000.0;
     stride_ = (static_cast<std::size_t>(max_block_size) + mod_sub_block - 1) / mod_sub_block;
     sums_.assign(stride_ * mod_assignment_capacity, 0.0f);
+    outputs_.assign(stride_ * modulator_count, rate_source_none); // issue #302
     std::fill(slot_of_.begin(), slot_of_.end(), std::int16_t{-1});
     slot_count_ = 0;
     bank_ = bank;
@@ -1613,6 +1614,9 @@ void ModMatrix::evaluate(std::uint32_t k) noexcept
     }
     span_before_ = last_span_;
     last_span_ = n;
+    for (std::size_t m = 0; m < modulator_count; ++m) { // issue #302
+        outputs_[m * stride_ + k] = state_[m].sounding ? std::max(state_[m].output(), 0.0f) : rate_source_none;
+    }
     float* sums = sums_.data();
     for (std::size_t s = 0; s < slot_count_; ++s) {
         sums[s * stride_ + k] = 0.0f;
@@ -1743,7 +1747,11 @@ void ModMatrix::advance(std::uint32_t to) noexcept
         // Nothing to do: no cost without modulation. The sub-blocks passed
         // count as evaluated, so an assignment made later in the block
         // starts from the next one.
-        evaluated_ = std::min(sub_count_, std::max(evaluated_, (to + mod_sub_block - 1) / mod_sub_block));
+        const std::uint32_t passed = std::min(sub_count_, std::max(evaluated_, (to + mod_sub_block - 1) / mod_sub_block));
+        for (std::size_t m = 0; m < modulator_count; ++m) { // issue #302: every modulator is empty
+            std::fill_n(outputs_.data() + m * stride_ + evaluated_, passed - evaluated_, rate_source_none);
+        }
+        evaluated_ = passed;
         beats_known_ = 0;
         high_ = 0;
         if (set_mask_ != 0 || set_pending_) { // no modulator typed: nothing left on a setting (issue #117)

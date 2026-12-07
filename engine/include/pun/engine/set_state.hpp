@@ -208,6 +208,7 @@ struct SetFxSlot {
     bool on = true;
     float mix = 1.0f;
     std::array<float, effect_param_count> params{}; // the type's, by index
+    std::uint8_t rate_source = 0; // 0..15 (M1..M16): Rate MOD's (issue #302); 0 for types without one
 
     bool operator==(const SetFxSlot&) const = default;
 };

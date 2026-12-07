@@ -79,6 +79,55 @@ struct EffectTime {
 // is not modulatable (a choice, a switch, unused). Mix is fx_mix_spec.
 [[nodiscard]] const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept;
 
+// Rate MOD (issue #302, ADR 0348): an effect whose rate_mode is MOD follows a
+// modulator's output instead of its own cycle. Which one (M1..M16) is the
+// slot's rate source (FxUnit::rate_source), beside the parameters: a choice,
+// never a modulation target.
+// The types that have it: TREMOLO and AUTOPAN.
+[[nodiscard]] bool effect_has_rate_source(EffectType type) noexcept;
+inline constexpr std::size_t rate_source_count = modulator_mod_slots; // M1..M16
+// A source's values come one per this many frames (mod_sub_block).
+inline constexpr std::uint32_t rate_source_span = 32;
+// (rate_source_none, mod_params.hpp: the source is empty or OFF.)
+
+// A source's output per frame, without steps: each new value is reached
+// linearly over rate_source_span frames from where the line is, so whole
+// sub-blocks join up (32 frames late) and short ones don't jump.
+class RateFollower {
+public:
+    // Not following: the next value is taken at once (the effect's slew
+    // limit softens the jump).
+    void stop() noexcept { following_ = false; }
+    void go(float target) noexcept
+    {
+        if (!following_) {
+            following_ = true;
+            value_ = target;
+            target_ = target;
+            left_ = 0;
+        } else if (target != target_) {
+            target_ = target;
+            step_ = (target - value_) / static_cast<float>(rate_source_span);
+            left_ = rate_source_span;
+        }
+    }
+    [[nodiscard]] float next() noexcept
+    {
+        if (left_ > 0) {
+            --left_;
+            value_ = left_ > 0 ? value_ + step_ : target_; // lands exactly
+        }
+        return value_;
+    }
+
+private:
+    float value_ = 0.0f;
+    float target_ = 0.0f;
+    float step_ = 0.0f;
+    std::uint32_t left_ = 0;
+    bool following_ = false;
+};
+
 class Effect {
 public:
     // tail_frames(): the effect may sound for ever after its input stops
@@ -140,6 +189,12 @@ public:
     // each call). The buffers stay the caller's and must stay valid through
     // that call. Effects without a key ignore it.
     virtual void set_key(const float* /*left*/, const float* /*right*/) noexcept {}
+    // Rate MOD (issue #302, ADR 0348). Audio thread, before a process() call,
+    // for that call only (as set_key): the rate source's outputs, one per
+    // rate_source_span frames from the call's first frame (0..1, or
+    // rate_source_none). Without it there is no movement. Effects without a
+    // rate source ignore it.
+    virtual void set_rate_source(const float* /*outputs*/) noexcept {}
     // A gain-reduction meter (issue #255: COMP). Audio thread, at the end of
     // a meter window: the window's largest reduction and the reduction now,
     // in dB (>= 0; 0 below comp_gr_meter_floor_db), and the next window
@@ -184,7 +239,7 @@ private:
 // TREMOLO (issue #43, ADR 0060): the level rises and falls with an LFO.
 //   gain = 1 - depth * (1 - level(phase)),  level 0..1 (1 = full level).
 // Parameters (EffectParams indices; the slot's Mix is the chain's):
-//   0 rate_mode        0 synced (default), 1 FREE
+//   0 rate_mode        0 synced (default), 1 FREE, 2 MOD (below)
 //   1 division         0..4: 1/2, 1/4, 1/8 (default), 1/16, 1/32 (of a whole
 //                      note; a grid beat is a quarter note)
 //   2 feel             0 straight (default), 1 triplet (x 2/3), 2 dotted (x 3/2)
@@ -208,6 +263,12 @@ private:
 // changed rate, shape or restart; SINE and TRIANGLE stay below it up to
 // 20 Hz at full depth, so they follow their shape exactly. Depth ramps
 // linearly over each block.
+//
+// MOD (issue #302, ADR 0348): the level is the rate source's output
+// (set_rate_source, RateFollower), the same on both sides; no source is full
+// level. Division, feel, free_hz, shape, stereo_phase and on_scene_launch do
+// nothing. FREE's phase waits meanwhile; a restart still moves the cycle
+// that SYNC and FREE go back to.
 class TremoloEffect final : public Effect {
 public:
     static constexpr std::size_t rate_mode = 0;
@@ -219,6 +280,8 @@ public:
     static constexpr std::size_t stereo_phase = 6;
     static constexpr std::size_t on_scene_launch = 7;
 
+    static constexpr int rate_mod = 2; // rate_mode's MOD
+    static constexpr int rate_mode_count = 3;
     static constexpr int division_count = 5;
     static constexpr int feel_count = 3;
     enum Shape : int { sine = 0, triangle = 1, square = 2, saw_up = 3, saw_down = 4 };
@@ -240,6 +303,7 @@ public:
     void set_params(const EffectParams& params) noexcept override;
     void set_time(const EffectTime& time) noexcept override { time_ = time; }
     void restart() noexcept override;
+    void set_rate_source(const float* outputs) noexcept override { source_ = outputs; }
     void process(float* left, float* right, std::uint32_t frames) noexcept override;
     [[nodiscard]] std::uint32_t tail_frames() const noexcept override { return 0; }
     void copy_state_from(const Effect& other) noexcept override;
@@ -249,11 +313,15 @@ public:
     [[nodiscard]] double free_phase() const noexcept { return free_phase_; }
 
 private:
+    void follow(const float* source, float* left, float* right, std::uint32_t frames) noexcept; // MOD's process()
+
     double rate_ = 48000.0;
     float max_step_ = 1.0f / 96.0f; // the slew limit per frame
+    const float* source_ = nullptr; // MOD: the next process() call's (issue #302)
 
     // Parameters (set_params).
     bool free_ = false;
+    bool mod_ = false;
     double cycle_beats_ = 0.5;
     double hz_ = 4.0;
     float depth_target_ = 0.5f;
@@ -268,6 +336,7 @@ private:
     double free_phase_ = 0.0;  // FREE: the phase at the next frame
     float gain_[2] = {1.0f, 1.0f};
     bool primed_ = false;      // gain_ follows the shape (false after reset: jump to it)
+    RateFollower follower_;    // MOD
 };
 
 
@@ -831,7 +900,7 @@ private:
 // AUTOPAN (issue #214, ADR 0244): the sound moves from side to side with an
 // LFO, its stereo image rotated.
 // Parameters (EffectParams indices; the slot's Mix is the chain's):
-//   0 rate_mode        0 synced (default), 1 FREE
+//   0 rate_mode        0 synced (default), 1 FREE, 2 MOD (below)
 //   1 division         0..7: 4 BARS, 2 BARS, 1 BAR, 1/2 (default), 1/4, 1/8,
 //                      1/16, 1/32 (a grid beat is a quarter note, a bar 4 beats)
 //   2 feel             0 straight (default), 1 triplet (x 2/3), 2 dotted (x 3/2)
@@ -860,6 +929,10 @@ private:
 // (a slew limit): SQUARE, the SAWs, RANDOM's start, rate changes and
 // restarts don't click. Depth ramps linearly over each block.
 //
+// MOD (issue #302, ADR 0348): p = depth * (2v - 1), v the rate source's
+// output (0 left, 0.5 the centre, 1 right); no source is the centre. The
+// rest as TREMOLO's MOD.
+//
 // Rotating the image (pan_matrix()): the image's half-width is w = 1 - |p|;
 // the left input sits at p - w and the right at p + w, each with the
 // equal-power law, summed. With q = |p| that is: the near side's input stays
@@ -879,6 +952,8 @@ public:
     static constexpr std::size_t phase = 6;
     static constexpr std::size_t on_scene_launch = 7;
 
+    static constexpr int rate_mod = 2; // rate_mode's MOD
+    static constexpr int rate_mode_count = 3;
     static constexpr int division_count = 8;
     static constexpr int default_division = 3; // 1/2
     static constexpr int feel_count = 3;
@@ -913,6 +988,7 @@ public:
     void set_time(const EffectTime& time) noexcept override { time_ = time; }
     void restart() noexcept override;
     void seed(std::uint64_t value) noexcept override { seed_ = value; }
+    void set_rate_source(const float* outputs) noexcept override { source_ = outputs; }
     void process(float* left, float* right, std::uint32_t frames) noexcept override;
     [[nodiscard]] std::uint32_t tail_frames() const noexcept override { return 0; }
     void copy_state_from(const Effect& other) noexcept override;
@@ -926,11 +1002,15 @@ public:
     [[nodiscard]] std::uint64_t seed_value() const noexcept { return seed_; }
 
 private:
+    void follow(const float* source, float* left, float* right, std::uint32_t frames) noexcept; // MOD's process()
+
     double rate_ = 48000.0;
     float max_step_ = 2.0f / 96.0f; // the slew limit per frame
+    const float* source_ = nullptr; // MOD: the next process() call's (issue #302)
 
     // Parameters (set_params).
     bool free_ = false;
+    bool mod_ = false;
     int division_ = default_division;
     int feel_ = 0;
     double hz_ = 0.5;
@@ -947,6 +1027,7 @@ private:
     double free_pos_ = 0.0;    // FREE: the cycle position at the next frame (unwrapped)
     float pos_ = 0.0f;         // the slewed position
     bool primed_ = false;      // pos_ follows the shape (false after reset: jump to it)
+    RateFollower follower_;    // MOD
     // RANDOM: the cycle whose glide is cached, and its ends.
     std::int64_t random_cycle_ = 0;
     float random_from_ = 0.0f;

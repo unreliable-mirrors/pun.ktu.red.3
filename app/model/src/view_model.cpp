@@ -1001,7 +1001,8 @@ bool same_fx_chain(const engine::FxChainStatus& a, const engine::FxChainStatus& 
     for (std::size_t i = 0; i < engine::fx_slot_count; ++i) {
         const auto& x = a.slots[i];
         const auto& y = b.slots[i];
-        if (x.type != y.type || x.on != y.on || x.mix != y.mix || x.params.values != y.params.values) {
+        if (x.type != y.type || x.on != y.on || x.mix != y.mix || x.params.values != y.params.values ||
+            x.rate_source != y.rate_source) {
             return false;
         }
     }
@@ -1118,6 +1119,15 @@ bool ViewModel::set_track_fx_mix(std::size_t track, std::size_t slot, float mix)
 bool ViewModel::set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value)
 {
     if (track >= max_tracks || !engine_.set_track_fx_param(track, slot, index, value)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_fx_rate_source(std::size_t track, std::size_t slot, std::size_t modulator)
+{
+    if (track >= max_tracks || !engine_.set_track_fx_rate_source(track, slot, modulator)) {
         return false;
     }
     track_fx_changed(track);

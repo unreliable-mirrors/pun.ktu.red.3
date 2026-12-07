@@ -140,6 +140,9 @@ inline constexpr std::uint8_t master_level_slot = 2;
 // modulator can't target its own settings (the bank refuses it).
 inline constexpr std::size_t modulator_mod_slots = 16;  // modulator_count
 inline constexpr std::size_t modulator_mod_params = 27; // mod_setting_count
+// Rate MOD (issue #302): the value of a modulator that is empty or OFF, told
+// apart from an output of 0 (outputs are 0..1).
+inline constexpr float rate_source_none = -1.0f;
 
 struct ModAddress {
     ModDomain domain = ModDomain::channel;

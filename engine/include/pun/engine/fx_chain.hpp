@@ -82,6 +82,11 @@
 // frame (Effect::set_key); during a move, both instances get it. A KEY on
 // the chain's own track is SELF. key_sources() tells the engine which
 // tracks this chain keys from, so it renders those first.
+//
+// Rate MOD (issue #302, ADR 0348): the engine hands process() the outputs
+// of every modulator (FxRateSources). Before each call of a TREMOLO or an
+// AUTOPAN, the chain hands it those of the slot's rate source
+// (Effect::set_rate_source), also while it fades out of the chain.
 
 #include <pun/engine/effect.hpp>
 #include <pun/engine/mutex.hpp>
@@ -143,6 +148,7 @@ struct FxUnit {
     std::atomic<bool> on{true};
     std::atomic<float> mix{1.0f}; // 0 (dry) .. 1 (wet); a new unit's is default_effect_mix (issues #217, #218)
     std::array<std::atomic<float>, effect_param_count> params{};
+    std::atomic<std::uint8_t> rate_source{0}; // 0..15 (M1..M16): rate_mode MOD's (issue #302)
 
     // Audio thread.
     std::uint8_t live = 0;     // the instance in use
@@ -182,6 +188,7 @@ struct FxSlotStatus {
     bool on = false;
     float mix = 0.0f;
     EffectParams params{}; // the effect's parameters (issue #43)
+    std::uint8_t rate_source = 0; // 0..15 (M1..M16): TREMOLO's and AUTOPAN's Rate MOD (issue #302)
 };
 
 struct FxChainStatus {
@@ -198,6 +205,14 @@ struct FxKeys {
     const float* silence = nullptr;      // a silent buffer (a KEY past `tracks`)
     std::size_t self = 0;                // the chain's own track: a KEY on it is SELF
     std::uint32_t offset = 0;            // the call's first frame in the block (a modulated sub-block's)
+};
+
+// The modulators' outputs for one call of FxChain::process (issue #302):
+// outputs[m * stride + k], 0..1 or rate_source_none, k counted in sub-blocks
+// of rate_source_span frames from the call's first frame. Not owned.
+struct FxRateSources {
+    const float* outputs = nullptr;
+    std::size_t stride = 0;
 };
 
 class FxChain {
@@ -230,6 +245,10 @@ public:
     bool set_mix(std::size_t slot, float mix);
     // A parameter of the slot's effect; NaN refused.
     bool set_param(std::size_t slot, std::size_t index, float value);
+    // Issue #302: the modulator (0..15) the slot's effect follows while its
+    // rate_mode is MOD. False for one out of range or a type without a rate
+    // source (effect_has_rate_source).
+    bool set_rate_source(std::size_t slot, std::size_t modulator);
     void set_bypass(bool on) noexcept { bypass_.store(on, std::memory_order_relaxed); }
     [[nodiscard]] bool bypassed() const noexcept { return bypass_.load(std::memory_order_relaxed); }
     // Any thread (issue #43): a scene launch. From the next block, every
@@ -267,8 +286,11 @@ public:
     // modulated track (nullptr: none).
     // `keys` (issue #256): the key buffers for COMPs keyed from another track
     // (nullptr: every KEY acts as SELF).
+    // `sources` (issue #302): the modulators' outputs for Rate MOD (nullptr:
+    // every source acts as an empty one).
     bool process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
-                 const EffectTime& time = {}, const float* mod = nullptr, const FxKeys* keys = nullptr) noexcept;
+                 const EffectTime& time = {}, const float* mod = nullptr, const FxKeys* keys = nullptr,
+                 const FxRateSources* sources = nullptr) noexcept;
 
     // Audio thread, before process() (issue #256): the tracks this chain's
     // COMPs key from, bit k for track k (KEY k + 1), its own included; over
@@ -343,6 +365,7 @@ private:
     bool settle_next_ = false;               // after prepare()
     std::uint32_t restarts_seen_ = 0;        // restart_requests_ handled
     const FxKeys* keys_ = nullptr;           // this process() call's keys (issue #256)
+    const FxRateSources* sources_ = nullptr; // ... and its modulators' outputs (issue #302)
     std::array<bool, fx_slot_count> slot_posted_sound_{}; // the slot's last meter window had sound (issue #62)
     std::array<bool, fx_slot_count> slot_posted_gr_{};    // ... its last GR window reduced (issue #255)
 };

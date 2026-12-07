@@ -220,6 +220,24 @@ TEST_CASE("track fx copy: COPY takes settings and pinned assignments; PASTE re-a
     CHECK(p->made.size() + p->not_made_full + p->not_made_refused == 2);
 }
 
+TEST_CASE("track fx copy: a Rate MOD's source is copied with the settings", "[ui][track_fx][rate_mod]")
+{
+    e::Engine engine; // issue #302
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const e::Command& c) { return engine.push_command(c); });
+    REQUIRE(model.set_track_fx(0, 1, EffectType::autopan));
+    REQUIRE(model.set_track_fx_param(0, 1, e::AutopanEffect::rate_mode, 2.0f));
+    REQUIRE(model.set_track_fx_rate_source(0, 1, 11));
+    CHECK_FALSE(model.set_track_fx_rate_source(0, 1, 16));
+    const auto clip = pun::ui::fx_copy<TrackFxClipOps>(model, 0, 1);
+    REQUIRE(clip);
+    REQUIRE(pun::ui::fx_paste<TrackFxClipOps>(model, 2, 4, *clip));
+    const auto pasted = engine.track_fx(2).slots[4];
+    CHECK(pasted.type == EffectType::autopan);
+    CHECK(pasted.params.values[e::AutopanEffect::rate_mode] == 2.0f);
+    CHECK(pasted.rate_source == 11);
+}
+
 TEST_CASE("track fx copy: notes, the note box and a paste's UNDO, buttons, strips, learn, demos", "[ui][track_fx]")
 {
     // The notes.

@@ -626,6 +626,11 @@ bool Engine::set_track_fx_param(std::size_t track, std::size_t slot, std::size_t
     return change_track_fx(track, [&](FxChain& c) { return c.set_param(slot, index, value); });
 }
 
+bool Engine::set_track_fx_rate_source(std::size_t track, std::size_t slot, std::size_t modulator)
+{
+    return change_track_fx(track, [&](FxChain& c) { return c.set_rate_source(slot, modulator); });
+}
+
 bool Engine::set_track_fx_bypass(std::size_t track, bool on)
 {
     return change_track_fx(track, [&](FxChain& c) {
@@ -1794,6 +1799,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
                              static_cast<double>(fx_grid.meter_beat)};
     // COMP's KEY (issue #256, ADR 0300): key tracks run first, and leave
     // their bus after the chain in their key buffer (engine_fx_keys.cpp).
+    const FxRateSources rate_sources{mod_.outputs(), mod_.outputs_stride()}; // Rate MOD (issue #302)
     plan_fx_order(frames);
     for (std::size_t i = 0; i < track_count_; ++i) {
         const std::size_t t = fx_order_[i];
@@ -1803,7 +1809,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         bool alive = false;
         if (!(mod_.any_target() && fx_process_modulated(t, frames, fx_time, alive))) {
             alive = fx_[t]->process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0, fx_scratch_, fx_time, nullptr,
-                                    &fx_keys_);
+                                    &fx_keys_, &rate_sources);
         }
         if (alive) {
             bus_used_[t] = 1;

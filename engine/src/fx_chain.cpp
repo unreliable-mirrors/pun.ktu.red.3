@@ -245,6 +245,7 @@ bool FxChain::duplicate(std::size_t slot)
     for (std::size_t i = 0; i < effect_param_count; ++i) {
         copy->params[i].store(source->params[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
+    copy->rate_source.store(source->rate_source.load(std::memory_order_relaxed), std::memory_order_relaxed);
     for (std::size_t i = empty; i > slot + 1; --i) {
         slots_[i] = std::move(slots_[i - 1]);
     }
@@ -310,6 +311,19 @@ bool FxChain::set_param(std::size_t slot, std::size_t index, float value)
     return true;
 }
 
+bool FxChain::set_rate_source(std::size_t slot, std::size_t modulator)
+{
+    if (slot >= fx_slot_count || modulator >= rate_source_count) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    if (!slots_[slot] || !effect_has_rate_source(slots_[slot]->type)) {
+        return false;
+    }
+    slots_[slot]->rate_source.store(static_cast<std::uint8_t>(modulator), std::memory_order_relaxed);
+    return true;
+}
+
 FxChainStatus FxChain::status() const
 {
     FxChainStatus s;
@@ -321,6 +335,7 @@ FxChainStatus FxChain::status() const
             for (std::size_t k = 0; k < effect_param_count; ++k) {
                 s.slots[i].params.values[k] = u->params[k].load(std::memory_order_relaxed);
             }
+            s.slots[i].rate_source = u->rate_source.load(std::memory_order_relaxed);
         }
     }
     return s;
@@ -544,6 +559,9 @@ void FxChain::run_unit(FxUnit& u, bool newer, float* left, float* right, std::ui
             }
         }
     }
+    if (sources_ != nullptr && effect_has_rate_source(u.type)) { // Rate MOD (issue #302), for this call
+        e.set_rate_source(sources_->outputs + u.rate_source.load(std::memory_order_relaxed) * sources_->stride);
+    }
     if (u.wet.settled() && u.wet.target == 1.0f) {
         e.process(left, right, frames); // fully wet: the effect's output as it is
         return;
@@ -712,7 +730,8 @@ std::uint32_t FxChain::key_sources() const noexcept
 }
 
 bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
-                      const EffectTime& time, const float* mod, const FxKeys* keys) noexcept
+                      const EffectTime& time, const float* mod, const FxKeys* keys,
+                      const FxRateSources* sources) noexcept
 {
     // Structure: a finished change hands its old snapshot to the collector
     // (retried if its queue is full); then a newer snapshot may start one.
@@ -823,6 +842,7 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
     quiet_ = has_input ? 0 : std::min(quiet_ + frames, asleep);
 
     keys_ = keys; // for run_unit, this call only (issue #256)
+    sources_ = sources;
     if (bypass_ramp_.settled() && bypass_ramp_.target == 0.0f) {
         run_chain(left, right, frames, scratch, true);
     } else {
@@ -841,6 +861,7 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
         }
     }
     keys_ = nullptr;
+    sources_ = nullptr;
     end_block(frames);
     if (held_ != nullptr && !changing() && exchange_.retire(held_)) {
         held_ = nullptr;

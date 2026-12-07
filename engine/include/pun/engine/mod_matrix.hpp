@@ -608,6 +608,12 @@ public:
         const std::int16_t s = slot_of_[index];
         return s < 0 ? nullptr : sums_.data() + static_cast<std::size_t>(s) * stride_;
     }
+    // Every modulator's output in this block (issue #302, ADR 0348), as its
+    // assignments hear it, assigned or not: outputs()[m * outputs_stride() + k]
+    // for the evaluated sub-block k; -1 (rate_source_none) while it is OFF or
+    // empty.
+    [[nodiscard]] const float* outputs() const noexcept { return outputs_.data(); }
+    [[nodiscard]] std::size_t outputs_stride() const noexcept { return stride_; }
     // Any target modulated in this block (else offsets() is nullptr for all).
     [[nodiscard]] bool any_target() const noexcept { return slot_count_ > 0; }
     [[nodiscard]] std::uint32_t sub_blocks() const noexcept { return sub_count_; }
@@ -852,6 +858,7 @@ private:
     std::array<std::uint32_t, mod_assignment_capacity> slot_index_{};
     std::array<std::int16_t, mod_assignment_capacity> slot_of_assignment_{};
     std::vector<float> sums_;
+    std::vector<float> outputs_; // issue #302: modulator_count x stride_
     // Each track's channel pressure (0..1) and pitch bend (-1..1), as last
     // heard (issue #111).
     std::vector<float> pressure_;

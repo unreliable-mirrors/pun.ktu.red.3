@@ -167,6 +167,9 @@ void clamp_fx_slot(SetFxSlot& s) noexcept
         s = SetFxSlot{}; // empty, or a type this build doesn't know
         return;
     }
+    if (!effect_has_rate_source(s.type) || s.rate_source >= rate_source_count) { // issue #302
+        s.rate_source = 0;
+    }
     s.mix = finite_clamp(s.mix, 0.0f, 1.0f, default_effect_mix(s.type));
     const EffectParams d = default_effect_params(s.type);
     for (std::size_t i = 0; i < effect_param_count; ++i) {
@@ -721,7 +724,7 @@ SetFxChain Engine::fx_set(std::size_t track) const
     for (std::size_t i = 0; i < fx_slot_count; ++i) {
         const FxSlotStatus& from = s.slots[i];
         if (from.type != EffectType::none) {
-            c.slots[i] = {from.type, from.on, from.mix, from.params.values};
+            c.slots[i] = {from.type, from.on, from.mix, from.params.values, from.rate_source};
         }
     }
     return c;
@@ -827,6 +830,9 @@ void Engine::restore_channel(std::size_t t, const SetChannel& want)
         }
         if (h.mix != w.mix) {
             set_track_fx_mix(t, s, w.mix);
+        }
+        if (h.rate_source != w.rate_source) { // issue #302
+            set_track_fx_rate_source(t, s, w.rate_source);
         }
         for (std::size_t i = 0; i < effect_param_count; ++i) {
             if (h.params[i] != w.params[i]) {

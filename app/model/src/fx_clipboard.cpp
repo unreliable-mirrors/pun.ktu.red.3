@@ -128,6 +128,9 @@ bool TrackFxClipOps::write(ViewModel& model, std::size_t track, std::size_t slot
             (void)model.set_track_fx_param(track, slot, i, s.params.values[i]);
         }
     }
+    if (fresh.rate_source != s.rate_source) { // issue #302
+        (void)model.set_track_fx_rate_source(track, slot, s.rate_source);
+    }
     return true;
 }
 

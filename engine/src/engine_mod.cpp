@@ -44,6 +44,8 @@ namespace {
 
 // Issue #116: the registry's indices are the processors' own.
 static_assert(comp_mod_params == comp_param_count);
+// Issue #302: Rate MOD's sources are the matrix's modulators and sub-blocks.
+static_assert(rate_source_count == modulator_count && rate_source_span == mod_sub_block);
 static_assert(static_cast<std::size_t>(LimitParam::ceiling) == 0 && static_cast<std::size_t>(LimitParam::release) == 1 &&
               limit_param_count <= master_mod_params);
 
@@ -842,7 +844,9 @@ bool Engine::fx_process_modulated(std::size_t t, std::uint32_t frames, const Eff
         piece.beat_position = time.beat_position + time.beats_per_frame * offset;
         FxKeys keys = fx_keys_; // issue #256: the keys at this sub-block
         keys.offset = offset;
-        if (fx_[t]->process(bus(t, 0) + offset, bus(t, 1) + offset, n, has_input, fx_scratch_, piece, sums, &keys)) {
+        const FxRateSources sources{mod_.outputs() + k, mod_.outputs_stride()}; // issue #302: from this sub-block on
+        if (fx_[t]->process(bus(t, 0) + offset, bus(t, 1) + offset, n, has_input, fx_scratch_, piece, sums, &keys,
+                            &sources)) {
             alive = true;
         }
     }

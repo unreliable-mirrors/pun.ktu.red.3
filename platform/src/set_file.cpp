@@ -963,6 +963,9 @@ juce::var fx_to_json(const engine::SetFxChain& c)
             const int key = engine::CompEffect::key_track(p);
             slot->setProperty("key", key == engine::CompEffect::key_self ? juce::var("SELF") : juce::var(key));
         }
+        if (engine::effect_has_rate_source(s.type)) { // issue #302: Rate MOD's modulator, 1..16
+            slot->setProperty("rate_source", static_cast<int>(s.rate_source) + 1);
+        }
         slots.add(juce::var(slot));
     }
     o->setProperty("slots", slots);
@@ -991,6 +994,12 @@ void fx_from_json(const juce::var& o, engine::SetFxChain& c)
                 s.on = bool_or(v, "on", s.on);
                 s.mix = float_or(v, "mix", engine::default_effect_mix(s.type)); // issue #217
                 param_list_from_json(v["params"], s.params);
+                if (engine::effect_has_rate_source(s.type)) { // issue #302; missing (an older set) or out of range: M1
+                    const auto m = int_or(v, "rate_source", 1);
+                    if (m >= 1 && m <= static_cast<std::int64_t>(engine::rate_source_count)) {
+                        s.rate_source = static_cast<std::uint8_t>(m - 1);
+                    }
+                }
                 if (s.type == engine::EffectType::comp && v.hasProperty("key")) { // issue #255: it wins over params[6]
                     const juce::var& key = v["key"];
                     if (key.isString()) {

@@ -1279,6 +1279,41 @@ TEST_CASE("an AUTOPAN effect round-trips through set.json as type autopan", "[se
     CHECK(*read.state == s);
 }
 
+TEST_CASE("a Rate MOD and its source round-trip through set.json; an older set has M1", "[sets][file][rate_mod]")
+{
+    using pun::engine::TremoloEffect;
+    SetState s = rich_mixer(); // issue #302
+    auto& slots = s.channels[2].fx.slots;
+    slots[1] = {EffectType::tremolo, true, 1.0f, pun::engine::default_effect_params(EffectType::tremolo).values, 4};
+    slots[1].params[TremoloEffect::rate_mode] = 2.0f;
+    slots[2] = {EffectType::autopan, true, 1.0f, pun::engine::default_effect_params(EffectType::autopan).values, 15};
+    slots[3] = {EffectType::filter, true, 1.0f, pun::engine::default_effect_params(EffectType::filter).values};
+    const std::string text = SetFile::to_json(s);
+    juce::var json = juce::JSON::parse(juce::String(text));
+    const juce::var saved = json["channels"][2]["fx"]["slots"];
+    CHECK(static_cast<int>(saved[1]["rate_source"]) == 5); // M5
+    CHECK(static_cast<int>(saved[2]["rate_source"]) == 16);
+    CHECK_FALSE(saved[3].hasProperty("rate_source"));
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(*read.state == s);
+
+    saved[1].getDynamicObject()->removeProperty("rate_source"); // as before #302
+    saved[2].getDynamicObject()->setProperty("rate_source", 17);
+    const auto old = SetFile::from_json(juce::JSON::toString(json).toStdString());
+    REQUIRE(old.state.has_value());
+    SetState want = s;
+    want.channels[2].fx.slots[1].rate_source = 0;
+    want.channels[2].fx.slots[2].rate_source = 0;
+    CHECK(old.state->channels[2].fx == want.channels[2].fx);
+
+    // In the engine: applied, and captured again.
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    REQUIRE(engine.restore_set(s));
+    CHECK(engine.capture_channel(2).fx == s.channels[2].fx);
+}
+
 TEST_CASE("a REVERB effect round-trips through set.json as type reverb", "[sets][file][reverb]")
 {
     using pun::engine::ReverbEffect;

@@ -303,6 +303,7 @@ public:
     bool set_track_fx_on(std::size_t track, std::size_t slot, bool on);
     bool set_track_fx_mix(std::size_t track, std::size_t slot, float mix);
     bool set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value);
+    bool set_track_fx_rate_source(std::size_t track, std::size_t slot, std::size_t modulator); // issue #302
     bool set_track_fx_bypass(std::size_t track, bool on);
     bool set_track_comp_on(std::size_t track, bool on);
     bool set_track_comp_auto(std::size_t track, bool on);
