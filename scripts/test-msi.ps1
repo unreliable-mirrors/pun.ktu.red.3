@@ -35,7 +35,6 @@ $appExe = Join-Path $appDir 'pun.ktu.red.3.exe'
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'pun.ktu.red.3.lnk'
 $settings = Join-Path $env:APPDATA 'pun.ktu.red.3\test-msi-settings.xml'
 $note = Join-Path $appDir 'my own file.txt'
-$uninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -TypeDefinition @'
@@ -161,7 +160,6 @@ function Test-Installed([string]$from, [string]$version) {
     $name, $shown, $assignment = 'InstalledProductName', 'VersionString', 'AssignmentType' | ForEach-Object {
         Use-Com $installer GetProperty ProductInfo @($codes[0], $_) }
     Assert ($shown -eq $version -and $name -eq 'pun.ktu.red/3') "Windows lists $name $shown"
-    foreach ($h in 'HKCU','HKLM') { Write-Host "  $h entry: $(Test-Path "${h}:\\197609$codes[0])")" }
     Assert ($assignment -eq '0') 'for this user, not the whole machine'
 }
 function Test-Uninstalled {
