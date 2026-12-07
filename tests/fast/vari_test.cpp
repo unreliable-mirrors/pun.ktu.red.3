@@ -426,19 +426,22 @@ TEST_CASE("VARI: the setter clamps, counts as a set change, and the set state ho
     CHECK(other.track_vari(3) == 1.0f);
 }
 
-TEST_CASE("the sinc resampler reads a pair of channels exactly as one by one", "[resampler][vari]")
+TEST_CASE("the sinc resampler reads a pair of channels as one by one", "[resampler][vari]")
 {
     const SincTable table;
     const SincResampler sinc(table);
     const auto a = pun::test::sine_sample(3000.0, rate, 0.02, 0.5);
     const auto b = pun::test::sine_sample(5111.0, rate, 0.02, 0.5);
+    // Not bit for bit: on arm64 the compiler fuses multiply-adds differently in
+    // the two loops.
+    constexpr float tolerance = 1e-6f;
     for (const double speed : {0.5, 1.0, 1.01, 1.7, -2.0, 4.0}) {
         for (double p = -0.9; p < 960.0; p += 7.37) {
             float l = 0.0f;
             float r = 0.0f;
             sinc.read_pair(a->channel(0), b->channel(0), p, speed, l, r);
-            REQUIRE(l == sinc.read(a->channel(0), p, speed));
-            REQUIRE(r == sinc.read(b->channel(0), p, speed));
+            REQUIRE(std::abs(l - sinc.read(a->channel(0), p, speed)) <= tolerance);
+            REQUIRE(std::abs(r - sinc.read(b->channel(0), p, speed)) <= tolerance);
         }
     }
 }
