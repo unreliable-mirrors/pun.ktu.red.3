@@ -42,6 +42,13 @@ void attach(juce::Component& c);
 // pictures made per paint starts again.
 void begin_paint();
 
+// The OpenGL context is about to close (openGLContextClosing, on the message
+// thread, the context current): lets go of every picture under `root` and of
+// those waiting for the next paint. A picture must not outlive its context:
+// JUCE's framebuffers call into it when they are deleted (issue #314). The
+// parts make their pictures again if a context comes back.
+void context_closing(juce::Component& root);
+
 // On by default; off paints every part directly (--no-layer-cache, for
 // comparison).
 void set_enabled(bool on);

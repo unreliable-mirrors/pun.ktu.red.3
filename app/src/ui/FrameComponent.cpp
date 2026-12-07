@@ -1140,6 +1140,7 @@ void FrameComponent::newOpenGLContextCreated()
 void FrameComponent::openGLContextClosing()
 {
     visuals_->renderer().context_closing();
+    layer_cache::context_closing(*this); // issue #314: no picture outlives the context
 }
 
 void FrameComponent::renderOpenGL()

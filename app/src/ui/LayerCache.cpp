@@ -58,7 +58,8 @@ bool shows_children(const juce::Component& c)
 
 // Pictures of parts destroyed or released where no OpenGL context is current
 // (the message thread): kept until the next paint releases them with the
-// context current. Deleted at JUCE's shutdown, before the leak checks.
+// context current, or the context closes (context_closing). Deleted at JUCE's
+// shutdown, before the leak checks; empty by then.
 struct Graveyard final : juce::DeletedAtShutdown {
     ~Graveyard() override;
     std::mutex mutex;
@@ -169,6 +170,26 @@ void forward(juce::Component& c, juce::Rectangle<int> area)
         } else {
             forward(*k, r);
         }
+    }
+}
+
+void release_layers(juce::Component& c)
+{
+    for (auto* k : c.getChildren()) {
+        if (auto* layer = dynamic_cast<Layer*>(k->getCachedComponentImage())) {
+            layer->releaseResources();
+        }
+        release_layers(*k);
+    }
+}
+
+// Deletes the pictures that wait for it.
+void empty_graveyard()
+{
+    std::vector<juce::Image> gone;
+    if (auto* g = graveyard()) {
+        const std::lock_guard lock(g->mutex);
+        gone.swap(g->images);
     }
 }
 
@@ -310,11 +331,15 @@ void begin_paint()
     state().budget.begin_paint();
     // The pictures of parts that went away, released here with the context
     // current (on the message thread their textures would only leak).
-    std::vector<juce::Image> gone;
-    if (auto* g = graveyard()) {
-        const std::lock_guard lock(g->mutex);
-        gone.swap(g->images);
-    }
+    empty_graveyard();
+}
+
+void context_closing(juce::Component& root)
+{
+    release_layers(root);
+    // Last: where the context couldn't be made current, the layers' pictures
+    // went there too.
+    empty_graveyard();
 }
 
 void set_enabled(bool on)
