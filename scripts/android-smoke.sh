@@ -100,7 +100,7 @@ app_events() {
 # The configuration the activity runs with.
 app_config() {
     adb shell dumpsys activity activities | tr -d '\r' \
-        | awk -v p="$package/" '/[*] Hist/ { mine = index($0, p) } mine && /CurrentConfiguration=/ { print; exit }'
+        | awk -v p="$package/" '/[*] Hist/ { mine = index($0, p) } mine && !done && /CurrentConfiguration=/ { print; done = 1 }'
 }
 
 # change <name> <adb shell command>: the app must take the change and go on

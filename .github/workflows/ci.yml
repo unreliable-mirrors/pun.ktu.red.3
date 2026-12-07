@@ -3,39 +3,161 @@ on:
   pull_request:
 permissions:
   contents: read
-  actions: read
 jobs:
-  attrs:
+  android:
+    name: Android (NDK, Gradle)
+    # ADR 0318, issue #273: the app as an APK for tablets, arm64-v8a and
+    # x86_64, debug and release, through android/ (Gradle 8.13, the Android
+    # Gradle Plugin 8.13.2, NDK 29.0.14206865, CMake 3.31.5 from the runner's
+    # SDK). The android-emulator job starts the x86_64 debug APK (#275); the
+    # debug APKs are the run's artifact, to install on a tablet. After the
+    # desktop jobs (ADR 0318): about 14 minutes on its own, 10 of them the
+    # four native builds.
+    needs: []
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      NDK_VERSION: 29.0.14206865
+      SDK_CMAKE: 3.31.5
     steps:
-      - run: |
-          for p in 34 35 36; do echo "== $p"; grep -A140 'attr name="configChanges"' $ANDROID_HOME/platforms/android-$p/data/res/values/attrs_manifest.xml | sed '/<\/attr>/q' | grep 'flag name' || true; done
-  base:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The Gradle wrapper (android/gradlew) checked against Gradle's
+      # published checksums, and Gradle's caches (dependencies, the wrapper's
+      # Gradle). 'basic': the open-source GitHub Actions cache, not the
+      # action's default commercial cache service.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+
+      # juceaide (JUCE's build helper) is built for this machine during the
+      # configure, so it needs JUCE's Linux headers; ImageMagick draws the
+      # icon.
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libfreetype-dev libfontconfig1-dev imagemagick
+
+      - name: SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/ndk" "$ANDROID_HOME/cmake" "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -d "$ANDROID_HOME/cmake/$SDK_CMAKE"
+          "$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
+          java -version
+
+      # JUCE's tarball (android/app/build.gradle downloads it and checks its
+      # SHA-256) and the other FetchContent downloads, per ABI and build type.
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            android/build/deps/*.tar.gz
+            android/app/.cxx/*/*/*/_deps/*-src
+            android/app/.cxx/*/*/*/_deps/*-subbuild
+          key: fetchcontent-android-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'android/**/*.gradle') }}
+
+      - name: Icon
+        run: sh scripts/make-android-icon.sh
+
+      # Maven Central answers the runners' shared addresses with HTTP 429 at
+      # times (ADR 0319): the plugin's dependencies resolved first, up to
+      # three tries a minute apart, so a rate limit doesn't fail the build.
+      - name: Gradle's dependencies
+        working-directory: android
+        run: |
+          for try in 1 2 3; do
+            if ./gradlew --quiet help; then exit 0; fi
+            echo "Gradle's configure failed (try $try); again in 60 s"
+            sleep 60
+          done
+          exit 1
+
+      - name: Build (debug and release, arm64-v8a and x86_64)
+        working-directory: android
+        run: ./gradlew assembleDebug assembleRelease --stacktrace
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            android/build/deps/*.tar.gz
+            android/app/.cxx/*/*/*/_deps/*-src
+            android/app/.cxx/*/*/*/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      # The APKs, their sizes, and the native library in each.
+      - name: APKs
+        run: |
+          for apk in android/app/build/outputs/apk/*/*.apk; do
+            echo "$apk: $(stat -c %s "$apk") bytes"
+            unzip -l "$apk" | grep -E 'lib/|assets/' || true
+          done
+
+      - name: Upload the debug APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: pun.ktu.red.3-android-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  android-emulator:
+    name: Android smoke test (emulator)
+    # Issue #275: the x86_64 debug APK from the android job on an x86_64
+    # tablet emulator (API 34, landscape, KVM): installed, started from the
+    # launcher activity, its frame screenshotted once drawn, run for 20 s,
+    # checked for the focus and a crash (scripts/android-smoke.sh). The
+    # screenshots and the log are the run's artifact
+    # pun.ktu.red.3-android-smoke. About 4 minutes after the android job.
+    needs: [android]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
+
       - uses: ./.github/actions/start-android-emulator
-      - uses: actions/download-artifact@v7
+
+      - name: Download the debug APKs
+        uses: actions/download-artifact@v7
         with:
           name: pun.ktu.red.3-android-debug
           path: build/android-apk
-          run-id: 47795197243
-          github-token: ${{ github.token }}
-      - run: sh scripts/android-wait-for-boot.sh 600
-      - run: sh scripts/android-smoke.sh "$(ls build/android-apk/*x86_64*.apk | head -n 1)" build/android-smoke
-      - if: always()
+
+      - name: Wait for the emulator
+        run: sh scripts/android-wait-for-boot.sh 600
+
+      - name: Smoke test (the x86_64 debug APK)
+        run: |
+          ls -l build/android-apk
+          sh scripts/android-smoke.sh "$(ls build/android-apk/*x86_64*.apk | head -n 1)" build/android-smoke
+
+      - name: Stop the emulator
+        if: always()
         run: |
           mkdir -p build/android-emulator
-          adb logcat -d -b all -v threadtime > build/android-emulator/logcat-all.txt || true
-      - if: always()
+          adb logcat -d -v threadtime > build/android-emulator/logcat-all.txt 2>/dev/null || true
+          adb emu kill || true
+
+      - name: Upload the screenshots and logs
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: base-${{ matrix.n }}
+          name: smoke-${{ matrix.n }}
           path: |
             build/android-smoke/
             build/android-emulator/
+          if-no-files-found: warn

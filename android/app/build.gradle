@@ -132,7 +132,9 @@ def copyNotices = tasks.register('copyNotices', Sync) {
 
 android {
     namespace = 'red.ktu.pun3'
-    compileSdk = 35
+    // 36 for the manifest's configChanges "assetsPaths" (issue #310); the
+    // app still targets 35 (ADR 0319).
+    compileSdk = 36
     // Pinned: one of the NDKs on GitHub's ubuntu-24.04 runners. Its libc++
     // (LLVM 21) has std::jthread without -fexperimental-library.
     ndkVersion = '29.0.14206865'
