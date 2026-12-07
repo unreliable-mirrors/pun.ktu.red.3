@@ -1,19 +1,525 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
+# Builds in the cloud (ADR 0311, issue #266): on every push to main and on
+# pull requests, each platform builds its release and debug presets and runs
+# the fast suite (release) and the audio-thread guard tests (debug).
+#
+# - Android (ADR 0318, issue #273): after those, the APKs through android/
+#   (Gradle), and beside them the engine tests on an x86_64 tablet emulator;
+#   then the x86_64 debug APK started on one (issue #275).
+# - No benchmarks: `-L slow` never runs here; the runners' timing is noise.
+# - No ASIO SDK (it is never committed or uploaded): Windows builds WASAPI
+#   only, with PUN_ENABLE_ASIO=OFF to say so.
+# - No secrets: the workflow needs none.
+# - The FetchContent downloads (JUCE, Catch2, Signalsmith) are cached per
+#   preset, keyed on the CMake files; the compiled objects are not.
+
 name: CI
+
 on:
+  push:
+    branches: [main]
   pull_request:
+
 permissions:
   contents: read
+
+# A newer push to the same pull request cancels its older run; runs on main
+# all finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  msi:
+  windows:
+    name: Windows (MSVC)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v7
+
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/release/_deps/*-src
+            build/release/_deps/*-subbuild
+            build/debug/_deps/*-src
+            build/debug/_deps/*-subbuild
+          key: fetchcontent-windows-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**') }}
+
+      # Each step is a new shell: scripts/dev-env.ps1 loads the MSVC x64
+      # environment (vcvars64, the bundled CMake and Ninja) into each one.
+      - name: Configure
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          . .\scripts\dev-env.ps1
+          cmake --version
+          cmake --preset release -DPUN_ENABLE_ASIO=OFF
+          cmake --preset debug -DPUN_ENABLE_ASIO=OFF
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/release/_deps/*-src
+            build/release/_deps/*-subbuild
+            build/debug/_deps/*-src
+            build/debug/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Build release
+        run: |
+          . .\scripts\dev-env.ps1
+          cmake --build --preset release
+
+      - name: Build debug
+        run: |
+          . .\scripts\dev-env.ps1
+          cmake --build --preset debug
+
+      # The runner's screen is 1024x768; the [desktop] window tests' windows
+      # must fit on the work area, and one is 1096 px wide. 1920x1080, as on
+      # a desk (Xvfb's default screen on Ubuntu is 1280x1024).
+      - name: Screen to 1920x1080
+        run: |
+          Add-Type -TypeDefinition @'
+          using System.Runtime.InteropServices;
+          public static class CiDisplay {
+              [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+              public struct DEVMODE {
+                  [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+                  public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+                  public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+                  public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+                  [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+                  public short dmLogPixels;
+                  public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+                  public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+              }
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+              static DEVMODE Current() {
+                  var dm = new DEVMODE();
+                  dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+                  EnumDisplaySettings(null, -1, ref dm); // ENUM_CURRENT_SETTINGS
+                  return dm;
+              }
+              public static string Get() { var dm = Current(); return dm.dmPelsWidth + "x" + dm.dmPelsHeight; }
+              public static int Set(int w, int h) {
+                  var dm = Current();
+                  dm.dmPelsWidth = w;
+                  dm.dmPelsHeight = h;
+                  dm.dmFields = 0x80000 | 0x100000; // DM_PELSWIDTH | DM_PELSHEIGHT
+                  return ChangeDisplaySettings(ref dm, 0);
+              }
+          }
+          '@
+          $before = [CiDisplay]::Get()
+          $result = [CiDisplay]::Set(1920, 1080)
+          Write-Host "Screen: $before -> $([CiDisplay]::Get()) (ChangeDisplaySettings: $result)"
+          if ($result -ne 0) { throw "ChangeDisplaySettings failed ($result)" }
+
+      # One test per core: the presets' 12 jobs suit a 16-thread desktop,
+      # not a 4-core runner.
+      - name: Fast suite (release)
+        run: |
+          . .\scripts\dev-env.ps1
+          ctest --preset release -L fast --parallel $env:NUMBER_OF_PROCESSORS
+
+      - name: Guard tests (debug)
+        run: |
+          . .\scripts\dev-env.ps1
+          ctest --preset debug -L rt-guard --parallel $env:NUMBER_OF_PROCESSORS
+
+      # The installer (ADR 0352, issue #308): MSIs of the release exe and of
+      # small dummies, really installed, upgraded and uninstalled. About a
+      # minute; it runs here only, never on a person's PC.
       - name: Installer (MSI)
-        shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msi.ps1 -Logs msi-logs; exit $LASTEXITCODE
-      - if: always()
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts	est-msi.ps1 `
+            -Exe buildeleasepppp_artefactsReleasepun.ktu.red.3.exe -Logs buildmsi-logs
+          exit $LASTEXITCODE
+
+      - name: Keep the installer's logs
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: msi-logs
-          path: msi-logs
+          path: build/msi-logs
+          if-no-files-found: ignore
+
+  ubuntu:
+    name: Ubuntu 24.04 (GCC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      # The README's packages (Building, Linux), JACK and Xvfb included.
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build pkg-config \
+            libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libfreetype-dev libfontconfig1-dev libgl-dev libcurl4-openssl-dev \
+            libjack-jackd2-dev xvfb
+
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/linux-release/_deps/*-src
+            build/linux-release/_deps/*-subbuild
+            build/linux-debug/_deps/*-src
+            build/linux-debug/_deps/*-subbuild
+          key: fetchcontent-ubuntu-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**') }}
+
+      - name: Configure
+        run: |
+          cmake --version
+          g++ --version
+          cmake --preset linux-release
+          cmake --preset linux-debug
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/linux-release/_deps/*-src
+            build/linux-release/_deps/*-subbuild
+            build/linux-debug/_deps/*-src
+            build/linux-debug/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Build release
+        run: cmake --build --preset linux-release
+
+      - name: Build debug
+        run: cmake --build --preset linux-debug
+
+      # The window tests need a display: Xvfb (ADR 0313), at 1920x1080 as on
+      # Windows: a [desktop] test whose window doesn't fit the screen is
+      # skipped, and the widest is 1736 px (Xvfb's default is 1280x1024).
+      - name: Fast suite (release)
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" ctest --preset linux-release -L fast --parallel "$(nproc)"
+
+      - name: Guard tests (debug)
+        run: ctest --preset linux-debug -L rt-guard --parallel "$(nproc)"
+
+  macos:
+    name: macOS 15 (Apple Clang)
+    # Apple silicon (arm64). macos-release and macos-debug build this Mac's
+    # architecture only; the universal arm64 + x86_64 build is macos-dist's,
+    # the shipping preset (issue #268, ADR 0316).
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install packages
+        run: brew install ninja
+
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/macos-release/_deps/*-src
+            build/macos-release/_deps/*-subbuild
+            build/macos-debug/_deps/*-src
+            build/macos-debug/_deps/*-subbuild
+          key: fetchcontent-macos-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**') }}
+
+      - name: Configure
+        run: |
+          cmake --version
+          clang++ --version
+          cmake --preset macos-release
+          cmake --preset macos-debug
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/macos-release/_deps/*-src
+            build/macos-release/_deps/*-subbuild
+            build/macos-debug/_deps/*-src
+            build/macos-debug/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      # -k 0: every error of a build in one run, not the first file's.
+      - name: Build release
+        run: cmake --build --preset macos-release -- -k 0
+
+      - name: Build debug
+        run: cmake --build --preset macos-debug -- -k 0
+
+      # The app bundle asks for the microphone (ADR 0311).
+      - name: App bundle's Info.plist
+        run: |
+          plist="build/macos-release/app/app_artefacts/Release/pun.ktu.red.3.app/Contents/Info.plist"
+          plutil -p "$plist"
+          plutil -extract NSMicrophoneUsageDescription raw "$plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "red.ktu.pun3"
+
+      # The [desktop] window tests open real windows on the runner's screen.
+      - name: Screen
+        run: system_profiler SPDisplaysDataType | grep -E "Resolution|Display Type|Main Display" || true
+
+      - name: Fast suite (release)
+        run: ctest --preset macos-release -L fast --parallel "$(sysctl -n hw.ncpu)"
+
+      # Also when the fast suite failed: both results from one run.
+      - name: Guard tests (debug)
+        if: ${{ !cancelled() }}
+        run: ctest --preset macos-debug -L rt-guard --parallel "$(sysctl -n hw.ncpu)"
+
+  android:
+    name: Android (NDK, Gradle)
+    # ADR 0318, issue #273: the app as an APK for tablets, arm64-v8a and
+    # x86_64, debug and release, through android/ (Gradle 8.13, the Android
+    # Gradle Plugin 8.13.2, NDK 29.0.14206865, CMake 3.31.5 from the runner's
+    # SDK). The android-emulator job starts the x86_64 debug APK (#275); the
+    # debug APKs are the run's artifact, to install on a tablet. After the
+    # desktop jobs (ADR 0318): about 14 minutes on its own, 10 of them the
+    # four native builds.
+    needs: [windows, ubuntu, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      NDK_VERSION: 29.0.14206865
+      SDK_CMAKE: 3.31.5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The Gradle wrapper (android/gradlew) checked against Gradle's
+      # published checksums, and Gradle's caches (dependencies, the wrapper's
+      # Gradle). 'basic': the open-source GitHub Actions cache, not the
+      # action's default commercial cache service.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+
+      # juceaide (JUCE's build helper) is built for this machine during the
+      # configure, so it needs JUCE's Linux headers; ImageMagick draws the
+      # icon.
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libfreetype-dev libfontconfig1-dev imagemagick
+
+      - name: SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/ndk" "$ANDROID_HOME/cmake" "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -d "$ANDROID_HOME/cmake/$SDK_CMAKE"
+          "$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
+          java -version
+
+      # JUCE's tarball (android/app/build.gradle downloads it and checks its
+      # SHA-256) and the other FetchContent downloads, per ABI and build type.
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            android/build/deps/*.tar.gz
+            android/app/.cxx/*/*/*/_deps/*-src
+            android/app/.cxx/*/*/*/_deps/*-subbuild
+          key: fetchcontent-android-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'android/**/*.gradle') }}
+
+      - name: Icon
+        run: sh scripts/make-android-icon.sh
+
+      # Maven Central answers the runners' shared addresses with HTTP 429 at
+      # times (ADR 0319): the plugin's dependencies resolved first, up to
+      # three tries a minute apart, so a rate limit doesn't fail the build.
+      - name: Gradle's dependencies
+        working-directory: android
+        run: |
+          for try in 1 2 3; do
+            if ./gradlew --quiet help; then exit 0; fi
+            echo "Gradle's configure failed (try $try); again in 60 s"
+            sleep 60
+          done
+          exit 1
+
+      - name: Build (debug and release, arm64-v8a and x86_64)
+        working-directory: android
+        run: ./gradlew assembleDebug assembleRelease --stacktrace
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            android/build/deps/*.tar.gz
+            android/app/.cxx/*/*/*/_deps/*-src
+            android/app/.cxx/*/*/*/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      # The APKs, their sizes, and the native library in each.
+      - name: APKs
+        run: |
+          for apk in android/app/build/outputs/apk/*/*.apk; do
+            echo "$apk: $(stat -c %s "$apk") bytes"
+            unzip -l "$apk" | grep -E 'lib/|assets/' || true
+          done
+
+      - name: Upload the debug APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: pun.ktu.red.3-android-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  android-tests:
+    name: Android engine tests (emulator)
+    # Issue #275: the engine's fast tests on Android. tests_fast (the engine,
+    # the instruments DSP and Catch2; no JUCE, no app) built for x86_64 with
+    # the NDK as a plain executable, pushed to an x86_64 tablet emulator with
+    # adb and run there (scripts/android-engine-tests.sh): the fast suite in
+    # release, the guard tests in debug, as on the desktop. The emulator boots
+    # while the tests build. Beside the android job, after the desktop jobs:
+    # about 12 minutes, 6 of them the two builds.
+    needs: [windows, ubuntu, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NDK_VERSION: 29.0.14206865
+      SDK_CMAKE: 3.31.5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/start-android-emulator
+
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/android-tests-*/_deps/*-src
+            build/android-tests-*/_deps/*-subbuild
+          key: fetchcontent-android-tests-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}
+
+      # Static libc++: one file to push. PUN_BUILD_APP=OFF: no JUCE.
+      - name: Build the engine tests (x86_64, release and debug)
+        run: |
+          cm="$SDK/cmake/$SDK_CMAKE/bin"
+          for type in release debug; do
+            build_type=Release
+            [ "$type" = debug ] && build_type=Debug
+            "$cm/cmake" -S . -B "build/android-tests-$type" -G Ninja -DCMAKE_MAKE_PROGRAM="$cm/ninja" \
+              -DCMAKE_TOOLCHAIN_FILE="$SDK/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=28 -DANDROID_STL=c++_static \
+              -DCMAKE_BUILD_TYPE=$build_type -DPUN_BUILD_APP=OFF
+            "$cm/cmake" --build "build/android-tests-$type" --target tests_fast
+            ls -l "build/android-tests-$type/tests/tests_fast"
+          done
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/android-tests-*/_deps/*-src
+            build/android-tests-*/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Wait for the emulator
+        run: sh scripts/android-wait-for-boot.sh 600
+
+      # As on the desktop, minus [licence] (it reads the repo's source tree,
+      # which isn't on the device; every desktop job runs it).
+      - name: Engine tests (release, fast suite)
+        run: sh scripts/android-engine-tests.sh build/android-tests-release/tests/tests_fast release '~[slow]~[licence]' build/android-tests
+
+      # Also when the fast suite failed: both results from one run.
+      - name: Engine tests (debug, guard tests)
+        if: ${{ !cancelled() }}
+        run: sh scripts/android-engine-tests.sh build/android-tests-debug/tests/tests_fast debug '[rt-guard]~[slow]' build/android-tests
+
+      - name: Stop the emulator
+        if: always()
+        run: |
+          mkdir -p build/android-emulator
+          adb logcat -d -v threadtime > build/android-emulator/logcat-all.txt 2>/dev/null || true
+          adb emu kill || true
+
+      - name: Upload the test reports and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pun.ktu.red.3-android-tests
+          path: |
+            build/android-tests/
+            build/android-emulator/
+          if-no-files-found: warn
+
+  android-emulator:
+    name: Android smoke test (emulator)
+    # Issue #275: the x86_64 debug APK from the android job on an x86_64
+    # tablet emulator (API 34, landscape, KVM): installed, started from the
+    # launcher activity, its frame screenshotted once drawn, run for 20 s,
+    # checked for the focus and a crash (scripts/android-smoke.sh). The
+    # screenshots and the log are the run's artifact
+    # pun.ktu.red.3-android-smoke. About 4 minutes after the android job.
+    needs: [android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/start-android-emulator
+
+      - name: Download the debug APKs
+        uses: actions/download-artifact@v7
+        with:
+          name: pun.ktu.red.3-android-debug
+          path: build/android-apk
+
+      - name: Wait for the emulator
+        run: sh scripts/android-wait-for-boot.sh 600
+
+      - name: Smoke test (the x86_64 debug APK)
+        run: |
+          ls -l build/android-apk
+          sh scripts/android-smoke.sh "$(ls build/android-apk/*x86_64*.apk | head -n 1)" build/android-smoke
+
+      - name: Stop the emulator
+        if: always()
+        run: |
+          mkdir -p build/android-emulator
+          adb logcat -d -v threadtime > build/android-emulator/logcat-all.txt 2>/dev/null || true
+          adb emu kill || true
+
+      - name: Upload the screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pun.ktu.red.3-android-smoke
+          path: |
+            build/android-smoke/
+            build/android-emulator/
+          if-no-files-found: warn
