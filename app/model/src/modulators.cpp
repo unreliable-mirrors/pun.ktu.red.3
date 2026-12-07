@@ -1373,6 +1373,20 @@ std::string mod_ctl_text(ModCtl ctl, const ModulatorSettings& s, float value)
     return names.empty() ? std::string() : std::string(pick(names, static_cast<int>(std::lround(v))));
 }
 
+std::string mod_length_text(const ModulatorSettings& s, int index)
+{
+    const auto v = static_cast<float>(index);
+    if (s.type == ModType::lfo) {
+        auto synced = s;
+        put(synced, LfoSetting::rate_mode, static_cast<float>(engine::LfoRateMode::synced));
+        return mod_ctl_text(ModCtl::lfo_rate, synced, v);
+    }
+    if (s.type == ModType::random) {
+        return mod_ctl_text(ModCtl::random_division, s, v);
+    }
+    return s.type == ModType::step ? mod_ctl_text(ModCtl::step_length, s, v) : std::string();
+}
+
 bool set_mod_ctl(ViewModel& model, std::size_t modulator, ModCtl ctl, float value)
 {
     if (modulator >= engine::modulator_count || ctl >= ModCtl::count) {
@@ -2090,9 +2104,11 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
     // The editor (issue #121): the bank with a type selected.
     const bool scene = name == "scene" || name == "scene-page2" || name == "scene-none"; // issue #259
     const bool gate = name == "gate" || name == "gate-step"; // issue #299
+    const bool lengths = name == "lengths" || name == "lengths-random" || name == "lengths-step" ||
+                         name == "lengths-targets" || name == "lengths-assign"; // issue #301
     const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note" ||
                         name == "step" || name == "targets" || name == "targets-step" || name == "targets-end" ||
-                        name.starts_with("assign") || name.starts_with("brackets") || scene || gate;
+                        name.starts_with("assign") || name.starts_with("brackets") || scene || gate || lengths;
     const bool bank = editor || name == "bank" || name == "page2" || name == "full" || name == "off";
     if (!bank && name != "empty") {
         return std::nullopt;
@@ -2129,6 +2145,29 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         put(d.bank[0], engine::GateSetting::high, 0.7f);
         d.gate = name == "gate";
         d.selected = d.gate ? 0 : 8;
+    }
+    if (lengths) {
+        // Issue #301: M11 (MACRO 62%) on the three synced lengths, and on the
+        // Rate M1 doesn't use (it is synced).
+        d.assignments.clear();
+        const auto add = [&](std::size_t m, std::size_t setting, float to) {
+            engine::ModAssignment a;
+            a.modulator = 10;
+            a.target = engine::modulator_setting_address(m, setting);
+            a.to = to;
+            d.assignments.push_back(a);
+        };
+        put(d.bank[8], engine::StepSetting::length, 1.0f); // 1/8, so its fill shows
+        add(1, engine::modulator_length_setting(ModType::lfo), 0.40f);
+        add(0, static_cast<std::size_t>(engine::LfoSetting::free_hz), 0.25f);
+        add(6, engine::modulator_length_setting(ModType::random), 1.0f);
+        add(8, engine::modulator_length_setting(ModType::step), 0.90f);
+        d.assignments.back().from = -0.5f; // past both ends: MIN and MAX
+        d.targets = name == "lengths-targets"; // the TARGETS toggle open at 1280 x 220
+        d.selected = name == "lengths" ? 1 : name == "lengths-random" ? 6 : d.targets ? 10 : 8;
+        if (name == "lengths-assign") {
+            d.assign = 10;
+        }
     }
     if (name == "targets" || name == "targets-step" || name == "targets-end") {
         // The target list (issue #124): M1 (LFO, BI) or M9 (STEP, UNI) with

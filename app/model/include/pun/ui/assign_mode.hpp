@@ -60,7 +60,10 @@
 //   MODULATORS mod_mNN_<ctl>, mod_mNN_step_vKK  the setting the knob writes
 //                                   now (mod_ctl_setting), if the target
 //                                   modulator's type says it's continuous
-//                                   (LFO Rate only when FREE)
+//                                   or a synced length (LFO Rate: the one
+//                                   of its mode, synced or FREE; RANDOM
+//                                   Every; STEP Length, a choice tile:
+//                                   ADR 0345)
 // The track is the action's pinned one (tNN_), else the selected track. A
 // control whose write goes to more than one parameter (a synced rate), to a
 // choice, or to nothing the engine can modulate has no target. Assigns are

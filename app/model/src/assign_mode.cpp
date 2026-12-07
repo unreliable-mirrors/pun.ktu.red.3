@@ -149,10 +149,14 @@ std::optional<ModAddress> modulator_target(const ViewModel& model, const ModActi
     const auto& s = model.modulators().settings[a.modulator];
     std::size_t setting = 0;
     if (a.kind == ModAction::Kind::ctl) {
-        if (a.ctl >= ModCtl::count || mod_ctl_is_choice(a.ctl) || !mod_ctl_fits(a.ctl, s.type)) {
+        if (a.ctl >= ModCtl::count || !mod_ctl_fits(a.ctl, s.type)) {
             return std::nullopt;
         }
         setting = mod_ctl_setting(a.ctl, s);
+        // A choice is no target, except STEP's Length (issue #301).
+        if (mod_ctl_is_choice(a.ctl) && setting != engine::modulator_length_setting(s.type)) {
+            return std::nullopt;
+        }
     } else if (a.kind == ModAction::Kind::step) {
         if (s.type != engine::ModType::step || a.step >= step_count_of(s)) {
             return std::nullopt;
@@ -161,8 +165,7 @@ std::optional<ModAddress> modulator_target(const ViewModel& model, const ModActi
     } else {
         return std::nullopt;
     }
-    if (engine::modulator_setting_mod_spec(s.type, setting) == nullptr ||
-        setting == engine::modulator_length_setting(s.type)) { // the synced lengths: not offered before #301
+    if (engine::modulator_setting_mod_spec(s.type, setting) == nullptr) {
         return std::nullopt;
     }
     return engine::modulator_setting_address(a.modulator, setting);

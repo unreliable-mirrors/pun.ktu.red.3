@@ -27,6 +27,11 @@
 //   (engine::mod_display_value) into the control's spec when their ranges
 //   agree (or agree as a percent: 0..1 shown 0..100), else is used as it is.
 //
+// - A synced length (issue #301, ADR 0345): the ends stand on the entries
+//   they reach, and a short mark (no line) on the one playing (ModulatorsView::length; the
+//   readout's value is where the sum points). `length` is its index: the
+//   control shows it instead of the player's value (not while dragged).
+//
 // Message thread only.
 
 #include <pun/engine/mod_params.hpp>
@@ -61,6 +66,7 @@ struct ModBrackets {
     std::optional<float> value;    // the value after modulation, in the control's normal
     std::string tag;               // "M3", "M3 M7", "M3+2"
     std::string tag_short;         // "M3", "M3+1": when `tag` doesn't fit
+    std::optional<int> length;     // a synced length: the index playing (issue #301)
     bool max_mark = false;         // a range clipped at the top (MAX)
     bool min_mark = false;         // at the bottom (MIN)
     [[nodiscard]] bool empty() const noexcept { return total == 0; }

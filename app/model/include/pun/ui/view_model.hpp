@@ -374,6 +374,13 @@ public:
         std::array<float, engine::modulator_count> output{}; // 0..1
         std::array<int, engine::modulator_count> step{};     // STEP's playing step; -1
         std::array<bool, engine::modulator_count> sounding{};
+        // Issue #301 (ADR 0345): the synced length playing, an index of its
+        // control's list (ModulatorReadout::length); -1: none, or no readout.
+        std::array<int, engine::modulator_count> length = [] {
+            std::array<int, engine::modulator_count> none{};
+            none.fill(-1);
+            return none;
+        }();
         std::uint64_t readout_serial = 0;
         std::array<ModTrace, engine::modulator_count> traces{};
         // Issue #124 (the target list): the bank's assignments in bank order

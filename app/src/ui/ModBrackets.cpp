@@ -18,8 +18,8 @@ void ModBracketsDriver::collect(juce::Component& in)
         if (!child->isVisible()) {
             continue;
         }
-        if (auto* knob = dynamic_cast<ValueControl*>(child); knob != nullptr) {
-            const auto& action = knob->knob_action();
+        if (auto* knob = dynamic_cast<ModulatedControl*>(child); knob != nullptr) {
+            const auto& action = knob->mod_action();
             if (!action.empty()) {
                 if (const auto t = ui::mod_target_of(model_, action)) {
                     targets_.push_back({knob, *t});
@@ -52,13 +52,13 @@ void ModBracketsDriver::tick(double now_ms, bool force)
     if (keep_bases_) {
         bases_.clear();
         for (const auto& t : targets_) {
-            bases_.push_back({t.address, t.control->spec(), t.control->normal()});
+            bases_.push_back({t.address, t.control->mod_spec(), t.control->mod_normal()});
         }
     }
 
-    std::vector<juce::Component::SafePointer<ValueControl>> now;
+    std::vector<juce::Component::SafePointer<ModulatedControl>> now;
     for (const auto& t : targets_) {
-        auto b = ui::mod_brackets_of(view, t.address, t.control->spec());
+        auto b = ui::mod_brackets_of(view, t.address, t.control->mod_spec());
         const bool has = !b.empty();
         if (t.control->set_mod_brackets(std::move(b))) {
             ++changed_;

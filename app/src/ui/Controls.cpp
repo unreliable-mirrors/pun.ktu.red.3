@@ -277,7 +277,7 @@ void ValueControl::set_modulation(std::vector<ui::ModBracket> brackets, std::opt
     (void)set_mod_brackets(ui::make_mod_brackets(std::move(brackets), modulated_normal));
 }
 
-bool ValueControl::set_mod_brackets(ui::ModBrackets brackets)
+bool ModulatedControl::set_mod_brackets(ui::ModBrackets brackets)
 {
     if (brackets == mod_) {
         return false;
@@ -348,7 +348,7 @@ void ValueControl::double_tap(const juce::MouseEvent&)
     repaint();
 }
 
-juce::Colour ValueControl::value_ink() const noexcept
+juce::Colour ModulatedControl::value_ink() const noexcept
 {
     if (modulated()) {
         return dim() || unavailable() ? theme::dim(theme::lavender) : theme::lavender;
@@ -364,10 +364,11 @@ void ValueControl::set_format(std::function<juce::String(float)> format)
 
 juce::String ValueControl::value_text() const
 {
+    const float v = mod_.length && !dragging() ? static_cast<float>(*mod_.length) : value_;
     if (format_) {
-        return format_(value_);
+        return format_(v);
     }
-    const auto text = ui::format_value(spec_, value_);
+    const auto text = ui::format_value(spec_, v);
     return juce::String(juce::CharPointer_UTF8(text.c_str()));
 }
 
@@ -394,7 +395,7 @@ void ValueControl::draw_learn_tag(juce::Graphics& g, int right) const
     g.drawText(text, tag, juce::Justification::centred, false);
 }
 
-void ValueControl::draw_brackets(juce::Graphics& g, juce::Rectangle<int> r, bool vertical) const
+void ModulatedControl::draw_brackets(juce::Graphics& g, juce::Rectangle<int> r, bool vertical) const
 {
     if (mod_.empty()) {
         return;
@@ -656,10 +657,46 @@ void ChoiceTile::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release r
     }
 }
 
+ui::ValueSpec ChoiceTile::mod_spec() const
+{
+    ui::ValueSpec s;
+    s.min = 0.0f;
+    s.max = static_cast<float>(std::max(1, choices_.size() - 1));
+    s.decimals = 0;
+    return s;
+}
+
+float ChoiceTile::mod_normal() const noexcept
+{
+    return static_cast<float>(index_) / static_cast<float>(std::max(1, choices_.size() - 1));
+}
+
+const juce::String& ChoiceTile::shown_text() const
+{
+    return choices_[mod_.length ? std::clamp(*mod_.length, 0, std::max(0, choices_.size() - 1)) : index_];
+}
+
+void ChoiceTile::paint_modulated(juce::Graphics& g, juce::Rectangle<int> tile) const
+{
+    const int h = juce::roundToInt(mod_normal() * static_cast<float>(tile.getHeight()));
+    const auto fill = tile.withTop(tile.getBottom() - h);
+    g.setColour(ink());
+    g.fillRect(fill);
+    g.setFont(theme::font(15.0f));
+    split_text(g, shown_text(), tile.reduced(1).removeFromTop(20).reduced(3, 0), fill, value_ink(),
+               juce::Justification::centred);
+    draw_brackets(g, tile, true);
+    draw_border(g, tile, false);
+}
+
 void ChoiceTile::paint(juce::Graphics& g)
 {
     g.fillAll(theme::background);
     auto tile = draw_label(g, getLocalBounds());
+    if (modulated()) {
+        paint_modulated(g, tile);
+        return;
+    }
     const juce::Colour c = ink();
     const juce::String text = choices_[index_];
     auto text_area = tile.reduced(4, 2);

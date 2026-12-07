@@ -89,6 +89,11 @@ constexpr void set_mod_range(engine::ModAssignment& a, const engine::ModRange& r
 [[nodiscard]] std::string lfo_rate_text(const engine::ModulatorSettings& s);
 // A STEP's step length with its feel (issue #285): "1/16", "1/8T", "1/4D".
 [[nodiscard]] std::string step_length_text(const engine::ModulatorSettings& s);
+// Issue #301 (ADR 0345): an entry of the type's list of synced lengths
+// (engine::modulator_length_setting), as its control writes it with these
+// settings: the LFO's Rate with its feel ("1/8T"; synced, whatever its mode),
+// STEP's Length and RANDOM's Every without ("1/8"). "" for the other types.
+[[nodiscard]] std::string mod_length_text(const engine::ModulatorSettings& s, int index);
 // The key settings, one line (0064):
 //   LFO     "SINE · 1 BAR", "S&H · 1/8T · NOTE T02", "TRI · 0.50 HZ · SCENE"
 //   ENV     "ADSR · NOTE T03", "AD · GRID 1/4"
@@ -751,7 +756,11 @@ struct ModulatorsDemo {
 // scene-page2 (as scene, 09 BRIDGE current: the page follows it at 1280),
 // scene-none (as scene, no current scene: DEFAULT lit); the GATE (issue
 // #299): gate (M1 an LFO gated 30 / 70%, M9 and M11 gated too; its page
-// open), gate-step (as gate, M9 selected, the page closed).
+// open), gate-step (as gate, M9 selected, the page closed); synced lengths as
+// targets (issue #301): lengths (M11 at 62% on M2's, M7's and M9's lengths
+// and M1's FREE Rate; M2 LFO selected), lengths-random (M7), lengths-step
+// (M9), lengths-targets (M11's target list), lengths-assign (M11 assigning,
+// M9 selected).
 [[nodiscard]] std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name);
 // The demo's bank and assignments into the engine (through the view model),
 // its scenes and SCENE values.

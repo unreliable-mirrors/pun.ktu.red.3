@@ -9,7 +9,7 @@
 // - the lavender banner in the top bar's place ("ASSIGN M03 LFO · TAP A
 //   CONTROL · DRAG FOR RANGE" and DONE; PANIC stays reachable), a 4 px
 //   lavender frame round the screen;
-// - every modulatable control on screen (a ValueControl whose knob action
+// - every modulatable control on screen (a ModulatedControl whose value action
 //   maps to a target, ui::assign_target, and STEP's steps) with a dashed
 //   lavender outline and a "+" chip, or a solid one and its range ("+25%",
 //   "-25..+25%"; ADR 0188) when the modulator already reaches it;

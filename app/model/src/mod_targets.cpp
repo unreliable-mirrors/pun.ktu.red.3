@@ -395,6 +395,24 @@ std::string format(Fmt f, float v)
     return b;
 }
 
+// Issue #301: a synced length (the LFO's division, STEP's length, RANDOM's
+// division).
+bool is_length(const ModAddress& a, std::uint8_t kind) noexcept
+{
+    return a.domain == ModDomain::modulator && a.param < engine::mod_setting_count &&
+           a.param == engine::modulator_length_setting(static_cast<ModType>(kind));
+}
+
+// The length at `unit` (0..1 along the list), the nearest entry.
+std::string length_at(const ModAddress& a, std::uint8_t kind, float unit, const engine::ModulatorSettings* settings)
+{
+    const auto type = static_cast<ModType>(kind);
+    const auto index = std::lround(engine::mod_display_value(a, kind, std::clamp(unit, 0.0f, 1.0f)));
+    return mod_length_text(settings != nullptr && settings->type == type ? *settings
+                                                                         : engine::default_modulator_settings(type),
+                           static_cast<int>(index));
+}
+
 // The readout's entry, else the context's: where a SEL target acts.
 ModAddress resolved_of(const engine::ModAssignment& a, const ModTargetContext& c)
 {
@@ -403,6 +421,21 @@ ModAddress resolved_of(const engine::ModAssignment& a, const ModTargetContext& c
         r.track = static_cast<std::uint8_t>(c.selected_track);
     }
     return r;
+}
+
+// An LFO's synced Rate while it is FREE, or its FREE Rate while synced (issue
+// #301, ADR 0345): why it adds nothing; "" for every other target.
+std::string_view idle_rate(const ModAddress& a, std::uint8_t kind, const engine::ModulatorSettings* settings) noexcept
+{
+    if (a.domain != ModDomain::modulator || static_cast<ModType>(kind) != ModType::lfo || settings == nullptr ||
+        settings->type != ModType::lfo) {
+        return {};
+    }
+    const bool free = mod_ctl_setting(ModCtl::lfo_rate, *settings) == at(engine::LfoSetting::free_hz);
+    if (a.param == at(engine::LfoSetting::division) && free) {
+        return "LFO IS FREE";
+    }
+    return a.param == at(engine::LfoSetting::free_hz) && !free ? "LFO IS SYNCED" : std::string_view{};
 }
 
 // The n-th assignment of a modulator in bank order.
@@ -469,10 +502,14 @@ std::string mod_target_name(const ModAddress& a, std::uint8_t kind, bool follow_
     return {};
 }
 
-std::string mod_target_value_text(const ModAddress& address, std::uint8_t kind, float unit)
+std::string mod_target_value_text(const ModAddress& address, std::uint8_t kind, float unit,
+                                  const engine::ModulatorSettings* settings)
 {
     if (engine::mod_target_spec(address, kind) == nullptr || !(unit == unit)) {
         return {};
+    }
+    if (is_length(address, kind)) {
+        return length_at(address, kind, unit, settings);
     }
     const float v = engine::mod_display_value(address, kind, std::clamp(unit, 0.0f, 1.0f));
     if (v != v) {
@@ -558,9 +595,13 @@ std::string signed_delta(Fmt f, float d)
 
 } // namespace
 
-std::string mod_offset_unit_text(const ModAddress& address, std::uint8_t kind, std::optional<float> base, float offset)
+std::string mod_offset_unit_text(const ModAddress& address, std::uint8_t kind, std::optional<float> base, float offset,
+                                 const engine::ModulatorSettings* settings)
 {
     const float o = std::clamp(offset, -1.0f, 1.0f);
+    if (base && *base == *base && is_length(address, kind)) {
+        return length_at(address, kind, std::clamp(*base, 0.0f, 1.0f) + o, settings); // the length it reaches
+    }
     if (o == 0.0f) {
         return "0";
     }
@@ -602,10 +643,10 @@ std::string mod_offset_unit_text(const ModAddress& address, std::uint8_t kind, s
 }
 
 std::string mod_range_unit_text(const ModAddress& address, std::uint8_t kind, std::optional<float> base,
-                                const engine::ModRange& range)
+                                const engine::ModRange& range, const engine::ModulatorSettings* settings)
 {
-    return mod_offset_unit_text(address, kind, base, range.from) + " .. " +
-           mod_offset_unit_text(address, kind, base, range.to);
+    return mod_offset_unit_text(address, kind, base, range.from, settings) + " .. " +
+           mod_offset_unit_text(address, kind, base, range.to, settings);
 }
 
 // ---------------------------------------------------------------------------
@@ -636,17 +677,28 @@ ModTargetRow mod_target_row(const engine::ModAssignment& a, const engine::ModAss
         r.reason = "EMPTY SLOT";
     } else if (spec == nullptr) {
         r.reason = "CHOICE";
+    } else if (const auto idle = idle_rate(a.target, r.kind, context.modulator); !idle.empty()) {
+        r.reason = idle;
     } else if (readout != nullptr && !readout->active) {
         r.reason = a.target.domain == ModDomain::sound ? "NO SOUND" : "OFF";
     }
     r.active = r.reason.empty();
     std::optional<float> base;
+    const auto* settings = context.modulator;
+    const bool length = is_length(resolved, r.kind) && settings != nullptr &&
+                        settings->type == static_cast<ModType>(r.kind);
     if (readout != nullptr && readout->active) {
         r.known = true;
-        r.value = mod_target_value_text(resolved, r.kind, readout->value);
+        if (r.active) {
+            // A synced length (issue #301): the one playing, not where the sum points.
+            r.value = length && context.length >= 0 ? mod_length_text(*settings, context.length)
+                                                    : mod_target_value_text(resolved, r.kind, readout->value, settings);
+        }
         base = readout->base;
+    } else if (length) {
+        base = engine::mod_to_unit(*spec, settings->values[resolved.param]); // the player's own: lengths from the start
     }
-    r.range = mod_range_unit_text(resolved, r.kind, base, mod_range_of(a));
+    r.range = mod_range_unit_text(resolved, r.kind, base, mod_range_of(a), settings);
     return r;
 }
 
@@ -685,6 +737,9 @@ std::vector<ModTargetRow> mod_target_rows(const ViewModel& model, std::size_t mo
         }
         const auto* r = find_mod_readout(v, a);
         const std::uint8_t kind = r != nullptr ? r->kind : model.mod_target_kind(resolved_of(a, c));
+        const bool setting = a.target.domain == ModDomain::modulator && a.target.slot < engine::modulator_count;
+        c.modulator = setting ? &v.settings[a.target.slot] : nullptr;
+        c.length = setting ? v.length[a.target.slot] : -1;
         rows.push_back(mod_target_row(a, r, kind, c));
     }
     return rows;
@@ -1023,7 +1078,10 @@ void demo_mod_readouts(ViewModel::ModulatorsView& view, const std::function<std:
         const unsigned h = static_cast<unsigned>(a.target.domain) * 37u + a.target.track * 11u + a.target.slot * 5u +
                            a.target.param * 3u;
         e.base = 0.25f + static_cast<float>(h % 50u) / 100.0f;
-        if (base_of) {
+        if (is_length(e.resolved, e.kind) && e.resolved.slot < engine::modulator_count) { // issue #301: its own length
+            e.base = engine::mod_to_unit(*engine::mod_target_spec(e.resolved, e.kind),
+                                         view.settings[e.resolved.slot].values[e.resolved.param]);
+        } else if (base_of) {
             if (const auto b = base_of(e.resolved, e.kind)) {
                 e.base = std::clamp(*b, 0.0f, 1.0f);
             }
@@ -1052,6 +1110,10 @@ void demo_mod_readouts(ViewModel::ModulatorsView& view, const std::function<std:
             }
         }
         e.value = std::clamp(e.base + sum, 0.0f, 1.0f);
+        if (is_length(e.resolved, e.kind) && e.resolved.slot < engine::modulator_count) {
+            view.length[e.resolved.slot] =
+                static_cast<int>(std::lround(engine::mod_display_value(e.resolved, e.kind, e.value)));
+        }
     }
 }
 

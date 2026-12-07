@@ -17,7 +17,11 @@
 //   hatched), the current value in its units from the readout, SEL (at 400,
 //   per-track domains only) and a two-step bin. A row whose target adds
 //   nothing is dimmed with its reason ("EMPTY SLOT", "CHOICE", "NO TRACK",
-//   "NO SOUND", "OFF").
+//   "NO SOUND", "OFF"; an LFO's Rate of the mode it isn't in: "LFO IS FREE",
+//   "LFO IS SYNCED").
+// - A synced length (issue #301, ADR 0345; "M02 RATE", "M09 LENGTH", "M07
+//   EVERY") reads the lengths its range reaches, as its control writes them
+//   ("1/4 .. 1/16"), and as its value the one playing.
 // - The range and SEL write through assign_modulation (a change; SEL is part
 //   of an assignment's key, so its row moves to the bank's end), the bin
 //   through remove_modulation. No adding here (assign mode, #125).
@@ -64,8 +68,11 @@ namespace pun::ui {
 // A value of the target in its 0..1 (the readout's base or value) in its
 // units: "-6.0 DB", "-INF", "C", "L40", "1.20K HZ", "350 MS", "2.00 S",
 // "62%", "+12 ST", "4.0:1", "90 DEG", "+1.5 OCT", "8 BIT"; "" when the
-// address isn't a continuous parameter there.
-[[nodiscard]] std::string mod_target_value_text(const engine::ModAddress& address, std::uint8_t kind, float unit);
+// address isn't a continuous parameter there. A synced length (issue #301):
+// the nearest entry, as its control writes it with the target modulator's
+// `settings` (the LFO's feel; nullptr: the type's defaults).
+[[nodiscard]] std::string mod_target_value_text(const engine::ModAddress& address, std::uint8_t kind, float unit,
+                                                const engine::ModulatorSettings* settings = nullptr);
 // Per-track domains: sound, MIDI FX, TRACK FX, channel, track compressor.
 [[nodiscard]] bool mod_target_per_track(const engine::ModAddress& address) noexcept;
 
@@ -88,12 +95,15 @@ namespace pun::ui {
 // target's range (what it reaches). A dB target at or from -INF reads the
 // value it reaches ("-INF", "-12.0 DB"). Without a base, or for an address
 // that isn't a continuous parameter there, the percent ("+25%"). "0" too
-// where the end, clamped, changes nothing.
+// where the end, clamped, changes nothing. A synced length (issue #301): the
+// length it reaches, at 0 too ("1/4"; `settings` as above).
 [[nodiscard]] std::string mod_offset_unit_text(const engine::ModAddress& address, std::uint8_t kind,
-                                               std::optional<float> base, float offset);
-// FROM .. TO in units: "-200 HZ .. +1.20K HZ".
+                                               std::optional<float> base, float offset,
+                                               const engine::ModulatorSettings* settings = nullptr);
+// FROM .. TO in units: "-200 HZ .. +1.20K HZ"; a synced length "1/4 .. 1/16".
 [[nodiscard]] std::string mod_range_unit_text(const engine::ModAddress& address, std::uint8_t kind,
-                                              std::optional<float> base, const engine::ModRange& range);
+                                              std::optional<float> base, const engine::ModRange& range,
+                                              const engine::ModulatorSettings* settings = nullptr);
 
 // ---------------------------------------------------------------------------
 // Rows
@@ -107,7 +117,8 @@ struct ModTargetRow {
     std::string range;     // FROM .. TO in units from the readout's base (percent before one)
     bool known = false;    // from a readout
     bool active = true;
-    std::string reason;    // inactive: "EMPTY SLOT", "CHOICE", "NO TRACK", "NO SOUND", "OFF"
+    std::string reason;    // inactive: "EMPTY SLOT", "CHOICE", "NO TRACK", "NO SOUND", "OFF",
+                           // "LFO IS FREE", "LFO IS SYNCED" (issue #301)
     bool per_track = false; // SEL offered
     ModStripe stripe = ModStripe::track;
     std::size_t track = 0; // the stripe's track (SEL: the selected one)
@@ -119,6 +130,11 @@ struct ModTargetRow {
 struct ModTargetContext {
     std::size_t track_count = 16;
     std::size_t selected_track = 0;
+    // Issue #301, for a modulator's setting: the target modulator's settings
+    // (the LFO's mode, the lengths' texts and base before a readout) and the
+    // synced length it plays (ModulatorsView::length).
+    const engine::ModulatorSettings* modulator = nullptr;
+    int length = -1;
 };
 // One row from its assignment, the readout's entry for it (nullptr before
 // one) and the type in the target's slot (the readout's kind when there is

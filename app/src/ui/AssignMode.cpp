@@ -156,8 +156,8 @@ void AssignOverlay::collect(juce::Component& in, std::vector<Item>& out) const
         if (child == this || !child->isVisible()) {
             continue;
         }
-        if (auto* knob = dynamic_cast<ValueControl*>(child); knob != nullptr) {
-            const auto& action = knob->knob_action();
+        if (auto* knob = dynamic_cast<ModulatedControl*>(child); knob != nullptr) {
+            const auto& action = knob->mod_action();
             if (!action.empty()) {
                 if (const auto t = ui::assign_target(model_, action, mode_.modulator())) {
                     auto r = root_.getLocalArea(knob, knob->getLocalBounds());

@@ -5,13 +5,13 @@
 
 // Modulation brackets on the target controls (issue #126; ADR 0064, 0147,
 // 0163): the driver. About 30 times a second (and at once when the bank
-// changed) it walks the frame for visible ValueControls whose value action
+// changed) it walks the frame for visible ModulatedControls whose value action
 // maps to a target (ui::mod_target_of, as assign mode's overlay does, 0162),
 // and sets each one's brackets from the latest readout
 // (ui::mod_brackets_of). A control repaints only when its brackets changed
-// (ValueControl::set_mod_brackets; normals rounded to 1/2048); a control
+// (ModulatedControl::set_mod_brackets; normals rounded to 1/2048); a control
 // that had brackets and is gone from the walk (hidden, or no longer a
-// target) is cleared. The controls draw them (ValueControl::draw_brackets),
+// target) is cleared. The controls draw them (ModulatedControl::draw_brackets),
 // so assign mode's veil leaves them visible on its targets.
 //
 // Nothing is walked while the readout has no assignments and no control
@@ -40,7 +40,7 @@ public:
     void tick(double now_ms, bool force = false);
 
     struct Target {
-        ValueControl* control = nullptr; // valid until the next tick
+        ModulatedControl* control = nullptr; // valid until the next tick
         engine::ModAddress address{};
     };
     // The last walk's targets on screen, and how many controls changed.
@@ -67,7 +67,7 @@ private:
     juce::Component& root_;
     double last_ms_ = -1.0e9;
     std::vector<Target> targets_;
-    std::vector<juce::Component::SafePointer<ValueControl>> bracketed_;
+    std::vector<juce::Component::SafePointer<ModulatedControl>> bracketed_;
     std::size_t changed_ = 0;
     std::size_t walks_ = 0;
     bool keep_bases_ = false;

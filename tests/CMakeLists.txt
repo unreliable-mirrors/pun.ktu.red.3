@@ -354,6 +354,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/midi_fx_row_ui_test.cpp
         fast/mod_brackets_test.cpp
         fast/mod_brackets_ui_test.cpp
+        fast/mod_lengths_ui_test.cpp
         fast/mod_targets_test.cpp
         fast/mod_targets_ui_test.cpp
         fast/modulators_editor_test.cpp

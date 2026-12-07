@@ -97,8 +97,37 @@ private:
     juce::String label_;
 };
 
+// A control that can be a modulation target: its lavender brackets (issue
+// #126). ValueControl, and ChoiceTile for STEP's Length (issue #301).
+class ModulatedControl : public Control {
+public:
+    // The value action that names its target (ui::mod_target_of; empty: none)
+    // and what it shows: its range and the player's value in it.
+    [[nodiscard]] virtual const std::string& mod_action() const noexcept = 0;
+    [[nodiscard]] virtual ui::ValueSpec mod_spec() const = 0;
+    [[nodiscard]] virtual float mod_normal() const noexcept = 0;
+
+    // As made by ui::mod_brackets_of (the driver, ~30 Hz). Repaints only when
+    // they changed; true then.
+    bool set_mod_brackets(ui::ModBrackets brackets);
+    [[nodiscard]] const ui::ModBrackets& mod_brackets() const noexcept { return mod_; }
+
+protected:
+    // Vertical brackets along the right edge of `r` (tile, vertical slider)
+    // or horizontal ones along its bottom edge (horizontal slider).
+    void draw_brackets(juce::Graphics& g, juce::Rectangle<int> r, bool vertical) const;
+    [[nodiscard]] juce::Colour value_ink() const noexcept; // lavender while modulated
+    [[nodiscard]] bool modulated() const noexcept { return !mod_.empty(); }
+
+    ui::ModBrackets mod_;
+
+private:
+    juce::String tag_, tag_short_; // mod_'s tags, and their widths (set with them)
+    float tag_w_ = 0.0f, tag_short_w_ = 0.0f;
+};
+
 // Tile and slider knobs: a value in a ValueSpec, the drag, the overlays.
-class ValueControl : public Control {
+class ValueControl : public ModulatedControl {
 public:
     ValueControl(const juce::String& label, ui::ValueSpec spec, float value);
 
@@ -114,10 +143,9 @@ public:
     // Lavender overlays: modulation brackets in bank order and the value
     // after modulation (a line), and the MIDI learn tag.
     void set_modulation(std::vector<ui::ModBracket> brackets, std::optional<float> modulated_normal);
-    // Issue #126: as made by ui::mod_brackets_of (the driver, ~30 Hz).
-    // Repaints only when they changed; true then.
-    bool set_mod_brackets(ui::ModBrackets brackets);
-    [[nodiscard]] const ui::ModBrackets& mod_brackets() const noexcept { return mod_; }
+    [[nodiscard]] const std::string& mod_action() const noexcept override { return knob_action_; }
+    [[nodiscard]] ui::ValueSpec mod_spec() const override { return spec_; }
+    [[nodiscard]] float mod_normal() const noexcept override { return normal(); }
     void set_learn(ui::LearnTag tag);
     // Issue #86: the readout where format_value would not say it (1/16T, -INF,
     // L40); unset: format_value.
@@ -149,20 +177,14 @@ protected:
 
     // The learn tag on the label line, its right edge at `right`.
     void draw_learn_tag(juce::Graphics& g, int right) const;
-    // Vertical brackets along the right edge of `r` (tile, vertical slider)
-    // or horizontal ones along its bottom edge (horizontal slider).
-    void draw_brackets(juce::Graphics& g, juce::Rectangle<int> r, bool vertical) const;
-    [[nodiscard]] juce::Colour value_ink() const noexcept; // lavender while modulated
+    // The value's text; a modulated synced length's: the one playing, except
+    // while dragged (issue #301).
     [[nodiscard]] juce::String value_text() const;
-    [[nodiscard]] bool modulated() const noexcept { return !mod_.empty(); }
 
     ui::ValueSpec spec_;
     float value_;
     ui::KnobDrag drag_;
     bool force_dragging_ = false;
-    ui::ModBrackets mod_;
-    juce::String tag_, tag_short_; // mod_'s tags, and their widths (set with them)
-    float tag_w_ = 0.0f, tag_short_w_ = 0.0f;
     ui::LearnTag learn_;
     std::function<juce::String(float)> format_;
 
@@ -197,7 +219,9 @@ private:
 
 // One of a few choices; a tap cycles. "Active" draws it inverted (a latched
 // LATCH, 0059); unavailable crosses it out with the reason (P-P NEEDS LOOP).
-class ChoiceTile final : public Control {
+// Modulated (STEP's Length, issue #301) it is drawn as a tile knob: the fill
+// the player's choice along the list, the text the one playing, the brackets.
+class ChoiceTile final : public ModulatedControl {
 public:
     ChoiceTile(const juce::String& label, juce::StringArray choices, int index = 0);
 
@@ -209,10 +233,19 @@ public:
     void set_struck(const juce::String& reason);
     void paint(juce::Graphics& g) override;
 
+    void set_mod_action(std::string action) { mod_action_ = std::move(action); }
+    [[nodiscard]] const std::string& mod_action() const noexcept override { return mod_action_; }
+    [[nodiscard]] ui::ValueSpec mod_spec() const override;
+    [[nodiscard]] float mod_normal() const noexcept override;
+    // The choice written on it: the player's, or the one playing.
+    [[nodiscard]] const juce::String& shown_text() const;
+
     std::function<void(int index)> on_change;
 
 private:
     void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    void paint_modulated(juce::Graphics& g, juce::Rectangle<int> tile) const;
+    std::string mod_action_;
     juce::StringArray choices_;
     int index_;
     bool active_ = false;

@@ -1443,6 +1443,7 @@ void ModulatorsComponent::place_editor()
                     knobs_[c]->set_knob_action(ui::mod_action_name({ui::ModAction::Kind::ctl, m, ctls[i]})); // issue #131
                 } else {
                     place_ed(*choices_[c], rects[i], true);
+                    choices_[c]->set_mod_action(ui::mod_action_name({ui::ModAction::Kind::ctl, m, ctls[i]})); // issue #301
                 }
             }
         };

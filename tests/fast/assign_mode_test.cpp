@@ -377,7 +377,18 @@ TEST_CASE("assign mode: modulator settings map by type; a modulator's own settin
     REQUIRE(r.model->set_modulator(3, e::default_modulator_settings(ModType::env)));
     r.frame();
     using C = u::ModCtl;
-    CHECK_FALSE(r.target(mod_ctl(0, C::lfo_rate))); // synced: a division (a choice)
+    // The synced lengths (issue #301, ADR 0345), STEP's a choice tile; no other choice.
+    CHECK(r.target(mod_ctl(0, C::lfo_rate)) == e::modulator_setting_address(0, idx(e::LfoSetting::division)));
+    CHECK(r.target(mod_ctl(2, C::step_length)) == e::modulator_setting_address(2, idx(e::StepSetting::length)));
+    for (const auto c : {C::step_count, C::step_feel, C::step_retrigger}) {
+        CHECK_FALSE(r.target(mod_ctl(2, c)));
+    }
+    for (const auto c : {C::env_mode, C::env_trigger, C::env_every}) {
+        CHECK_FALSE(r.target(mod_ctl(3, c)));
+    }
+    for (const auto c : {C::lfo_rate_mode, C::lfo_feel, C::lfo_retrigger}) {
+        CHECK_FALSE(r.target(mod_ctl(0, c)));
+    }
     CHECK(r.target(mod_ctl(0, C::lfo_phase)) == e::modulator_setting_address(0, idx(e::LfoSetting::phase_deg)));
     CHECK_FALSE(r.target(mod_ctl(0, C::lfo_shape)));
     CHECK_FALSE(r.target(mod_ctl(0, C::lfo_track)));

@@ -1342,6 +1342,7 @@ std::uint32_t ViewModel::poll_modulators(double now_ms)
         v.output[m] = r.serial > 0 && typed ? o.output : 0.0f;
         v.step[m] = r.serial > 0 && typed ? o.step : -1;
         v.sounding[m] = r.serial > 0 && typed && o.sounding;
+        v.length[m] = r.serial > 0 && typed ? o.length : -1;
     }
     if (r.serial == 0) {
         v.readouts.clear();

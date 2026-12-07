@@ -148,24 +148,38 @@ ModBrackets mod_brackets_of(const ViewModel::ModulatorsView& view, const engine:
     std::vector<ModBracket> brackets;
     std::optional<float> value;
     std::optional<ModNormalMap> map;
+    // Issue #301: a synced length moves along its list, entry by entry.
+    float entries = 0.0f; // the last one's index; 0: not a length
+    std::optional<int> length;
+    const auto snapped = [&entries](float t) { return entries > 0.0f ? std::round(t * entries) / entries : t; };
     for (const auto& r : view.readouts) {
         if (!r.active || !(r.resolved == address) || r.modulator >= engine::modulator_count) {
             continue;
         }
         if (!map) {
             map = mod_normal_map(address, r.kind, spec);
-            value = mod_control_normal(address, r.kind, spec, *map, r.value);
+            float t = r.value;
+            if (address.domain == engine::ModDomain::modulator && address.slot < engine::modulator_count &&
+                address.param == engine::modulator_length_setting(static_cast<engine::ModType>(r.kind))) {
+                entries = engine::mod_display_value(address, r.kind, 1.0f);
+                const int playing = view.length[address.slot];
+                length = playing >= 0 ? playing : static_cast<int>(std::lround(t * entries));
+                t = static_cast<float>(*length) / entries;
+            }
+            value = mod_control_normal(address, r.kind, spec, *map, t);
         }
         ModBracket b;
-        b.span.lo = mod_control_normal(address, r.kind, spec, *map, r.lo);
-        b.span.hi = mod_control_normal(address, r.kind, spec, *map, r.hi);
+        b.span.lo = mod_control_normal(address, r.kind, spec, *map, snapped(r.lo));
+        b.span.hi = mod_control_normal(address, r.kind, spec, *map, snapped(r.hi));
         b.span.clipped_lo = r.lo_clipped;
         b.span.clipped_hi = r.hi_clipped;
         b.on = view.sounding[r.modulator];
         b.tag = mod_bracket_name(r.modulator);
         brackets.push_back(std::move(b));
     }
-    return make_mod_brackets(std::move(brackets), value);
+    auto out = make_mod_brackets(std::move(brackets), value);
+    out.length = length;
+    return out;
 }
 
 ModBracketGeometry layout_mod_brackets(const ModRectF& r, ModBracketAxis axis, const ModBrackets& b, float tag_w,
@@ -210,7 +224,11 @@ ModBracketGeometry layout_mod_brackets(const ModRectF& r, ModBracketAxis axis, c
     }
     if (b.value) {
         const float m = at(std::clamp(*b.value, 0.0f, 1.0f));
-        g.value = vertical ? ModLineF{{r.x + 1.0f, m}, {right - 1.0f, m}} : ModLineF{{m, r.y + 1.0f}, {m, bottom - 1.0f}};
+        // A length (issue #301) stands still: a mark by the brackets, not a
+        // line struck through its text.
+        const float left = b.length ? right - mb::edge_vertical - static_cast<float>(g.count) * mb::lane - mb::tick
+                                    : r.x + 1.0f;
+        g.value = vertical ? ModLineF{{left, m}, {right - 1.0f, m}} : ModLineF{{m, r.y + 1.0f}, {m, bottom - 1.0f}};
     }
     // The tag at the start of the range: a tile's bottom-left, a bar's
     // top-left; the short form when the long one doesn't fit.
@@ -224,11 +242,21 @@ ModBracketGeometry layout_mod_brackets(const ModRectF& r, ModBracketAxis axis, c
     // MAX by the top end (a tile: under its value line), MIN by the bottom
     // (a tile: over the tag; a bar: right of the tag).
     g.mark_words = r.w >= 44.0f;
+    // A short tile (44 px: STEP's Length, issue #301) has one line between
+    // its value and the tag: MIN there too, and with MAX the triangles alone.
+    const bool one_line = vertical && r.h < 60.0f;
+    if (one_line && b.max_mark && b.min_mark) {
+        g.mark_words = false;
+        g.max_at = ModPointF{r.x + 4.0f, r.y + 21.0f};
+        g.min_at = ModPointF{r.x + 18.0f, r.y + 21.0f};
+        return g;
+    }
     if (b.max_mark) {
         g.max_at = vertical ? ModPointF{r.x + 4.0f, r.y + 22.0f} : ModPointF{right - 44.0f, r.y + 2.0f};
     }
     if (b.min_mark) {
-        g.min_at = vertical ? ModPointF{r.x + 4.0f, bottom - 27.0f} : ModPointF{g.tag.x + g.tag.w + 4.0f, r.y + 2.0f};
+        g.min_at = one_line   ? ModPointF{r.x + 4.0f, r.y + 21.0f}
+                   : vertical ? ModPointF{r.x + 4.0f, bottom - 27.0f} : ModPointF{g.tag.x + g.tag.w + 4.0f, r.y + 2.0f};
     }
     return g;
 }

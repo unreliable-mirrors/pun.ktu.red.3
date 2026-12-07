@@ -162,6 +162,9 @@ bool PanelKnobController::turn(const engine::AppAction& knob, float delta, doubl
     const auto kind = p->kind_of(routed.control);
     focus_.used(now_ms);
     if (kind.stepped()) {
+        if (intercept && intercept(knob, target, delta)) {
+            return true; // a choice that is a target (STEP's Length, issue #301), ASN held
+        }
         // Issue #239 (ADR 0279): a choice or a switch steps, one option per
         // 8 CC units, the rest carried; stops at the ends.
         const auto now = read_choice ? read_choice(target) : std::nullopt;
