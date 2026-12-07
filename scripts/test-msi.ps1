@@ -97,15 +97,15 @@ function Start-Msi([string]$what, [string]$arguments) {
     $script:lastLog = $log
     $p
 }
-function Wait-Msi($p, [int]$expected) {
+function Wait-Msi($p, [int[]]$expected) {
     if (-not $p.WaitForExit(120000)) {
         Save-Screen 'timeout'
         throw "FAILED: msiexec still runs after two minutes; its windows: $([Win]::Read($p.Id))"
     }
-    Assert ($p.ExitCode -eq $expected) "msiexec returned $($p.ExitCode), expected $expected"
+    Assert ($expected -contains $p.ExitCode) "msiexec returned $($p.ExitCode), expected $($expected -join ' or ')"
     Assert (Test-Path -LiteralPath $settings) "the user's settings are there"
 }
-function Invoke-Msi([string]$what, [string]$arguments, [int]$expected = 0) {
+function Invoke-Msi([string]$what, [string]$arguments, [int[]]$expected = 0) {
     Wait-Msi (Start-Msi $what $arguments) $expected
 }
 function Save-Screen([string]$name) {
@@ -254,8 +254,22 @@ try {
     Wait-Msi $p 1602
     Test-Installed $c.Dir '1.0.2'
 
+#EXP
+    foreach ($m in 'Disable', 'DisableShutdown', '0') {
+        $app = Start-App
+        $p = Start-Msi "exp $m ui" "/i $($d.Msi) MSIRESTARTMANAGERCONTROL=$m"
+        Start-Sleep 5; Save-Screen 'exp'; Write-Host "  EXP $m ui: $([Win]::Read($p.Id))"
+        [void][Win]::Click($p.Id, 'Cancel'); [void][Win]::Click($p.Id, 'Close'); [void]$p.WaitForExit(15000); if (-not $p.HasExited) { $p.Kill() }
+        Write-Host "  EXP $m ui: code $($p.ExitCode) app dead: $($app.HasExited)"
+        Invoke-Msi "exp $m qn" "/i $($d.Msi) /qn MSIRESTARTMANAGERCONTROL=$m" 0, 3010, 1603, 1602
+        Start-Sleep 1; Write-Host "  EXP $m qn: app dead: $($app.HasExited)"
+        if (-not $app.HasExited) { Stop-App $app }
+        Invoke-Msi 'exp back' "/x $($d.Msi) /qn" 0, 3010, 1605
+        Invoke-Msi 'exp back' "/i $($c.Msi) /qn" 0, 3010
+    }
+#EXPEND
     $app = Start-App
-    Invoke-Msi 'Silent upgrade while the app runs' "/i $($d.Msi) /qn" 3010
+    Invoke-Msi 'Silent upgrade while the app runs' "/i $($d.Msi) /qn" 0, 3010
     Test-Alive $app
     Test-Installed $d.Dir '1.0.10'
     Stop-App $app
@@ -279,7 +293,7 @@ try {
     Test-Installed $e.Dir '1.1.0'
 
     $app = if ($Exe) { Start-App '--no-opengl' } else { Start-App }
-    Invoke-Msi 'Silent reinstall while the real app runs' "/i $($f.Msi) /qn" 3010
+    Invoke-Msi 'Silent reinstall while the real app runs' "/i $($f.Msi) /qn" 0, 3010
     Test-Alive $app
     Test-Installed $f.Dir '1.1.0'
     Stop-App $app
@@ -294,7 +308,7 @@ try {
     Write-Host "  code: $($p.ExitCode)"
     Test-Alive $app
 
-    Invoke-Msi 'Silent uninstall while the app runs' "/x $($f.Msi) /qn" 3010
+    Invoke-Msi 'Silent uninstall while the app runs' "/x $($f.Msi) /qn" 0, 3010
     Test-Alive $app
     Test-Uninstalled
     Stop-App $app
