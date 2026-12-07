@@ -13,6 +13,7 @@ namespace pun::ui {
 
 namespace {
 constexpr double cpu_window_ms = 1000.0; // 0070: the worst of the last second
+constexpr double device_warm_ms = 1000.0; // issue #319: no dropouts counted in a device's first second
 constexpr double sound_poll_ms = 250.0;  // the selected track's sound, between take events
 } // namespace
 
@@ -42,6 +43,7 @@ std::uint32_t ViewModel::update(double now_ms)
     }
     last_ms_ = now_ms;
 
+    const auto callbacks_before = state_.cpu.window_count;
     engine::Event e{};
     std::size_t drained = 0;
     while (engine_.pop_event(e)) {
@@ -55,11 +57,21 @@ std::uint32_t ViewModel::update(double now_ms)
 
     // CPU: the worst of each second; its mean for the alarm (issue #79).
     auto& cpu = state_.cpu;
-    // Dropouts count from the first full second with callbacks on: the first
-    // callbacks after the device opens warm up (caches, first touches).
-    if (callback_seconds_ == 0) {
-        overruns_base_ = cpu.overruns;
+    // Dropouts: overruns plus the driver's xruns. They count once a device
+    // has had callbacks for a full second: its first callbacks warm up
+    // (caches, first touches), and its driver may report a start-up xrun
+    // (issue #319).
+    const std::uint64_t dropouts_seen = cpu.overruns + cpu.xruns;
+    if (!device_warming_) {
+        dropouts_ += dropouts_seen - dropouts_seen_;
+    } else if (device_warm_start_ms_ < 0.0) {
+        if (cpu.window_count > callbacks_before) {
+            device_warm_start_ms_ = now_ms;
+        }
+    } else if (now_ms - device_warm_start_ms_ >= device_warm_ms) {
+        device_warming_ = false;
     }
+    dropouts_seen_ = dropouts_seen;
     if (cpu_window_start_ms_ < 0.0) {
         cpu_window_start_ms_ = now_ms;
     } else if (now_ms - cpu_window_start_ms_ >= cpu_window_ms) {
@@ -67,20 +79,16 @@ std::uint32_t ViewModel::update(double now_ms)
             cpu.window_count > 0 ? static_cast<float>(cpu.window_sum / static_cast<double>(cpu.window_count)) : 0.0f;
         cpu.worst = cpu.window_worst;
         cpu.monitor.second(cpu.window_worst, mean);
-        if (cpu.window_count > 0) {
-            ++callback_seconds_;
-        }
         cpu.window_worst = 0.0f;
         cpu.window_sum = 0.0;
         cpu.window_count = 0;
         cpu_window_start_ms_ = now_ms;
         dirty |= dirty_cpu; // the readout and its history move on
     }
-    // Dropouts: overruns plus the driver's xruns.
     {
         const auto level = cpu.monitor.level();
         const auto count = cpu.monitor.alarm_dropouts();
-        cpu.monitor.dropouts((cpu.overruns - overruns_base_) + cpu.xruns);
+        cpu.monitor.dropouts(dropouts_);
         if (level != cpu.monitor.level() || count != cpu.monitor.alarm_dropouts()) {
             dirty |= dirty_cpu;
         }
@@ -419,19 +427,26 @@ bool ViewModel::set_beats_per_bar(std::uint32_t beats_per_bar)
     return true;
 }
 
-void ViewModel::report_xruns(int total)
+void ViewModel::report_xruns(int total, std::uint64_t device_start)
 {
     auto& cpu = state_.cpu;
+    // A device started, or its count restarted: it warms up again, and its
+    // first reading is the new base (issue #319).
+    if (device_start != device_start_ || (have_xruns_ && total >= 0 && total < last_xruns_)) {
+        device_start_ = device_start;
+        device_warming_ = true;
+        device_warm_start_ms_ = -1.0;
+        have_xruns_ = false;
+    }
     if (total < 0) {
         cpu.xruns_reported = false;
         have_xruns_ = false;
         return;
     }
     cpu.xruns_reported = true;
-    if (have_xruns_ && total >= last_xruns_) {
+    if (have_xruns_) {
         cpu.xruns += static_cast<std::uint64_t>(total - last_xruns_);
     }
-    // The first reading, or a new device whose count restarted: the base.
     have_xruns_ = true;
     last_xruns_ = total;
 }

@@ -111,8 +111,10 @@ public:
     void set_click_route_main(bool main);
     bool set_count_in_bars(std::uint32_t bars);
     // Issue #79: the driver's xrun count (a running total; -1: not reported),
-    // polled by the app from the device adapter; and a tap on the CPU readout.
-    void report_xruns(int total);
+    // polled by the app from the device adapter each frame; and a tap on the
+    // CPU readout. `device_start` changes whenever a device starts: dropouts
+    // in its first second with callbacks don't count (issue #319).
+    void report_xruns(int total, std::uint64_t device_start = 0);
     void clear_cpu_alarm();
 
     // Issue #80 (the TRACKS row), by engine track. Engine settings, shown in
@@ -730,8 +732,13 @@ private:
     double sound_poll_ms_ = -1.0;
     std::size_t last_drained_ = 0;
     std::uint32_t pending_dirty_ = 0; // from commands between updates
-    std::uint64_t overruns_base_ = 0;
-    std::uint64_t callback_seconds_ = 0; // full seconds that had callbacks
+    // Dropouts (issues #79, #319): the counted ones, and the overruns plus
+    // xruns seen so far (counted or not). Both only rise.
+    std::uint64_t dropouts_ = 0;
+    std::uint64_t dropouts_seen_ = 0;
+    bool device_warming_ = true;         // the device's first second with callbacks
+    double device_warm_start_ms_ = -1.0; // -1: no callback yet
+    std::uint64_t device_start_ = 0;
     bool have_xruns_ = false;
     int last_xruns_ = 0;
     EngineAnalysisTaps spectrum_source_; // issue #224

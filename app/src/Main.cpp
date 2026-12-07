@@ -700,10 +700,12 @@ public:
         frame.on_first_paint = [] { log("window painted at " + since_start()); };
         frame.on_tick = [this](double now) {
             adapter_->poll(now);
-            // Dropouts the driver reports (issue #79), four times a second.
-            if (now - xrun_poll_ms_ >= 250.0) {
-                xrun_poll_ms_ = now;
-                view_model_->report_xruns(adapter_->xrun_count());
+            // Dropouts the driver reports (issue #79): each frame, so one in a
+            // device's first second isn't seen after it (issue #319).
+            view_model_->report_xruns(adapter_->xrun_count(), adapter_->prepares());
+            // Four times a second.
+            if (now - device_poll_ms_ >= 250.0) {
+                device_poll_ms_ = now;
                 // The device's inputs: an input source beyond them is lost (#80).
                 // The outputs and the cue pair: MASTER's CUE (issue #87).
                 // Issue #104: also the other output devices and the chosen one.
@@ -1311,7 +1313,7 @@ private:
     std::unique_ptr<UtilityWindow> utility_window_;   // --utility only
     std::unique_ptr<GalleryWindow> gallery_window_;   // --gallery only
     std::unique_ptr<SettingsWindow> settings_window_; // the set menu's SETTINGS (issue #79)
-    double xrun_poll_ms_ = 0.0;
+    double device_poll_ms_ = 0.0;
     bool demo_tracks_ = false; // --demo-tracks: the row's demo sets the inputs
     bool demo_master_ = false; // --demo-master: its demo sets the outputs
     ui::CueProblemWatch cue_problem_watch_; // issue #104

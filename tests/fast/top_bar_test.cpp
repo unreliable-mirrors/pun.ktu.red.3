@@ -678,6 +678,97 @@ TEST_CASE("view model: callbacks over budget and driver xruns raise the CPU alar
     CHECK(cpu.worst == Catch::Approx(1.2f)); // the second 1000-2300 had the 1.2 overrun
 }
 
+TEST_CASE("view model: a device's start-up xruns raise no CPU alarm, later ones do (issue #319)")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    const auto& cpu = model.state().cpu;
+    // A frame as the app runs it: the driver's count, then the update.
+    const auto frame = [&](double now_ms, int xruns, std::uint64_t device_start, float load = 0.1f) {
+        model.report_xruns(xruns, device_start);
+        if (load > 0.0f) {
+            engine.post_cpu_load(load, 0);
+        }
+        (void)model.update(now_ms);
+    };
+
+    // No device for a while; it starts at 900 ms, in the middle of a CPU window.
+    frame(0.0, -1, 0, 0.0f);
+    frame(900.0, 0, 1);
+    frame(1400.0, 1, 1); // the start-up xrun
+    CHECK(cpu.xruns == 1);
+    frame(1890.0, 2, 1);
+    frame(1900.0, 2, 1); // the first full second ends
+    frame(1950.0, 2, 1);
+    CHECK_FALSE(cpu.monitor.alarm());
+    CHECK(cpu.monitor.alarm_dropouts() == 0);
+
+    // After it: at once.
+    frame(1960.0, 3, 1);
+    CHECK(cpu.monitor.alarm());
+    CHECK(cpu.monitor.alarm_dropouts() == 1);
+
+    SECTION("a device with a lower count")
+    {
+        model.clear_cpu_alarm();
+        frame(3000.0, 0, 2);
+        frame(3500.0, 1, 2, 1.5f); // its start-up xrun, and an overrun
+        frame(4000.0, 1, 2);
+        frame(4100.0, 1, 2);
+        CHECK_FALSE(cpu.monitor.alarm());
+        frame(4200.0, 2, 2); // still below the first device's 3
+        CHECK(cpu.monitor.alarm());
+        CHECK(cpu.monitor.alarm_dropouts() == 1);
+    }
+    SECTION("a device with the same or a higher count")
+    {
+        model.clear_cpu_alarm();
+        frame(3000.0, 3, 2);
+        frame(3500.0, 4, 2);
+        frame(4000.0, 4, 2);
+        frame(5000.0, 9, 3);
+        frame(6000.0, 9, 3);
+        frame(6100.0, 9, 3);
+        CHECK_FALSE(cpu.monitor.alarm());
+        frame(6200.0, 10, 3);
+        CHECK(cpu.monitor.alarm_dropouts() == 1);
+    }
+    SECTION("closed, then opened again: the first second starts with its callbacks")
+    {
+        model.clear_cpu_alarm();
+        frame(3000.0, -1, 1, 0.0f);
+        frame(3100.0, 0, 2, 0.0f); // started, no callback yet
+        frame(5000.0, 0, 2);
+        frame(5500.0, 1, 2);
+        frame(6000.0, 1, 2);
+        frame(6100.0, 1, 2);
+        CHECK_FALSE(cpu.monitor.alarm());
+        frame(6200.0, 2, 2);
+        CHECK(cpu.monitor.alarm_dropouts() == 1);
+    }
+    SECTION("the count restarts without a new start")
+    {
+        model.clear_cpu_alarm();
+        frame(3000.0, 0, 1);
+        frame(3500.0, 1, 1);
+        frame(4000.0, 1, 1);
+        frame(4100.0, 1, 1);
+        CHECK_FALSE(cpu.monitor.alarm());
+        frame(4200.0, 2, 1);
+        CHECK(cpu.monitor.alarm_dropouts() == 1);
+    }
+    SECTION("an alarm stays through a device change, with its count")
+    {
+        frame(3000.0, 0, 2);
+        frame(4000.0, 0, 2);
+        CHECK(cpu.monitor.alarm());
+        CHECK(cpu.monitor.alarm_dropouts() == 1);
+        frame(4100.0, 1, 2);
+        CHECK(cpu.monitor.alarm_dropouts() == 2);
+    }
+}
+
 TEST_CASE("note names: every place on screen names MIDI 60 C3 (ADR 0021)", "[ui][notes]")
 {
     // The one function (issue #94): KEYS chips, the TRACKS IDLE line and
