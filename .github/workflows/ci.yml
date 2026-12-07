@@ -140,6 +140,23 @@ jobs:
           . .\scripts\dev-env.ps1
           ctest --preset debug -L rt-guard --parallel $env:NUMBER_OF_PROCESSORS
 
+      # The installer (ADR 0352, issue #308): MSIs of the release exe and of
+      # small dummies, really installed, upgraded and uninstalled. About a
+      # minute; it runs here only, never on a person's PC.
+      - name: Installer (MSI)
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-msi.ps1 `
+            -Exe build/release/app/app_artefacts/Release/pun.ktu.red.3.exe -Logs build/msi-logs
+          exit $LASTEXITCODE
+
+      - name: Keep the installer's logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: msi-logs
+          path: build/msi-logs
+          if-no-files-found: ignore
+
   ubuntu:
     name: Ubuntu 24.04 (GCC)
     runs-on: ubuntu-24.04
