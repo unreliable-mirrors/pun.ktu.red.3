@@ -2,9 +2,9 @@
 # Copyright (C) 2026 unreliable-mirrors
 
 # Tests the Windows installer (scripts\make-msi.ps1; issues #308 and #311,
-# ADR 0352 and 0353) by
-# really installing and uninstalling it, so it runs on GitHub's own runners
-# only, never on a person's PC: it stops anywhere else. CI's Windows job runs:
+# ADR 0352 and 0353) by really installing and uninstalling it, so it runs on
+# GitHub's own runners only, never on a person's PC: it stops anywhere else.
+# CI's Windows job runs:
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msi.ps1 -Exe <the built exe> -Logs <folder>
 #
