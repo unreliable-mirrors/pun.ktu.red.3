@@ -157,6 +157,7 @@ MidiFxParams ArpMidiEffect::defaults() noexcept
     p.values[gate] = 0.5f;
     p.values[swing] = 0.5f;
     p.values[latch] = 0.0f;
+    p.values[velocity] = 1.0f;
     p.values[rate_mode] = static_cast<float>(rate_sync);
     p.values[source] = 0.0f; // M1
     return p;
@@ -230,6 +231,7 @@ void ArpMidiEffect::set_params(const MidiFxParams& params) noexcept
         octaves_ = o;
         build();
     }
+    velocity_ = clamped(params, velocity, 0.0f, 1.0f, 1.0f);
     const bool to_mod = clamped(params, rate_mode, 0.0f, 1.0f, 0.0f) >= 0.5f;
     const int src = static_cast<int>(std::lround(clamped(params, source, 0.0f, source_count - 1.0f, 0.0f)));
     if (to_mod != mod_ || (to_mod && src != source_)) { // issue #303: the note sounding has lost its end
@@ -249,18 +251,18 @@ void ArpMidiEffect::set_params(const MidiFxParams& params) noexcept
     }
 }
 
-void ArpMidiEffect::add(std::uint8_t pitch, float velocity) noexcept
+void ArpMidiEffect::add(std::uint8_t pitch, float note_velocity) noexcept
 {
     if (in_set_[pitch]) {
         for (std::size_t i = 0; i < set_count_; ++i) {
             if (set_[i].pitch == pitch) {
-                set_[i].velocity = velocity;
+                set_[i].velocity = note_velocity;
             }
         }
         return;
     }
     in_set_[pitch] = true;
-    set_[set_count_++] = Entry{pitch, velocity};
+    set_[set_count_++] = Entry{pitch, note_velocity};
 }
 
 void ArpMidiEffect::remove(std::uint8_t pitch) noexcept
@@ -437,14 +439,17 @@ void ArpMidiEffect::play_next(MidiNoteOut& out) noexcept
         pos_ = idx + 1;
     }
     const std::uint8_t pitch = seq_[idx];
-    const float velocity = seq_vel_[idx];
-    out.push(MidiNote{pitch, velocity, true});
+    float played = seq_vel_[idx];
+    if (velocity_ < 1.0f) { // issue #304
+        played = std::max(played * velocity_, min_note_velocity);
+    }
+    out.push(MidiNote{pitch, played, true});
     sounding_ = pitch;
     MidiFxStep s;
     s.index = static_cast<std::uint16_t>(idx);
     s.count = static_cast<std::uint16_t>(seq_len_);
     s.pitch = pitch;
-    s.velocity = static_cast<std::uint8_t>(std::clamp(std::lround(velocity * 127.0f), 1L, 127L));
+    s.velocity = static_cast<std::uint8_t>(std::clamp(std::lround(played * 127.0f), 1L, 127L));
     s.playing = true;
     out.push_step(s);
 }
@@ -1309,13 +1314,17 @@ const ModParamSpec* midi_fx_mod_spec(MidiFxType type, std::size_t index) noexcep
                                             static_cast<float>(OffsetMidiEffect::max_offset), ModCurve::linear};
     static constexpr ModParamSpec gate{ArpMidiEffect::min_gate, 1.0f, ModCurve::linear};
     static constexpr ModParamSpec swing{ArpMidiEffect::min_swing, ArpMidiEffect::max_swing, ModCurve::linear};
+    static constexpr ModParamSpec arp_velocity{0.0f, 1.0f, ModCurve::linear}; // issue #304
     static constexpr ModParamSpec strum{0.0f, ChorderMidiEffect::max_strum_ms, ModCurve::linear};
     static constexpr ModParamSpec tilt{-1.0f, 1.0f, ModCurve::linear};
     static constexpr ModParamSpec glide_time{0.0f, GlideMidiEffect::max_time_ms, ModCurve::linear};
     switch (type) {
     case MidiFxType::glide: return index == GlideMidiEffect::time ? &glide_time : nullptr; // ADR 0205
     case MidiFxType::arp:
-        return index == ArpMidiEffect::gate ? &gate : index == ArpMidiEffect::swing ? &swing : nullptr;
+        return index == ArpMidiEffect::gate       ? &gate
+               : index == ArpMidiEffect::swing    ? &swing
+               : index == ArpMidiEffect::velocity ? &arp_velocity
+                                                  : nullptr;
     case MidiFxType::chord:
         return index == ChorderMidiEffect::strum ? &strum : index == ChorderMidiEffect::vel_tilt ? &tilt : nullptr;
     case MidiFxType::offset: return index == OffsetMidiEffect::offset ? &semitones : nullptr; // rounded by the effect
@@ -1532,6 +1541,7 @@ void MidiFxChain::prepare(double sample_rate)
     run_.fill(nullptr);
     count_ = 0;
     follows_mod_ = false;
+    arp_slots_ = 0;
     for (Held& h : held_) {
         h.clear();
     }
@@ -1584,7 +1594,11 @@ void MidiFxChain::sync(const MidiFxTime& time, MidiNoteSink& sink) noexcept
         next[i]->effect->set_params(params_for(*next[i], next_slot[i])); // with its modulation (issue #115)
     }
     follows_mod_ = false; // issue #303
+    arp_slots_ = 0;       // issue #304
     for (std::size_t i = 0; i < n; ++i) {
+        if (next[i]->type == MidiFxType::arp) {
+            arp_slots_ |= std::uint32_t{1} << next_slot[i];
+        }
         follows_mod_ = follows_mod_ || next[i]->effect->follows_mod();
     }
 
@@ -1659,14 +1673,26 @@ MidiFxParams MidiFxChain::params_for(const MidiFxUnit& u, std::size_t slot) cons
     MidiFxParams p;
     const float* sums = mod_on_ ? mod_sums_.data() + slot * midi_fx_mod_params : nullptr;
     for (std::size_t k = 0; k < midi_fx_param_count; ++k) {
-        p.values[k] = u.params[k].load(std::memory_order_relaxed);
-        if (sums != nullptr && k < midi_fx_mod_params && sums[k] != 0.0f) {
-            if (const ModParamSpec* spec = midi_fx_mod_spec(u.type, k)) {
-                p.values[k] = mod_from_unit(*spec, std::clamp(mod_to_unit(*spec, p.values[k]) + sums[k], 0.0f, 1.0f));
-            }
-        }
+        p.values[k] = param_with(u, k, sums != nullptr && k < midi_fx_mod_params ? sums[k] : 0.0f);
     }
     return p;
+}
+
+float MidiFxChain::param_with(const MidiFxUnit& u, std::size_t param, float sum) noexcept
+{
+    const float base = u.params[param].load(std::memory_order_relaxed);
+    const ModParamSpec* spec = sum != 0.0f ? midi_fx_mod_spec(u.type, param) : nullptr;
+    return spec != nullptr ? mod_from_unit(*spec, std::clamp(mod_to_unit(*spec, base) + sum, 0.0f, 1.0f)) : base;
+}
+
+void MidiFxChain::set_arp_velocity(std::size_t slot, float sum) noexcept
+{
+    for (std::size_t i = 0; i < count_; ++i) {
+        if (run_slot_[i] == slot && run_[i]->type == MidiFxType::arp) {
+            const float v = param_with(*run_[i], ArpMidiEffect::velocity, sum);
+            static_cast<ArpMidiEffect&>(*run_[i]->effect).set_velocity(std::clamp(v, 0.0f, 1.0f));
+        }
+    }
 }
 
 void MidiFxChain::modulate(const float* sums) noexcept

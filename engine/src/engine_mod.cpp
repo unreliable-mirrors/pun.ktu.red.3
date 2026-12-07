@@ -23,6 +23,7 @@
 #include <pun/engine/engine.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 
@@ -903,6 +904,18 @@ void Engine::midi_fx_mod_update() noexcept
         chain.modulate(sums);
     }
     midi_mod_any_ = any;
+}
+
+void Engine::arp_velocity_update(std::size_t t, std::uint32_t pos) noexcept
+{
+    if (!midi_mod_any_ && mod_.bank().assignment_count() == 0) {
+        return; // no cost without modulation
+    }
+    MidiFxChain& chain = *midi_fx_[t];
+    for (std::uint32_t mask = chain.arp_slots(); mask != 0; mask &= mask - 1) {
+        const auto slot = static_cast<std::size_t>(std::countr_zero(mask));
+        chain.set_arp_velocity(slot, mod_.sum_at(midi_fx_address(t, slot, ArpMidiEffect::velocity), pos));
+    }
 }
 
 bool Engine::mix_track_modulated(std::size_t t, float* left, float* right, std::uint32_t frames, bool to_cue) noexcept

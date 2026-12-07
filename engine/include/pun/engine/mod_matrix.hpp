@@ -614,6 +614,13 @@ public:
     // empty.
     [[nodiscard]] const float* outputs() const noexcept { return outputs_.data(); }
     [[nodiscard]] std::size_t outputs_stride() const noexcept { return stride_; }
+    // Issue #304 (ADR 0348: the ARP's Velocity): the sum on `target` as it
+    // is at frame `frame` itself, between two sub-blocks' first frames too
+    // (a STEP's line inside a sub-block has passed at its own frame).
+    // `frame` is the one being rendered: in the last sub-block evaluated, or
+    // the first of the next one. Nothing moves: the modulators are run on
+    // from where they are, and put back.
+    [[nodiscard]] float sum_at(const ModAddress& target, std::uint32_t frame) noexcept;
     // Any target modulated in this block (else offsets() is nullptr for all).
     [[nodiscard]] bool any_target() const noexcept { return slot_count_ > 0; }
     [[nodiscard]] std::uint32_t sub_blocks() const noexcept { return sub_count_; }
@@ -831,6 +838,7 @@ private:
     // (a new meter from its bar line on, if it starts within this stretch).
     [[nodiscard]] double meter_at(double beat) const noexcept;
     [[nodiscard]] std::uint32_t beats_per_bar_at(double beat) const noexcept;
+    [[nodiscard]] float output_at(std::size_t m, std::uint32_t frame) noexcept; // sum_at(), one modulator
     void resolve() noexcept;                  // assignments -> target slots for this block
     void evaluate(std::uint32_t k) noexcept;  // sub-block k
     void apply_setting_sums() noexcept;       // issue #117: the last sub-block's sums on modulator settings

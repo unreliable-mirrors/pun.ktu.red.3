@@ -5,6 +5,7 @@
 // source modulator rises to 50% or more and sounds until it drops below.
 // The effect's rules through a chain, then the engine: when the rises and
 // drops are heard, every source type, and no note left hanging.
+// And its Velocity (issue #304), in SYNC too: at the end.
 
 #include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
@@ -43,12 +44,14 @@ constexpr std::size_t at(E e) noexcept
 struct Sink final : MidiNoteSink {
     std::array<int, 128> down{};
     Pitches ons;
+    std::vector<float> velocities; // of the note ons
     std::vector<MidiFxStep> steps;
     void midi_fx_out(const MidiNote& n, std::int64_t /*now*/) noexcept override
     {
         down[n.pitch] += n.on ? 1 : -1;
         if (n.on) {
             ons.push_back(n.pitch);
+            velocities.push_back(n.velocity);
         }
     }
     void midi_fx_step(std::size_t /*slot*/, const MidiFxStep& s, std::int64_t /*now*/) noexcept override
@@ -185,11 +188,14 @@ struct Player {
     std::vector<float> out;
     std::vector<std::int64_t> on_frames; // the ARP's notes (its step events)
     Pitches pitches;
+    std::vector<int> velocities; // 1-127
 
-    Player(const ModulatorSettings& source, std::uint32_t block) : engine(manual_config()), size(block)
+    Player(const ModulatorSettings& source, std::uint32_t block, double tempo_bpm = 120.0)
+        : engine(manual_config()), size(block)
     {
         engine.set_master_limit_on(false);
         engine.prepare(rate, block);
+        REQUIRE(engine.push_command(Command::make_set_tempo(tempo_bpm)));
         engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.5f, 480000), 60,
                                                       pun::test::instant_envelope()));
         REQUIRE(engine.set_track_midi_fx(0, 0, MidiFxType::arp));
@@ -200,6 +206,17 @@ struct Player {
     }
     void param(std::size_t i, float v) { REQUIRE(engine.set_track_midi_fx_param(0, 0, i, v)); }
     void mod(std::size_t m, const ModulatorSettings& s) { REQUIRE(engine.set_modulator(m, s) == ModResult::ok); }
+    // M(m+1) on the ARP's Velocity.
+    void accent(std::size_t m, float from, float to, bool follow_selected = false)
+    {
+        ModAssignment a;
+        a.modulator = static_cast<std::uint8_t>(m);
+        a.target = midi_fx_address(0, 0, A::velocity);
+        a.from = from;
+        a.to = to;
+        a.follow_selected = follow_selected;
+        REQUIRE(engine.assign_modulation(a) == ModResult::ok);
+    }
     void key(std::uint8_t pitch, bool on, std::uint32_t offset = 0)
     {
         REQUIRE(engine.push_command(on ? Command::make_note_on(pitch, 0.8f, offset, 0)
@@ -220,6 +237,7 @@ struct Player {
                 if (e.type == EventType::midi_fx_step && e.payload.midi_fx_step.playing) {
                     on_frames.push_back(e.sample_time);
                     pitches.push_back(e.payload.midi_fx_step.pitch);
+                    velocities.push_back(e.payload.midi_fx_step.velocity);
                 }
             }
         }
@@ -260,7 +278,7 @@ void check_heard(std::int64_t frame, std::int64_t exact)
 
 TEST_CASE("arp MOD: the parameters", "[midi-fx][arp][arp-mod]")
 {
-    // Choices, not targets; 7 and 8 stay free among the modulatable ones.
+    // Choices, not targets; 8 stays free among the modulatable ones.
     CHECK(A::rate_mode >= midi_fx_mod_params);
     CHECK(A::source >= midi_fx_mod_params);
     CHECK(A::source < midi_fx_param_count);
@@ -710,6 +728,14 @@ TEST_CASE("arp MOD: changes while 16 tracks play don't allocate or lock",
             REQUIRE(engine.set_track_midi_fx(t, 1, MidiFxType::arp));
             REQUIRE(engine.set_track_midi_fx_param(t, t % 2, A::rate_mode, 1.0f));
             REQUIRE(engine.set_track_midi_fx_param(t, t % 2, A::source, static_cast<float>(t % 3)));
+            ModAssignment a; // issue #304: both ARPs' Velocity
+            a.modulator = static_cast<std::uint8_t>(t % 3);
+            a.target = midi_fx_address(t, 0, A::velocity);
+            a.from = -0.5f;
+            REQUIRE(engine.assign_modulation(a) == ModResult::ok);
+            a.modulator = 2;
+            a.target.slot = 1;
+            REQUIRE(engine.assign_modulation(a) == ModResult::ok);
         }
         std::uint64_t notes = 0;
         float l[128];
@@ -742,4 +768,169 @@ TEST_CASE("arp MOD: changes while 16 tracks play don't allocate or lock",
     } else {
         SUCCEED("guard compiled out in release builds");
     }
+}
+
+// ---- Velocity (issue #304) ----
+
+TEST_CASE("arp velocity: scales each note, down to velocity 1", "[midi-fx][arp][arp-velocity]")
+{
+    const ModParamSpec* spec = midi_fx_mod_spec(MidiFxType::arp, A::velocity);
+    REQUIRE(spec != nullptr);
+    CHECK(spec->min == 0.0f);
+    CHECK(spec->max == 1.0f);
+    CHECK(midi_fx_mod_spec(MidiFxType::arp, A::rate_mode) == nullptr);
+    CHECK(A::defaults().values[A::velocity] == 1.0f);
+
+    Rig r;
+    const auto next = [&r] {
+        r.sub(0);
+        r.sub(1);
+        return r.sink.velocities.back();
+    };
+    r.key(60, true); // at 0.8
+    CHECK(next() == 0.8f); // 100%: as played
+    r.set(A::velocity, 0.5f);
+    CHECK(std::abs(next() - 0.4f) < 1e-6f);
+    CHECK(r.sink.steps.back().velocity == 51);
+    r.set(A::velocity, 0.0f);
+    CHECK(std::abs(next() - 1.0f / 127.0f) < 1e-6f);
+    CHECK(r.sink.steps.back().velocity == 1);
+
+    // The sum of the note's own moment, on the base, until the next one.
+    r.set(A::velocity, 0.5f);
+    CHECK(r.chain.arp_slots() == 1u);
+    r.chain.set_arp_velocity(0, 0.25f);
+    CHECK(std::abs(next() - 0.6f) < 1e-6f);
+    r.chain.set_arp_velocity(0, -2.0f);
+    CHECK(r.sink.steps.back().velocity == 76);
+    CHECK(std::abs(next() - 1.0f / 127.0f) < 1e-6f);
+    r.chain.set_arp_velocity(0, 0.0f);
+    CHECK(std::abs(next() - 0.4f) < 1e-6f);
+}
+
+TEST_CASE("arp velocity: in SYNC a note takes its own step's value, on its exact frame",
+          "[midi-fx][arp][arp-velocity][engine]")
+{
+    const std::array<float, 4> accents{1.0f, 0.25f, 0.75f, 0.5f};
+    for (const std::uint32_t block : {64u, 512u, 77u, 500u}) { // 500: every step at 120 BPM is a block's first frame
+        for (const double tempo : {120.0, 133.7}) {
+            for (const bool selected : {false, true}) {
+                CAPTURE(block, tempo, selected);
+                Player plain(ModulatorSettings{}, block, tempo);
+                plain.param(A::rate_mode, 0.0f);
+                plain.key(60, true);
+                plain.run(50000);
+
+                Player p(steps({accents[0], accents[1], accents[2], accents[3]}, StepCount::four), block, tempo);
+                p.param(A::rate_mode, 0.0f);
+                p.param(A::velocity, 0.0f);
+                p.accent(0, 0.0f, 1.0f, selected);
+                p.key(60, true);
+                p.run(50000);
+
+                REQUIRE(p.velocities.size() >= 8);
+                CHECK(p.on_frames == plain.on_frames);
+                for (std::size_t i = 0; i < p.velocities.size(); ++i) {
+                    CAPTURE(i);
+                    CHECK(std::abs(static_cast<float>(p.velocities[i]) - 101.6f * accents[i % 4]) <= 0.6f);
+                    CHECK(plain.velocities[i] == 102);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("arp velocity: in MOD one STEP draws the rhythm, another the accents", "[midi-fx][arp][arp-velocity][engine]")
+{
+    const std::array<float, 8> accents{0.2f, 1.0f, 0.3f, 0.9f, 0.4f, 0.8f, 0.5f, 0.7f};
+    for (const std::uint32_t block : {64u, 512u, 77u}) {
+        CAPTURE(block);
+        // Rises on steps 1, 3 and 6.
+        Player p(steps({0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f}, StepCount::eight), block);
+        ModulatorSettings s = steps({}, StepCount::eight);
+        for (std::size_t i = 0; i < accents.size(); ++i) {
+            s.values[step_value_setting(i)] = accents[i];
+        }
+        p.mod(1, s);
+        p.param(A::velocity, 0.0f);
+        p.accent(1, 0.0f, 1.0f);
+        p.key(60, true);
+        p.run(16 * sixteenth);
+        REQUIRE(p.velocities.size() == 6);
+        const std::array<std::size_t, 3> rises{1, 3, 6};
+        for (std::size_t i = 0; i < 6; ++i) {
+            CAPTURE(i);
+            CHECK(std::abs(static_cast<float>(p.velocities[i]) - 101.6f * accents[rises[i % 3]]) <= 0.6f);
+        }
+    }
+}
+
+TEST_CASE("arp velocity: every modulator type is read at the note's frame, and left as it was",
+          "[midi-fx][arp][arp-velocity][engine]")
+{
+    // M1 on Velocity and, on both players, on the level of another track:
+    // reading M1 at each note moves nothing in M1 itself.
+    std::vector<ModulatorSettings> sources;
+    sources.push_back(free_lfo(LfoShape::saw, 3.0f));
+    sources.push_back(default_modulator_settings(ModType::lfo));
+    sources.push_back(held_env(0));
+    sources.back().values[at(EnvSetting::attack_ms)] = 90.0f;
+    sources.push_back(default_modulator_settings(ModType::random));
+    sources.back().values[at(RandomSetting::smoothing_ms)] = 40.0f;
+    sources.push_back(steps({1.0f, 0.2f, 0.6f, 0.0f}, StepCount::four));
+    sources.back().values[at(StepSetting::glide_ms)] = 30.0f;
+    sources.push_back(sources.back());
+    sources.back().values[at(GateSetting::on)] = 1.0f;
+    sources.back().values[at(GateSetting::smooth_ms)] = 20.0f;
+    sources.push_back(macro(0.5f));
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        for (const std::uint32_t block : {64u, 77u}) {
+            CAPTURE(i, block);
+            Player a(sources[i], block);
+            Player b(sources[i], block);
+            for (Player* p : {&a, &b}) {
+                p->param(A::rate_mode, 0.0f);
+                p->param(A::division, 3.0f);
+                ModAssignment level;
+                level.target = channel_address(0, ChannelParam::level);
+                level.from = -0.5f;
+                level.to = 0.0f;
+                REQUIRE(p->engine.assign_modulation(level) == ModResult::ok);
+            }
+            b.accent(0, 0.0f, 1.0f); // on 100%: read, but nothing to add
+            a.key(60, true, 10);
+            b.key(60, true, 10);
+            a.run(40000);
+            b.run(40000);
+            CHECK(a.velocities == b.velocities);
+            CHECK(a.out == b.out);
+        }
+    }
+
+    // A slow ramp: each note's velocity is the ramp at its frame.
+    Player p(free_lfo(LfoShape::saw, 1.0f), 512);
+    p.param(A::rate_mode, 0.0f);
+    p.param(A::division, 3.0f);
+    p.param(A::velocity, 0.0f);
+    p.accent(0, 0.0f, 1.0f);
+    p.key(60, true);
+    p.run(47000);
+    REQUIRE(p.velocities.size() == 16);
+    for (std::size_t i = 0; i < p.velocities.size(); ++i) {
+        const auto ramp = static_cast<float>(static_cast<double>(p.on_frames[i]) / rate);
+        CHECK(std::abs(static_cast<float>(p.velocities[i]) - std::max(101.6f * ramp, 1.0f)) <= 0.6f);
+    }
+}
+
+TEST_CASE("arp velocity: a removed assignment leaves the setting", "[midi-fx][arp][arp-velocity][engine]")
+{
+    Player p(macro(1.0f), 500);
+    p.param(A::rate_mode, 0.0f);
+    p.accent(0, 0.0f, -0.5f);
+    p.key(60, true);
+    p.run(sixteenth);
+    CHECK(p.velocities == std::vector<int>{51});
+    REQUIRE(p.engine.remove_modulation(0, midi_fx_address(0, 0, A::velocity)) == ModResult::ok);
+    p.run(2 * sixteenth); // the next step is on the next block's first frame
+    CHECK(p.velocities == std::vector<int>{51, 102, 102});
 }

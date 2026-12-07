@@ -2756,6 +2756,9 @@ private:
     // the block before).
     void midi_fx_mod_update() noexcept;
     void midi_fx_mod_begin_block() noexcept;
+    // Issue #304 (ADR 0348): before the chain's advance() at block frame
+    // `pos`, the Velocity of track t's ARPs as it is at that frame.
+    void arp_velocity_update(std::size_t t, std::uint32_t pos) noexcept;
     std::vector<std::int32_t> midi_mod_sub_; // per track: the sub-block its chain has, this block (-1: none)
     bool midi_mod_any_ = false;              // a chain is modulated
     // The track compressor and the master (issue #116, ADR 0144;

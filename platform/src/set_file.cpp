@@ -1034,6 +1034,9 @@ juce::var midi_fx_to_json(const engine::SetMidiFxChain& c)
         slot->setProperty("type", midi_effect_key(s.type));
         slot->setProperty("on", s.on);
         slot->setProperty("params", param_list_to_json(s.params));
+        if (s.type == engine::MidiFxType::arp) { // issue #304
+            slot->setProperty("velocity", static_cast<double>(s.params[engine::ArpMidiEffect::velocity]));
+        }
         slots.add(juce::var(slot));
     }
     o->setProperty("slots", slots);
@@ -1059,6 +1062,13 @@ void midi_fx_from_json(const juce::var& o, engine::SetMidiFxChain& c)
                 s.params = engine::default_midi_fx_params(s.type).values;
                 s.on = bool_or(v, "on", s.on);
                 param_list_from_json(v["params"], s.params);
+                if (s.type == engine::MidiFxType::arp) {
+                    // Issue #304: only "velocity" counts. A set from before it
+                    // has none, and an unused 0 in its place in params.
+                    const juce::var& x = v["velocity"];
+                    s.params[engine::ArpMidiEffect::velocity] =
+                        is_number(x) ? static_cast<float>(static_cast<double>(x)) : 1.0f; // the ARP clamps it
+                }
             }
         }
         c.slots[i] = s;

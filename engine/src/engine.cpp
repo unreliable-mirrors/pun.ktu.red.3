@@ -2572,6 +2572,7 @@ std::uint32_t Engine::midi_fx_advance(std::uint32_t pos, std::uint32_t end) noex
             continue;
         }
         if (chain.next_due() <= now) {
+            arp_velocity_update(t, pos);
             chain.advance(time, midi_sinks_[t]);
         }
         next = std::min(next, chain.next_due());
@@ -2586,6 +2587,7 @@ std::uint32_t Engine::midi_fx_advance(std::uint32_t pos, std::uint32_t end) noex
                 continue;
             }
             if (chain.next_due() <= now || chain.mod_wake()) {
+                arp_velocity_update(t, pos);
                 chain.advance(time, midi_sinks_[t]);
             }
             next = std::min(next, chain.next_due());

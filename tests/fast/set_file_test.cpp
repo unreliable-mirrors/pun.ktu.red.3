@@ -1232,6 +1232,33 @@ TEST_CASE("an ARP's rate MOD and source round-trip through set.json; an old set 
     CHECK(p[A::source] == 0.0f);
 }
 
+TEST_CASE("an ARP's Velocity round-trips through set.json; an old set opens at 100%", "[sets][file][arp-velocity]")
+{
+    using A = pun::engine::ArpMidiEffect; // issue #304
+    for (const float velocity : {0.0f, 0.3f, 1.0f}) {
+        CAPTURE(velocity);
+        SetState s = rich_mixer();
+        auto& slot = s.channels[2].midi_fx.slots[1];
+        slot.type = pun::engine::MidiFxType::arp;
+        slot.on = true;
+        slot.params = pun::engine::default_midi_fx_params(slot.type).values;
+        slot.params[A::velocity] = velocity;
+        const std::string text = SetFile::to_json(s);
+        const auto read = SetFile::from_json(text);
+        REQUIRE(read.state.has_value());
+        CHECK(*read.state == s);
+
+        // A set saved before it: an unused 0 in its place, no "velocity".
+        juce::var json = juce::JSON::parse(juce::String(text));
+        juce::var old_slot = json["channels"][2]["midi_fx"]["slots"][1];
+        old_slot["params"].getArray()->set(static_cast<int>(A::velocity), 0.0);
+        old_slot.getDynamicObject()->removeProperty("velocity");
+        const auto old = SetFile::from_json(juce::JSON::toString(json).toStdString());
+        REQUIRE(old.state.has_value());
+        CHECK(old.state->channels[2].midi_fx.slots[1].params[A::velocity] == 1.0f);
+    }
+}
+
 TEST_CASE("a LO-FI effect round-trips through set.json as type lofi", "[sets][file][lofi]")
 {
     using pun::engine::LofiEffect;

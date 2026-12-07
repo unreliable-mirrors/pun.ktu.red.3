@@ -250,10 +250,14 @@ public:
 //   gate      0.01 .. 1 of the step (default 0.5); 1 is legato;
 //   swing     0.5 (default, straight) .. 0.75: every second step is late;
 //   latch     0 off (default), 1 on;
+//   velocity  0 .. 1 (default 1): scales the velocity of every note it plays,
+//             in SYNC and MOD, down to velocity 1 (issue #304, ADR 0348);
 //   rate_mode 0 SYNC (default), 1 MOD (issue #303, ADR 0348; see below);
 //   source    MOD's modulator, 0..15: M1 (default) .. M16.
 // rate_mode and source are choices, past the modulation targets
-// (midi_fx_mod_params). 7 and 8 are free.
+// (midi_fx_mod_params). 8 is free.
+// velocity is a modulation target, and a note takes its value at the note's
+// own frame (MidiFxChain::set_arp_velocity), not the last sub-block's.
 // Note order with notes n (sorted by pitch, or in the order they were
 // played for AS PLAYED) over k octaves: U = n, n + 12, ... n + 12(k-1),
 // notes above 127 left out (C E G, 2 oct: C E G C' E' G').
@@ -282,7 +286,7 @@ public:
 class ArpMidiEffect final : public MidiEffect {
 public:
     enum Param : std::size_t { mode = 0, division = 1, feel = 2, octaves = 3, gate = 4, swing = 5, latch = 6,
-                             rate_mode = 9, source = 10 };
+                             velocity = 7, rate_mode = 9, source = 10 };
     enum RateMode : int { rate_sync = 0, rate_mod = 1 };
     enum Mode : int { up = 0, down = 1, up_down = 2, random = 3, as_played = 4 };
     static constexpr int mode_count = 5;
@@ -293,6 +297,7 @@ public:
     static constexpr float min_gate = 0.01f;
     static constexpr float min_swing = 0.5f;
     static constexpr float max_swing = 0.75f;
+    static constexpr float min_note_velocity = 1.0f / 127.0f; // what `velocity` leaves of a note at least
     static constexpr std::size_t max_pattern = 128 * max_octaves * 2;
     static constexpr std::uint64_t default_seed = 0x9E3779B97F4A7C15ull;
 
@@ -318,6 +323,9 @@ public:
     [[nodiscard]] bool stepping() const noexcept override { return running_; }
     [[nodiscard]] bool follows_mod() const noexcept override { return mod_; }
     [[nodiscard]] bool mod_wake() const noexcept override { return mod_ && set_count_ > 0; }
+
+    // `velocity` until the next set_params() or set_velocity() (issue #304).
+    void set_velocity(float scale) noexcept { velocity_ = scale; }
 
     // The RANDOM sequence's seed, from the next reset() on (and now).
     void seed(std::uint64_t s) noexcept
@@ -348,7 +356,7 @@ private:
     void take_cut(MidiNoteOut& out) noexcept;
     void advance_mod(const MidiFxTime& time, MidiNoteOut& out) noexcept;
     void end_sounding(MidiNoteOut& out) noexcept;
-    void add(std::uint8_t pitch, float velocity) noexcept;
+    void add(std::uint8_t pitch, float note_velocity) noexcept;
     void remove(std::uint8_t pitch) noexcept;
     void build() noexcept;
     void update_next(const MidiFxTime& time) noexcept;
@@ -363,6 +371,7 @@ private:
     float swing_ = 0.5f;
     bool latch_ = false;
     double step_len_ = 0.25; // beats
+    float velocity_ = 1.0f;
     bool mod_ = false;       // rate MOD
     int source_ = 0;
 
@@ -811,6 +820,12 @@ public:
     // nullptr: no modulation (the effects go back to their base).
     void modulate(const float* sums) noexcept;
     [[nodiscard]] bool modulated() const noexcept { return mod_on_; }
+    // Issue #304 (ADR 0348): the slots with a running ARP (a bit each, as of
+    // the last sync()), and the sum on the Velocity of the one in `slot` at
+    // the frame of the advance() that follows (a note takes the value of its
+    // own moment). Until the next modulate(), sync() or set_arp_velocity().
+    [[nodiscard]] std::uint32_t arp_slots() const noexcept { return arp_slots_; }
+    void set_arp_velocity(std::size_t slot, float sum) noexcept;
     // Audio thread (issue #119, the readouts): the type in `slot` of the
     // structure taken up last and the base of its parameter `param`. False
     // for an empty slot.
@@ -853,6 +868,8 @@ private:
     void drain(std::size_t level, const MidiFxTime& time, MidiNoteSink& sink) noexcept;
     // The parameters of `u` in `slot`, its base with the modulation sums.
     [[nodiscard]] MidiFxParams params_for(const MidiFxUnit& u, std::size_t slot) const noexcept;
+    // One of them, `sum` added to its base.
+    [[nodiscard]] static float param_with(const MidiFxUnit& u, std::size_t param, float sum) noexcept;
 
     // Control side.
     mutable Mutex mutex_;
@@ -873,6 +890,7 @@ private:
     const MidiFxChainSnapshot* snap_ = nullptr; // the snapshot taken up last
     std::size_t count_ = 0;
     bool follows_mod_ = false;        // issue #303
+    std::uint32_t arp_slots_ = 0;     // issue #304
     std::array<Held, midi_fx_slot_count + 1> held_{};
     std::array<MidiNoteOut, midi_fx_slot_count> out_{};
     std::array<float, midi_fx_mod_size> mod_sums_{}; // issue #115

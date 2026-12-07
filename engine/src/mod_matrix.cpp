@@ -1553,6 +1553,64 @@ void ModMatrix::follow_selection() noexcept
     }
 }
 
+float ModMatrix::sum_at(const ModAddress& target, std::uint32_t frame) noexcept
+{
+    const bool per_track = mod_domain_layout(target.domain).per_track;
+    float sum = 0.0f;
+    for (const ModAssignment& a : bank_.assignments()) {
+        if (a.target.domain != target.domain || a.target.slot != target.slot || a.target.param != target.param) {
+            continue;
+        }
+        const std::size_t track = a.follow_selected && per_track ? selected_ : a.target.track;
+        if (track == target.track && state_[a.modulator].sounding) {
+            sum += mod_contribution(a.from, a.to, output_at(a.modulator, frame));
+        }
+    }
+    return sum;
+}
+
+float ModMatrix::output_at(std::size_t m, std::uint32_t frame) noexcept
+{
+    State& st = state_[m];
+    const State state = st;
+    const Values eff = eff_[m];
+    const std::uint32_t span = last_span_;
+    const std::uint32_t next = std::min(evaluated_ * mod_sub_block, frames_);
+    std::uint32_t n = 0;
+    if (frame >= next) { // the next sub-block's first frame: as evaluate() will run it
+        n = std::min(mod_sub_block, frames_ - std::min(frame, frames_));
+        if (set_pending_ && ((set_update_ >> m) & 1u) != 0 && update_effective(m, false)) {
+            configure(m);
+        }
+    } else {
+        // Inside the last one: the counters, at the next one's first frame,
+        // go back to `frame`, and the spans end there.
+        const std::uint32_t back = next - frame;
+        const auto d = static_cast<double>(back);
+        st.note_t -= d;
+        st.env_t -= d;
+        st.env_span -= d;
+        st.rnd_span -= d;
+        st.stp_span -= d;
+        if (st.type == ModType::lfo) {
+            st.position -= d * static_cast<double>(values(m)[at(LfoSetting::free_hz)]) / sample_rate_;
+        }
+        if (st.gate.t < st.gate.length) { // still gliding
+            st.gate.t -= d;
+        }
+        last_span_ -= std::min(back, last_span_);
+    }
+    run(m, frame, n);
+    if (st.gate_on) {
+        run_gate(m, n);
+    }
+    const float out = st.output();
+    st = state;
+    eff_[m] = eff;
+    last_span_ = span;
+    return out;
+}
+
 void ModMatrix::resolve() noexcept
 {
     dirty_ = false;
