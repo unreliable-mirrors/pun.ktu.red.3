@@ -36,6 +36,7 @@ on:
       - .github/workflows/appimage.yml
       - scripts/make-appimage.sh
       - packaging/linux/**
+      - assets/icon/**
 
 permissions:
   contents: read
@@ -73,8 +74,7 @@ jobs:
           echo "file=pun.ktu.red.3-$want-x86_64.AppImage" >> "$GITHUB_OUTPUT"
           echo "pun.ktu.red.3 $want at $GITHUB_SHA"
 
-      # The README's packages (Building, Linux), JACK and Xvfb; ImageMagick
-      # draws the icon.
+      # The README's packages (Building, Linux), JACK and Xvfb.
       - name: Install packages
         run: |
           sudo apt-get update
@@ -82,7 +82,7 @@ jobs:
             build-essential ninja-build pkg-config \
             libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
             libfreetype-dev libfontconfig1-dev libgl-dev libcurl4-openssl-dev \
-            libjack-jackd2-dev xvfb imagemagick
+            libjack-jackd2-dev xvfb
 
       - name: Download appimagetool and the runtime (pinned, checked)
         run: |

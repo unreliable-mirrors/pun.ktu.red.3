@@ -228,6 +228,25 @@ juce::String describe(const platform::DeviceStatus& s)
     return text;
 }
 
+#if JUCE_WINDOWS
+// The exe's icon for every window (ADR 0355). JUCE loads one 32 px image for
+// all uses; this takes the sizes drawn for the title bar and for Alt+Tab at
+// the window's scaling. JUCE's windows share one window class, so once is
+// enough.
+void set_window_icons(const juce::Component& window)
+{
+    const auto hwnd = static_cast<HWND>(window.getWindowHandle());
+    const UINT dpi = GetDpiForWindow(hwnd);
+    for (const auto& [slot, metric] : {std::pair{GCLP_HICON, SM_CXICON}, std::pair{GCLP_HICONSM, SM_CXSMICON}}) {
+        const int size = GetSystemMetricsForDpi(metric, dpi);
+        // Not LR_SHARED: it would give both slots the same size. Kept until the app ends.
+        if (HANDLE icon = LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, size, size, 0)) {
+            SetClassLongPtrW(hwnd, slot, reinterpret_cast<LONG_PTR>(icon));
+        }
+    }
+}
+#endif
+
 // The main window: the screen frame (issue #76), drawn through OpenGL.
 // Issue #99 (ADR 0121): it opens fitted inside its monitor's work area, title
 // bar included, or where it was left (maximised, full-screen); Alt+Enter
@@ -256,6 +275,9 @@ public:
             window_placement::place_restored(*this, saved ? std::optional(saved->bounds) : std::nullopt, width,
                                              height);
         }
+#if JUCE_WINDOWS
+        set_window_icons(*this);
+#endif
         setVisible(true);
 #if JUCE_ANDROID
         // Issue #279: always immersive (JUCE's kiosk mode on Android hides

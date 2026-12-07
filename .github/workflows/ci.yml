@@ -267,13 +267,15 @@ jobs:
       - name: Build debug
         run: cmake --build --preset macos-debug -- -k 0
 
-      # The app bundle asks for the microphone (ADR 0311).
+      # The app bundle asks for the microphone (ADR 0311) and has its icon
+      # (ADR 0355).
       - name: App bundle's Info.plist
         run: |
           plist="build/macos-release/app/app_artefacts/Release/pun.ktu.red.3.app/Contents/Info.plist"
           plutil -p "$plist"
           plutil -extract NSMicrophoneUsageDescription raw "$plist"
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "red.ktu.pun3"
+          sips -g pixelWidth "$(dirname "$plist")/Resources/$(plutil -extract CFBundleIconFile raw "$plist")" | grep -w 1024
 
       # The [desktop] window tests open real windows on the runner's screen.
       - name: Screen
@@ -319,14 +321,13 @@ jobs:
           cache-provider: basic
 
       # juceaide (JUCE's build helper) is built for this machine during the
-      # configure, so it needs JUCE's Linux headers; ImageMagick draws the
-      # icon.
+      # configure, so it needs JUCE's Linux headers.
       - name: Install packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
-            libfreetype-dev libfontconfig1-dev imagemagick
+            libfreetype-dev libfontconfig1-dev
 
       - name: SDK
         run: |
@@ -348,9 +349,6 @@ jobs:
             android/app/.cxx/*/*/*/_deps/*-src
             android/app/.cxx/*/*/*/_deps/*-subbuild
           key: fetchcontent-android-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'android/**/*.gradle') }}
-
-      - name: Icon
-        run: sh scripts/make-android-icon.sh
 
       # Maven Central answers the runners' shared addresses with HTTP 429 at
       # times (ADR 0319): the plugin's dependencies resolved first, up to
