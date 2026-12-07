@@ -158,9 +158,11 @@ function Test-Installed([string]$from, [string]$version) {
     Assert ((Get-Hash $appExe) -eq (Get-Hash (Join-Path $from 'pun.ktu.red.3.exe'))) "the exe is $version's own"
     $codes = Get-Product
     Assert ($codes.Count -eq 1) 'exactly one version is installed'
-    $entry = Get-ItemProperty "HKCU:\$uninstallKey\$($codes[0])"
-    Assert ($entry.DisplayVersion -eq $version -and $entry.DisplayName -eq 'pun.ktu.red/3') "Windows lists $($entry.DisplayName) $($entry.DisplayVersion), for this user"
-    Assert (-not (Test-Path "HKLM:\$uninstallKey\$($codes[0])")) 'and not for the whole machine'
+    $name, $shown, $assignment = 'InstalledProductName', 'VersionString', 'AssignmentType' | ForEach-Object {
+        Use-Com $installer GetProperty ProductInfo @($codes[0], $_) }
+    Assert ($shown -eq $version -and $name -eq 'pun.ktu.red/3') "Windows lists $name $shown"
+    foreach ($h in 'HKCU','HKLM') { Write-Host "  $h entry: $(Test-Path "${h}:\\197609$codes[0])")" }
+    Assert ($assignment -eq '0') 'for this user, not the whole machine'
 }
 function Test-Uninstalled {
     Assert ((Get-Product).Count -eq 0) 'nothing is installed'
