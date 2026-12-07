@@ -7,6 +7,7 @@
 // readouts (type, OFF, EMPTY); what MOD doesn't use dimmed; the pictures
 // following the source; no target and no brackets for the Rate and the
 // Phase, their rows in the target list inactive; the layout at 1280 / 1920.
+// Rate Mode at 220 (issue #307): tapped, learned, its place.
 
 #include "AssignMode.h"
 #include "Controls.h"
@@ -18,6 +19,7 @@
 #include <pun/ui/mod_targets.hpp>
 #include <pun/ui/modulators.hpp>
 #include <pun/ui/rate_source.hpp>
+#include <pun/ui/top_bar.hpp>
 #include <pun/ui/track_fx.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -365,4 +367,60 @@ TEST_CASE("rate mod ui: at 1280 and 1920 MOD moves nothing and no target is unde
             }
         }
     }
+}
+
+TEST_CASE("rate mod ui: at 220 Rate Mode is on the tile, steps the three modes and can be learned", "[ui][rate_mod]")
+{
+    const auto event = [](juce::Component& c, juce::Point<float> p) {
+        const auto now = juce::Time::getCurrentTime();
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p, juce::ModifierKeys::leftButtonModifier,
+                                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &c, &c, now, p, now, 1, false);
+    };
+    for (const int width : {1096, 1736}) {
+        INFO(width);
+        Rig r(width, u::BottomHeight::normal);
+        for (const std::size_t i : {std::size_t{0}, std::size_t{1}}) {
+            INFO("slot " << i);
+            auto& mode = r.choice(i, "ratemode");
+            REQUIRE(mode.isVisible());
+            CHECK_FALSE(r.tab->slot_control(i, ctl(r.type(i), "launch"))->isVisible());
+            // 1280: beside Mix. 1920: under the Rate, as wide as at 400.
+            const auto mix = r.knob(i, "mix").getBounds();
+            const auto rate = r.knob(i, "rate").getBounds();
+            if (width == 1096) {
+                CHECK(mode.getY() == mix.getY());
+                CHECK(mode.getX() >= mix.getRight());
+                CHECK(mode.getWidth() == mix.getWidth());
+            } else {
+                CHECK(mode.getX() == rate.getX());
+                CHECK(mode.getY() >= rate.getBottom());
+                CHECK(mode.getWidth() == 118);
+            }
+            for (const int want : {1, 2, 0}) {
+                const auto tap = event(mode, mode.getLocalBounds().getCentre().toFloat());
+                mode.mouseDown(tap);
+                mode.mouseUp(tap);
+                r.frame();
+                CHECK(r.slot(i).params.values[T::rate_mode] == static_cast<float>(want));
+                CHECK(mode.index() == want);
+            }
+        }
+        // The panel knobs stay as they were.
+        for (const auto& p : r.tab->knob_panels()) {
+            CHECK(p.controls.size() == 6); // ON and the five tiles
+        }
+        u::LearnSession learn;
+        r.tab->set_learn(&learn);
+        learn.start();
+        r.frame();
+        for (const std::size_t i : {std::size_t{0}, std::size_t{1}}) {
+            r.tab->mouseDown(event(*r.tab, r.choice(i, "ratemode").getBounds().getCentre().toFloat()));
+            CHECK(learn.target() == (i == 0 ? "trackfx_fx1_ratemode" : "trackfx_fx2_ratemode"));
+        }
+        r.tab->set_learn(nullptr);
+    }
+    // DELAY's stays at 400.
+    const auto tab = u::layout_track_fx(1736, u::BottomHeight::normal);
+    const auto delay = u::layout_track_fx_slot(tab.slots[0], EffectType::delay, u::BottomHeight::normal);
+    CHECK(delay.controls[ctl(EffectType::delay, "ratemode")].empty());
 }

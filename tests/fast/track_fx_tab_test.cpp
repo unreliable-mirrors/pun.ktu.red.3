@@ -178,7 +178,8 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
                     // LO-FI's last tiles move to 400 in a narrow slot (issue #193).
                     const bool spills = type == EffectType::lofi && l.slots[1].w < 256 && k >= 6;
                     const bool shown =
-                        h == BottomHeight::grown || (h == BottomHeight::normal && !specs[k].second && !spills);
+                        h == BottomHeight::grown ||
+                        (h == BottomHeight::normal && (!specs[k].second || specs[k].also_220) && !spills);
                     CHECK(s.controls[k].empty() == !shown);
                     if (shown) {
                         CHECK(inside(s.controls[k], l.slots[1]));
@@ -199,13 +200,16 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
             }
         }
     }
-    // 1920: the slots are 0060's 256 px, every control in one row of tall tiles.
+    // 1920: the slots are 0060's 256 px, every control in one row of tall
+    // tiles (TREMOLO's and AUTOPAN's at 400: Rate Mode is under them at 220, issue #307).
     const auto l = pun::ui::layout_track_fx(1920 - 184, BottomHeight::normal);
     CHECK(l.slots[0].w == 256);
-    const auto s = pun::ui::layout_track_fx_slot(l.slots[0], EffectType::tremolo, BottomHeight::normal);
-    for (std::size_t k = 0; k < 5; ++k) {
-        CHECK(s.controls[k].y == s.controls[0].y);
-        CHECK(s.controls[k].h == 18 + 112);
+    for (const auto& s : {pun::ui::layout_track_fx_slot(l.slots[0], EffectType::distortion, BottomHeight::normal),
+                          pun::ui::layout_track_fx_slot(l.slots[0], EffectType::tremolo, BottomHeight::grown)}) {
+        for (std::size_t k = 0; k < 5; ++k) {
+            CHECK(s.controls[k].y == s.controls[0].y);
+            CHECK(s.controls[k].h == 18 + 112);
+        }
     }
     // 1280: two rows of 44 px tiles.
     const auto n = pun::ui::layout_track_fx(1280 - 184, BottomHeight::normal);
@@ -890,6 +894,7 @@ TEST_CASE("track fx: AUTOPAN in the add strip, TREMOLO's tiles over its rates, s
         CHECK(specs[k].key == trem_specs[k].key);
         CHECK(specs[k].kind == trem_specs[k].kind);
         CHECK(specs[k].second == trem_specs[k].second);
+        CHECK(specs[k].also_220 == (specs[k].key == "ratemode")); // issue #307
     }
     CHECK(pun::ui::track_fx_main_count(EffectType::autopan) == 5);
     // 1280: 3 x 2 tiles of 44 px; 1920: one row; the picture at 400.

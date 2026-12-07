@@ -264,6 +264,13 @@ TEST_CASE("panel knobs: a TRACK FX slot's tiles in reading order, the 400 row's 
           std::vector<std::string>{"size", "decay", "freeze", "pre", "damp", "mix", "width", "tail"});
     CHECK(keys(T::tremolo, u::track_fx_knob_controls(1920, H::grown, 0, T::tremolo)) ==
           std::vector<std::string>{"rate", "depth", "shape", "phase", "mix", "ratemode", "launch"});
+    // 220's Rate Mode (issue #307) takes no knob.
+    for (const int w : {1096, 1736}) {
+        for (const auto type : {T::tremolo, T::autopan}) {
+            CHECK(keys(type, u::track_fx_knob_controls(w, H::normal, 0, type)) ==
+                  std::vector<std::string>{"rate", "depth", "shape", "phase", "mix"});
+        }
+    }
     const auto eq = keys(T::eq, u::track_fx_knob_controls(1920, H::grown, 5, T::eq));
     REQUIRE(eq.size() == 9);
     CHECK(eq[6] == "lowcut");

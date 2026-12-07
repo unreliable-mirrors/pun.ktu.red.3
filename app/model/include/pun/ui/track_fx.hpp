@@ -122,6 +122,10 @@ struct TfxCtlSpec {
     // A choice filled (lit) at its second value (issue #220: REVERB's FROZEN,
     // Tail on Stop ON).
     bool lit = false;
+    // A second-level one that also shows at 220, in the cell after the main
+    // tiles (issue #307: TREMOLO's and AUTOPAN's Rate Mode). Not on 220's
+    // panel knobs.
+    bool also_220 = false;
 };
 [[nodiscard]] std::span<const TfxCtlSpec> track_fx_controls(engine::EffectType type) noexcept;
 // The columns a type's tiles keep at every width (issue #220, ADR 0248:
@@ -395,7 +399,10 @@ inline constexpr int strip_head_h = 52; // the 8 heads under them
 // One effect slot's parts for its type at a height (block coordinates). The
 // tiles fill 2 rows; those that don't fit (LO-FI in a 1280 slot: LOW-PASS,
 // HIGH-PASS, Mix) show at 400 in the second-level row. A big tile (LO-FI's
-// AGE) is two rows tall where everything still fits (256 px slots).
+// AGE) is two rows tall where everything still fits (256 px slots). At 220
+// TREMOLO's and AUTOPAN's Rate Mode takes the cell after Mix (issue #307): in
+// a 256 px slot that is a second row, so their tiles are 62 px tall, as
+// DELAY's, and Rate Mode is as wide as at 400.
 struct TrackFxSlotLayout {
     Rect slot;
     Rect on;                    // the ON square (44 px)
@@ -450,7 +457,8 @@ struct TrackFxLayout {
 // into track_fx_controls(): its tiles and (issue #239, ADR 0279) its choices
 // in reading order, the first-level rows, then at 400 the second-level row,
 // as the tab lays the slot out at `width` and `height` on its page (folded:
-// as at 220). The slot's panel puts its ON before them.
+// as at 220, without its Rate Mode, issue #307). The slot's panel puts its ON
+// before them.
 [[nodiscard]] std::vector<std::size_t> track_fx_knob_controls(int width, BottomHeight height, std::size_t slot,
                                                               engine::EffectType type);
 

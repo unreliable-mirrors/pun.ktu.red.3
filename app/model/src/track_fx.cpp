@@ -86,7 +86,7 @@ constexpr std::array<TfxCtlSpec, 7> tremolo_ctls{{
     {"shape", "Shape", K::choice, false},
     {"phase", "Phase", K::tile, false},
     {"mix", "Mix", K::tile, false},
-    {"ratemode", "Rate Mode", K::choice, true, "Mode"},
+    {"ratemode", "Rate Mode", K::choice, true, "Mode", false, false, true}, // issue #307: at 220 too
     {"launch", "On Scene Launch", K::choice, true, "Launch"},
 }};
 constexpr std::array<TfxCtlSpec, 6> distortion_ctls{{
@@ -1932,7 +1932,11 @@ TrackFxSlotLayout layout_track_fx_slot(Rect slot, EffectType type, BottomHeight 
         const int tw = grid > 0 ? std::min(118, fill) : std::min(tile_w_max, fill); // no slabs: 3 controls stay tiles
         const bool has_big = std::any_of(specs.begin(), specs.end(), [](const TfxCtlSpec& s) { return s.big && !s.second; });
         const bool big = has_big && max_rows >= 2 && cols >= 2 && n + 1 <= 2 * cols;
-        const int cells = big ? n + 1 : n;
+        // Issue #307: Rate Mode at 220, in the cell after the main tiles.
+        const auto also = height == BottomHeight::normal
+                              ? std::find_if(specs.begin(), specs.end(), [](const TfxCtlSpec& s) { return s.also_220; })
+                              : specs.end();
+        const int cells = n + (big ? 1 : 0) + (also != specs.end() ? 1 : 0);
         const int rows = std::min(max_rows, (cells + cols - 1) / cols);
         const int row_h = std::max(label_h + tile_min, std::min(label_h + tile_max, (area_h - (rows - 1) * 4) / rows));
         int k = 0; // the next cell, row by row
@@ -1955,6 +1959,13 @@ TrackFxSlotLayout layout_track_fx_slot(Rect slot, EffectType type, BottomHeight 
             const int c = k % cols;
             l.controls[i] = Rect{slot.x + c * (tw + g), area_y + r * (row_h + 4), tw, row_h};
             ++k;
+        }
+        if (also != specs.end() && k < rows * cols) {
+            const int c = k % cols;
+            // Alone in its row (a 256 px slot): as wide as at 400.
+            const int w = c == 0 ? std::min(118, slot.w) : tw;
+            l.controls[static_cast<std::size_t>(also - specs.begin())] =
+                Rect{slot.x + c * (tw + g), area_y + (k / cols) * (row_h + 4), w, row_h};
         }
     }
     if (height == BottomHeight::grown) {
@@ -1992,6 +2003,9 @@ std::vector<std::size_t> track_fx_knob_controls(int width, BottomHeight height, 
     const auto l = layout_track_fx_slot(tab.slots[slot], type, h);
     const auto specs = track_fx_controls(type);
     for (std::size_t i = 0; i < specs.size() && i < l.controls.size(); ++i) {
+        if (specs[i].second && h != BottomHeight::grown) {
+            continue; // issue #307: 220's Rate Mode takes no panel knob
+        }
         if (!l.controls[i].empty()) {
             out.push_back(i); // tiles and choices (issue #239, ADR 0279)
         }
