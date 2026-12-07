@@ -246,18 +246,21 @@ TEST_CASE("modulation settings: the registry, the continuous settings of each ty
     };
     CHECK(targets(ModType::none).empty());
     CHECK(targets(ModType::macro) == std::vector<std::size_t>{0, 1});
-    CHECK(targets(ModType::lfo) == std::vector<std::size_t>{at(LfoSetting::free_hz), at(LfoSetting::phase_deg)});
+    CHECK(targets(ModType::lfo) == std::vector<std::size_t>{at(LfoSetting::division), at(LfoSetting::free_hz),
+                                                            at(LfoSetting::phase_deg)});
     CHECK(targets(ModType::env) == std::vector<std::size_t>{at(EnvSetting::attack_ms), at(EnvSetting::decay_ms),
                                                             at(EnvSetting::sustain), at(EnvSetting::release_ms),
                                                             at(EnvSetting::velocity)});
     CHECK(targets(ModType::note) ==
           std::vector<std::size_t>{at(NoteSetting::low), at(NoteSetting::high), at(NoteSetting::glide_ms)});
-    CHECK(targets(ModType::random) == std::vector<std::size_t>{at(RandomSetting::smoothing_ms)}); // not the seed
+    CHECK(targets(ModType::random) ==
+          std::vector<std::size_t>{at(RandomSetting::division), at(RandomSetting::smoothing_ms)}); // not the seed
     const auto step = targets(ModType::step);
-    REQUIRE(step.size() == 17);
-    CHECK(step[0] == at(StepSetting::glide_ms));
-    CHECK(step[1] == step_value_setting(0));
-    CHECK(step[16] == step_value_setting(15));
+    REQUIRE(step.size() == 18);
+    CHECK(step[0] == at(StepSetting::length)); // issue #300
+    CHECK(step[1] == at(StepSetting::glide_ms));
+    CHECK(step[2] == step_value_setting(0));
+    CHECK(step[17] == step_value_setting(15));
 
     // Curves: rates and times log, levels linear.
     CHECK(modulator_setting_mod_spec(ModType::lfo, at(LfoSetting::free_hz))->curve == ModCurve::log);
@@ -525,7 +528,7 @@ TEST_CASE("modulation settings: a type change keeps the address; a choice or the
     CHECK(rig.matrix.effective_setting(1, 4) ==
           modulator_setting_effective(ModType::lfo, at(LfoSetting::free_hz), 1.0f, 0.5f));
     CHECK(rig.matrix.effective_setting(1, at(LfoSetting::shape)) == 0.0f);
-    CHECK(rig.matrix.effective_setting(1, 2) == static_cast<float>(lfo_default_division));
+    CHECK(rig.matrix.effective_setting(1, 2) == static_cast<float>(lfo_division_count - 1)); // issue #300
 
     rig.retype(1, default_modulator_settings(ModType::env)); // at once, with the sums it has
     CHECK(rig.matrix.effective_setting(1, 4) ==

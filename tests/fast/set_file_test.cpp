@@ -1921,6 +1921,13 @@ TEST_CASE("every modulator setting and assignment round-trips through a .punset 
     prepare(original);
     REQUIRE(original.set_track_fx(0, 1, pun::engine::EffectType::tremolo));
     REQUIRE(pun::test::set_rich_modulators(original));
+    for (const std::size_t m : {std::size_t{0}, std::size_t{3}, std::size_t{4}}) {
+        pun::engine::ModAssignment a; // issue #300: a MACRO on the LFO's, RANDOM's and STEP's length
+        a.modulator = 5;
+        a.target = pun::engine::modulator_setting_address(
+            m, pun::engine::modulator_length_setting(original.modulation().modulator(m).type));
+        REQUIRE(original.assign_modulation(a) == pun::engine::ModResult::ok);
+    }
     const SetState s = original.capture_set();
 
     REQUIRE(SetFile::write(path, s).ok);
@@ -1950,7 +1957,8 @@ TEST_CASE("every modulator setting and assignment round-trips through a .punset 
                          "sound/3/b_offset", "track_fx/1/2/p3", "track_fx/1/2/mix", "midi_fx/3/1/p5",
                          "track_comp/2/threshold_db", "master/comp/threshold_db", "master/comp/ratio",
                          "master/comp/attack_ms", "master/comp/release_ms", "master/comp/knee_db", "master/limit/ceiling_db", "master/level_db",
-                         "modulator/1/p6", "sound/1/resonance"});
+                         "modulator/1/p6", "sound/1/resonance", "modulator/1/p3", "modulator/4/p2",
+                         "modulator/5/p2"});
     const juce::var& first = mods["assignments"][0];
     CHECK(static_cast<int>(first["modulator"]) == 1);
     CHECK(static_cast<double>(first["from"]) == static_cast<double>(-0.2f)); // ranges: FROM / TO (ADR 0188)

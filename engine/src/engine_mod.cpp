@@ -523,6 +523,7 @@ void Engine::mod_publish_readout(std::uint32_t frames) noexcept
         o.sounding = mod_.sounding(m);
         o.output = mod_.output(m);
         o.step = mod_.step_index(m);
+        o.length = mod_.length_index(m);
     }
     const std::span<const ModAssignment> list = bank.assignments();
     const std::uint32_t last = mod_.evaluated(); // the sums of sub-block last - 1

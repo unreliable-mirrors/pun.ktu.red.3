@@ -145,6 +145,7 @@ pun_add_test_suite(tests_fast fast
     fast/modulation_master_test.cpp
     fast/modulation_gate_test.cpp
     fast/modulation_settings_test.cpp
+    fast/modulation_lengths_test.cpp
     fast/modulation_sel_test.cpp
     fast/modulation_readout_test.cpp
     fast/panic_test.cpp

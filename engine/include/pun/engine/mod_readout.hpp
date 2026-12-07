@@ -46,6 +46,11 @@ struct ModulatorReadout {
     bool sounding = false; // on, and of a type that runs: its assignments add (else the brackets are dashed)
     float output = 0.0f;   // 0..1 in the last sub-block (as Engine::modulator_output)
     int step = -1;         // STEP: the playing step (as Engine::modulator_step); -1 otherwise
+    // The synced length playing (issue #300, ADR 0345): the index of the
+    // LFO's division, STEP's length or RANDOM's division
+    // (modulator_length_setting), as modulated, a change counting from the
+    // line it lands on; -1 for the other types.
+    int length = -1;
 };
 
 struct ModAssignmentReadout {
@@ -77,7 +82,8 @@ struct ModAssignmentReadout {
     // The target's effective value in the last sub-block: clamp(base + the
     // sum of every assignment on it, 0, 1). Equal for every assignment on
     // one resolved target. A modulator setting hears it from the next
-    // sub-block (ADR 0145).
+    // sub-block (ADR 0145). A synced length (issue #300): where the sum puts
+    // it, not rounded to an entry; ModulatorReadout::length is what plays.
     float value = 0.0f;
 };
 

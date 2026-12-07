@@ -40,6 +40,19 @@
 // been set (an LFO keeps its phase, ENV times latch at the trigger, a MACRO
 // glides over its smoothing).
 //
+// Synced lengths as targets (issue #300, ADR 0345, 0346): the LFO's division,
+// STEP's length and RANDOM's division (modulator_length_setting). The sum
+// moves them along their list (a higher index is longer, as the controls
+// turn), rounded to the nearest entry. A modulated change waits for the next
+// grid line of the shorter of the length playing and the new one (FEEL
+// included), counted from what the modulator counts from (the meter anchor,
+// the last note or scene launch); the latest value wins. From there the
+// modulator is where one set to that length would be. A line crossed in the
+// sub-block that made the sum still counts: a modulator that steps on the
+// line changes the length on that line. Without a grid to wait for (an LFO in
+// FREE Hz, a RANDOM on NOTE) the change is immediate, and so is the player's
+// own change of the length, as without modulation.
+//
 // Time and events (ADR 0137): the render loop tells the matrix where the
 // bar grid is (set_time: at the block's start and at the start of each
 // stretch, before that stretch's notes), feeds it every track's notes after
@@ -430,7 +443,26 @@ static_assert(modulator_mod_slots == modulator_count && modulator_mod_params == 
 // (log); STEP glide (log) and the 16 step values (linear); every type's GATE:
 // LOW, LOW TO, HIGH, HIGH TO (linear) and SMOOTH (log). The times are
 // log from 1 ms: a time of 0 maps to 0, and a sum that lands on 0 gives 0.
+// And the synced lengths (issue #300; modulator_length_setting): linear over
+// their indexes, 0 to the last; the effective value is the nearest index.
 [[nodiscard]] const ModParamSpec* modulator_setting_mod_spec(ModType type, std::size_t setting) noexcept;
+// The setting that holds a type's synced length: LfoSetting::division,
+// StepSetting::length, RandomSetting::division; mod_setting_count for a type
+// without one (issue #300).
+[[nodiscard]] constexpr std::size_t modulator_length_setting(ModType type) noexcept
+{
+    switch (type) {
+    case ModType::lfo: return static_cast<std::size_t>(LfoSetting::division);
+    case ModType::step: return static_cast<std::size_t>(StepSetting::length);
+    case ModType::random: return static_cast<std::size_t>(RandomSetting::division);
+    case ModType::none:
+    case ModType::env:
+    case ModType::note:
+    case ModType::macro:
+    case ModType::scene: break;
+    }
+    return mod_setting_count;
+}
 // A setting's effective value under a sum (0..1 space): `base` as it is when
 // the sum is 0 or the setting is not a target, else mapped through its spec
 // (a log time landing on 0 gives 0) and clamped to the setting's range.
@@ -592,10 +624,18 @@ public:
     }
     // A modulator's setting as it runs (issue #117): its own value, moved by
     // the sums other modulators put on it in the sub-block before the last
-    // one evaluated (ADR 0145).
+    // one evaluated (ADR 0145). A synced length is the one playing: a
+    // modulated change still waiting for its line isn't in it (issue #300).
     [[nodiscard]] float effective_setting(std::size_t m, std::size_t setting) const noexcept
     {
         return eff_[m][setting];
+    }
+    // The synced length playing (issue #300): the index of the LFO's division,
+    // STEP's length or RANDOM's division; -1 for the other types.
+    [[nodiscard]] int length_index(std::size_t m) const noexcept
+    {
+        const std::size_t setting = modulator_length_setting(state_[m].type);
+        return setting < mod_setting_count ? static_cast<int>(eff_[m][setting]) : -1;
     }
     // Readouts (issue #119, ADR 0147), after the block's last advance() and
     // before end_block(): the selected track of this block, whether a
@@ -619,8 +659,16 @@ private:
     // The settings a modulator runs on (issue #117): eff_, the bank's with
     // the sums of modulator-setting targets applied.
     [[nodiscard]] const Values& values(std::size_t m) const noexcept { return eff_[m]; }
-    // eff_[m] worked out again from the bank and set_sum_[m]; true if it moved.
-    bool update_effective(std::size_t m) noexcept;
+    // eff_[m] worked out again from the bank and set_sum_[m]; true if it
+    // moved. A synced length that waits for its line (issue #300) goes to
+    // State::length_next instead, unless `length_now` (the player's change).
+    bool update_effective(std::size_t m, bool length_now) noexcept;
+    // Issue #300: run() on the grid, before the length is read. Lands
+    // length_next if it is due at this sub-block's first frame (grid beat
+    // `beat`; the lines count from `origin`, `line` beats apart: the shorter
+    // of the two lengths). True if it landed, `after` being the frames since
+    // the line.
+    bool land_length(std::size_t m, double beat, double origin, double line, double& after) noexcept;
 
     // A GATE at work (issue #298): the zone, the output, and the glide into
     // the zone: from `from` over `length` frames, `t` frames into it at the
@@ -657,6 +705,11 @@ private:
         bool sounding = false; // on, and of a type that runs: its assignments add
         bool gate_on = false;
         Gate gate;
+        // A synced length (issue #300): the index the sums ask for, which
+        // waits for its line while it isn't the one playing (eff_), and
+        // whether it moved since the last sub-block.
+        float length_next = 0.0f;
+        bool length_moved = false;
         // LFO (#109): FREE's position in cycles at the next sub-block's first
         // frame (unbounded: its whole part counts cycles for S&H), and a
         // synced LFO's anchor beat (0, the grid's origin, until a restart).
@@ -805,6 +858,12 @@ private:
     std::uint32_t sub_count_ = 0;
     std::uint32_t evaluated_ = 0; // sub-blocks done in this block
     std::uint32_t last_span_ = mod_sub_block; // the last evaluated sub-block's frames (the gates' glides)
+    // Issue #300: the grid's beat at the first frames of the last two
+    // sub-blocks evaluated (the latest first; beats_known_ of them) and the
+    // frames of the one before the last.
+    std::array<double, 2> beats_{};
+    std::uint32_t beats_known_ = 0;
+    std::uint32_t span_before_ = mod_sub_block;
     std::size_t selected_ = 0;
     bool dirty_ = true;           // the assignments changed: resolve again
     bool running_ = false;        // a modulator has a type: something to evaluate

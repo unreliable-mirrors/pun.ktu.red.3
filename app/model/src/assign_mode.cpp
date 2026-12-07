@@ -161,7 +161,8 @@ std::optional<ModAddress> modulator_target(const ViewModel& model, const ModActi
     } else {
         return std::nullopt;
     }
-    if (engine::modulator_setting_mod_spec(s.type, setting) == nullptr) {
+    if (engine::modulator_setting_mod_spec(s.type, setting) == nullptr ||
+        setting == engine::modulator_length_setting(s.type)) { // the synced lengths: not offered before #301
         return std::nullopt;
     }
     return engine::modulator_setting_address(a.modulator, setting);
