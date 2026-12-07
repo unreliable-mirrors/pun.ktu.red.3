@@ -2,8 +2,8 @@
 # Copyright (C) 2026 unreliable-mirrors
 
 # Makes the Windows installer, pun.ktu.red.3-<version>-windows.msi (issues #308
-# and #311, ADR 0352 and 0353), with what Windows has: the Windows Installer API and makecab. It
-# only writes the MSI; it installs nothing.
+# and #311, ADR 0352 and 0353), with what Windows has: the Windows Installer
+# API and makecab. It only writes the MSI; it installs nothing.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-msi.ps1 `
 #       -Version 3.0.1 -Files <folder> -Out <path>\pun.ktu.red.3-3.0.1-windows.msi
