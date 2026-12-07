@@ -17,9 +17,9 @@
 #                downloads nothing itself
 # <out-dir>      default build/appimage: the AppDir and the AppImage go there
 #
-# The AppDir: the app (stripped), its desktop entry, an icon drawn from the
-# logo in OCR A (ImageMagick's convert), and the notices as in the Windows
-# zip (LICENSE, THIRD-PARTY-NOTICES, CONTENT-LICENSE, SOURCE.txt) plus the
+# The AppDir: the app (stripped), its desktop entry, its icon
+# (assets/icon, ADR 0355), and the notices as in the Windows zip
+# (LICENSE, THIRD-PARTY-NOTICES, CONTENT-LICENSE, SOURCE.txt) plus the
 # runtime's own (packaging/linux/APPIMAGE-RUNTIME-NOTICE), in
 # usr/share/doc/pun.ktu.red.3. No libraries are bundled: the app needs only
 # what a desktop Linux has (ALSA, X11, OpenGL, FreeType, fontconfig; JACK if
@@ -47,7 +47,6 @@ bin="$root/build/linux-dist/app/app_artefacts/Release/pun.ktu.red.3"
 [ -x "$bin" ] || fail "no linux-dist build at $bin"
 [ -f "$tool" ] || fail "no appimagetool at $2"
 [ -f "$runtime" ] || fail "no runtime at $3"
-command -v convert >/dev/null 2>&1 || fail "ImageMagick's convert is missing (it draws the icon)"
 
 source_version=$(sed -n 's/^ *return "\([^"]*\)";.*/\1/p' "$root/engine/src/version.cpp" | head -n 1)
 [ "$version" = "$source_version" ] || fail "the version is $version, but engine/src/version.cpp says $source_version"
@@ -56,10 +55,10 @@ name=pun.ktu.red.3
 appdir="$out/AppDir"
 image="$out/$name-$version-x86_64.AppImage"
 doc="$appdir/usr/share/doc/$name"
-icons="$appdir/usr/share/icons/hicolor/256x256/apps"
+icons="$appdir/usr/share/icons/hicolor"
 
 rm -rf "$appdir" "$image"
-mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$icons" "$doc"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$doc"
 
 # The app. The AppImage's entry point runs it.
 install -m 755 "$bin" "$appdir/usr/bin/$name"
@@ -71,16 +70,12 @@ ln -s "usr/bin/$name" "$appdir/AppRun"
 cp "$root/packaging/linux/$name.desktop" "$appdir/$name.desktop"
 cp "$root/packaging/linux/$name.desktop" "$appdir/usr/share/applications/$name.desktop"
 
-# The icon: the logo as on the site's hero, in three lines, on the site's
-# void: PUN.K in pink, TU. and RED in paper, /3 in green (256 x 256).
-font="$root/assets/fonts/OCRA.otf"
-convert -size 256x256 xc:'#0b0614' -font "$font" -kerning -3 -pointsize 72 \
-    -fill '#ff2fb4' -annotate +10+83 'PUN.K' \
-    -fill '#e9e4d6' -annotate +10+153 'TU.' \
-    -fill '#e9e4d6' -annotate +10+223 'RED' \
-    -fill '#00ff66' -pointsize 40 -annotate +154+201 '/3' \
-    -strip "PNG32:$appdir/$name.png"
-cp "$appdir/$name.png" "$icons/$name.png"
+# The icon, each size as drawn, where a desktop looks for it; the 256 px one
+# also at the top, for appimagetool and the AppImage's thumbnail.
+for size in 16 24 32 48 256; do
+    install -D -m 644 "$root/assets/icon/A-$size.png" "$icons/${size}x$size/apps/$name.png"
+done
+cp "$root/assets/icon/A-256.png" "$appdir/$name.png"
 ln -s "$name.png" "$appdir/.DirIcon"
 
 # The notices, as in the Windows zip, and the runtime's.

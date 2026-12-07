@@ -75,7 +75,6 @@ open build/macos-debug/app/app_artefacts/Debug/pun.ktu.red.3.app
 The Android build (ADR 0318) is a Gradle project in `android/`: its app module runs the top-level CMake with `PUN_ANDROID=ON` for arm64-v8a and x86_64, which builds the app as `libjuce_jni.so` (no tests or tools); JUCE's Java glue is compiled in beside it. It needs the Android SDK with NDK 29.0.14206865 and CMake 3.31.5, and a JDK 17. It is built in the cloud: the `android` job of the CI workflow builds the debug and release APKs (one per ABI and a universal one) and keeps the debug APKs as the run's artifact. To build it elsewhere:
 
 ```sh
-sh scripts/make-android-icon.sh           # the launcher icon (ImageMagick); optional
 cd android && ./gradlew assembleDebug     # or assembleRelease; APKs in app/build/outputs/apk/
 ```
 

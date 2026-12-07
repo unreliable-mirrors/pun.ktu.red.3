@@ -133,7 +133,15 @@ target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE 
 pun_target_defaults(ui_controls)
 pun_precompile_juce(ui_controls)
 
+# The icon (issue #317, ADR 0355): macOS's .icns is made by JUCE from this;
+# Windows' is in src/version.rc.in.
+set(pun_app_icon)
+if(APPLE)
+    set(pun_app_icon ICON_BIG "${PROJECT_SOURCE_DIR}/assets/icon/A-mac-1024.png")
+endif()
+
 juce_add_gui_app(app
+    ${pun_app_icon}
     PRODUCT_NAME "pun.ktu.red.3"
     COMPANY_NAME "unreliable-mirrors"
     BUNDLE_ID "red.ktu.pun3"

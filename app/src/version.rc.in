@@ -4,11 +4,15 @@
 // The exe's version resource (configured by app/CMakeLists.txt), included by
 // JUCE's generated resources file through JUCE_USER_DEFINED_RC_FILE. It gives
 // Windows the visible name pun.ktu.red/3 (ADR 0239) for the taskbar and Task
-// Manager; the exe file itself stays pun.ktu.red.3.exe.
+// Manager; the exe file itself stays pun.ktu.red.3.exe. Also the icon (ADR
+// 0355): the .ico as it is, where JUCE's ICON_BIG would rescale its small sizes
+// and leave out 24 px.
 
 #undef  WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+
+1 ICON "@PROJECT_SOURCE_DIR@/assets/icon/pun.ktu.red.3.ico"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION     @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0

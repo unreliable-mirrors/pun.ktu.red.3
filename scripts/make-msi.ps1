@@ -23,6 +23,8 @@
 #   msiexec /i <msi> /qn APPDIR="D:\Music". A folder that isn't named
 #   pun.ktu.red.3 gets one of that name inside. The folder is kept in HKCU, so
 #   the next version goes there too; if it changes, the old one is cleared.
+# - Windows' list of apps shows the app's icon (ADR 0355), the .ico in
+#   assets\icon; the shortcut shows the exe's own.
 # - Every build is its own product with the same upgrade code: it replaces an
 #   older or equal version, and refuses to replace a newer one.
 # - It never closes a running app and never restarts Windows. With its window
@@ -49,6 +51,7 @@ $componentCode = '{E8A675EC-7C55-44A6-8557-0A5ACEC639CE}'
 $name = 'pun.ktu.red/3'
 $shortcut = 'pun.ktu.red.3'
 $own = 'pun.ktu.red.3' # the name of the app's own folder
+$icon = Join-Path (Split-Path $PSScriptRoot) 'assets\icon\pun.ktu.red.3.ico'
 
 # Run by the first window's Install, as the user: can the folder be made and
 # written? (Windows Installer itself only finds out halfway.) It leaves nothing
@@ -174,6 +177,7 @@ try {
         , @('Manufacturer', 'unreliable-mirrors')
         , @('ARPURLINFOABOUT', 'https://pun.ktu.red/3')
         , @('ARPNOMODIFY', '1')
+        , @('ARPPRODUCTICON', 'app.ico')
         # No ALLUSERS: for the current user.
         , @('SecureCustomProperties', 'NEWERFOUND;OLDERFOUND;APPDIR;PREVIOUSDIR')
         # The files always land, whatever the versions of those on disk.
@@ -420,7 +424,11 @@ try {
     # skips the FilesInUse window.
     Add-Table 'ListBox' 2 @('Property CHAR(72) NOT NULL', 'Order SHORT NOT NULL', 'Value CHAR(64) NOT NULL', 'Text CHAR(64) LOCALIZABLE') @()
 
-    # ---- the cabinet's stream and the summary ------------------------------
+    # ---- the icon, the cabinet's stream and the summary --------------------
+    Add-Table 'Icon' 1 @('Name CHAR(72) NOT NULL', 'Data OBJECT NOT NULL') @()
+    $record = Invoke-Com $installer 'CreateRecord' @(1)
+    [void](Invoke-Com $record 'SetStream' @(1, $icon))
+    Invoke-Sql "INSERT INTO ``Icon`` (``Name``, ``Data``) VALUES ('app.ico', ?)" $record
     $record = Invoke-Com $installer 'CreateRecord' @(1)
     [void](Invoke-Com $record 'SetStream' @(1, (Join-Path $work 'app.cab')))
     Invoke-Sql "INSERT INTO ``_Streams`` (``Name``, ``Data``) VALUES ('app.cab', ?)" $record

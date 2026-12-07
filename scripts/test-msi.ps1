@@ -53,6 +53,7 @@ public static class Win {
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr w, uint m, IntPtr a, StringBuilder s, uint f, uint ms, out IntPtr r);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint PrivateExtractIconsW(string file, int index, int w, int h, IntPtr[] icons, uint[] ids, uint n, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool PostMessageW(IntPtr w, uint m, IntPtr a, IntPtr b);
     static string Class(IntPtr w) { var s = new StringBuilder(256); GetClassName(w, s, 256); return s.ToString(); }
     static bool IsEdit(IntPtr w) { return Class(w).ToLowerInvariant().Contains("edit"); }
@@ -217,10 +218,32 @@ function Test-Installed([string]$from, [string]$version) {
         Use-Com $installer GetProperty ProductInfo @($codes[0], $_) }
     Assert ($shown -eq $version -and $name -eq 'pun.ktu.red/3') "Windows lists $name $shown"
     Assert ($assignment -eq '0') 'for this user, not the whole machine'
-    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+    $target = $shortcut.TargetPath
     Assert ($target -eq $appExe) "the shortcut opens $target"
+    Assert ($shortcut.IconLocation -eq ',0') "and shows the exe's icon"
+    $shown = Use-Com $installer GetProperty ProductInfo @($codes[0], 'ProductIcon')
+    Assert ($shown -and (Get-Hash $shown) -eq (Get-Hash (Join-Path $root 'assets\icon\pun.ktu.red.3.ico'))) "Windows' list of apps has our icon: $shown"
     $stored = (Get-ItemProperty 'HKCU:\Software\unreliable-mirrors\pun.ktu.red.3').InstallFolder
     Assert ($stored -eq "$appDir\") "the registry has $stored"
+}
+# The exe's icon (ADR 0355), at each size, is the drawn image, pixel by pixel.
+function Test-Icon([string]$exe) {
+    foreach ($size in 16, 24, 32, 48, 256) {
+        $handles = New-Object IntPtr[] 1
+        [void][Win]::PrivateExtractIconsW($exe, 0, $size, $size, $handles, (New-Object uint32[] 1), 1, 0)
+        Assert ($handles[0] -ne [IntPtr]::Zero) "the exe has an icon for $size px"
+        $got = [Drawing.Icon]::FromHandle($handles[0]).ToBitmap()
+        $drawn = New-Object Drawing.Bitmap (Join-Path $root "assets\icon\A-$size.png")
+        $different = 0
+        for ($y = 0; $y -lt $size; $y++) {
+            for ($x = 0; $x -lt $size; $x++) {
+                $p, $q = $got.GetPixel($x, $y), $drawn.GetPixel($x, $y)
+                if ($p.A -ne $q.A -or ($q.A -and $p.ToArgb() -ne $q.ToArgb())) { $different++ }
+            }
+        }
+        Assert ($got.Width -eq $size -and $different -eq 0) "its $size px image is A-$size.png ($different pixels differ)"
+    }
 }
 function Test-Uninstalled {
     Assert ((Get-Product).Count -eq 0) 'nothing is installed'
@@ -324,6 +347,7 @@ try {
 
     Invoke-Msi 'Upgrade to the real app' "/i $($e.Msi) /qn"
     Test-Installed $e.Dir '1.1.0'
+    if ($Exe) { Test-Icon $appExe }
     $app = Start-App $realArguments
     $p = Open-Msi 'With windows while the real app runs, cancelled' $f $appDir
     Push-Button $p 'Install'

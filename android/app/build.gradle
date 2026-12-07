@@ -10,8 +10,7 @@
 //   cd android && ./gradlew assembleDebug assembleRelease
 //
 // Needs the Android SDK with NDK 29.0.14206865 and CMake 3.31.5 (Gradle asks
-// the SDK manager for what's missing), a JDK 17, and ImageMagick for the icon
-// (sh scripts/make-android-icon.sh; without it, Android's default icon).
+// the SDK manager for what's missing) and a JDK 17.
 // CI: .github/workflows/android.yml.
 
 import java.security.MessageDigest
@@ -107,14 +106,6 @@ if (!complete.isFile() || complete.text.trim() != juceStamp) {
 
 def juceModules = new File(juceDir, 'modules')
 
-// The icon, drawn by scripts/make-android-icon.sh (ImageMagick) into this
-// folder; Android's default icon when it hasn't run.
-def iconRes = file('build/generated/pun-icon/res')
-def haveIcon = new File(iconRes, 'mipmap-mdpi/ic_launcher.png').isFile()
-if (!haveIcon) {
-    logger.warn('No launcher icon (run sh scripts/make-android-icon.sh): using Android\'s default icon.')
-}
-
 // The notices, under assets/notices/ in the APK: the app's own (as in the
 // Windows zip and the AppImage) and Oboe's licence (Apache-2.0), which only
 // the Android build compiles in. THIRD-PARTY-NOTICES lists Oboe too, and the
@@ -148,7 +139,6 @@ android {
         targetSdk = 35
         versionCode = versionMajor * 10000 + versionMinor * 100 + versionPatch
         versionName = "${versionMajor}.${versionMinor}.${versionPatch}"
-        manifestPlaceholders = [appIcon: haveIcon ? '@mipmap/ic_launcher' : '@android:drawable/sym_def_app_icon']
 
         externalNativeBuild {
             cmake {
@@ -215,7 +205,6 @@ android {
                 new File(juceModules, 'juce_core/native/javacore/init'),
                 new File(juceModules, 'juce_core/native/javacore/app'),
             ]
-            res.srcDirs += [iconRes]
             assets.srcDirs += [noticesAssets]
         }
     }
