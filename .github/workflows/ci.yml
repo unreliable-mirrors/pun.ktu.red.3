@@ -23,6 +23,7 @@ on:
   pull_request:
 
 permissions:
+  actions: read
   contents: read
 
 # A newer push to the same pull request cancels its older run; runs on main
@@ -33,6 +34,7 @@ concurrency:
 
 jobs:
   windows:
+    if: false
     name: Windows (MSVC)
     runs-on: windows-latest
     timeout-minutes: 120
@@ -219,6 +221,7 @@ jobs:
         run: ctest --preset linux-debug -L rt-guard --parallel "$(nproc)"
 
   macos:
+    if: false
     name: macOS 15 (Apple Clang)
     # Apple silicon (arm64). macos-release and macos-debug build this Mac's
     # architecture only; the universal arm64 + x86_64 build is macos-dist's,
@@ -296,7 +299,6 @@ jobs:
     # debug APKs are the run's artifact, to install on a tablet. After the
     # desktop jobs (ADR 0318): about 14 minutes on its own, 10 of them the
     # four native builds.
-    needs: [windows, ubuntu, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -367,7 +369,7 @@ jobs:
 
       - name: Build (debug and release, arm64-v8a and x86_64)
         working-directory: android
-        run: ./gradlew assembleDebug assembleRelease --stacktrace
+        run: ./gradlew assembleDebug --stacktrace
 
       - name: Save FetchContent downloads
         if: steps.deps.outputs.cache-hit != 'true'
@@ -395,6 +397,7 @@ jobs:
           if-no-files-found: error
 
   android-tests:
+    if: false
     name: Android engine tests (emulator)
     # Issue #275: the engine's fast tests on Android. tests_fast (the engine,
     # the instruments DSP and Catch2; no JUCE, no app) built for x86_64 with
@@ -403,7 +406,6 @@ jobs:
     # release, the guard tests in debug, as on the desktop. The emulator boots
     # while the tests build. Beside the android job, after the desktop jobs:
     # about 12 minutes, 6 of them the two builds.
-    needs: [windows, ubuntu, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -486,6 +488,10 @@ jobs:
     # screenshots and the log are the run's artifact
     # pun.ktu.red.3-android-smoke. About 4 minutes after the android job.
     needs: [android]
+    strategy:
+      fail-fast: false
+      matrix:
+        boot: [base-1, base-2, fix-1, fix-2, fix-3, fix-4, fix-5, fix-6]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -494,10 +500,19 @@ jobs:
       - uses: ./.github/actions/start-android-emulator
 
       - name: Download the debug APKs
+        if: startsWith(matrix.boot, 'fix')
         uses: actions/download-artifact@v7
         with:
           name: pun.ktu.red.3-android-debug
           path: build/android-apk
+
+      - if: startsWith(matrix.boot, 'base')
+        uses: actions/download-artifact@v7
+        with:
+          name: pun.ktu.red.3-android-debug
+          path: build/android-apk
+          run-id: 47810515061
+          github-token: ${{ github.token }}
 
       - name: Wait for the emulator
         run: sh scripts/android-wait-for-boot.sh 600
@@ -518,7 +533,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: pun.ktu.red.3-android-smoke
+          name: smoke-${{ matrix.boot }}
           path: |
             build/android-smoke/
             build/android-emulator/
