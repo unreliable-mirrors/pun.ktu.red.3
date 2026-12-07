@@ -222,7 +222,7 @@ function Test-Installed([string]$from, [string]$version) {
     $target = $shortcut.TargetPath
     Assert ($target -eq $appExe) "the shortcut opens $target"
     Assert ($shortcut.IconLocation -eq ',0') "and shows the exe's icon"
-    $shown = Use-Com $installer GetProperty ProductInfo @($codes[0], 'ProductIcon')
+    $shown = [Environment]::ExpandEnvironmentVariables((Use-Com $installer GetProperty ProductInfo @($codes[0], 'ProductIcon')))
     Assert ($shown -and (Get-Hash $shown) -eq (Get-Hash (Join-Path $root 'assets\icon\pun.ktu.red.3.ico'))) "Windows' list of apps has our icon: $shown"
     $stored = (Get-ItemProperty 'HKCU:\Software\unreliable-mirrors\pun.ktu.red.3').InstallFolder
     Assert ($stored -eq "$appDir\") "the registry has $stored"
