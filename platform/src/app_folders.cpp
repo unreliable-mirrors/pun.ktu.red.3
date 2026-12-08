@@ -72,6 +72,10 @@ FolderRoots this_folder_roots()
 #else
     r.documents = path_of(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
     r.app_data = path_of(juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory));
+#if JUCE_MAC
+    // JUCE's is ~/Library itself.
+    r.app_data /= "Application Support";
+#endif
 #endif
     return r;
 }

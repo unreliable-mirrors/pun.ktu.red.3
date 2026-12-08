@@ -71,7 +71,12 @@ TEST_CASE("the defaults go through the app folders of this platform", "[platform
     const FolderRoots roots = pun::platform::this_folder_roots();
     // Unchanged from before the helper: Documents and the app-data folder.
     CHECK(roots.documents == path_of(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)));
+#if JUCE_MAC
+    CHECK(roots.app_data == path_of(juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)) /
+                                "Application Support");
+#else
     CHECK(roots.app_data == path_of(juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)));
+#endif
     CHECK(pun::platform::default_packs_folder() == app_folder(AppFolder::packs));
     CHECK(pun::platform::default_export_folder({}) == app_folder(AppFolder::exports));
     CHECK(pun::platform::default_export_folder(fs::path("D:/sets/live.punk3")) == fs::path("D:/sets/exports"));
