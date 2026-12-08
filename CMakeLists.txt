@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.25...4.2)
 
 project(pun_ktu_red_3
-    VERSION 3.0.1
+    VERSION 3.0.2
     DESCRIPTION "pun.ktu.red.3: a sampler and instrument built to be played live"
     LANGUAGES C CXX)
 
