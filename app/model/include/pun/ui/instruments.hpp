@@ -15,8 +15,8 @@
 //   A group the app doesn't know (a newer pack's) gets a row of its own
 //   after the five, titled with its name in upper case ("" : MORE).
 // - ◀ ▶ step through the tab in row order, round at the ends.
-// - The texts: the wide tile without a pack, the install's progress and
-//   its note.
+// - The texts: the wide tile without a pack (basic_pack_published), the
+//   install's progress and its note.
 //
 // Message thread only.
 
@@ -119,7 +119,12 @@ inline constexpr std::array<std::string_view, 4> pack_tab_groups{"keys", "drums"
 // ---------------------------------------------------------------------------
 // The pack's texts
 
-// The wide tile without a pack (ADR 0285; the pack's name, ADR 0294).
+// BASIC INSTRUMENTS can be downloaded (ADR 0357: not yet). False: the tab
+// never shows the wide tile; INSTALL PACK... in the header and a dropped pack
+// work either way. Set it to true when the pack is published.
+inline constexpr bool basic_pack_published = false;
+// The wide tile without a pack (ADR 0285; the pack's name, ADR 0294), once
+// basic_pack_published.
 inline constexpr std::string_view pack_tile_text =
     "BASIC INSTRUMENTS PACK: FREE AT pun.ktu.red/3 \xc2\xb7 DROP IT HERE";
 // The chooser's filter.

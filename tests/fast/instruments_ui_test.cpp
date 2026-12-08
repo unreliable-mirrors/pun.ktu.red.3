@@ -116,7 +116,7 @@ juce::String utf8(const std::string& s)
 
 } // namespace
 
-TEST_CASE("instruments ui: the wide tile, INSTALL PACK..., the rows, a pack sound loads, arrows, UNDO",
+TEST_CASE("instruments ui: no pack offered, INSTALL PACK..., the rows, a pack sound loads, arrows, UNDO",
           "[ui][instruments][desktop]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
@@ -212,18 +212,15 @@ TEST_CASE("instruments ui: the wide tile, INSTALL PACK..., the rows, a pack soun
     CHECK(install.getRight() <= picker.button_bounds(SoundPickerPanel::Button::import_file).getX());
     CHECK(install.getHeight() >= 44);
 
-    // INSTRUMENTS without a pack: ORGANS and CHOIR (the built-in ones), and
-    // the wide tile across the panel.
+    // INSTRUMENTS without a pack: ORGANS and CHOIR (the built-in ones); the
+    // wide tile only once the pack is published (ADR 0357).
     tap_at(picker.tab_bounds(u::SoundFamily::instruments).getCentre());
     REQUIRE(picker.instruments_shown());
     REQUIRE(picker.packs().empty());
     REQUIRE(picker.instrument_rows().size() == 2);
     CHECK(picker.instrument_rows()[0].title == "ORGANS");
     CHECK(picker.instrument_rows()[1].title == "CHOIR");
-    const auto tile = picker.button_bounds(SoundPickerPanel::Button::pack_tile);
-    REQUIRE_FALSE(tile.isEmpty());
-    CHECK(tile.getWidth() >= 900);
-    CHECK(tile.getHeight() >= 44);
+    CHECK(picker.button_bounds(SoundPickerPanel::Button::pack_tile).isEmpty() == !u::basic_pack_published);
     (void)picker.createComponentSnapshot(picker.getLocalBounds()); // the tab paints
 
     // A built-in one loads at once.
@@ -232,9 +229,9 @@ TEST_CASE("instruments ui: the wide tile, INSTALL PACK..., the rows, a pack soun
     CHECK(picker.instrument_current() ==
           u::InstrumentItem{false, picker.instrument_order()[place_of("COMBO ORGAN")].index});
 
-    // The wide tile opens INSTALL PACK...; the pack installs off the message
+    // INSTALL PACK... opens the chooser; the pack installs off the message
     // thread, the line and the message slot say how it went.
-    press_at(tile.getCentre());
+    press_at(install.getCentre());
     CHECK(chooser_opened == 1);
     CHECK(picker.installing());
     CHECK(message == "INSTALLING PUN-INSTRUMENTS-1.0.0.PUNK3PACK...");

@@ -131,6 +131,8 @@ TEST_CASE("instruments tab: arrows step through the tab in row order, round at t
 
 TEST_CASE("instruments tab: the pack's texts", "[ui][instruments]")
 {
+    // ADR 0357: not published yet, so the tab doesn't offer it.
+    CHECK_FALSE(u::basic_pack_published);
     // ADR 0294: the pack is BASIC INSTRUMENTS.
     CHECK(u::pack_tile_text == "BASIC INSTRUMENTS PACK: FREE AT pun.ktu.red/3 \xc2\xb7 DROP IT HERE");
     CHECK(u::is_pack_file("C:/Downloads/pun-basic-instruments-1.0.0.punk3pack"));
@@ -244,7 +246,16 @@ TEST_CASE("instruments tab: the rows fit and read at 1280 and 1920; PAGE when th
         const auto past = u::layout_instruments(960, 292, rows, false, 9);
         CHECK_FALSE(past.tiles[17].empty());
     }
-    // Without a pack: ORGANS, CHOIR and the wide tile across.
+    // Without a pack: ORGANS, CHOIR; no line kept for the wide tile (ADR 0357).
+    {
+        const auto l = u::layout_instruments(960, 292, {2, 2}, false, 0);
+        CHECK(l.pages == 1);
+        CHECK(l.pack_tile.empty());
+        CHECK(l.page.empty());
+        CHECK_FALSE(l.tiles[3].empty());
+        CHECK_FALSE(l.install_pack.empty());
+    }
+    // The same with the wide tile across (basic_pack_published).
     {
         const auto l = u::layout_instruments(960, 372, {2, 2}, true, 0);
         CHECK(l.pages == 1);

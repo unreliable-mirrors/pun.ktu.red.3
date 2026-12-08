@@ -58,7 +58,7 @@
 // the installed packs' sounds (platform::installed_packs, listed off the
 // message thread each time the picker opens, and after an install),
 // then the built-in ones. Without a pack, a wide tile says where to get it
-// (a tap opens INSTALL PACK...).
+// (a tap opens INSTALL PACK...), once ui::basic_pack_published (ADR 0357).
 // - A pack sound is decoded off the message thread (read_pack_sound): its
 //   tile lights at once, LOADING... in the line, and it loads when read (the
 //   newest tap wins; closing the picker drops it). Then as a sound of your

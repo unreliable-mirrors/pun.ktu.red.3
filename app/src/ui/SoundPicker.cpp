@@ -1574,9 +1574,11 @@ void SoundPickerPanel::relayout()
                                       tabs);
         instruments_page_ = std::min(instruments_page_, layout_.pages - 1);
     } else if (instruments_shown()) {
-        // Issue #245: rows by group; the wide tile once the folder is known to hold no pack.
+        // Issue #245: rows by group; the wide tile once the folder is known to hold no pack
+        // (and the pack is out: ADR 0357).
         layout_ = ui::layout_instruments(getWidth(), getHeight(), ui::instrument_row_sizes(rows_),
-                                         packs_listed_ && packs_.empty(), instruments_page_, tabs);
+                                         ui::basic_pack_published && packs_listed_ && packs_.empty(),
+                                         instruments_page_, tabs);
         instruments_page_ = std::min(instruments_page_, layout_.pages - 1);
     } else {
         layout_ = ui::layout_sound_picker(getWidth(), getHeight(), picker_.shown().size(), tabs);
