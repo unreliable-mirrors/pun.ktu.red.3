@@ -55,7 +55,7 @@ The Linux download, `pun.ktu.red.3-<version>-x86_64.AppImage`, is built by the `
 
 ## Building (macOS, Apple Clang)
 
-The macOS build (ADR 0311, 0316) uses Apple Clang (Xcode or its Command Line Tools), CMake 3.25+ and Ninja (`brew install cmake ninja`), and runs on macOS 13.3 and later (the set files' numbers need its `std::to_chars`). It is built and tested in the cloud (GitHub Actions, Apple silicon); no macOS release goes out before it has been played on a real Mac. From the repo root:
+The macOS build (ADR 0311, 0316) uses Apple Clang (Xcode or its Command Line Tools), CMake 3.25+ and Ninja (`brew install cmake ninja`), and runs on macOS 13.3 and later (the set files' numbers need its `std::to_chars`). It is built and tested in the cloud (GitHub Actions, Apple silicon) and hasn't been played on a real Mac yet. From the repo root:
 
 ```sh
 . ./scripts/dev-env.sh                    # checks the tools
@@ -68,7 +68,9 @@ ctest --preset macos-debug -L rt-guard    # audio-thread guard tests (debug buil
 open build/macos-debug/app/app_artefacts/Debug/pun.ktu.red.3.app
 ```
 
-`macos-debug` and `macos-release` build for the Mac's own architecture; `macos-dist`, the shipping build (link-time optimisation), is a universal binary (arm64 + x86_64). The app is a bundle whose Info.plist asks for the microphone; it isn't signed or notarized (that needs an Apple Developer account), so a downloaded copy has to be opened with right-click, Open. Audio goes through CoreAudio.
+`macos-debug` and `macos-release` build for the Mac's own architecture; `macos-dist`, the shipping build (link-time optimisation), is a universal binary (arm64 + x86_64). The app is a bundle whose Info.plist asks for the microphone. Audio goes through CoreAudio.
+
+The macOS download, `pun.ktu.red.3-<version>-macos.zip`, is built by the `macOS zip` workflow (`.github/workflows/macos.yml`, ADR 0357): the universal `macos-dist` app, the licence files and SOURCE.txt. `scripts/make-macos-zip.sh` is its packaging step. The app is signed ad hoc only, not notarized (that needs an Apple Developer account), so macOS blocks the first start of a downloaded copy: try to open it once, then allow it in System Settings, Privacy & Security, Open Anyway.
 
 ## Building (Android, tablets)
 

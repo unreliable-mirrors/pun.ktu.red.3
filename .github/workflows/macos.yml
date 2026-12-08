@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
+# The macOS download (ADR 0357, issue #320): pun.ktu.red.3-<version>-macos.zip,
+# the universal macos-dist app (Apple silicon and Intel, macOS 13.3 or later)
+# with the licence files, uploaded as this run's artifact. Started the same
+# ways as the AppImage workflow, so the site's release script finds its runs
+# the same way.
+#
+# - Signed ad hoc only, not notarized: no Apple Developer account yet.
+# - The checks run on the app taken back out of the zip, natively and, for
+#   the x86_64 half, under Rosetta; no audio device (--driver=none).
+# - Ninja is downloaded at a pinned release and checked against its SHA-256.
+# - No secrets: the workflow needs none.
+
+name: macOS zip
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version, e.g. 3.0.2: must be engine/src/version.cpp's (empty: that one)"
+        required: false
+        default: ''
+  push:
+    tags: ['v*']
+  # A pull request that changes how the zip is made makes one.
+  pull_request:
+    paths:
+      - .github/workflows/macos.yml
+      - scripts/make-macos-zip.sh
+      - assets/icon/**
+
+permissions:
+  contents: read
+
+jobs:
+  macos-zip:
+    name: macOS zip (macOS 15, Apple Clang, universal)
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      NINJA_URL: https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip
+      NINJA_SHA256: c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b
+      # The oldest macOS the app runs on (CMakePresets.json).
+      MACOS_MIN: '13.3'
+    steps:
+      - uses: actions/checkout@v7
+
+      # A tag v3.0.2 builds 3.0.2; a manual run builds the version it is
+      # given; a pull request, the source's. It must be the source's, or the
+      # file would be misnamed.
+      - name: Version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          source=$(sed -n 's/^ *return "\([^"]*\)";.*/\1/p' engine/src/version.cpp | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then want=${GITHUB_REF_NAME#v}; else want=${INPUT_VERSION:-$source}; fi
+          if [ "$want" != "$source" ]; then
+            echo "::error::asked for $want, but engine/src/version.cpp says $source"
+            exit 1
+          fi
+          echo "version=$want" >> "$GITHUB_OUTPUT"
+          echo "file=pun.ktu.red.3-$want-macos.zip" >> "$GITHUB_OUTPUT"
+          echo "pun.ktu.red.3 $want at $GITHUB_SHA"
+
+      - name: Download Ninja (pinned, checked)
+        run: |
+          mkdir -p "$RUNNER_TEMP/ninja"
+          cd "$RUNNER_TEMP/ninja"
+          curl -fsSL --retry 3 -o ninja-mac.zip "$NINJA_URL"
+          printf '%s  %s\n' "$NINJA_SHA256" ninja-mac.zip | shasum -a 256 -c -
+          unzip -q ninja-mac.zip ninja
+          echo "$PWD" >> "$GITHUB_PATH"
+
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/macos-dist/_deps/*-src
+            build/macos-dist/_deps/*-subbuild
+          key: fetchcontent-macos-dist-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**') }}
+
+      - name: Configure
+        run: |
+          cmake --version
+          ninja --version
+          clang++ --version
+          cmake --preset macos-dist
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/macos-dist/_deps/*-src
+            build/macos-dist/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Build the app (macos-dist)
+        run: cmake --build --preset macos-dist --target app -- -k 0
+
+      - name: Make the zip
+        run: |
+          sh scripts/make-macos-zip.sh "${{ steps.version.outputs.version }}" build/macos-zip
+          ls -l build/macos-zip
+          shasum -a 256 "build/macos-zip/${{ steps.version.outputs.file }}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Unpacked the two ways a player's Mac may do it: ditto (what Finder
+      # does) and plain unzip. Both must keep the signature.
+      - name: Unpack the zip, check the signature
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          FILE: ${{ steps.version.outputs.file }}
+        run: |
+          mkdir -p unpacked/ditto unpacked/unzip
+          ditto -x -k "build/macos-zip/$FILE" unpacked/ditto
+          unzip -q "build/macos-zip/$FILE" -d unpacked/unzip
+          want=$(printf '%s\n' CONTENT-LICENSE LICENSE SOURCE.txt THIRD-PARTY-NOTICES pun.ktu.red.3.app)
+          for way in ditto unzip; do
+            echo "--- $way"
+            test "$(ls -A "unpacked/$way")" = "pun.ktu.red.3-$VERSION"
+            test "$(ls -A "unpacked/$way/pun.ktu.red.3-$VERSION" | LC_ALL=C sort)" = "$want"
+            codesign --verify --deep --strict --verbose=2 "unpacked/$way/pun.ktu.red.3-$VERSION/pun.ktu.red.3.app"
+          done
+          cat "unpacked/ditto/pun.ktu.red.3-$VERSION/SOURCE.txt"
+
+      # Both architectures, the oldest macOS each asks for, only the system's
+      # libraries, the version, the microphone text and the icon.
+      - name: What is in the app
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          app="unpacked/ditto/pun.ktu.red.3-$VERSION/pun.ktu.red.3.app"
+          bin="$app/Contents/MacOS/pun.ktu.red.3"
+          plist="$app/Contents/Info.plist"
+          codesign -d --verbose=2 "$app" 2>&1 | tee signature.txt
+          grep -qx 'Signature=adhoc' signature.txt
+          lipo -info "$bin"
+          lipo "$bin" -verify_arch arm64 x86_64
+          for arch in arm64 x86_64; do
+            min=$(vtool -arch $arch -show-build "$bin" | awk '$1 == "minos" { print $2 }')
+            echo "$arch: macOS $min"
+            test "$min" = "$MACOS_MIN"
+            otool -arch $arch -L "$bin" | sed 1d | tee libraries.txt
+            if grep -vE '^[[:space:]]+(/System/Library/|/usr/lib/)' libraries.txt; then
+              echo "::error::the $arch app links a library macOS doesn't have"
+              exit 1
+            fi
+          done
+          plutil -p "$plist"
+          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$VERSION"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "red.ktu.pun3"
+          test -n "$(plutil -extract NSMicrophoneUsageDescription raw "$plist")"
+          sips -g pixelWidth "$app/Contents/Resources/$(plutil -extract CFBundleIconFile raw "$plist")" | grep -w 1024
+          # For the log: Gatekeeper's answer ("rejected" until it is notarized).
+          spctl --assess --type execute --verbose=2 "$app" || true
+
+      # It starts and draws: the frame into a PNG 1.5 s after start, then it
+      # quits. The settings and the log in smoke/<arch>/. The PNG must have
+      # more than a few colours (sips to BMP, counted by perl).
+      - name: Smoke check (arm64, and x86_64 under Rosetta)
+        timeout-minutes: 10
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bin="$PWD/unpacked/ditto/pun.ktu.red.3-$VERSION/pun.ktu.red.3.app/Contents/MacOS/pun.ktu.red.3"
+          smoke() {
+            dir="$PWD/smoke/$1"
+            mkdir -p "$dir"
+            status=0
+            arch "-$1" "$bin" --snapshot="$dir/frame.png" --quit-after=13 --driver=none \
+              --settings="$dir/audio-device.xml" || status=$?
+            echo "--- the app's log ($1), exit status $status"
+            cat "$dir/pun.ktu.red.3.log"
+            test "$status" = 0
+            sips -g pixelWidth -g pixelHeight "$dir/frame.png"
+            sips -s format bmp "$dir/frame.png" --out "$RUNNER_TEMP/frame.bmp" > /dev/null
+            colours=$(perl -e '
+              local $/; open my $f, "<:raw", $ARGV[0] or die; my $d = <$f>;
+              my $start = unpack "V", substr $d, 10, 4; my $bytes = unpack("v", substr $d, 28, 2) / 8;
+              my %seen; for (my $i = $start; $i + $bytes <= length $d; $i += $bytes * 7) { $seen{substr $d, $i, 3}++ }
+              print scalar keys %seen' "$RUNNER_TEMP/frame.bmp")
+            echo "$1: $colours colours in the frame"
+            if [ "$colours" -lt 16 ]; then echo "::error::the $1 frame is blank"; exit 1; fi
+            echo "- $1: started, drew its frame ($colours colours), quit" >> "$GITHUB_STEP_SUMMARY"
+          }
+          smoke arm64
+          if arch -x86_64 /usr/bin/true; then
+            smoke x86_64
+          else
+            echo "::warning::no Rosetta on this runner: the x86_64 app wasn't started"
+          fi
+
+      - name: Upload the zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.version.outputs.file }}
+          path: build/macos-zip/${{ steps.version.outputs.file }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload the smoke check's frames and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-smoke
+          path: smoke/
+          if-no-files-found: ignore
