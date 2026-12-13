@@ -26,8 +26,9 @@
 //   WAIT, the SONG CHAIN's STEP n, CHAIN NEXT and IN CHAIN ×N: issue #148).
 // - Strips (a long press, 0052): the scene strip (name, length / AUTO,
 //   quantize, + CHAIN, DUP, MOVE, undo / redo, the two-step
-//   delete) and the cell strip (PUT, SHARE, the clip's launch quantize,
-//   COPY, PASTE, the two-step CLEAR), each across the scene's row.
+//   delete) and the cell strip (CHANGE CLIP / PICK CLIP, PUT, SHARE, the
+//   clip's launch quantize, COPY, PASTE, the two-step REMOVE: issue #329),
+//   each across the scene's row.
 // - PUT mode: P held, or latched (a double tap, the tile): a tap on a cell points
 //   it at the CLIP BAR's clip (one scene undo step).
 // - Actions (MIDI learn, the mapping): scene_launch_<n> (1-based in the
@@ -273,11 +274,28 @@ struct SceneStripLayout {
 };
 [[nodiscard]] SceneStripLayout layout_scene_strip(int width) noexcept;
 
+// Line 1: the info and DONE. Line 2 (issue #329, ADR 0362): CHANGE CLIP /
+// PICK CLIP first, then PUT, SHARE, Q, COPY, PASTE and the two-step REMOVE
+// (was CLEAR; its two halves 66 px each). Every part at least 44 x 42.
 struct CellStripLayout {
     Rect info;    // scene, track, clip, length, uses
-    Rect put, share, quantize, copy, paste, clear, done;
+    Rect change, put, share, quantize, copy, paste, remove, done;
 };
 [[nodiscard]] CellStripLayout layout_cell_strip(int width) noexcept;
+
+// What the cell strip's words say (issue #329, ADR 0362). A full cell:
+// CHANGE CLIP (opens the clip list with the cell's clip marked IN THIS CELL
+// NOW) and REMOVE (the two steps, one scene undo step). An empty cell: PICK
+// CLIP (the list, as a tap on the cell), REMOVE dimmed.
+struct CellStripLook {
+    bool full = false;
+    engine::ClipId clip = engine::no_clip; // the cell's clip (the list's `current`)
+    std::string change;                    // "CHANGE CLIP" / "PICK CLIP"
+    std::string remove = "REMOVE";
+    bool remove_available = false;
+    friend bool operator==(const CellStripLook&, const CellStripLook&) = default;
+};
+[[nodiscard]] CellStripLook cell_strip_look(const ViewModel::ScenesView& view, engine::SceneId scene, std::size_t track);
 
 // "SCENE 04 DROP · T02 · BASS_DROP · 4 BARS · USED BY 2".
 [[nodiscard]] std::string cell_info(const ViewModel::ScenesView& view, engine::SceneId scene, std::size_t track,
@@ -322,7 +340,8 @@ struct ScenesDemo {
     int scroll_cells = 0;
     bool put = false;          // PUT latched with a clip in the CLIP BAR
     int strip_scene = -1;      // the scene strip open on this scene
-    int cell_strip_scene = -1; // the cell strip open on (scene, track 1)
+    int cell_strip_scene = -1; // the cell strip open on (scene, cell_strip_track)
+    int cell_strip_track = 1;  // its engine track (cellstripempty: DROP's empty T05)
     // Issue #328 (ADR 0362): an empty scene added last (the newest: its
     // cells invite a pick), and the clip list open on a cell.
     bool new_scene = false;
@@ -330,8 +349,9 @@ struct ScenesDemo {
     int pick_track = 1;        // its engine track; -1: the row's last empty cell on screen
     int pick_cursor = 0;       // the controller's cursor
 };
-// empty, grid, playing, pending, cell, scrolled, put, strip, cellstrip,
-// pick (the list on the newest scene's T02, opening upward), pickedge (on
+// empty, grid, playing, pending, cell, scrolled, put, strip, cellstrip (on
+// DROP's T02: CHANGE CLIP, REMOVE), cellstripempty (on DROP's empty T05:
+// PICK CLIP, REMOVE dimmed; issue #329), pick (the list on the newest scene's T02, opening upward), pickedge (on
 // OUTRO's last empty cell on screen: right-aligned at 1280).
 [[nodiscard]] std::optional<ScenesDemo> parse_scenes_demo(std::string_view name);
 // Clips and scenes into the engine (through the view model), and the CLIP

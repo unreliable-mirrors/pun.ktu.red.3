@@ -399,10 +399,16 @@ TEST_CASE("scenes: the strips fit 44 px targets on one row at 1280, 1920 and 256
         }
         CHECK(s.del.w == 88); // the two-step delete: two 44 px cells
         const auto c = layout_cell_strip(w);
-        const std::vector<Rect> cparts{c.put, c.share, c.quantize, c.copy, c.paste, c.clear, c.done};
+        // Issue #329: CHANGE CLIP first; REMOVE's two halves 44 px or more.
+        const std::vector<Rect> cparts{c.change, c.put, c.share, c.quantize, c.copy, c.paste, c.remove, c.done};
+        CHECK(c.change.x == 0);
+        CHECK(c.remove.w / 2 >= 44);
         for (std::size_t i = 0; i < cparts.size(); ++i) {
+            INFO("cell part " << i);
             CHECK(cparts[i].w >= 44);
+            CHECK(cparts[i].h >= 42);
             CHECK(cparts[i].right() <= w);
+            CHECK(cparts[i].bottom() <= scenes::row_h);
             CHECK_FALSE(overlaps(cparts[i], c.info));
             for (std::size_t j = i + 1; j < cparts.size(); ++j) {
                 CHECK_FALSE(overlaps(cparts[i], cparts[j]));
@@ -627,10 +633,13 @@ TEST_CASE("scenes: the demo states make scenes and clips and set the launches", 
     pun::engine::Engine engine;
     engine.prepare(48000.0, 512);
     ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
-    for (const char* name : {"empty", "grid", "playing", "pending", "cell", "scrolled", "put", "strip", "cellstrip"}) {
+    for (const char* name : {"empty", "grid", "playing", "pending", "cell", "scrolled", "put", "strip", "cellstrip",
+                             "cellstripempty"}) {
         INFO(name);
         CHECK(pun::ui::parse_scenes_demo(name));
     }
+    CHECK(pun::ui::parse_scenes_demo("cellstrip")->cell_strip_track == 1);
+    CHECK(pun::ui::parse_scenes_demo("cellstripempty")->cell_strip_track == 4);
     CHECK_FALSE(pun::ui::parse_scenes_demo("nope"));
     CHECK_FALSE(pun::ui::parse_scenes_demo("follow")); // ADR 0170: no follow actions
     const auto d = *pun::ui::parse_scenes_demo("pending");

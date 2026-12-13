@@ -459,3 +459,66 @@ TEST_CASE("scene clip list: a pick shares a set clip, makes a NEW one or loads a
     // A scene that is gone: nothing.
     CHECK_FALSE(pun::ui::pick_clip_into(m, 999, 1, l.rows[0], nullptr, 4).changed);
 }
+
+TEST_CASE("scene clip list: the cell strip's CHANGE CLIP replaces a full cell's clip, PICK CLIP and REMOVE",
+          "[ui][scenes][clip_list]")
+{
+    // Issue #329 (ADR 0362).
+    Set set;
+    auto& m = set.model;
+    const auto slot = [&](pun::engine::SceneId s, std::size_t t) {
+        const auto& slots = m.scenes().find(s)->contents.slots;
+        return t < slots.size() ? slots[t] : no_clip;
+    };
+
+    // The strip's words: a full cell CHANGE CLIP and REMOVE; an empty one
+    // PICK CLIP, REMOVE dimmed.
+    auto look = pun::ui::cell_strip_look(m.scenes(), set.s2, 1);
+    CHECK(look.full);
+    CHECK(look.clip == set.bass_a);
+    CHECK(look.change == "CHANGE CLIP");
+    CHECK(look.remove == "REMOVE");
+    CHECK(look.remove_available);
+    look = pun::ui::cell_strip_look(m.scenes(), set.s3, 1);
+    CHECK_FALSE(look.full);
+    CHECK(look.clip == no_clip);
+    CHECK(look.change == "PICK CLIP");
+    CHECK_FALSE(look.remove_available);
+    CHECK_FALSE(pun::ui::cell_strip_look(m.scenes(), 999, 1).full);
+
+    // CHANGE CLIP on VERSE's BASS_A while VERSE plays: the list marks it;
+    // BASS_B replaces it and the cell launches at its quantize; one undo
+    // step takes it back.
+    set.playing_scene = set.s2;
+    (void)m.update(100.0);
+    auto in = set.input();
+    in.scene = set.s2;
+    in.current = pun::ui::cell_strip_look(m.scenes(), set.s2, 1).clip;
+    const auto l = pun::ui::build_clip_list(in);
+    CHECK(l.title.starts_with("CHANGE CLIP"));
+    const auto at = [&](const char* name) {
+        const auto it = std::find_if(l.rows.begin(), l.rows.end(), [&](const auto& r) { return r.name == name; });
+        REQUIRE(it != l.rows.end());
+        return *it;
+    };
+    CHECK(at("BASS_A").current);
+    CHECK_FALSE(at("BASS_B").current);
+    const auto r = pun::ui::pick_clip_into(m, set.s2, 1, at("BASS_B"), nullptr, 4);
+    CHECK(r.changed);
+    CHECK(r.launched);
+    (void)m.update(200.0);
+    CHECK(slot(set.s2, 1) == set.bass_b);
+    CHECK(slot(set.s2, 0) == set.kick); // the rest of the scene stays
+    CHECK(m.undo_scene(set.s2));
+    (void)m.update(300.0);
+    CHECK(slot(set.s2, 1) == set.bass_a);
+
+    // REMOVE: the cell empties, one undo step brings it back.
+    REQUIRE(m.set_scene_slot(set.s2, 1, no_clip));
+    (void)m.update(400.0);
+    CHECK(slot(set.s2, 1) == no_clip);
+    CHECK(pun::ui::cell_strip_look(m.scenes(), set.s2, 1).change == "PICK CLIP");
+    CHECK(m.undo_scene(set.s2));
+    (void)m.update(500.0);
+    CHECK(slot(set.s2, 1) == set.bass_a);
+}

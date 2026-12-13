@@ -509,7 +509,24 @@ CellStripLayout layout_cell_strip(int width) noexcept
     constexpr int y2 = scenes::row_h - h;
     l.done = {std::max(0, width - 76), 0, 76, h};
     l.info = {0, 0, std::max(0, width - 76 - 4), h};
-    lay({{&l.put, 168}, {&l.share, 112}, {&l.quantize, 96}, {&l.copy, 72}, {&l.paste, 152}, {&l.clear, 88}}, 0, y2, h);
+    // Issue #329: CHANGE CLIP first (a cell's width), REMOVE with its word
+    // (two 66 px halves once armed). 852 px and 6 gaps: 876 (the row is
+    // 960 at 1280).
+    lay({{&l.change, 152}, {&l.put, 152}, {&l.share, 112}, {&l.quantize, 96}, {&l.copy, 72}, {&l.paste, 136},
+         {&l.remove, 132}},
+        0, y2, h);
+    return l;
+}
+
+CellStripLook cell_strip_look(const ViewModel::ScenesView& view, engine::SceneId scene, std::size_t track)
+{
+    CellStripLook l;
+    const auto* s = view.find(scene);
+    const auto* c = s != nullptr ? view.clip(slot_of(*s, track)) : nullptr;
+    l.full = c != nullptr;
+    l.clip = l.full ? slot_of(*s, track) : engine::no_clip;
+    l.change = l.full ? "CHANGE CLIP" : "PICK CLIP";
+    l.remove_available = l.full;
     return l;
 }
 
@@ -636,6 +653,10 @@ std::optional<ScenesDemo> parse_scenes_demo(std::string_view name)
     } else if (name == "cellstrip") {
         d.playing = 1;
         d.cell_strip_scene = 3;
+    } else if (name == "cellstripempty") {
+        d.playing = 1;
+        d.cell_strip_scene = 3;
+        d.cell_strip_track = 4; // DROP's T05: empty
     } else if (name == "pick") {
         d.playing = 3;
         d.new_scene = true;

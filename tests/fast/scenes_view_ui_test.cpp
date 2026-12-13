@@ -7,7 +7,7 @@
 // clip; the P key held), the wheel and a swipe scroll by whole rows, the
 // pinned tab, + SCENE and CAPTURE, the scene strip (right-click: length,
 // quantize, DUP, the two-step delete, DONE) and the cell strip
-// (COPY, PASTE, CLEAR), Shift+1 / Ctrl+. / Ctrl+Z, MIDI learn picks; nothing
+// (CHANGE CLIP / PICK CLIP, COPY, PASTE, REMOVE: issue #329), Shift+1 / Ctrl+. / Ctrl+Z, MIDI learn picks; nothing
 // takes the keyboard focus. The window is 220 px tall (0118: a covered point
 // gets no mouse events), so one row shows.
 
@@ -23,6 +23,8 @@
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
 
 using pun::app::ScenePart;
 using pun::app::ScenesComponent;
@@ -256,22 +258,76 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys(juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::shiftModifier), 0)));
     CHECK(model.scenes().scenes.size() == 4);
 
-    // The cell strip (right-click a cell): COPY, PASTE into another cell, CLEAR.
+    // The cell strip (right-click a cell): CHANGE CLIP, COPY, PASTE into
+    // another cell, REMOVE (issue #329: was CLEAR); an empty cell's PICK CLIP.
     while (grid.scene_scroll().offset() > 0) {
         swipe(grid.play(0), {0, 95});
     }
     right_click(grid.cell(0, 0)); // VERSE, KICK
     REQUIRE(grid.strip_kind() == ScenesComponent::StripKind::cell);
+    REQUIRE(grid.strip_button("change")->isShowing());
+    CHECK(grid.strip_button("change")->text() == "CHANGE CLIP");
+    CHECK(grid.strip_button("change")->getWidth() >= 44);
+    CHECK(grid.strip_button("change")->getHeight() >= 42);
+    CHECK(grid.strip_delete().word() == "REMOVE");
+    CHECK_FALSE(grid.strip_delete().unavailable());
     tap(*grid.strip_button("copy"));
     CHECK(grid.clipboard() == kick);
-    tap(*grid.strip_button("done"));
+    // CHANGE CLIP: the list for this cell (the strip closes), KICK marked IN
+    // THIS CELL NOW; BASS_A picked replaces it, one undo step.
+    tap(*grid.strip_button("change"));
     CHECK(grid.strip_kind() == ScenesComponent::StripKind::none);
+    REQUIRE(grid.clip_list_open());
+    {
+        const auto& rows = grid.clip_list().list().rows;
+        const auto marked = std::find_if(rows.begin(), rows.end(), [](const auto& r) { return r.current; });
+        REQUIRE(marked != rows.end());
+        CHECK(marked->clip == kick);
+        const auto bass_row = std::find_if(rows.begin(), rows.end(), [&](const auto& r) { return r.clip == bass; });
+        REQUIRE(bass_row != rows.end());
+        grid.clip_list().set_cursor(static_cast<std::size_t>(bass_row - rows.begin()));
+    }
+    CHECK(grid.key_pressed(juce::KeyPress(juce::KeyPress::returnKey))); // picks
+    CHECK_FALSE(grid.clip_list_open());
+    CHECK(model.scenes().find(verse)->contents.slots[0] == bass);
+    grid.key_state_changed(); // no key held: Ctrl+Z is not a repeat
+    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK(model.scenes().find(verse)->contents.slots[0] == kick);
+    // An empty cell's strip: PICK CLIP opens the list, REMOVE is dimmed
+    // (Delete doesn't arm it).
     right_click(grid.cell(0, 2)); // VERSE, the empty third
+    REQUIRE(grid.strip_kind() == ScenesComponent::StripKind::cell);
+    CHECK(grid.strip_button("change")->text() == "PICK CLIP");
+    CHECK(grid.strip_delete().unavailable());
+    CHECK(grid.key_pressed(juce::KeyPress(juce::KeyPress::deleteKey, juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK(grid.strip_delete().state() == pun::ui::TwoStepDelete::State::bin);
     tap(*grid.strip_button("paste"));
     CHECK(model.scenes().find(verse)->contents.slots[2] == kick);
-    click_at(grid.strip_delete(), {22, 21}, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)); // the bin
-    click_at(grid.strip_delete(), {66, 21}, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)); // the check: CLEAR
+    CHECK(grid.strip_button("change")->text() == "CHANGE CLIP");
+    CHECK_FALSE(grid.strip_delete().unavailable());
+    // REMOVE: a tap on the word arms it, the check confirms; Ctrl+Z undoes.
+    const int rw = grid.strip_delete().getWidth();
+    click_at(grid.strip_delete(), {rw - 20, 21}, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)); // the word
+    CHECK(grid.strip_delete().state() == pun::ui::TwoStepDelete::State::armed);
+    click_at(grid.strip_delete(), {rw - 20, 21}, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)); // the check
     CHECK(model.scenes().find(verse)->contents.slots[2] == no_clip);
+    CHECK(messages.back().startsWith("REMOVED KICK_4F FROM "));
+    CHECK(grid.strip_button("change")->text() == "PICK CLIP");
+    grid.key_state_changed();
+    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK(model.scenes().find(verse)->contents.slots[2] == kick);
+    tap(*grid.strip_button("change")); // now CHANGE CLIP: Esc closes the list
+    CHECK(grid.clip_list_open());
+    CHECK(grid.key_pressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK_FALSE(grid.clip_list_open());
+    REQUIRE(model.set_scene_slot(verse, 2, no_clip));
+    frame();
+    right_click(grid.cell(0, 2));
+    tap(*grid.strip_button("change")); // PICK CLIP: the list, nothing marked
+    REQUIRE(grid.clip_list_open());
+    for (const auto& r : grid.clip_list().list().rows) {
+        CHECK_FALSE(r.current);
+    }
     CHECK(grid.key_pressed(juce::KeyPress(juce::KeyPress::escapeKey)));
     CHECK(grid.strip_kind() == ScenesComponent::StripKind::none);
 

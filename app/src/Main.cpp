@@ -86,7 +86,8 @@
 //                        scene-page2, scene-none; issue #259)
 //   --demo-scenes=<s>    debug: scenes and clips in the engine, SCENES shown, the tracks' clips and launches
 //                        in the polled view (empty, grid, playing, pending, follow, cell, scrolled, put,
-//                        strip, cellstrip; issue #88; pick, pickedge: a cell's clip list, issue #328)
+//                        strip, cellstrip; issue #88; pick, pickedge: a cell's clip list, issue #328;
+//                        cellstripempty: an empty cell's strip, issue #329)
 //   --demo-chain=<s>     debug: a 40-step SONG CHAIN over the scenes demo, its position from the clock (playing,
 //                        held, cued, stopped, empty, loop, scrolled; issue #146; edit: step 6 selected, with
 //                        --bottom=400, issue #147)

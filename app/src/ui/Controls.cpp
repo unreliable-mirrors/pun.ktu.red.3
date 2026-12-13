@@ -973,6 +973,14 @@ void DeleteButton::reset()
     repaint();
 }
 
+void DeleteButton::set_word(const juce::String& word)
+{
+    if (word != word_) {
+        word_ = word;
+        repaint();
+    }
+}
+
 void DeleteButton::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
 {
     if (release != ui::PressGesture::Release::tap) {
@@ -980,7 +988,7 @@ void DeleteButton::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Relea
     }
     const bool left = e.position.x < static_cast<float>(getWidth()) / 2.0f;
     if (model_.state() == ui::TwoStepDelete::State::bin) {
-        if (left) {
+        if (left || word_.isNotEmpty()) {
             arm();
         }
         return;
@@ -1008,11 +1016,19 @@ void DeleteButton::paint(juce::Graphics& g)
     const auto centre = left.toFloat().getCentre();
 
     if (model_.state() != ui::TwoStepDelete::State::armed) {
-        // The bin.
-        draw_border(g, left, false);
-        g.setColour(c);
-        const float x = centre.x;
+        // The bin (issue #329: with its word, framed whole, the bin at the left).
+        float x = centre.x;
         const float y = centre.y;
+        if (word_.isNotEmpty()) {
+            draw_border(g, getLocalBounds(), false);
+            x = 22.0f;
+            g.setFont(theme::font(16.0f));
+            text_cache::draw_fitted(g, word_, getLocalBounds().withTrimmedLeft(38).withTrimmedRight(6),
+                                    juce::Justification::centred, 1, 0.7f, c);
+        } else {
+            draw_border(g, left, false);
+        }
+        g.setColour(c);
         g.drawLine(x - 9.0f, y - 7.0f, x + 9.0f, y - 7.0f, 2.0f);  // lid
         g.drawRect(juce::Rectangle<float>(x - 3.0f, y - 11.0f, 6.0f, 4.0f), 1.5f); // handle
         g.drawRect(juce::Rectangle<float>(x - 7.0f, y - 5.0f, 14.0f, 16.0f), 1.5f); // body

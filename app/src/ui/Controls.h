@@ -340,10 +340,15 @@ public:
     void reset();
     [[nodiscard]] ui::TwoStepDelete::State state() const noexcept { return model_.state(); }
     void paint(juce::Graphics& g) override;
+    // Issue #329: a word beside the bin ("REMOVE"); the whole button is then
+    // the bin's target. Empty: the bin alone in the left half.
+    void set_word(const juce::String& word);
+    [[nodiscard]] const juce::String& word() const noexcept { return word_; }
 
     std::function<void()> on_delete;
 
 private:
+    juce::String word_;
     void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
     struct Timeout;
     std::unique_ptr<Timeout> timeout_;

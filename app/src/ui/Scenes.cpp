@@ -236,10 +236,15 @@ ScenesComponent::ScenesComponent(ui::ViewModel& model)
                         juce::String::fromUTF8(" \xc2\xb7 ") + shortcut_label("SHIFT+Z") + " BRINGS IT BACK");
             }
         } else if (strip_ == StripKind::cell) {
-            if (model_.set_scene_slot(strip_scene_, strip_track_, engine::no_clip)) {
+            // REMOVE (issue #329, was CLEAR): the cell empties; one scene undo step.
+            const auto look = ui::cell_strip_look(view(), strip_scene_, strip_track_);
+            const auto* gone = view().clip(look.clip);
+            const juce::String name = gone != nullptr ? str(gone->name) : juce::String("THE CLIP");
+            if (look.full && model_.set_scene_slot(strip_scene_, strip_track_, engine::no_clip)) {
                 edited(strip_scene_);
-                message("CLEARED " + str(ui::scene_title(view(), strip_scene_)) + juce::String::fromUTF8(" \xc2\xb7 ") +
-                        shortcut_label("Z") + " UNDOES");
+                const auto dot = juce::String::fromUTF8(" \xc2\xb7 ");
+                message("REMOVED " + name + " FROM " + str(ui::scene_title(view(), strip_scene_)) + dot +
+                        track_text(strip_track_) + dot + shortcut_label("Z") + " UNDOES");
             }
             refresh_looks();
         }
@@ -635,9 +640,9 @@ TapButton* ScenesComponent::strip_button(const std::string& name) noexcept
 }
 
 namespace {
-const std::array<const char*, 18> strip_names{"name", "len-", "len",  "len+", "auto", "q",    "chain", "dup", "up",
+const std::array<const char*, 19> strip_names{"name", "len-", "len",  "len+", "auto", "q",    "chain", "dup", "up",
                                               "down", "undo", "redo", "done", "put",  "share", "copy", "paste",
-                                              "in_chain"};
+                                              "in_chain", "change"};
 } // namespace
 
 void ScenesComponent::make_strip_buttons()
@@ -677,6 +682,8 @@ void ScenesComponent::open_strip(StripKind kind, engine::SceneId scene, std::siz
     }
     delete_.set_colour(colour);
     delete_.reset();
+    delete_.set_word(kind == StripKind::cell ? "REMOVE" : ""); // issue #329: was CLEAR, a bin alone
+    delete_.set_unavailable("");
     delete_.toFront(false);
     if (auto* b = strip_button("in_chain")) {
         b->set_colour(theme::lavender);
@@ -768,13 +775,14 @@ void ScenesComponent::layout_strip()
         capture_key_->setBounds(at(l.name));
     } else {
         const auto l = ui::layout_cell_strip(rr.w);
+        place("change", l.change);
         place("put", l.put);
         place("share", l.share);
         place("q", l.quantize);
         place("copy", l.copy);
         place("paste", l.paste);
         place("done", l.done);
-        delete_.setBounds(at(l.clear));
+        delete_.setBounds(at(l.remove));
         strip_text_->setBounds(at(l.info));
     }
 }
@@ -844,6 +852,17 @@ void ScenesComponent::refresh_strip()
     } else {
         const auto slot = strip_track_ < c.slots.size() ? c.slots[strip_track_] : engine::no_clip;
         const auto* clip = v.clip(slot);
+        // Issue #329: CHANGE CLIP on a full cell, PICK CLIP (dashed, as the
+        // empty cell's + CLIP) on an empty one; REMOVE dimmed there.
+        const auto look = ui::cell_strip_look(v, strip_scene_, strip_track_);
+        set("change", str(look.change));
+        if (auto* b = strip_button("change")) {
+            b->set_dashed(!look.full);
+        }
+        delete_.set_unavailable(look.remove_available ? "" : "EMPTY");
+        if (!look.remove_available && delete_.state() == ui::TwoStepDelete::State::armed) {
+            delete_.reset();
+        }
         const auto* put = v.clip(put_clip());
         set("put", put != nullptr ? "PUT " + str(put->name) : juce::String("PUT"));
         if (auto* b = strip_button("put")) {
@@ -933,6 +952,12 @@ void ScenesComponent::strip_action(const std::string& name)
         const auto track = strip_track_;
         const auto slot = track < c.slots.size() ? c.slots[track] : engine::no_clip;
         const auto* clip = v.clip(slot);
+        if (name == "change") {
+            // Issue #329: the clip list for this cell (it closes the strip),
+            // the cell's clip marked IN THIS CELL NOW; a pick replaces it.
+            (void)open_clip_list(id, track, clip != nullptr ? slot : engine::no_clip);
+            return;
+        }
         if (name == "put") {
             put_into(v.index_of(id), track);
         } else if (name == "share" && clip != nullptr) {
@@ -1485,7 +1510,11 @@ bool ScenesComponent::key_pressed(const juce::KeyPress& key)
             return once([&] { undo_last(true); });
         }
         if ((code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) && strip_ != StripKind::none) {
-            return once([&] { delete_.arm(); });
+            return once([&] {
+                if (!delete_.unavailable()) { // an empty cell has nothing to REMOVE
+                    delete_.arm();
+                }
+            });
         }
         return false;
     }
@@ -1569,7 +1598,8 @@ void ScenesComponent::show_demo(const ui::ScenesDemo& demo, const ui::ScenesDemo
     }
     if (demo.cell_strip_scene >= 0 && static_cast<std::size_t>(demo.cell_strip_scene) < setup.scenes.size()) {
         clipboard_ = setup.clips.empty() ? engine::no_clip : setup.clips.front();
-        open_cell_strip(setup.scenes[static_cast<std::size_t>(demo.cell_strip_scene)], 1);
+        open_cell_strip(setup.scenes[static_cast<std::size_t>(demo.cell_strip_scene)],
+                        static_cast<std::size_t>(std::max(0, demo.cell_strip_track)));
     }
     if (demo.new_scene) {
         bring_into_view(view().scenes.size()); // the newest and + SCENE in view
