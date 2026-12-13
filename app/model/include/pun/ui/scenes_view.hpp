@@ -348,11 +348,16 @@ struct ScenesDemo {
     int pick_scene = -1;       // the list open on this scene's cell (-1: none)
     int pick_track = 1;        // its engine track; -1: the row's last empty cell on screen
     int pick_cursor = 0;       // the controller's cursor
+    // Issue #330: HEAR running on the cursor's row of the open list, on CUE
+    // or on MAIN.
+    bool pick_hear = false;
+    bool hear_on_cue = true;
 };
 // empty, grid, playing, pending, cell, scrolled, put, strip, cellstrip (on
 // DROP's T02: CHANGE CLIP, REMOVE), cellstripempty (on DROP's empty T05:
 // PICK CLIP, REMOVE dimmed; issue #329), pick (the list on the newest scene's T02, opening upward), pickedge (on
-// OUTRO's last empty cell on screen: right-aligned at 1280).
+// OUTRO's last empty cell on screen: right-aligned at 1280), hear (pick with
+// HEAR playing on CUE on the cursor's row), hearmain (the same on MAIN).
 [[nodiscard]] std::optional<ScenesDemo> parse_scenes_demo(std::string_view name);
 // Clips and scenes into the engine (through the view model), and the CLIP
 // BAR's clip for PUT: the clip ids made.

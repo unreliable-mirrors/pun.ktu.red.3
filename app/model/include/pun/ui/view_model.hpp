@@ -550,6 +550,13 @@ public:
     // id, as the grid's clips are (uses 0: in no slot, on no track). Built
     // on each call (when the list opens or the scenes change).
     [[nodiscard]] std::vector<SceneClip> set_clips() const;
+    // Issue #330 (HEAR in the clip list, ADR 0362): the engine's HEAR player
+    // (Engine::start_hear / stop_hear, issue #327). False when the engine
+    // refused (a full queue, no such track or clip). hear_status() as of the
+    // engine's last block.
+    bool start_hear(std::size_t track, engine::ClipId clip);
+    bool stop_hear();
+    [[nodiscard]] engine::HearStatus hear_status() const noexcept;
     // Launches (0099, issue #75): a scene at its quantize; one cell (its
     // track alone, tagged with the scene); STOP ALL; a track's ■ STOP.
     bool launch_scene(engine::SceneId scene);

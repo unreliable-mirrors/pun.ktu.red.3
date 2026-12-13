@@ -8,12 +8,14 @@
 // arrow keys and the controller's actions move the cursor and jump sections,
 // Enter and PUSH pick (NEW: a new empty clip), the chips jump, CLOSE, a tap
 // outside and Esc close it, MIDI learn names its parts; nothing takes the
-// keyboard focus.
+// keyboard focus. HEAR on a row (issue #330): one at a time, a pick,
+// closing, STOP ALL and PANIC end it, scene_list_hear, learn.
 
 #include "Scenes.h"
 
 #include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
+#include "support/test_samples.hpp"
 
 #include <pun/engine/engine.hpp>
 #include <pun/ui/shortcut.hpp>
@@ -242,5 +244,188 @@ TEST_CASE("scene clip list ui: an empty cell opens the list; picks, keys, the co
 
     CHECK_FALSE(grid.hasKeyboardFocus(true));
     CHECK_FALSE(pick.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}
+
+TEST_CASE("scene clip list ui: HEAR on a row, one at a time; a pick, closing, STOP ALL and PANIC end it; learn",
+          "[ui][scenes][clip_list][hear][desktop]")
+{
+    const pun::ui::ScopedKeyPlatform keys(pun::ui::KeyPlatform::other);
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    // T03's sound (the list's track): a DC sample, so HEAR sounds.
+    engine.publish(2, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 96000), 60,
+                                                  pun::test::instant_envelope()));
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    std::vector<float> buffer(512);
+    double now = 0.0;
+
+    pun::ui::TrackList list(16, 3);
+    pun::ui::RowScroll row_scroll;
+    ClipContents c;
+    c.name = "KICK";
+    c.notes.push_back({});
+    c.notes.back().pitch = 60;
+    c.notes.back().length = 480;
+    const ClipId kick = model.create_clip(c);
+    c.name = "BASS_A";
+    c.beats = 8;
+    const ClipId bass_a = model.create_clip(c);
+    SceneContents a;
+    a.name = "VERSE";
+    a.slots = {kick, bass_a};
+    a.beats = 8;
+    const auto verse = model.create_scene(a);
+
+    juce::Component window;
+    ScenesComponent grid(model);
+    grid.set_row(&list, &row_scroll);
+    grid.post_message = [](const juce::String&, pun::ui::MessageKind) {};
+    const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
+    window.setBounds(area.getX(), area.getY(), 1280, 800);
+    grid.setBounds(0, 140, 1280, 440);
+    window.addAndMakeVisible(grid);
+    window.addChildComponent(grid.clip_list());
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    const auto frame = [&] {
+        float* out = buffer.data();
+        engine.render(&out, 1, 512);
+        now += 512 / 48.0;
+        grid.tick(model.update(now), now);
+    };
+    frame();
+
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto click_at = [&](juce::Component& comp, juce::Point<int> at) {
+        REQUIRE(comp.isShowing());
+        const auto p = window.getLocalPoint(&comp, at);
+        time += 1000;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, p.toFloat(),
+                              juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        time += 20;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, p.toFloat(), juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        frame();
+    };
+    auto& pick = grid.clip_list();
+    const auto& hear = grid.clip_list_hear();
+    const auto tap_in_list = [&](juce::Rectangle<int> r) { click_at(pick, r.getCentre()); };
+    const auto open = [&] {
+        click_at(grid.cell(0, 2), grid.cell(0, 2).getLocalBounds().getCentre());
+        REQUIRE(grid.clip_list_open());
+    };
+    const auto slot = [&] { return model.scenes().find(verse)->contents.slots[2]; };
+    const auto heard = [&] { return engine.hear_status(); };
+
+    // NEW has no HEAR; KICK and BASS_A have one at the row's right end, 80 x 56.
+    open();
+    REQUIRE(pick.list().rows.size() == 3); // NEW, KICK (T01), BASS_A (T02)
+    CHECK(pick.hear_bounds(0).isEmpty());
+    const auto kick_hear = pick.hear_bounds(1);
+    REQUIRE_FALSE(kick_hear.isEmpty());
+    CHECK(kick_hear.getWidth() == 80);
+    CHECK(kick_hear.getHeight() == 56);
+    CHECK(kick_hear.getRight() == pick.row_bounds(1).getRight());
+
+    // A tap on KICK's HEAR: it plays (no CUE: on MAIN); the list stays, nothing picked.
+    tap_in_list(kick_hear);
+    CHECK(grid.clip_list_open());
+    CHECK(slot() == no_clip);
+    CHECK(hear.active());
+    frame();
+    CHECK(heard().state == pun::engine::HearState::playing);
+    CHECK(heard().clip == kick);
+    CHECK(heard().track == 2);
+    CHECK(hear.playing());
+    CHECK(hear.warns());
+    CHECK(hear.look(pick.list().rows[1]) == pun::ui::ClipHearLook::playing);
+
+    // BASS_A's HEAR replaces it; a second tap stops it.
+    tap_in_list(pick.hear_bounds(2));
+    frame();
+    CHECK(heard().clip == bass_a);
+    CHECK(hear.look(pick.list().rows[1]) == pun::ui::ClipHearLook::idle);
+    CHECK(hear.look(pick.list().rows[2]) == pun::ui::ClipHearLook::playing);
+    tap_in_list(pick.hear_bounds(2));
+    frame();
+    CHECK_FALSE(hear.active());
+    CHECK(heard().state == pun::engine::HearState::off);
+
+    // scene_list_hear: on the cursor's row (a HEAR tap moved it there; NEW:
+    // nothing to hear), then KICK.
+    CHECK(pick.cursor() == 2);
+    grid.perform_list(ClipListAction::jump_new, true);
+    grid.perform_list(ClipListAction::hear, true);
+    CHECK_FALSE(hear.active());
+    CHECK(pick.status().contains("NOTHING TO HEAR"));
+    grid.perform_list(ClipListAction::next, true);
+    grid.perform_list(ClipListAction::hear, true);
+    frame();
+    CHECK(heard().clip == kick);
+    grid.perform_list(ClipListAction::hear, true); // again: stops
+    frame();
+    CHECK(heard().state == pun::engine::HearState::off);
+
+    // A pick (the row outside its HEAR) ends it.
+    tap_in_list(kick_hear);
+    frame();
+    REQUIRE(heard().state == pun::engine::HearState::playing);
+    tap_in_list(pick.row_bounds(1).withTrimmedRight(80));
+    CHECK_FALSE(grid.clip_list_open());
+    CHECK(slot() == kick);
+    frame();
+    CHECK(heard().state == pun::engine::HearState::off);
+    CHECK_FALSE(hear.active());
+    grid.key_state_changed();
+    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK(slot() == no_clip);
+
+    // Closing the list ends it (Esc, CLOSE).
+    open();
+    tap_in_list(pick.hear_bounds(1));
+    frame();
+    REQUIRE(heard().state == pun::engine::HearState::playing);
+    CHECK(grid.key_pressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    frame();
+    CHECK(heard().state == pun::engine::HearState::off);
+    open();
+    tap_in_list(pick.hear_bounds(1));
+    frame();
+    tap_in_list(pick.close_bounds());
+    frame();
+    CHECK(heard().state == pun::engine::HearState::off);
+
+    // STOP ALL and PANIC end it in the engine: the row and the foot follow, the list stays.
+    for (const bool panic : {false, true}) {
+        INFO(panic);
+        open();
+        tap_in_list(pick.hear_bounds(1));
+        frame();
+        REQUIRE(hear.playing());
+        CHECK((panic ? model.panic() : model.stop_all()));
+        frame();
+        frame();
+        CHECK_FALSE(hear.active());
+        CHECK(grid.clip_list_open());
+        grid.close_clip_list();
+    }
+
+    // MIDI learn: a tap on a HEAR button names scene_list_hear; nothing plays.
+    open();
+    pun::ui::LearnSession learn;
+    grid.set_learn(&learn);
+    learn.start();
+    frame();
+    tap_in_list(pick.hear_bounds(1));
+    CHECK(learn.target() == "scene_list_hear");
+    CHECK_FALSE(hear.active());
+    learn.stop();
+    frame();
+    grid.close_clip_list();
     window.removeFromDesktop();
 }

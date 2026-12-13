@@ -135,6 +135,11 @@ public:
     // The list's controller actions (scene_list_<part>): a press, or a
     // value action's move (scene_list_turn).
     void perform_list(ui::ClipListAction action, bool pressed, float value = 0.0f, bool continuous = false);
+    // HEAR in the list (issue #330): a row's clip looped with the cell
+    // track's sound; a second tap (or scene_list_hear) stops it. It stops
+    // when the list closes, at a pick, and when the engine stops it.
+    void hear_row(std::size_t row);
+    [[nodiscard]] const ui::ClipListHear& clip_list_hear() const noexcept { return hear_; }
     // The pointer over a part (an empty cell under it invites a pick).
     void part_hover(const ScenePart& part, bool over);
 
@@ -304,6 +309,8 @@ private:
     std::vector<ui::ClipListRecent> recent_rows_;
     bool demo_recent_ = false;
     std::uint64_t load_serial_ = 0;
+    ui::ClipListHear hear_; // issue #330
+    std::optional<engine::HearStatus> demo_hear_; // --demo-scenes=hear: the engine's status, as if it ran
     int hover_row_ = -1;
     int hover_column_ = -1;
 };

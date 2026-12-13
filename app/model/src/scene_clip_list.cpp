@@ -509,6 +509,7 @@ constexpr std::array<ActionName, clip_list_action_count> action_names{{
     {ClipListAction::jump_track, "scene_list_track"},
     {ClipListAction::jump_tracks, "scene_list_tracks"},
     {ClipListAction::jump_recent, "scene_list_recent"},
+    {ClipListAction::hear, "scene_list_hear"},
 }};
 } // namespace
 
@@ -591,6 +592,97 @@ ClipPickResult pick_clip_into(ViewModel& model, engine::SceneId scene, std::size
         }
     }
     return r;
+}
+
+// ---------------------------------------------------------------------------
+// HEAR
+
+bool clip_list_can_hear(const ClipListRow& row) noexcept
+{
+    return row.kind == ClipPickKind::set_clip && row.clip != engine::no_clip;
+}
+
+void ClipListHear::clear() noexcept
+{
+    clip_ = engine::no_clip;
+    track_ = 0;
+    state_ = engine::HearState::waiting;
+    on_cue_ = false;
+    seen_ = false;
+}
+
+ClipListHear::Result ClipListHear::toggle(ViewModel& model, std::size_t track, const ClipListRow& row, bool cue_live,
+                                          double now_ms)
+{
+    if (!clip_list_can_hear(row)) {
+        return Result::none;
+    }
+    if (active() && clip_ == row.clip && track_ == track) {
+        (void)stop(model);
+        return Result::stopped;
+    }
+    if (!model.start_hear(track, row.clip)) { // replaces the one running, if any
+        return Result::refused;
+    }
+    clip_ = row.clip;
+    track_ = track;
+    state_ = engine::HearState::waiting; // until the engine says
+    on_cue_ = cue_live;
+    seen_ = false;
+    asked_ms_ = now_ms;
+    return Result::started;
+}
+
+bool ClipListHear::stop(ViewModel& model)
+{
+    if (!active()) {
+        return false;
+    }
+    (void)model.stop_hear(); // a full queue: the engine's next stop (STOP ALL, PANIC, the list again) ends it
+    clear();
+    return true;
+}
+
+bool ClipListHear::poll(const engine::HearStatus& status, double now_ms) noexcept
+{
+    if (!active()) {
+        return false;
+    }
+    if (status.state != engine::HearState::off && status.clip == clip_ && status.track == track_) {
+        const bool changed = !seen_ || status.state != state_ || status.on_cue != on_cue_;
+        seen_ = true;
+        state_ = status.state;
+        on_cue_ = status.on_cue;
+        return changed;
+    }
+    if (seen_ || now_ms - asked_ms_ > answer_ms) {
+        clear(); // the engine stopped it (STOP ALL, PANIC, its clip gone), or never took it
+        return true;
+    }
+    return false; // asked; the engine hasn't run a block since
+}
+
+ClipHearLook ClipListHear::look(const ClipListRow& row) const noexcept
+{
+    if (!clip_list_can_hear(row)) {
+        return ClipHearLook::none;
+    }
+    if (!active() || row.clip != clip_) {
+        return ClipHearLook::idle;
+    }
+    return state_ == engine::HearState::playing ? ClipHearLook::playing : ClipHearLook::waiting;
+}
+
+std::string ClipListHear::line(std::string_view name) const
+{
+    if (!active()) {
+        return {};
+    }
+    const std::string where = on_cue_ ? " ON CUE" : " ON MAIN \xc2\xb7 THE AUDIENCE HEARS IT";
+    if (state_ == engine::HearState::playing) {
+        return "HEARING " + std::string(name) + where;
+    }
+    return std::string(name) + " FROM THE NEXT BAR" + where;
 }
 
 } // namespace pun::ui

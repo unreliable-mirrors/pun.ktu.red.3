@@ -8,6 +8,11 @@
 // header, the jump chips NEW · T0x · TRACKS · RECENT, the sections with
 // their pinned headers, the rows, the controller's hint and the count).
 //
+// - HEAR (issue #330): a row of the set's clips has ▷ HEAR at its right
+//   end (80 px); a tap there starts or stops it (ScenesComponent's
+//   ClipListHear), the rest of the row picks. The playing row shows
+//   ■ HEAR, waiting NEXT BAR (blinking); the foot says where it plays
+//   (ON MAIN warns, in the alarm colour).
 // - A tap on a row picks it; on a chip jumps there; on CLOSE or outside
 //   the list closes it. A drag in the body or the wheel scrolls it.
 // - The controller's lavender cursor (ScenesComponent moves it: MIDI and
@@ -51,10 +56,14 @@ public:
     void set_status(const juce::String& status, bool error); // the foot's line (LOADING...)
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping) noexcept { mapping_ = mapping; repaint(); }
+    // HEAR's state (the ScenesComponent's); the blink for NEXT BAR.
+    void set_hear(const ui::ClipListHear* hear) noexcept { hear_ = hear; }
+    void set_blink(bool on);
 
     std::function<void(std::size_t row)> on_pick;
     std::function<void()> on_close;
     std::function<void(std::size_t row)> on_cursor; // a chip moved the cursor
+    std::function<void(std::size_t row)> on_hear;   // a tap on a row's HEAR
 
     // For tests.
     [[nodiscard]] const ui::ClipList& list() const noexcept { return list_; }
@@ -65,6 +74,8 @@ public:
     // A row's rect in this component's coordinates (empty when scrolled off).
     [[nodiscard]] juce::Rectangle<int> row_bounds(std::size_t row) const;
     [[nodiscard]] juce::Rectangle<int> close_bounds() const;
+    // A row's HEAR button (empty: none, or scrolled off).
+    [[nodiscard]] juce::Rectangle<int> hear_bounds(std::size_t row) const;
     [[nodiscard]] juce::Rectangle<int> chip_bounds(ui::ClipListSection section) const;
 
     void paint(juce::Graphics& g) override;
@@ -92,6 +103,7 @@ private:
 
     void paint_item(juce::Graphics& g, const ui::ClipListItem& item, juce::Rectangle<int> r) const;
     void paint_row(juce::Graphics& g, const ui::ClipListRow& row, juce::Rectangle<int> r, bool cursor) const;
+    void paint_hear(juce::Graphics& g, ui::ClipHearLook look, juce::Rectangle<int> r) const;
 
     ui::ClipList list_;
     ui::ClipListPlacement place_;
@@ -108,6 +120,8 @@ private:
     float wheel_ = 0.0f;
     ui::LearnSession* learn_ = nullptr;
     const engine::Mapping* mapping_ = nullptr;
+    const ui::ClipListHear* hear_ = nullptr;
+    bool blink_ = false;
 };
 
 } // namespace pun::app

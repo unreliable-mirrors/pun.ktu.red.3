@@ -668,6 +668,14 @@ std::optional<ScenesDemo> parse_scenes_demo(std::string_view name)
         d.pick_scene = 6; // OUTRO: T04, T06 and T08 empty
         d.pick_track = -1;
         d.pick_cursor = 2;
+    } else if (name == "hear" || name == "hearmain") { // issue #330
+        d.playing = 3;
+        d.new_scene = true;
+        d.pick_scene = 9;
+        d.pick_track = 1;
+        d.pick_cursor = 2;
+        d.pick_hear = true;
+        d.hear_on_cue = name == "hear";
     } else {
         return std::nullopt;
     }

@@ -164,6 +164,30 @@ juce::Rectangle<int> SceneClipList::row_bounds(std::size_t row) const
     return r.getIntersection(body);
 }
 
+juce::Rectangle<int> SceneClipList::hear_bounds(std::size_t row) const
+{
+    if (row >= list_.rows.size() || !ui::clip_list_can_hear(list_.rows[row])) {
+        return {};
+    }
+    const auto r = row_bounds(row);
+    if (r.getHeight() < ui::scene_list::row_h) {
+        return {}; // partly scrolled off: not a target
+    }
+    const auto l = ui::layout_clip_row(r.getWidth(), ui::scene_list::hear_w);
+    return to_juce(l.hear).translated(r.getX(), r.getY());
+}
+
+void SceneClipList::set_blink(bool on)
+{
+    if (blink_ == on) {
+        return;
+    }
+    blink_ = on;
+    if (open_ && hear_ != nullptr && hear_->active() && !hear_->playing()) {
+        repaint(); // NEXT BAR blinks
+    }
+}
+
 juce::Rectangle<int> SceneClipList::close_bounds() const
 {
     return to_juce(parts_.close).translated(place_.list.x, place_.list.y);
@@ -199,6 +223,14 @@ std::vector<SceneClipList::Hit> SceneClipList::learn_hits() const
     hits.push_back({close_bounds(), std::string(ui::clip_list_action_name(ui::ClipListAction::close))});
     for (std::size_t k = 0; k < chip_actions.size(); ++k) {
         hits.push_back({chip_bounds(static_cast<ui::ClipListSection>(k)), std::string(ui::clip_list_action_name(chip_actions[k]))});
+    }
+    // HEAR (issue #330): the cursor row's button, else the first one showing.
+    auto hear = hear_bounds(cursor_);
+    for (std::size_t row = 0; hear.isEmpty() && row < list_.rows.size(); ++row) {
+        hear = hear_bounds(row);
+    }
+    if (!hear.isEmpty()) {
+        hits.push_back({hear, std::string(ui::clip_list_action_name(ui::ClipListAction::hear))});
     }
     auto foot = to_juce(parts_.foot).translated(place_.list.x, place_.list.y);
     const int w = foot.getWidth() / static_cast<int>(foot_parts.size());
@@ -258,7 +290,14 @@ void SceneClipList::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Rele
     const auto body = body_area();
     if (body.contains(p)) {
         if (const auto row = list_.row_at(p.y - body.getY() + scroll_)) {
+            const bool on_hear_button = hear_bounds(*row).contains(p); // before the cursor scrolls
             set_cursor(*row);
+            if (on_hear_button) { // HEAR, not a pick (issue #330)
+                if (on_hear) {
+                    on_hear(*row);
+                }
+                return;
+            }
             if (on_pick) {
                 on_pick(*row);
             }
@@ -423,8 +462,35 @@ void SceneClipList::paint(juce::Graphics& g)
                                                           : juce::String(static_cast<int>(cursor_ + 1)) + " / " +
                                                                 juce::String(static_cast<int>(list_.rows.size()));
             text(g, count, f.removeFromRight(80), L, 11.0f, juce::Justification::centredRight);
+            const bool hearing = hear_ != nullptr && hear_->active();
             if (status_.isNotEmpty()) {
                 text(g, status_, f, status_error_ ? theme::alarm : L, 11.0f);
+            } else if (hearing) {
+                // HEAR (issue #330): where it plays. ON MAIN warns: the audience hears it.
+                std::string name;
+                for (const auto& row : list_.rows) {
+                    if (row.kind == ui::ClipPickKind::set_clip && row.clip == hear_->clip()) {
+                        name = row.name;
+                        break;
+                    }
+                }
+                const auto hc = hear_->warns() ? theme::alarm : theme::green;
+                if (hear_->warns()) {
+                    g.setColour(theme::alarm.withAlpha(0.18f));
+                    g.fillRect(foot.withTrimmedTop(1));
+                    g.setColour(theme::alarm);
+                    g.drawRect(foot.withTrimmedTop(1), 2);
+                }
+                auto line = f;
+                const auto mark = line.removeFromLeft(14).withSizeKeepingCentre(10, 10).toFloat();
+                g.setColour(hc);
+                if (hear_->playing()) {
+                    g.fillRect(mark);
+                } else {
+                    g.drawRect(mark, 1.5f);
+                }
+                line.removeFromLeft(6);
+                text(g, str(hear_->line(name)), line, hc, 12.0f);
             } else {
                 text(g, juce::String::fromUTF8("TURN MOVES \xc2\xb7 PUSH PICKS \xc2\xb7 SHIFT+TURN JUMPS"), f, L, 11.0f);
             }
@@ -463,7 +529,7 @@ void SceneClipList::paint_item(juce::Graphics& g, const ui::ClipListItem& it, ju
 void SceneClipList::paint_row(juce::Graphics& g, const ui::ClipListRow& row, juce::Rectangle<int> r, bool cursor) const
 {
     const auto L = theme::lavender;
-    const auto l = ui::layout_clip_row(r.getWidth());
+    const auto l = ui::layout_clip_row(r.getWidth(), ui::scene_list::hear_w);
     const auto at = [&](const ui::Rect& p) { return to_juce(p).translated(r.getX(), r.getY()); };
     auto rc = colour_of(row.colour);
     if (row.current) {
@@ -507,9 +573,56 @@ void SceneClipList::paint_row(juce::Graphics& g, const ui::ClipListRow& row, juc
              11.0f, juce::Justification::centredRight);
     }
     text(g, str(row.where), at(l.where), rc, 11.0f, juce::Justification::centredRight);
+    if (hear_ != nullptr) {
+        paint_hear(g, hear_->look(row), at(l.hear));
+    } else if (ui::clip_list_can_hear(row)) {
+        paint_hear(g, ui::ClipHearLook::idle, at(l.hear));
+    }
     if (cursor) {
         g.setColour(L);
         g.drawRect(r, 3);
+    }
+}
+
+void SceneClipList::paint_hear(juce::Graphics& g, ui::ClipHearLook look, juce::Rectangle<int> r) const
+{
+    if (look == ui::ClipHearLook::none || r.isEmpty()) {
+        return;
+    }
+    const auto L = theme::lavender;
+    const auto G = theme::green;
+    const auto bg = theme::background;
+    const auto box = r.reduced(6, 8); // the 80 x 56 target, drawn 68 x 40
+    g.setColour(juce::Colours::white.withAlpha(0.08f));
+    g.fillRect(r.getX(), r.getY() + 8, 1, r.getHeight() - 16); // apart from the row's pick
+    const bool playing = look == ui::ClipHearLook::playing;
+    const bool waiting = look == ui::ClipHearLook::waiting;
+    const bool filled = playing || (waiting && blink_);
+    if (filled) {
+        g.setColour(G);
+        g.fillRect(box);
+    } else {
+        theme::draw_frame(g, box, waiting ? G : theme::dim(L));
+    }
+    const auto ink = filled ? bg : (waiting ? G : L);
+    // ▷ HEAR, ■ HEAR; waiting: ■ over NEXT BAR. The marks are drawn: the font may not have them.
+    auto in = box.reduced(8, 0);
+    auto top = waiting ? in.removeFromTop(in.getHeight() * 3 / 5) : in;
+    const int label_w = static_cast<int>(text_cache::width(theme::font(13.0f), "HEAR"));
+    const int total = 10 + 5 + label_w;
+    const int x0 = top.getCentreX() - total / 2;
+    const auto mark = juce::Rectangle<float>(static_cast<float>(x0), static_cast<float>(top.getCentreY() - 5), 10.0f, 10.0f);
+    g.setColour(ink);
+    if (playing || waiting) {
+        g.fillRect(mark.reduced(0.5f));
+    } else {
+        juce::Path p;
+        p.addTriangle(mark.getX(), mark.getY(), mark.getRight(), mark.getCentreY(), mark.getX(), mark.getBottom());
+        g.strokePath(p, juce::PathStrokeType(1.5f));
+    }
+    text(g, "HEAR", {x0 + 15, top.getY(), label_w + 4, top.getHeight()}, ink, 13.0f);
+    if (waiting) {
+        text(g, "NEXT BAR", in.translated(0, -3), ink, 10.0f, juce::Justification::centred);
     }
 }
 

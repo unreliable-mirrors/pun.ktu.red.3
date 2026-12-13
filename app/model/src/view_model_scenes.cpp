@@ -110,6 +110,21 @@ std::vector<ViewModel::SceneClip> ViewModel::set_clips() const
     return clips;
 }
 
+bool ViewModel::start_hear(std::size_t track, engine::ClipId clip)
+{
+    return engine_.start_hear(track, clip);
+}
+
+bool ViewModel::stop_hear()
+{
+    return engine_.stop_hear();
+}
+
+engine::HearStatus ViewModel::hear_status() const noexcept
+{
+    return engine_.hear_status();
+}
+
 void ViewModel::refresh_scene_clips()
 {
     // Every clip in a slot or on a track, with its uses counted as

@@ -5,7 +5,10 @@
 // sections and their order, the rows' texts, the headers' places, the
 // cursor and the scroll, the placement at the frame's edges and at 1280 /
 // 1920, the controller's actions, the empty cell's look, and a pick of
-// each kind against the engine (shared, NEW, RECENT) with its undo.
+// each kind against the engine (shared, NEW, RECENT) with its undo, and
+// HEAR on a row (issue #330): one at a time, its stops, CUE or MAIN.
+
+#include "support/test_samples.hpp"
 
 #include <pun/engine/engine.hpp>
 #include <pun/ui/scene_clip_list.hpp>
@@ -334,6 +337,10 @@ TEST_CASE("scene clip list: placement below, above, left- or right-aligned, 480 
     const auto hear = pun::ui::layout_clip_row(476, 52); // room for HEAR (#330)
     CHECK(hear.hear == Rect{424, 0, 52, 56});
     CHECK(hear.where.right() == 424 - 8);
+    const auto list_hear = pun::ui::layout_clip_row(476, pun::ui::scene_list::hear_w); // issue #330
+    CHECK(list_hear.hear == Rect{396, 0, 80, 56});
+    CHECK(list_hear.hear.w >= 44);
+    CHECK(list_hear.text.w >= 120);
 }
 
 TEST_CASE("scene clip list: the controller's actions, the encoder's turns", "[ui][scenes][clip_list]")
@@ -347,6 +354,7 @@ TEST_CASE("scene clip list: the controller's actions, the encoder's turns", "[ui
         CHECK_FALSE(pun::ui::parse_scene_action(name)); // not a grid action
     }
     CHECK_FALSE(pun::ui::parse_clip_list_action("scene_list_wobble"));
+    CHECK(pun::ui::parse_clip_list_action("scene_list_hear") == pun::ui::ClipListAction::hear); // issue #330
     CHECK(pun::ui::is_clip_list_value_action("scene_list_turn"));
     CHECK_FALSE(pun::ui::is_clip_list_value_action("scene_list_next"));
 
@@ -521,4 +529,112 @@ TEST_CASE("scene clip list: the cell strip's CHANGE CLIP replaces a full cell's 
     CHECK(m.undo_scene(set.s2));
     (void)m.update(500.0);
     CHECK(slot(set.s2, 1) == set.bass_a);
+}
+
+TEST_CASE("scene clip list: HEAR on a row, one at a time, its stops, CUE or MAIN", "[ui][scenes][clip_list][hear]")
+{
+    using pun::ui::ClipHearLook;
+    using Result = pun::ui::ClipListHear::Result;
+    Set set;
+    auto& m = set.model;
+    // T02's sound (a DC sample), so the engine's HEAR player sounds.
+    set.engine.publish(1, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 96000), 60,
+                                                      pun::test::instant_envelope()));
+    std::vector<float> buffer(512);
+    double now = 1000.0;
+    const auto block = [&] {
+        float* out = buffer.data();
+        set.engine.render(&out, 1, 512);
+        now += 512 / 48.0;
+    };
+    const auto l = pun::ui::build_clip_list(set.input());
+    REQUIRE(names(l).size() == 9);
+    const auto& fresh = l.rows[0];  // + NEW CLIP
+    const auto& drop = l.rows[1];   // BASS_DROP
+    const auto& kick = l.rows[4];   // KICK
+    const auto& recent = l.rows[7]; // BASS_ACID
+    CHECK_FALSE(pun::ui::clip_list_can_hear(fresh));
+    CHECK(pun::ui::clip_list_can_hear(drop));
+    CHECK_FALSE(pun::ui::clip_list_can_hear(recent));
+
+    pun::ui::ClipListHear hear;
+    CHECK(hear.look(fresh) == ClipHearLook::none);
+    CHECK(hear.look(recent) == ClipHearLook::none);
+    CHECK(hear.look(kick) == ClipHearLook::idle);
+    CHECK(hear.line("KICK").empty());
+    CHECK(hear.toggle(m, 1, fresh, false, now) == Result::none);
+    CHECK(hear.toggle(m, 1, recent, false, now) == Result::none);
+    CHECK_FALSE(hear.active());
+    CHECK_FALSE(hear.stop(m));
+
+    // KICK: asked, waiting until the engine says (no CUE: on MAIN, warned).
+    CHECK(hear.toggle(m, 1, kick, false, now) == Result::started);
+    CHECK(hear.active());
+    CHECK(hear.look(kick) == ClipHearLook::waiting);
+    CHECK(hear.look(drop) == ClipHearLook::idle);
+    CHECK(hear.warns());
+    CHECK(hear.line("KICK") == "KICK FROM THE NEXT BAR ON MAIN \xc2\xb7 THE AUDIENCE HEARS IT");
+    CHECK_FALSE(hear.poll(m.hear_status(), now)); // no block yet: still asked
+    CHECK(hear.active());
+    // A block: stopped transport, it plays at once.
+    block();
+    auto s = m.hear_status();
+    CHECK(s.state == pun::engine::HearState::playing);
+    CHECK(s.clip == set.kick);
+    CHECK(s.track == 1);
+    CHECK(hear.poll(s, now));
+    CHECK(hear.playing());
+    CHECK(hear.look(kick) == ClipHearLook::playing);
+    CHECK(hear.line("KICK") == "HEARING KICK ON MAIN \xc2\xb7 THE AUDIENCE HEARS IT");
+    CHECK_FALSE(hear.poll(m.hear_status(), now)); // nothing new
+
+    // On CUE (the engine's status says so): no warning.
+    auto cue = s;
+    cue.on_cue = true;
+    CHECK(hear.poll(cue, now));
+    CHECK_FALSE(hear.warns());
+    CHECK(hear.line("KICK") == "HEARING KICK ON CUE");
+
+    // One at a time: BASS_DROP replaces it; a second tap stops it.
+    CHECK(hear.toggle(m, 1, drop, false, now) == Result::started);
+    CHECK(hear.look(kick) == ClipHearLook::idle);
+    CHECK(hear.look(drop) == ClipHearLook::waiting);
+    block();
+    CHECK(m.hear_status().clip == set.drop);
+    CHECK(hear.poll(m.hear_status(), now));
+    CHECK(hear.look(drop) == ClipHearLook::playing);
+    CHECK(hear.toggle(m, 1, drop, false, now) == Result::stopped);
+    CHECK_FALSE(hear.active());
+    CHECK(hear.look(drop) == ClipHearLook::idle);
+    block();
+    CHECK(m.hear_status().state == pun::engine::HearState::off);
+
+    // The list closes or picks: stop().
+    CHECK(hear.toggle(m, 1, kick, false, now) == Result::started);
+    block();
+    CHECK(hear.poll(m.hear_status(), now));
+    CHECK(hear.stop(m));
+    CHECK_FALSE(hear.active());
+    block();
+    CHECK(m.hear_status().state == pun::engine::HearState::off);
+
+    // STOP ALL and PANIC stop it in the engine; the list follows.
+    for (const bool panic : {false, true}) {
+        INFO(panic);
+        CHECK(hear.toggle(m, 1, kick, false, now) == Result::started);
+        block();
+        CHECK(hear.poll(m.hear_status(), now));
+        CHECK(hear.playing());
+        CHECK((panic ? m.panic() : m.stop_all()));
+        block();
+        CHECK(hear.poll(m.hear_status(), now));
+        CHECK_FALSE(hear.active());
+    }
+
+    // A start the engine never answers (no audio running) is let go.
+    CHECK(hear.toggle(m, 1, kick, true, now) == Result::started);
+    CHECK(hear.on_cue()); // CUE live: there until the engine says
+    CHECK_FALSE(hear.poll(pun::engine::HearStatus{}, now + pun::ui::ClipListHear::answer_ms - 1.0));
+    CHECK(hear.poll(pun::engine::HearStatus{}, now + pun::ui::ClipListHear::answer_ms + 1.0));
+    CHECK_FALSE(hear.active());
 }

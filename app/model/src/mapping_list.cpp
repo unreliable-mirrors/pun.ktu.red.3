@@ -141,6 +141,7 @@ constexpr Word parts[] = {
     {"range", "RANGE"}, {"replace", "REPLACE"}, {"done", "DONE"}, {"view", "VIEW"},
     {"pick", "PICK"}, {"split", "SPLIT"}, {"merge", "MERGE"}, {"delete", "DELETE"}, // issue #202
     {"list", "LIST"}, {"close", "CLOSE"}, {"turn", "TURN"}, {"tracks", "TRACKS"}, // issue #328: a cell's clip list
+    {"hear", "HEAR"}, // issue #330: HEAR in the clip list
     {"move", "MOVE"}, // issue #230: TRACK FX MOVE LEFT / RIGHT / UNDO
     {"duplicate", "DUPLICATE"}, // issue #233: TRACK DUPLICATE
     {"copy", "COPY"}, {"paste", "PASTE"}, // issue #231: TRACK FX COPY / PASTE

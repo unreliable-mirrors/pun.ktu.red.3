@@ -31,6 +31,8 @@
 //   shared (0075); NEW: a new empty clip; RECENT: the loaded contents as a
 //   new clip. One scene undo step. Nothing launches, unless the scene is
 //   playing: then the cell launches at its quantize, as a tap on it does.
+// - HEAR (issue #330, ClipListHear below): a row's clip looped with the
+//   cell track's sound before picking it.
 //
 // Message thread only.
 
@@ -62,6 +64,7 @@ inline constexpr int margin = 8;       // from the frame's edges
 inline constexpr int close_w = 88;
 inline constexpr int min_rows = 2;
 inline constexpr std::size_t where_max = 3; // scenes named in "IN 03·05·07", then "+N"
+inline constexpr int hear_w = 80;     // a row's HEAR button at its right end (issue #330; a 44 px target and more)
 // 520 px and 7 rows at 1920 wide and up; 480 and 5 below.
 [[nodiscard]] int width_for(int frame_width) noexcept;
 [[nodiscard]] int rows_for(int frame_width) noexcept;
@@ -224,8 +227,9 @@ enum class ClipListAction : std::uint8_t {
     jump_track,
     jump_tracks,
     jump_recent,
+    hear,    // scene_list_hear: HEAR on the cursor's row, or stops it (issue #330)
 };
-inline constexpr std::size_t clip_list_action_count = 10;
+inline constexpr std::size_t clip_list_action_count = 11;
 [[nodiscard]] std::string_view clip_list_action_name(ClipListAction action) noexcept;
 [[nodiscard]] std::optional<ClipListAction> parse_clip_list_action(std::string_view name) noexcept;
 [[nodiscard]] bool is_clip_list_value_action(std::string_view name) noexcept; // scene_list_turn
@@ -255,5 +259,62 @@ struct ClipPickResult {
 // set's beats a bar (NEW's length).
 ClipPickResult pick_clip_into(ViewModel& model, engine::SceneId scene, std::size_t track, const ClipListRow& row,
                               const engine::ClipContents* loaded, std::uint32_t meter);
+
+// ---------------------------------------------------------------------------
+// HEAR (issue #330, ADR 0362): a row's clip looped with the cell track's
+// sound, on CUE when there is one, else on MAIN (the engine's HEAR player).
+//
+// - Rows of the set's clips have HEAR. NEW has none (it is empty), nor
+//   have RECENT rows (their clip isn't in the set until a pick loads it).
+// - One at a time: a HEAR on another row replaces it; on the row hearing,
+//   it stops.
+// - It stops when the list closes, at a pick, and when the engine stops it
+//   (STOP ALL, PANIC, its clip removed): the status it had goes off.
+// - A start the engine never answers (no audio running) is let go after
+//   answer_ms.
+
+[[nodiscard]] bool clip_list_can_hear(const ClipListRow& row) noexcept;
+
+// A row's HEAR button: none, ▷ HEAR, waiting for the next bar, ■ HEAR.
+enum class ClipHearLook : std::uint8_t { none, idle, waiting, playing };
+
+class ClipListHear {
+public:
+    static constexpr double answer_ms = 2000.0;
+    enum class Result : std::uint8_t { none, started, stopped, refused };
+
+    // A tap on `row`'s HEAR, or scene_list_hear on it: starts it with
+    // `track`'s sound, or stops it when `row` is the one hearing. `cue_live`:
+    // where it will play until the engine says.
+    Result toggle(ViewModel& model, std::size_t track, const ClipListRow& row, bool cue_live, double now_ms);
+    // The list closes, a pick: stops it. True when one ran.
+    bool stop(ViewModel& model);
+    // Once per frame: follows the engine's status. True when what shows
+    // changed (the state, CUE / MAIN, or it ended).
+    bool poll(const engine::HearStatus& status, double now_ms) noexcept;
+
+    [[nodiscard]] bool active() const noexcept { return clip_ != engine::no_clip; }
+    [[nodiscard]] engine::ClipId clip() const noexcept { return clip_; }
+    [[nodiscard]] std::size_t track() const noexcept { return track_; }
+    [[nodiscard]] bool playing() const noexcept { return active() && state_ == engine::HearState::playing; }
+    [[nodiscard]] bool on_cue() const noexcept { return on_cue_; }
+    [[nodiscard]] ClipHearLook look(const ClipListRow& row) const noexcept;
+    // The list's foot while it runs: "HEARING BASS_A ON CUE",
+    // "BASS_A FROM THE NEXT BAR ON CUE", "HEARING BASS_A ON MAIN · THE
+    // AUDIENCE HEARS IT"; empty when off.
+    [[nodiscard]] std::string line(std::string_view name) const;
+    // On MAIN: the foot warns.
+    [[nodiscard]] bool warns() const noexcept { return active() && !on_cue_; }
+
+private:
+    void clear() noexcept;
+
+    engine::ClipId clip_ = engine::no_clip;
+    std::size_t track_ = 0;
+    engine::HearState state_ = engine::HearState::waiting;
+    bool on_cue_ = false;
+    bool seen_ = false; // the engine's status has shown it
+    double asked_ms_ = 0.0;
+};
 
 } // namespace pun::ui

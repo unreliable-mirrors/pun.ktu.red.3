@@ -255,6 +255,8 @@ ScenesComponent::ScenesComponent(ui::ViewModel& model)
     addChildComponent(clip_list_);
     clip_list_.on_close = [this] { close_clip_list(); };
     clip_list_.on_pick = [this](std::size_t row) { pick_row(row); };
+    clip_list_.on_hear = [this](std::size_t row) { hear_row(row); }; // issue #330
+    clip_list_.set_hear(&hear_);
 }
 
 ScenesComponent::~ScenesComponent() = default;
@@ -460,6 +462,15 @@ void ScenesComponent::tick(std::uint32_t dirty, double now)
             refresh_list();
         }
     }
+    // HEAR (issue #330): follows the engine (STOP ALL, PANIC end it there).
+    if (hear_.active()) {
+        if (!clip_list_.is_open()) {
+            (void)hear_.stop(model_);
+        } else if (hear_.poll(demo_hear_ ? *demo_hear_ : model_.hear_status(), now)) {
+            clip_list_.repaint();
+        }
+    }
+    clip_list_.set_blink(blink);
     const auto lk = learn_key();
     if (lk != learn_key_) {
         learn_key_ = lk;
@@ -1155,6 +1166,8 @@ bool ScenesComponent::open_clip_list(engine::SceneId scene, std::size_t engine_t
 void ScenesComponent::close_clip_list()
 {
     ++load_serial_; // a load in flight lands nowhere
+    (void)hear_.stop(model_); // HEAR ends with the list (issue #330)
+    demo_hear_.reset();
     if (!clip_list_.is_open()) {
         return;
     }
@@ -1242,6 +1255,10 @@ void ScenesComponent::pick_row(std::size_t row)
         return;
     }
     const auto r = clip_list_.list().rows[row];
+    if (hear_.stop(model_)) { // a pick ends HEAR (issue #330)
+        demo_hear_.reset();
+        clip_list_.repaint();
+    }
     if (r.current) {
         message("NO CHANGE" + juce::String::fromUTF8(" \xc2\xb7 ") + str(r.name) + " STAYS");
         close_clip_list();
@@ -1295,6 +1312,27 @@ void ScenesComponent::picked(const ui::ClipListRow& row, const engine::ClipConte
     close_clip_list();
 }
 
+void ScenesComponent::hear_row(std::size_t row)
+{
+    if (!clip_list_.is_open() || row >= clip_list_.list().rows.size()) {
+        return;
+    }
+    const auto& r = clip_list_.list().rows[row];
+    demo_hear_.reset();
+    using Result = ui::ClipListHear::Result;
+    switch (hear_.toggle(model_, list_track_, r, model_.master_tab().cue_live, now_ms_)) {
+    case Result::none:
+        clip_list_.set_status(r.kind == ui::ClipPickKind::new_clip ? "NEW IS EMPTY: NOTHING TO HEAR"
+                                                                   : "PICK IT FIRST: RECENT CLIPS HAVE NO HEAR",
+                              true);
+        break;
+    case Result::refused: clip_list_.set_status("HEAR REFUSED: TRY AGAIN", true); break;
+    case Result::started:
+    case Result::stopped: clip_list_.set_status({}, false); break;
+    }
+    clip_list_.repaint();
+}
+
 void ScenesComponent::perform_list(ui::ClipListAction action, bool pressed, float value, bool continuous)
 {
     using A = ui::ClipListAction;
@@ -1343,6 +1381,7 @@ void ScenesComponent::perform_list(ui::ClipListAction action, bool pressed, floa
     case A::jump_track: jump(ui::ClipListSection::this_track); break;
     case A::jump_tracks: jump(ui::ClipListSection::other_tracks); break;
     case A::jump_recent: jump(ui::ClipListSection::recent); break;
+    case A::hear: hear_row(clip_list_.cursor()); break; // issue #330
     case A::turn:
     case A::shift: break;
     }
@@ -1625,6 +1664,18 @@ void ScenesComponent::show_demo(const ui::ScenesDemo& demo, const ui::ScenesDemo
         }
         if (open_clip_list(scene, track)) {
             clip_list_.set_cursor(static_cast<std::size_t>(std::max(0, demo.pick_cursor)));
+            if (demo.pick_hear) { // issue #330: HEAR on the cursor's row, its status as if the engine ran
+                hear_row(clip_list_.cursor());
+                if (hear_.active()) {
+                    engine::HearStatus s;
+                    s.clip = hear_.clip();
+                    s.track = static_cast<std::uint32_t>(hear_.track());
+                    s.state = engine::HearState::playing;
+                    s.on_cue = demo.hear_on_cue;
+                    demo_hear_ = s;
+                    (void)hear_.poll(s, now_ms_);
+                }
+            }
         }
     }
     refresh_looks();
