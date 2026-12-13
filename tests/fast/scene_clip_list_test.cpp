@@ -312,7 +312,7 @@ TEST_CASE("scene clip list: placement below, above, left- or right-aligned, 480 
     CHECK(p.list.bottom() <= 792);
     // The list never leaves the frame.
     for (const Rect cell : {Rect{0, 0, 152, 88}, Rect{1128, 700, 152, 88}, Rect{560, 360, 152, 88}}) {
-        for (const auto [w, h] : {std::pair{1280, 800}, std::pair{1920, 1080}}) {
+        for (const auto& [w, h] : {std::pair{1280, 800}, std::pair{1920, 1080}}) {
             const auto q = pun::ui::place_clip_list(cell, w, h);
             CHECK(q.list.x >= 0);
             CHECK(q.list.right() <= w);
