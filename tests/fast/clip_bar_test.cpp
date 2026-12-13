@@ -497,7 +497,6 @@ TEST_CASE("clip bar: the view model launches, edits, undoes, keeps, copies and r
     frame();
     CHECK(engine.current_track_clip(0).current() == first);
     CHECK(model.clip_bar().clip == first);
-    CHECK_FALSE(model.clip_bar().kept);
     CHECK(model.clip_bar().usage.tracks == std::vector<std::uint32_t>{0});
 
     // A RECENT CLIPS load: a clip of its own, launched in its place.
@@ -532,16 +531,17 @@ TEST_CASE("clip bar: the view model launches, edits, undoes, keeps, copies and r
     CHECK(model.edit_clip_contents(contents));
     CHECK(model.clip_bar().shown->quantize() == pun::engine::LaunchQuantize::beat);
 
-    // Another track with no clip: the clip stays with you, as kept.
+    // Another track with no clip: no clip shown (ADR 0359).
     REQUIRE(model.select_track(1));
     frame();
     CHECK(model.state().selected == 1);
-    CHECK(model.clip_bar().clip == id);
-    CHECK(model.clip_bar().kept);
-    // Launched here: now both tracks use it.
-    CHECK(model.launch_clip());
+    CHECK(model.clip_bar().clip == pun::engine::no_clip);
+    CHECK_FALSE(model.clip_bar().shown);
+    CHECK_FALSE(model.launch_clip()); // nothing to launch
+    // Launched here (as a scene would): now both tracks use it.
+    CHECK(model.launch_clip_on(1, id));
     frame();
-    CHECK_FALSE(model.clip_bar().kept);
+    CHECK(model.clip_bar().clip == id);
     CHECK(model.clip_bar().usage.tracks == std::vector<std::uint32_t>{0, 1});
 
     // An edit from track 1 of the shared clip makes a copy for it (0075);
@@ -579,7 +579,87 @@ TEST_CASE("clip bar: the view model launches, edits, undoes, keeps, copies and r
     // Stop on track 1 (quantized; the transport is stopped, so at once).
     CHECK(model.stop_clip());
     frame();
-    CHECK(model.clip_bar().kept); // the clip stays shown
+    CHECK(engine.current_track_clip(1).current() == pun::engine::no_clip);
+    // Stopped here: it stays shown while the track stays selected (ADR 0360)...
+    CHECK(model.clip_bar().clip == id);
+    // ...not once you come back to the track.
+    REQUIRE(model.select_track(0));
+    frame();
+    CHECK(model.clip_bar().clip == id); // playing on track 0
+    REQUIRE(model.select_track(1));
+    frame();
+    CHECK(model.clip_bar().clip == pun::engine::no_clip);
+}
+
+TEST_CASE("clip bar: a new track and a track with no clip show no clip; a launch waiting shows its clip (ADR 0359)",
+          "[ui][clip_bar]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    double now = 0.0;
+    const auto frame = [&](std::int64_t frames = 512) {
+        render(engine, frames);
+        now += 20.0;
+        return model.update(now);
+    };
+    frame();
+    ClipContents contents;
+    contents.beats = 4;
+    contents.notes = {note(60, 0, 1)};
+    const auto a = model.add_clip(contents);
+    REQUIRE(a != pun::engine::no_clip);
+    frame();
+    REQUIRE(engine.current_track_clip(0).current() == a);
+    REQUIRE(model.clip_bar().clip == a);
+
+    SECTION("a track with no clip")
+    {
+        REQUIRE(model.select_track(2));
+        CHECK((frame() & pun::ui::dirty_clip_bar) != 0);
+        CHECK(model.clip_bar().track == 2);
+        CHECK(model.clip_bar().clip == pun::engine::no_clip);
+        CHECK_FALSE(model.clip_bar().shown);
+        CHECK(model.clip_bar().undo == 0);
+        // Nothing to edit or launch.
+        CHECK_FALSE(model.edit_clip(ClipEdit::toggle(64, 0)));
+        CHECK_FALSE(model.launch_clip());
+        CHECK(engine.current_track_clip(2).current() == pun::engine::no_clip);
+        // Back on track 0: its clip.
+        REQUIRE(model.select_track(0));
+        frame();
+        CHECK(model.clip_bar().clip == a);
+    }
+    SECTION("a new track")
+    {
+        REQUIRE(model.new_track(3));
+        REQUIRE(model.select_track(3));
+        frame();
+        CHECK(model.clip_bar().clip == pun::engine::no_clip);
+        CHECK_FALSE(model.clip_bar().shown);
+        // NEW gives it a clip of its own, shown at once.
+        const auto own = model.new_clip();
+        REQUIRE(own != pun::engine::no_clip);
+        CHECK(own != a);
+        CHECK(model.clip_bar().clip == own);
+    }
+    SECTION("a launch waiting for the bar line shows its clip")
+    {
+        REQUIRE(model.set_tempo(120.0));
+        REQUIRE(model.play());
+        frame();
+        REQUIRE(model.select_track(1));
+        frame();
+        REQUIRE(model.clip_bar().clip == pun::engine::no_clip);
+        // The track takes it at the next bar line, not yet.
+        REQUIRE(model.launch_clip_on(1, a));
+        frame(64);
+        const auto on_track = engine.current_track_clip(1);
+        CHECK(on_track.playing == pun::engine::no_clip);
+        CHECK(on_track.pending == a);
+        CHECK(model.clip_bar().clip == a);
+        CHECK(model.clip_bar().shown);
+    }
 }
 
 TEST_CASE("clip bar: heard notes, + ADD LAST and REC through the view model", "[ui][clip_bar]")

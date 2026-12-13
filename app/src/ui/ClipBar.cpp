@@ -790,7 +790,7 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
     }
     case Kind::info:
         return colour + "|" + tracks_line() + "|" + str(ui_.copy_line(v.clip)) + "|" +
-               juce::String(static_cast<int>(v.kept)) + juce::String(static_cast<int>(v.locked)) + "|" +
+               juce::String(static_cast<int>(v.locked)) + "|" +
                juce::String(static_cast<int>(v.usage.linked)) + "|" +
                juce::String(static_cast<int>(s.tracks[std::min(s.selected, ui::max_tracks - 1)].launch_pending)) +
                juce::String(static_cast<int>(s.tracks[std::min(s.selected, ui::max_tracks - 1)].stop_pending)) + "|" +
@@ -881,7 +881,7 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
     }
     case Kind::hint:
         return hint_rect_.isEmpty() ? juce::String("none")
-                                    : colour + "|" + juce::String(static_cast<int>(c == nullptr)) + juce::String(static_cast<int>(v.kept)) + "|" + hint_rect_.toString();
+                                    : colour + "|" + juce::String(static_cast<int>(c == nullptr)) + "|" + hint_rect_.toString();
     case Kind::rec: {
         const auto& t = s.tracks[std::min(s.selected, ui::max_tracks - 1)];
         return colour + "|" + juce::String(static_cast<int>(t.rec_armed)) + juce::String(static_cast<int>(t.recording)) +
@@ -965,10 +965,6 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
             break;
         }
         line(tracks_line() + utf8(" \xc2\xb7 ") + (v.usage.linked ? "LINKED" : "COPY"), tc);
-        if (v.kept) {
-            line("KEPT FROM THE TRACK BEFORE: NOT ON " + (track_label ? track_label(s.selected) : juce::String("THIS TRACK")),
-                 theme::lavender);
-        }
         if (const auto copy = ui_.copy_line(v.clip); !copy.empty()) {
             line(str(copy), theme::lavender);
         }
@@ -1800,7 +1796,7 @@ void ClipBarComponent::act(ClipBarAction a)
             break;
         }
         const auto& t = model_.state().tracks[std::min(model_.state().selected, ui::max_tracks - 1)];
-        if (!v.kept && (t.clip_playing && t.clip == v.clip) && !t.launch_pending) {
+        if (t.clip_playing && t.clip == v.clip && !t.launch_pending) {
             (void)model_.stop_clip();
             message("STOPS AT THE QUANTIZE");
         } else {

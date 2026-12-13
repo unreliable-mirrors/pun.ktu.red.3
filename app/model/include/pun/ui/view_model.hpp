@@ -438,9 +438,9 @@ public:
     // change, the notes heard ten times a second); dirty_clip_bar when any
     // of it changes.
     //   - The clip: the track's current one (playing, else waiting; a launch
-    //     sent but not yet taken counts). A track with none keeps the clip
-    //     shown before (it stays with you when you change track: `kept`);
-    //     an edit of it then goes into a copy (0075) the bar follows.
+    //     sent but not yet taken counts). A track with none shows no clip
+    //     (ADR 0359), except a clip stopped on it, while it stays selected
+    //     (ADR 0360).
     //   - `heard`: what + ADD LAST would add now (its window and placement,
     //     0068), less what the clip has: the dashed cells.
     // ViewModel::update() also runs Engine::update_recording() (● REC's
@@ -450,7 +450,6 @@ public:
         std::size_t track = ~std::size_t{0};
         engine::TrackClip on_track;           // the track's clip (with repoints in flight)
         engine::ClipId clip = engine::no_clip; // the clip shown
-        bool kept = false;                    // not on this track: it stayed from the track before
         std::shared_ptr<const engine::Clip> shown;
         engine::ClipUsage usage;
         std::size_t undo = 0;                 // steps in the clip's history (0072)

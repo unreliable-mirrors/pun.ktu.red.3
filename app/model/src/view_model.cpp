@@ -1613,21 +1613,20 @@ std::uint32_t ViewModel::poll_clip_bar(double now_ms, bool force)
             want = launched_clip_;
         }
     }
-    bool kept = false;
-    if (want == engine::no_clip && v.clip != engine::no_clip && engine_.clip_store().get(v.clip)) {
-        want = v.clip; // no clip on this track: the one shown stays
-        kept = true;
+    // A track with no clip shows none (ADR 0359): nothing comes over from
+    // the track selected before. A clip stopped here stays shown while the
+    // track stays selected, to launch again with a tap (as built, ADR 0360).
+    if (want == engine::no_clip && !track_changed) {
+        want = v.clip;
     }
     std::shared_ptr<const engine::Clip> shown = engine_.clip_store().get(want);
     if (!shown) {
         want = engine::no_clip;
-        kept = false;
     }
-    const bool clip_changed = want != v.clip || shown != v.shown || kept != v.kept;
+    const bool clip_changed = want != v.clip || shown != v.shown;
     if (clip_changed) {
         v.clip = want;
         v.shown = std::move(shown);
-        v.kept = kept;
         dirty |= dirty_clip_bar;
         force = true;
     }
@@ -1657,7 +1656,7 @@ std::uint32_t ViewModel::poll_clip_bar(double now_ms, bool force)
     if (force || heard_poll_ms_ < 0.0 || now_ms - heard_poll_ms_ >= heard_poll_ms) {
         heard_poll_ms_ = now_ms;
         // What + ADD LAST would add now (0068): its window and placement.
-        const engine::Clip* clip = v.kept ? nullptr : v.shown.get();
+        const engine::Clip* clip = v.shown.get();
         // As Engine::add_last: a new clip is 2 bars of the set's meter (ADR 0323).
         const std::uint32_t beats =
             clip != nullptr ? clip->beats() : engine::clip_beats_for_bars(2, engine_.set_meter());
