@@ -67,6 +67,7 @@ Engine::Engine(const EngineConfig& config)
       pending_takes_(),
       last_takes_(track_count_),
       pool_(config.voices, config.steal_fade_slots, config.live_shifters, config.pitch_shifter, track_count_),
+      hear_pool_(config.hear_voices, config.hear_fade_slots, config.hear_live_shifters, config.pitch_shifter, 1),
       clip_store_(config.snapshot_retire_capacity),
       scene_store_(config.snapshot_retire_capacity),
       players_(track_count_),
@@ -117,7 +118,8 @@ Engine::Engine(const EngineConfig& config)
                                                     std::chrono::milliseconds{50});
     // One snapshot pinned per voice slot at most, per track, plus room for a
     // couple that wait on a full retire queue.
-    const std::size_t held_capacity = pool_.voice_count() + pool_.fade_slot_count() + 2;
+    const std::size_t held_capacity = pool_.voice_count() + pool_.fade_slot_count() + hear_pool_.voice_count() +
+                                      hear_pool_.fade_slot_count() + 2; // HEAR's too (issue #327)
     instruments_.reserve(track_count_);
     for (std::size_t t = 0; t < track_count_; ++t) {
         auto in = std::make_unique<Instrument>(t, held_capacity, config.snapshot_retire_capacity);
@@ -380,6 +382,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     }
     prepare_click(sample_rate); // issue #78: its sounds and block; no count-in
     prepare_audition(sample_rate); // issue #105: its block; no audition
+    prepare_hear(sample_rate, ramp); // issue #327: its voices and block; nothing to hear
     prepare_modulation(sample_rate, max_block_size); // issue #108: the bank as the control thread has it
     {
         // New buffers for every live track, at this rate: listening starts
@@ -1576,7 +1579,8 @@ void Engine::retire_unused_snapshots(Instrument& in) noexcept
 {
     std::size_t i = 0;
     while (i < in.held_count) {
-        if (!pool_.uses(in.held[i]) && !audition_uses(in.held[i]) && in.exchange.retire(in.held[i])) {
+        if (!pool_.uses(in.held[i]) && !hear_pool_.uses(in.held[i]) && !audition_uses(in.held[i]) &&
+            in.exchange.retire(in.held[i])) {
             in.held[i] = in.held[--in.held_count];
         } else {
             ++i;
@@ -1586,7 +1590,8 @@ void Engine::retire_unused_snapshots(Instrument& in) noexcept
         SnapshotExchange<PitchSet>& sets = in.caches[c]->exchange();
         i = 0;
         while (i < in.held_sets_count[c]) {
-            if (!pool_.uses(in.held_sets[c][i]) && sets.retire(in.held_sets[c][i])) {
+            if (!pool_.uses(in.held_sets[c][i]) && !hear_pool_.uses(in.held_sets[c][i]) &&
+                sets.retire(in.held_sets[c][i])) {
                 in.held_sets[c][i] = in.held_sets[c][--in.held_sets_count[c]];
             } else {
                 ++i;
@@ -1651,6 +1656,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         audition_[0].stop_now();
         audition_[1].stop_now();
     }
+    hear_begin_block(frames); // issue #327: HEAR's block; export cuts it
 
     // MODULATION (issue #108): this block's sub-blocks, SEL resolved to the
     // selected track; evaluated as the frames are reached (mod_.advance).
@@ -1728,6 +1734,10 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         }
         // Clip notes due at this frame, and where the next one falls (issue #32).
         std::uint32_t end = players_with_clip_ > 0 ? play_clips(pos, frames) : frames;
+        // HEAR's notes due here, and its next one (issue #327).
+        if (hear_.state != HearState::off) {
+            end = std::min(end, hear_play(pos, frames));
+        }
         // MIDI FX events due here, and where the next one falls (issue #54).
         if (midi_fx_running_ > 0) {
             end = std::min(end, midi_fx_advance(pos, frames));
@@ -1750,6 +1760,9 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             --posted_voice_count_;
             post(Event::make_voice_count(posted_voice_count_, t));
         }
+        if (hear_used_) {
+            hear_render(pos, end, now); // issue #327: its own voices, into its own block
+        }
         advance_clock(pos, end);
         pos = end;
     }
@@ -1761,6 +1774,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     click_render(frames); // issue #78: the rest of the block's click
     audition_render(frames); // issue #105: the rest of the block's audition
     audition_end_block();    // an audition that ended lets go of its snapshot
+    hear_end_block(frames);  // issue #327: the track's Level and Pan; the status
 
     for (const auto& p : instruments_) {
         if (p->held_count > 0 || p->held_sets_count[0] > 0 || p->held_sets_count[1] > 0) {
@@ -2013,6 +2027,10 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
             right[i] += c[i];
         }
     }
+    // HEAR on MAIN (issue #327) when there is no CUE: as the CLICK.
+    if (hear_used_ && !cue_now_) {
+        hear_mix(left, right, frames);
+    }
     if (!limiter_modulated(left, right, frames)) {
         limiter_.process(left, right, frames);
     }
@@ -2081,6 +2099,10 @@ void Engine::cue(const float* main_left, const float* main_right, std::uint32_t 
             cl[i] += c[i];
             cr[i] += c[i];
         }
+    }
+    // HEAR on CUE (issue #327): with the cued tracks, lined up with MAIN.
+    if (hear_used_) {
+        hear_mix(cl, cr, frames);
     }
     // Line the cued tracks up with MAIN: into the delay, then back out
     // output_latency() frames late. A latency change crossfades the old
@@ -2181,6 +2203,7 @@ void Engine::panic_now(bool hold, std::int64_t now) noexcept
     // The audition (issue #105) fades out over its 5 ms from here.
     audition_render(static_cast<std::uint32_t>(now - sample_time_));
     audition_fade();
+    hear_stop(now); // issue #327: HEAR stops
     if (hold) {
         hold_asked_ = true; // the fade starts with this block's mix
     }
@@ -2198,6 +2221,9 @@ void Engine::clear_track_now(std::size_t track, std::int64_t now) noexcept
         }
     }
     pool_.release_zone(track, now, panic_release_frames_); // click-free, as PANIC's
+    if (hear_.state != HearState::off && hear_.track == track) {
+        hear_stop(now); // issue #327: HEAR of the cleared sound stops
+    }
     if (track < take_arms_.size() && take_arms_[track].armed) {
         take_arms_[track].armed = false;
         --armed_count_;
@@ -2250,6 +2276,7 @@ void Engine::hush_step(std::uint32_t frames) noexcept
         // buses faded with them). Everything downstream is quiet:
         // cut the voices and reset every state at once, then fade back in.
         pool_.cut_all();
+        hear_pool_.cut_all(); // issue #327
         for (std::size_t t = 0; t < track_count_; ++t) {
             fx_[t]->reset_effects();
             comps_[t].reset_gain();
@@ -2818,6 +2845,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
     case CommandType::join_track:
         join_track_command(command.payload.join_track, now); // issue #232
         break;
+    case CommandType::hear:
+        hear_command(command.payload.hear, now); // issue #327
+        break;
     }
 }
 
@@ -2997,6 +3027,9 @@ void Engine::launch_scene_command(const LaunchSceneCommand& c, std::int64_t now)
     ScenePending& sp = scene_pending_;
     const SceneId scene = c.scene;
     chain_hand_launch(scene == no_scene, now); // HELD, or STOP ALL stops the chain (issue #145)
+    if (scene == no_scene) {
+        hear_stop(now); // STOP ALL stops HEAR at once (issue #327)
+    }
     if (sp.active && sp.scene != scene) {
         post_scene(sp.scene, SceneLaunchKind::cancelled, LaunchQuantize::project, now, sp.source); // replaced
     }

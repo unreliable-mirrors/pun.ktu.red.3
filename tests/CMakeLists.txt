@@ -136,6 +136,7 @@ pun_add_test_suite(tests_fast fast
     fast/cue_test.cpp
     fast/click_test.cpp
     fast/audition_test.cpp
+    fast/hear_test.cpp
     fast/modulation_test.cpp
     fast/modulation_lfo_test.cpp
     fast/modulation_env_test.cpp

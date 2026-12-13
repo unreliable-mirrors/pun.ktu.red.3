@@ -31,6 +31,7 @@ add_library(engine STATIC
     src/engine_record.cpp
     src/engine_click.cpp
     src/engine_audition.cpp
+    src/engine_hear.cpp
     src/engine_mod.cpp
     src/engine_analysis.cpp
     src/analysis_tap.cpp

@@ -40,6 +40,7 @@ enum class CommandType : std::uint8_t {
     analysis_tap, // a spectrum analysis tap starts or stops (issue #223; Engine::add_analysis_tap, drop_analysis_tap)
     join_track,   // DUPLICATE: a track's copy joins what the original plays, in sync (issue #232; Engine::duplicate_track)
     set_beats_per_bar, // the meter, 3/4 or 4/4, from the grid's next bar line (issue #281, ADR 0323)
+    hear,              // HEAR: start or stop the HEAR player (issue #327, ADR 0362; Engine::start_hear)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -189,6 +190,14 @@ struct AuditionCommand {
 // (mod_matrix.hpp: ModRequest) waits in the Engine's modulation queue;
 // `serial` pairs the two. Always due at once (offset 0), so they apply in
 // order.
+// HEAR (issue #327, ADR 0362): Engine::start_hear (start, `clip` with
+// `track`'s sound) and stop_hear. Always due at once (offset 0).
+struct HearCommand {
+    std::uint32_t clip; // ClipId (clip.hpp)
+    std::uint8_t track;
+    bool start;
+};
+
 struct ModulationCommand {
     std::uint32_t serial;
 };
@@ -272,6 +281,7 @@ struct Command {
         ChainCommand chain;
         AnalysisTapCommand analysis_tap;
         JoinTrackCommand join_track;
+        HearCommand hear;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -409,6 +419,14 @@ struct Command {
     }
 
     // Sent by the Engine's audition calls, with their request (issue #105).
+    // Sent by Engine::start_hear / stop_hear (issue #327).
+    [[nodiscard]] static constexpr Command make_hear(bool start, std::uint8_t track = 0,
+                                                     std::uint32_t clip = 0) noexcept
+    {
+        Command c{CommandType::hear, 0, {}};
+        c.payload.hear = HearCommand{clip, track, start};
+        return c;
+    }
     [[nodiscard]] static constexpr Command make_audition(std::uint32_t serial) noexcept
     {
         Command c{CommandType::audition, 0, {}};

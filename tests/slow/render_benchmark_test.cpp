@@ -100,7 +100,9 @@
 // Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
 // 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
 // the transport's start on the run's first frame: at every 1/16 the 16
-// tracks send 32 offs and 32 ons at one frame. Gated.
+// tracks send 32 offs and 32 ons at one frame. With HEAR (issue #327, ADR
+// 0362) playing track 1's clip with track 1's sound from the same bar
+// line, on its own voices: 2 more voices, 2 more offs and ons. Gated.
 //
 // Gate (release builds only; debug builds report): for 64 voices at 128
 // frames / 48 kHz, "worst" must be under 50% of the block duration
@@ -1082,6 +1084,8 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             for (std::uint32_t t = 0; t < row.tracks; ++t) {
                 (void)engine.play_clip(t, clip_ids[t]);
             }
+            // HEAR (issue #327): track 1's clip again, with its sound, from this bar line.
+            REQUIRE(engine.start_hear(0, clip_ids[0]));
         }
         std::size_t next = 0;
         double sum = 0.0;
@@ -1200,7 +1204,9 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     r.steals_per_run = static_cast<double>(steals) / plan.runs;
     r.clip_notes_per_run = static_cast<double>(clip_notes) / plan.runs;
     if (clips) { // leave the engine as the other tracks rows expect it
+        CHECK(engine.hear_status().state == pun::engine::HearState::playing); // issue #327: it played throughout
         (void)engine.push_command(Command::make_transport(pun::engine::TransportAction::stop));
+        (void)engine.stop_hear(); // issue #327
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
             (void)engine.stop_clip(t);
         }
@@ -1673,7 +1679,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     std::printf("keys:     spectrum = cache with 8 analysis taps on: MAIN and tracks 1-7's POST, each read every 12 "
                 "blocks outside the timed render (issue #223); gated, its mean reported against cache's (ADR 0249)\n");
     std::printf("keys:     clips = 16 tracks each looping a 1-bar clip of 1/16 two-note chords (cached keys) at "
-                "%.0f BPM: 32 offs + 32 ons at every 1/16 (issue #32)\n",
+                "%.0f BPM: 32 offs + 32 ons at every 1/16 (issue #32), with HEAR looping track 1's clip with its "
+                "sound on its own voices (issue #327)\n",
                 clips_bpm);
     std::printf("keys:     ab-r = A and B on their roots; ab-c = A from its cache, B an octave down from its own "
                 "cache; vox counts A/B pairs (issue #17)\n");

@@ -439,6 +439,11 @@ struct EngineConfig {
     // Live shifters for keys not cached yet (issue #9, ADR 0027), and their
     // settings (configured in prepare()).
     std::size_t live_shifters = VoicePool::default_live_shifters;
+    // HEAR (issue #327, ADR 0362): the HEAR player's own voices, fade slots
+    // and live shifters, apart from the tracks' (so it never steals theirs).
+    std::size_t hear_voices = 16;
+    std::size_t hear_fade_slots = 4;
+    std::size_t hear_live_shifters = 2;
     // Playheads (issue #16): rounds of voice_position events per second, one
     // event per sounding voice each (64 voices at 100 Hz: 6400 events/s,
     // ~107 per 60 Hz UI frame). 0: none. Rounds fall on block starts, so
@@ -560,6 +565,19 @@ struct AuditionRequest {
     AuditionRegion region;
 };
 } // namespace detail
+
+// HEAR (issue #327, ADR 0362): where the HEAR player is (Engine::hear_status).
+enum class HearState : std::uint8_t {
+    off,     // nothing to hear
+    waiting, // started while the transport runs: plays from the next bar line
+    playing,
+};
+struct HearStatus {
+    ClipId clip = no_clip;
+    std::uint32_t track = 0;
+    HearState state = HearState::off;
+    bool on_cue = false; // the last block put it on CUE (else MAIN)
+};
 
 class Engine {
 public:
@@ -1199,6 +1217,37 @@ public:
     // "HEARING ON CUE / ON MAIN" line (issue #106).
     [[nodiscard]] bool audition_playing() const noexcept { return audition_playing_.load(std::memory_order_relaxed); }
     [[nodiscard]] bool audition_on_cue() const noexcept { return audition_on_cue_.load(std::memory_order_relaxed); }
+
+    // HEAR (issue #327, ADR 0362; engine_hear.cpp): an extra player that
+    // loops one clip with a track's sound, to listen before picking it.
+    // Control thread (the calls push commands; false when a queue is full,
+    // or start_hear's track or clip does not exist).
+    // - start_hear: plays `clip`, looped from its tick 0, with `track`'s
+    //   sound: its zone as the track's current snapshot has it (A/B,
+    //   keymaps, SHAPE, filter, envelopes, FM, VARI), at the track's Level
+    //   and Pan; not its MIDI FX, TRACK FX, COMP or MUTE / SOLO, nor its
+    //   modulation. From the grid's next bar line while the transport runs
+    //   (armed or counting in too), at once while it is stopped; then on its
+    //   own clock (the grid's beats, whatever the transport does next). One
+    //   at a time: a start replaces the HEAR playing (its notes end) or
+    //   waiting. Asks the track's pitch caches for the clip's keys.
+    // - The voices: a pool of their own (EngineConfig::hear_voices, fade
+    //   slots and live shifters) reading the track's snapshot and pitch
+    //   copies, so the track's voices are never stolen or touched; the
+    //   track plays on as it was.
+    // - Its notes are not recorded, not posted (no clip_note / clip_step
+    //   events: not the track's clip notes, not to MIDI out), not counted in
+    //   voice_count, and don't reach the NOTE or ENV modulators.
+    // - Where it goes: with CUE live (cue_live), into the CUE bus only, with
+    //   the cued tracks (lined up with MAIN, at the CUE level); otherwise
+    //   into MAIN after COMP and before LIMIT, as the CLICK on MAIN.
+    // - It stops (its notes released within panic_release_ms) at
+    //   stop_hear, STOP ALL, PANIC, the track's sound cleared or gone, and
+    //   its clip removed; export (set_export) and prepare() cut it.
+    [[nodiscard]] bool start_hear(std::size_t track, ClipId clip);
+    [[nodiscard]] bool stop_hear() noexcept;
+    // Any thread, as of the last block.
+    [[nodiscard]] HearStatus hear_status() const noexcept;
 
     // MODULATION (issue #108, ADR 0064, 0135, 0136; mod_params.hpp,
     // mod_matrix.hpp): one global bank of 16 modulators (M1..M16 = 0..15)
@@ -2348,6 +2397,7 @@ private:
     TakeSink* take_sink_ = nullptr;     // written with take_mutex_ and shape_mutex_ held, read with either
 
     VoicePool pool_; // every track's voices (issue #29: one zone per track)
+    VoicePool hear_pool_; // HEAR's voices (issue #327): one zone, the heard track's sound
     // One per track (issue #29), made at construction. Destroyed after the
     // worker pools (declared below) have stopped.
     std::vector<std::unique_ptr<Instrument>> instruments_;
@@ -2662,6 +2712,52 @@ private:
         return (audition_[0].active() && audition_owner_[0] == snapshot) ||
                (audition_[1].active() && audition_owner_[1] == snapshot);
     }
+    // HEAR (issue #327; engine_hear.cpp). Audio thread: the player (its
+    // clip looked up by id each time, as a track's), its sounding notes in
+    // its own ticks (tick 0: the clip's tick 0 where it started, counted on
+    // without wrapping), one block of its output, and the status for
+    // hear_status() (clip | track << 32 | state << 40 | on_cue << 48).
+    struct HearNote {
+        std::int64_t end = 0;       // HEAR tick of its note off
+        std::int64_t loop_base = 0; // HEAR tick of clip tick 0 in the loop it started in
+        ClipTick start = 0;         // its note's start in the clip (found again after an edit)
+        std::uint8_t pitch = 0;
+    };
+    struct HearPlayer {
+        ClipId clip = no_clip;
+        std::uint32_t track = 0;
+        HearState state = HearState::off;
+        double origin_beat = 0.0;   // grid beat of HEAR tick 0
+        std::int64_t next_tick = 0; // HEAR tick of the first note on not played yet
+        std::uint64_t version = 0;  // the clip version the sounding notes were checked against
+        std::uint32_t sounding_count = 0;
+        std::array<HearNote, 128> sounding{}; // one per pitch at most
+    };
+    HearPlayer hear_;
+    TrackChannel hear_channel_; // the heard track's Level and Pan (its mute and meter unused)
+    std::vector<float> hear_left_;
+    std::vector<float> hear_right_;
+    std::uint32_t hear_frames_ = 0;  // this block's frames
+    std::uint32_t hear_ramp_ = 1;    // the channels' smoothing, in frames
+    bool hear_used_ = false;         // hear_left_ / _right_ hold this block's HEAR (rendered and mixed)
+    bool hear_sounding_ = false;     // the pool may still sound (notes, releases, filter tails)
+    std::uint32_t hear_zone_ = 0xFFFFFFFFu; // the track whose zone settings the pool follows (none yet)
+    std::atomic<std::uint64_t> hear_status_{0};
+    void prepare_hear(double sample_rate, std::uint32_t ramp_frames);
+    void hear_command(const HearCommand& c, std::int64_t now) noexcept;
+    void hear_begin_block(std::uint32_t frames) noexcept;
+    // Plays HEAR's notes due at block frame `pos`; returns the frame (<= end)
+    // of its next event, where the render must split.
+    [[nodiscard]] std::uint32_t hear_play(std::uint32_t pos, std::uint32_t end) noexcept;
+    void hear_render(std::uint32_t pos, std::uint32_t end, std::int64_t now) noexcept;
+    void hear_end_block(std::uint32_t frames) noexcept;
+    void hear_note_on(std::uint8_t pitch, float velocity, std::int64_t now) noexcept;
+    void hear_notes_off(std::int64_t now) noexcept;
+    // Stops it: its notes released within panic_release_ms from `now`.
+    void hear_stop(std::int64_t now) noexcept;
+    void hear_cut() noexcept; // at once (export)
+    void hear_publish() noexcept;
+    void hear_mix(float* left, float* right, std::uint32_t frames) const noexcept;
     // MODULATION (issue #108; engine_mod.cpp). The control thread's bank and
     // the requests behind the modulation commands (paired by serial); the
     // audio thread's matrix. A request at or below mod_synced_serial_ was in
