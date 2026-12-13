@@ -122,7 +122,61 @@ struct Shared {
 
 } // namespace
 
-TEST_CASE("shared clip: duplicate names copies B, C, ... and never copies LINKED", "[shared-clip]")
+TEST_CASE("shared clip: copy names are NAME 2, then the first free number (ADR 0362)", "[shared-clip][copy-name]")
+{
+    using pun::engine::copy_name;
+    using pun::engine::copy_name_base;
+    CHECK(copy_name_base("BASS_DROP") == "BASS_DROP");
+    CHECK(copy_name_base("BASS_DROP 2") == "BASS_DROP");
+    CHECK(copy_name_base("BASS_DROP 17") == "BASS_DROP");
+    CHECK(copy_name_base("CLIP_012") == "CLIP_012"); // no space: not a copy number
+    CHECK(copy_name_base("7") == "7");
+    CHECK(copy_name_base(" 7") == " 7"); // nothing before the number: kept
+    CHECK(copy_name_base("") == "");
+    CHECK(copy_name("BASS_DROP", 2) == "BASS_DROP 2");
+    // A long base is cut so the number stays: at most clip_copy_name_max bytes.
+    CHECK(copy_name("ABCDEFGHIJKLMNOPQRSTU", 2) == "ABCDEFGHIJKLMN 2");
+    CHECK(copy_name("ABCDEFGHIJKLMNOPQRSTU", 12).size() == pun::engine::clip_copy_name_max);
+    CHECK(copy_name("ABCDEFGHIJKLM PQ", 3) == "ABCDEFGHIJKLM 3"); // no space left before the number
+    CHECK(copy_name("ABCDEFGHIJKLM\xc3\x89Z", 2) == "ABCDEFGHIJKLM 2"); // never inside a UTF-8 character
+
+    ClipStore store;
+    ClipContents named = one_bar({note(60, 0, step)});
+    named.name = "BASS_DROP";
+    const ClipId a = store.create(named);
+    const auto copy = [&](ClipId of) { return store.get(store.duplicate(of, store.get(of)->contents()))->name(); };
+    CHECK(copy(a) == "BASS_DROP 2");
+    CHECK(copy(a) == "BASS_DROP 3");
+    // A copy of a copy: the next free number of the same base.
+    const ClipId two = store.ids()[1];
+    REQUIRE(store.get(two)->name() == "BASS_DROP 2");
+    CHECK(copy(two) == "BASS_DROP 4");
+    // The first free number: a removed copy's number is free again.
+    REQUIRE(store.remove(two));
+    CHECK(copy(a) == "BASS_DROP 2");
+
+    // Saved names are kept as they are; a saved "X 2" copies to the next free.
+    ClipContents saved = one_bar({note(60, 0, step)});
+    saved.name = "LEAD 2";
+    ClipContents saved_base = saved;
+    saved_base.name = "LEAD";
+    REQUIRE(store.assign({{1, saved_base}, {2, saved}}));
+    CHECK(store.get(1)->name() == "LEAD");
+    CHECK(store.get(2)->name() == "LEAD 2");
+    CHECK(copy(2) == "LEAD 3");
+    CHECK(copy(1) == "LEAD 4");
+
+    // A long name keeps its number visible, and its copies count on.
+    ClipContents long_name = saved;
+    long_name.name = "VERY_LONG_CLIP_NAME_X";
+    const ClipId l = store.create(long_name);
+    CHECK(copy(l) == "VERY_LONG_CLIP 2");
+    CHECK(copy(l) == "VERY_LONG_CLIP 3");
+    CHECK(copy(store.ids().back()) == "VERY_LONG_CLIP 4");
+    CHECK(store.get(l)->name() == "VERY_LONG_CLIP_NAME_X");
+}
+
+TEST_CASE("shared clip: duplicate names copies 2, 3, ... and never copies LINKED", "[shared-clip]")
 {
     ClipStore store;
     const ClipId a = store.create(one_bar({note(60, 0, step)}));
@@ -131,9 +185,9 @@ TEST_CASE("shared clip: duplicate names copies B, C, ... and never copies LINKED
     const ClipId b = store.duplicate(a, store.get(a)->contents());
     const ClipId c = store.duplicate(a, store.get(a)->contents());
     const ClipId d = store.duplicate(b, store.get(b)->contents()); // a copy of a copy: the same family
-    CHECK(store.get(b)->name() == "CLIP_001B");
-    CHECK(store.get(c)->name() == "CLIP_001C");
-    CHECK(store.get(d)->name() == "CLIP_001D");
+    CHECK(store.get(b)->name() == "CLIP_001 2");
+    CHECK(store.get(c)->name() == "CLIP_001 3");
+    CHECK(store.get(d)->name() == "CLIP_001 4");
     CHECK(store.get(b)->version() == 1);
     CHECK(store.linked(a));
     CHECK_FALSE(store.linked(b));
@@ -165,7 +219,7 @@ TEST_CASE("shared clip: editing on track 3 copies; track 1 is unchanged; undo re
     CHECK(r.original == s.id);
     CHECK(r.clip != s.id);
     CHECK(r.kept_by == std::vector<std::uint32_t>{0});
-    CHECK(engine.clip_store().get(r.clip)->name() == "CLIP_001B");
+    CHECK(engine.clip_store().get(r.clip)->name() == "CLIP_001 2");
     CHECK(engine.clip_store().get(s.id)->version() == 1); // the original is untouched
     CHECK(engine.clip_store().get(s.id)->notes().size() == 1);
     // Who uses what, at once (before the audio thread took the repoint).

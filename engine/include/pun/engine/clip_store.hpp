@@ -39,6 +39,17 @@
 
 namespace pun::engine {
 
+// Copy names (ADR 0362, issue #326). A copy's name is at most this many
+// bytes: a longer base is cut so the number stays visible (as track names,
+// ui::tracks::name_max). Names the user gives or a set holds aren't cut.
+inline constexpr std::size_t clip_copy_name_max = 16;
+// The name copies of `name` are numbered after: `name` without a trailing
+// " <number>" (BASS_DROP 2 -> BASS_DROP; CLIP_012 and "7" stay as they are).
+[[nodiscard]] std::string copy_name_base(const std::string& name);
+// "<base> <number>", the base cut (never inside a UTF-8 character, no
+// trailing space) to fit clip_copy_name_max.
+[[nodiscard]] std::string copy_name(const std::string& base, std::size_t number);
+
 // What the audio thread sees: the current version of every clip, sorted by
 // id. Immutable.
 class ClipSet {
@@ -83,9 +94,13 @@ public:
 
     // Shared clips (issue #39, ADR 0056). A copy of `of` for one use: a new
     // clip (version 1) with `contents`. Unless `contents` renames it, it is
-    // named after the original plus the first free letter B..Z (CLIP_012 ->
-    // CLIP_012B, CLIP_012C; a copy of CLIP_012B -> CLIP_012C; past Z:
-    // CLIP_012+26 ...). A copy is never LINKED. no_clip if there is no `of`.
+    // named copy_name(base, n) with the first free n from 2 (ADR 0362,
+    // issue #326): BASS_DROP -> BASS_DROP 2, BASS_DROP 3; a copy of
+    // BASS_DROP 2 -> BASS_DROP 3 (the base is the one the original was
+    // copied from, else copy_name_base of its name). Every copy the engine
+    // makes goes through here (copy on edit from a track or a scene slot,
+    // DUPLICATE track).
+    // A copy is never LINKED. no_clip if there is no `of`.
     ClipId duplicate(ClipId of, ClipContents contents);
     // LINKED (issue #39): edits change every use of the clip, never copy.
     // Not part of the contents (not undone with them; not in the snapshot:

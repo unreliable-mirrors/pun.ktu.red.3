@@ -291,7 +291,8 @@ TEST_CASE("duplicate_track: every scene's clip becomes an independent clip", "[d
     CHECK(std::equal(copy_a->notes().begin(), copy_a->notes().end(), store.get(a)->notes().begin()));
     CHECK(copy_b->contents().notes == store.get(b)->contents().notes);
     CHECK(copy_b->contents().beats == 8);
-    CHECK(copy_a->name() == store.get(a)->name() + "B");
+    CHECK(copy_a->name() == store.get(a)->name() + " 2");
+    CHECK(copy_b->name() == store.get(b)->name() + " 2");
     CHECK_FALSE(engine.clip_linked(a2));
     CHECK(engine.clip_linked(a));
     CHECK(engine.clip_history().undo_count(a2) == 0);

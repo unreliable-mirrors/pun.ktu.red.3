@@ -279,7 +279,7 @@
 // current clip, playing or pending, it is; and the scene slots pointing at
 // it, issue #58). An edit,
 // + ADD LAST or ● REC from a track into a clip that has another use and
-// is not LINKED goes into a copy (ClipStore::duplicate: CLIP_012B) for that
+// is not LINKED goes into a copy (ClipStore::duplicate: CLIP_012 2) for that
 // track, with no prompt: the copy is published first, then a repoint
 // command makes the track's player look up the copy's id instead, at the
 // block it is taken (or as soon as the copy is in the snapshot). Position,
@@ -788,7 +788,7 @@ public:
     //     SOLO; CUE stays off; the input source, monitor and take length;
     //   - every clip of src's (the clip in its slot of every scene, and the
     //     clip it plays or waits to launch): one new clip per distinct clip
-    //     (ClipStore::duplicate: CLIP_012B, version 1, never LINKED, no undo
+    //     (ClipStore::duplicate: CLIP_012 2, version 1, never LINKED, no undo
     //     history), put in dst's slot of each scene where src's slot held
     //     the original (a new scene version, no scene undo step). Two of
     //     src's slots sharing a clip share its copy, as in src;

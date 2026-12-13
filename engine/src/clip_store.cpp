@@ -21,6 +21,43 @@ void name_clip(ClipContents& contents, ClipId id)
 
 } // namespace
 
+std::string copy_name_base(const std::string& name)
+{
+    std::size_t end = name.size();
+    while (end > 0 && name[end - 1] >= '0' && name[end - 1] <= '9') {
+        --end;
+    }
+    // " <number>" at the end, with something before it: strip it.
+    if (end < name.size() && end >= 2 && name[end - 1] == ' ') {
+        std::string base = name.substr(0, end - 1);
+        while (!base.empty() && base.back() == ' ') {
+            base.pop_back();
+        }
+        if (!base.empty()) {
+            return base;
+        }
+    }
+    return name;
+}
+
+std::string copy_name(const std::string& base, std::size_t number)
+{
+    const std::string suffix = " " + std::to_string(number);
+    std::string name = base;
+    if (name.size() + suffix.size() > clip_copy_name_max) {
+        std::size_t cut = clip_copy_name_max > suffix.size() ? clip_copy_name_max - suffix.size() : 0;
+        // Never inside a UTF-8 character.
+        while (cut > 0 && (static_cast<unsigned char>(name[cut]) & 0xC0u) == 0x80u) {
+            --cut;
+        }
+        name.resize(cut);
+        while (!name.empty() && name.back() == ' ') {
+            name.pop_back();
+        }
+    }
+    return name + suffix;
+}
+
 const Clip* ClipSet::find(ClipId id) const noexcept
 {
     const auto it = std::partition_point(clips_.begin(), clips_.end(),
@@ -74,7 +111,8 @@ ClipId ClipStore::duplicate(ClipId of, ClipContents contents)
         return no_clip;
     }
     const auto m = meta_.find(of);
-    const std::string base = m != meta_.end() && !m->second.copy_base.empty() ? m->second.copy_base : it->second->name();
+    const std::string base = m != meta_.end() && !m->second.copy_base.empty() ? m->second.copy_base
+                                                                              : copy_name_base(it->second->name());
     const bool renamed = contents.name != it->second->name();
     if (!renamed) {
         const auto taken = [this](const std::string& name) {
@@ -85,16 +123,12 @@ ClipId ClipStore::duplicate(ClipId of, ClipContents contents)
             }
             return false;
         };
+        // One more number than there are clips always finds a free one.
         std::string name;
-        for (char letter = 'B'; letter <= 'Z'; ++letter) {
-            if (!taken(base + letter)) {
-                name = base + letter;
+        for (std::size_t n = 2;; ++n) {
+            name = copy_name(base, n);
+            if (!taken(name) || n > clips_.size() + 1) {
                 break;
-            }
-        }
-        for (int n = 26; name.empty(); ++n) {
-            if (!taken(base + "+" + std::to_string(n))) {
-                name = base + "+" + std::to_string(n);
             }
         }
         contents.name = std::move(name);

@@ -2073,7 +2073,7 @@ void ClipBarComponent::show_demo(const ui::ClipBarDemo& demo)
         edit(engine::ClipEdit::toggle(70, 3));
     }
     if (demo.copy) {
-        // CLIP_012B: the copy an edit from this track made of CLIP_012,
+        // CLIP_012 2: the copy an edit from this track made of CLIP_012,
         // which the next track keeps (0075); its first undo step goes back.
         (void)model_.update(now_ms_);
         refresh(now_ms_);

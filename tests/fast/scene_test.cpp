@@ -406,7 +406,7 @@ TEST_CASE("scene: an edit from a scene cell copies for that slot and repoints it
     CHECK(r.original == x);
     const ClipId copy = r.clip;
     CHECK(copy != x);
-    CHECK(engine.clip_store().get(copy)->name() == engine.clip_store().get(x)->name() + "B");
+    CHECK(engine.clip_store().get(copy)->name() == engine.clip_store().get(x)->name() + " 2");
     CHECK(engine.clip_store().get(copy)->notes()[0].pitch == 65);
     CHECK(engine.clip_store().get(x)->version() == 1); // untouched for its other uses
     CHECK(r.kept_in == std::vector<SceneSlot>{{b, 0}});
