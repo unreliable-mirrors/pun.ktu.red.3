@@ -36,6 +36,7 @@ add_library(ui_model STATIC
     src/own_sounds.cpp
     src/recent_sets.cpp
     src/recovery.cpp
+    src/scene_clip_list.cpp
     src/scenes_view.cpp
     src/set_session.cpp
     src/shape.cpp

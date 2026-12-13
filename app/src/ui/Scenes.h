@@ -14,7 +14,8 @@
 //   swipe, PageUp / PageDown); a playing, pending or follow-next scene off
 //   screen pins a tab to the launch column's edge (a tap scrolls there).
 // - A tap on ▶ launches the scene; on a cell with a clip launches that cell
-//   alone (an empty cell does nothing: stopping is the ■ row's); in PUT mode
+//   alone (an empty cell opens its clip list, issue #328: SceneClipList;
+//   stopping is the ■ row's); in PUT mode
 //   (P held, or latched: double tap or the tile) a tap points the cell at
 //   the CLIP BAR's clip. A long press or right-click opens the scene strip
 //   (on ▶ or the name) or the cell strip (on a cell), across the row.
@@ -29,8 +30,11 @@
 // pun/ui/scenes_view.hpp, unit tested.
 
 #include "Controls.h"
+#include "SceneClipList.h"
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/platform/clip_library.hpp>
+#include <pun/ui/scene_clip_list.hpp>
 #include <pun/ui/scenes_view.hpp>
 #include <pun/ui/song_chain.hpp>
 #include <pun/ui/top_bar.hpp>
@@ -58,6 +62,8 @@ public:
 
     void paint(juce::Graphics& g) override;
     void set_look(const juce::String& look); // repaints only on a change
+    void mouseEnter(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
     [[nodiscard]] Kind kind() const noexcept { return kind_; }
     [[nodiscard]] int row() const noexcept { return row_; }
     [[nodiscard]] int column() const noexcept { return column_; }
@@ -93,7 +99,11 @@ public:
 
     // The TRACKS row's list and scroll (not owned): the columns.
     void set_row(const ui::TrackList* list, const ui::RowScroll* scroll) noexcept;
-    void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
+    void set_learn(ui::LearnSession* learn) noexcept
+    {
+        learn_ = learn;
+        clip_list_.set_learn(learn);
+    }
     void set_mapping(const engine::Mapping* mapping);
 
     // Once per frame, after the view model's update (while shown).
@@ -107,6 +117,26 @@ public:
     // Issue #140: another set was opened: the strips close, PUT ends, the
     // clipboard and the last edited scene are forgotten, the grid scrolls home.
     void set_opened();
+
+    // Issue #328 (ADR 0362): a cell's clip list. A tap on an empty cell (or
+    // its mapped scene_cell_<row>_<col>) opens it, while the grid shows. The
+    // list is a child of this component until the frame adopts it
+    // (addChildComponent): it covers its parent.
+    [[nodiscard]] SceneClipList& clip_list() noexcept { return clip_list_; }
+    // RECENT CLIPS (the clip library, not owned; may be null).
+    void set_library(platform::ClipLibrary* library) noexcept { library_ = library; }
+    // `current`: the cell's clip, marked (CHANGE CLIP, issue #329). False
+    // when the grid isn't showing or there is no such scene.
+    bool open_clip_list(engine::SceneId scene, std::size_t engine_track, engine::ClipId current = engine::no_clip);
+    void close_clip_list();
+    [[nodiscard]] bool clip_list_open() const noexcept { return clip_list_.is_open(); }
+    [[nodiscard]] engine::SceneId clip_list_scene() const noexcept { return list_scene_; }
+    [[nodiscard]] std::size_t clip_list_track() const noexcept { return list_track_; }
+    // The list's controller actions (scene_list_<part>): a press, or a
+    // value action's move (scene_list_turn).
+    void perform_list(ui::ClipListAction action, bool pressed, float value = 0.0f, bool continuous = false);
+    // The pointer over a part (an empty cell under it invites a pick).
+    void part_hover(const ScenePart& part, bool over);
 
     // For tests.
     [[nodiscard]] const ui::ScenesLayout& scenes_layout() const noexcept { return layout_; }
@@ -134,6 +164,7 @@ public:
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
+    void visibilityChanged() override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
@@ -193,6 +224,16 @@ private:
     void end_typing(bool commit);
     void message(const juce::String& text, ui::MessageKind kind = ui::MessageKind::info);
 
+    // The clip list (issue #328).
+    [[nodiscard]] ui::ClipList build_list() const;
+    [[nodiscard]] juce::Rectangle<int> list_cell_rect() const; // in the list's coordinates
+    void refresh_list();
+    void poll_library();
+    void pick_row(std::size_t row);
+    void picked(const ui::ClipListRow& row, const engine::ClipContents* loaded);
+    void list_move(int delta);
+    [[nodiscard]] juce::String track_text(std::size_t engine_track) const; // "T02"
+
     void paint_cell(juce::Graphics& g, juce::Rectangle<int> r, const ScenePart& part) const;
     [[nodiscard]] int pinned_inset(int row) const noexcept;
     void paint_play(juce::Graphics& g, juce::Rectangle<int> full, int row) const;
@@ -249,6 +290,22 @@ private:
     std::size_t drag_rows_from_ = 0;
     int drag_cells_done_ = 0;
     std::vector<int> held_keys_;
+
+    // The clip list (issue #328).
+    SceneClipList clip_list_;
+    engine::SceneId list_scene_ = engine::no_scene;
+    std::size_t list_track_ = 0;
+    engine::ClipId list_current_ = engine::no_clip;
+    bool list_shift_ = false;
+    ui::ClipListTurn list_turn_;
+    platform::ClipLibrary* library_ = nullptr;
+    std::uint64_t library_revision_ = ~0ull;
+    std::vector<platform::RecentClip> library_entries_;
+    std::vector<ui::ClipListRecent> recent_rows_;
+    bool demo_recent_ = false;
+    std::uint64_t load_serial_ = 0;
+    int hover_row_ = -1;
+    int hover_column_ = -1;
 };
 
 } // namespace pun::app

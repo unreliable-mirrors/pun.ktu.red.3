@@ -285,6 +285,12 @@ SceneCellLook scene_cell_look(const ViewModel::ScenesView& view, std::size_t sce
             if (const auto* p = view.clip(context.put_clip)) {
                 l.meta = cut_name(p->name, scenes::name_max_shown);
             }
+        } else {
+            // ADR 0362: the newest scene's empty cells and the one under the
+            // pointer invite a pick (a tap opens the clip list).
+            l.invite = scene_index + 1 == view.scenes.size() ||
+                       (context.hover_scene == scene_index && context.hover_track == track);
+            l.name = l.invite ? "+ CLIP" : "+";
         }
         return l;
     }
@@ -630,6 +636,17 @@ std::optional<ScenesDemo> parse_scenes_demo(std::string_view name)
     } else if (name == "cellstrip") {
         d.playing = 1;
         d.cell_strip_scene = 3;
+    } else if (name == "pick") {
+        d.playing = 3;
+        d.new_scene = true;
+        d.pick_scene = 9; // the new one
+        d.pick_track = 1;
+    } else if (name == "pickedge") {
+        d.playing = 3;
+        d.new_scene = true;
+        d.pick_scene = 6; // OUTRO: T04, T06 and T08 empty
+        d.pick_track = -1;
+        d.pick_cursor = 2;
     } else {
         return std::nullopt;
     }
@@ -715,6 +732,13 @@ ScenesDemoSetup demo_scenes_setup(ViewModel& model, const ScenesDemo& demo)
                 c.slots[t] = ids[t][static_cast<std::size_t>(s.slots[t])];
             }
         }
+        setup.scenes.push_back(model.create_scene(std::move(c)));
+    }
+    if (demo.new_scene) {
+        engine::SceneContents c; // just added: empty
+        c.name = "SCENE " + scene_number(setup.scenes.size());
+        c.beats = 4 * engine::clip_beats_per_bar;
+        c.slots.assign(max_tracks, engine::no_clip);
         setup.scenes.push_back(model.create_scene(std::move(c)));
     }
     setup.put_clip = ids[1][1]; // BASS_B

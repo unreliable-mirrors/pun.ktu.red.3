@@ -385,6 +385,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/recovery_ui_test.cpp
         fast/saved_sound_test.cpp
         fast/saved_sound_ui_test.cpp
+        fast/scene_clip_list_test.cpp
+        fast/scene_clip_list_ui_test.cpp
         fast/scenes_view_test.cpp
         fast/scenes_view_ui_test.cpp
         fast/set_session_test.cpp

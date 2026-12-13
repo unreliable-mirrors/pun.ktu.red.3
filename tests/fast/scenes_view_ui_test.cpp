@@ -145,10 +145,14 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     CHECK(model.scenes().launch.playing == verse);
     CHECK(engine.track_clip(1).playing == bass);
 
-    // An empty cell does nothing; a cell with a clip launches alone (tagged).
+    // An empty cell launches nothing (it opens the clip list, issue #328:
+    // Esc closes it); a cell with a clip launches alone (tagged).
     tap(grid.cell(0, 2));
     run(2);
     CHECK(engine.track_clip(2).pending == no_clip);
+    CHECK(grid.clip_list_open());
+    CHECK(grid.key_pressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK_FALSE(grid.clip_list_open());
     // ■ STOP on track 2 (BASS), then the cell brings it back.
     tap(grid.stop(1));
     run(200);

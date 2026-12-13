@@ -33,7 +33,8 @@
 // - Actions (MIDI learn, the mapping): scene_launch_<n> (1-based in the
 //   order), scene_slot_<n> (the rows on screen), scene_cell_<row>_<col>,
 //   scene_stop_<n> (a track's ■ by position), scene_stop_all, scene_put,
-//   scene_up, scene_down, scene_add.
+//   scene_up, scene_down, scene_add. An empty cell's clip list (issue #328)
+//   has its own: scene_list_<part> (scene_clip_list.hpp).
 //
 // Message thread only.
 
@@ -168,7 +169,7 @@ struct SceneChainNext {
 // A cell
 
 enum class SceneCellKind : std::uint8_t {
-    empty,        // a hairline at 20%
+    empty,        // a hairline at 20% and a dim + (invite: a dashed + CLIP; ADR 0362)
     clip,         // a solid frame
     playing,      // filled
     pending,      // the armed 40% fill blinking, the beats to go
@@ -196,6 +197,9 @@ struct SceneCellLook {
     std::array<bool, scenes::steps> steps{};
     std::uint32_t step_count = scenes::steps; // the first bar of the meter: 16 in 4/4, 12 in 3/4 (ADR 0323)
     float playhead = -1.0f;   // 0..1 across the bottom while it plays
+    // Empty (ADR 0362): the newest scene's cells and the one under the
+    // pointer show a dashed "+ CLIP" in the track's colour; the rest a dim +.
+    bool invite = false;
     friend bool operator==(const SceneCellLook&, const SceneCellLook&) = default;
 };
 
@@ -203,6 +207,9 @@ struct SceneCellContext {
     bool blink_on = false;    // the first half of the beat
     bool put = false;         // PUT mode
     engine::ClipId put_clip = engine::no_clip;
+    // The cell under the pointer (ADR 0362: it invites a pick); npos: none.
+    std::size_t hover_scene = static_cast<std::size_t>(-1);
+    std::size_t hover_track = static_cast<std::size_t>(-1);
 };
 
 [[nodiscard]] SceneCellLook scene_cell_look(const ViewModel::ScenesView& view, std::size_t scene_index,
@@ -316,8 +323,16 @@ struct ScenesDemo {
     bool put = false;          // PUT latched with a clip in the CLIP BAR
     int strip_scene = -1;      // the scene strip open on this scene
     int cell_strip_scene = -1; // the cell strip open on (scene, track 1)
+    // Issue #328 (ADR 0362): an empty scene added last (the newest: its
+    // cells invite a pick), and the clip list open on a cell.
+    bool new_scene = false;
+    int pick_scene = -1;       // the list open on this scene's cell (-1: none)
+    int pick_track = 1;        // its engine track; -1: the row's last empty cell on screen
+    int pick_cursor = 0;       // the controller's cursor
 };
-// empty, grid, playing, pending, cell, scrolled, put, strip, cellstrip.
+// empty, grid, playing, pending, cell, scrolled, put, strip, cellstrip,
+// pick (the list on the newest scene's T02, opening upward), pickedge (on
+// OUTRO's last empty cell on screen: right-aligned at 1280).
 [[nodiscard]] std::optional<ScenesDemo> parse_scenes_demo(std::string_view name);
 // Clips and scenes into the engine (through the view model), and the CLIP
 // BAR's clip for PUT: the clip ids made.

@@ -391,6 +391,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         addAndMakeVisible(*c);
     }
     addChildComponent(clip_bar_.recent()); // RECENT CLIPS opens over the column (issue #85)
+    addChildComponent(scenes_.clip_list()); // a cell's clip list, over the whole frame (issue #328)
     addChildComponent(track_fx_);         // F2 (issue #86)
     addChildComponent(master_tab_);       // F4 (issue #87)
     addChildComponent(modulators_);       // F3 (issue #120)
@@ -2411,6 +2412,8 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
             master_tab_.perform(*mt, a); // MASTER (issue #87)
         } else if (const auto mod = ui::parse_mod_action(a.name)) {
             modulators_.perform(*mod, a); // MODULATORS (issue #120)
+        } else if (const auto cl = ui::parse_clip_list_action(a.name)) {
+            scenes_.perform_list(*cl, a.pressed, a.value, a.continuous); // a cell's clip list (issue #328)
         } else if (const auto sc = ui::parse_scene_action(a.name)) {
             scenes_.perform(*sc, a.pressed); // SCENES and the mapping's scenes, in both views (issue #88)
         } else if (const auto ch = ui::parse_chain_action(a.name)) {
@@ -2480,7 +2483,8 @@ void FrameComponent::apply_learned(const std::string& control, const std::string
                        ui::is_track_fx_value_action(app) || // issue #86
                        ui::is_master_value_action(app) ||   // issue #87
                        ui::visuals::is_value_action(app) ||  // issue #89: intensity
-                       ui::is_mod_value_action(app);         // issue #121: the modulator editor's knobs
+                       ui::is_mod_value_action(app) ||       // issue #121: the modulator editor's knobs
+                       ui::is_clip_list_value_action(app);   // issue #328: the clip list's encoder
     // ADR 0206: the line in words; a MIDI note that played notes says so,
     // with UNDO (the mapping as it was) for 5 s.
     const auto utf8 = [](const std::string& s) { return juce::String(juce::CharPointer_UTF8(s.c_str())); };
@@ -2600,6 +2604,7 @@ void FrameComponent::attach_sounds(engine::Engine& engine, platform::TakeLibrary
 void FrameComponent::attach_clips(platform::ClipLibrary* library)
 {
     clip_bar_.set_library(library);
+    scenes_.set_library(library); // the clip list's RECENT CLIPS (issue #328)
 }
 
 void FrameComponent::attach_sets(engine::Engine& engine, std::filesystem::path folder,

@@ -546,6 +546,10 @@ public:
         [[nodiscard]] std::size_t index_of(engine::SceneId id) const noexcept;
     };
     [[nodiscard]] const ScenesView& scenes() const noexcept { return scenes_; }
+    // Issue #328 (a cell's clip list, ADR 0362): every clip in the set, by
+    // id, as the grid's clips are (uses 0: in no slot, on no track). Built
+    // on each call (when the list opens or the scenes change).
+    [[nodiscard]] std::vector<SceneClip> set_clips() const;
     // Launches (0099, issue #75): a scene at its quantize; one cell (its
     // track alone, tagged with the scene); STOP ALL; a track's ■ STOP.
     bool launch_scene(engine::SceneId scene);
@@ -696,6 +700,7 @@ private:
     std::uint32_t poll_scenes(double now_ms);
     void refresh_scenes();
     void refresh_scene_clips();
+    [[nodiscard]] SceneClip scene_clip_of(engine::ClipId id, const engine::Clip& clip, std::size_t uses) const;
     ScenesView scenes_;
     ScenesOverlay scenes_overlay_;
     double scene_clips_poll_ms_ = -1.0;

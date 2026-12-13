@@ -143,6 +143,16 @@ void ScenePart::set_look(const juce::String& look)
     }
 }
 
+void ScenePart::mouseEnter(const juce::MouseEvent&)
+{
+    owner_.part_hover(*this, true);
+}
+
+void ScenePart::mouseExit(const juce::MouseEvent&)
+{
+    owner_.part_hover(*this, false);
+}
+
 void ScenePart::pointer_down(const juce::MouseEvent&)
 {
     owner_.part_down(*this);
@@ -236,6 +246,10 @@ ScenesComponent::ScenesComponent(ui::ViewModel& model)
     };
     addChildComponent(*capture_key_);
     make_strip_buttons();
+    // The clip list (issue #328): here until the frame adopts it.
+    addChildComponent(clip_list_);
+    clip_list_.on_close = [this] { close_clip_list(); };
+    clip_list_.on_pick = [this](std::size_t row) { pick_row(row); };
 }
 
 ScenesComponent::~ScenesComponent() = default;
@@ -249,6 +263,7 @@ void ScenesComponent::set_row(const ui::TrackList* list, const ui::RowScroll* sc
 void ScenesComponent::set_mapping(const engine::Mapping* mapping)
 {
     mapping_ = mapping;
+    clip_list_.set_mapping(mapping);
     learn_key_.clear();
     repaint();
 }
@@ -340,6 +355,19 @@ void ScenesComponent::apply_layout()
     pin_bottom_->setBounds(to_juce(ui::pin_rect(layout_, false)));
     last_offset_ = ~std::size_t{0};
     refresh_looks();
+    if (clip_list_.is_open()) { // the cell moved
+        if (auto* host = clip_list_.getParentComponent()) {
+            clip_list_.setBounds(host->getLocalBounds());
+        }
+        clip_list_.move_to(list_cell_rect());
+    }
+}
+
+void ScenesComponent::visibilityChanged()
+{
+    if (!isVisible() && clip_list_.is_open()) {
+        close_clip_list(); // another view
+    }
 }
 
 void ScenesComponent::build_parts()
@@ -379,6 +407,9 @@ void ScenesComponent::build_parts()
     pin_top_->toFront(false);
     pin_bottom_->toFront(false);
     capture_key_->toBack();
+    if (clip_list_.getParentComponent() == this) {
+        clip_list_.toFront(false);
+    }
 }
 
 ScenePart& ScenesComponent::cell(int row, int column) noexcept
@@ -414,6 +445,16 @@ void ScenesComponent::tick(std::uint32_t dirty, double now)
         last_list_serial_ = serial;
         refresh_looks();
     }
+    // The clip list: its scene gone closes it; the scenes or the library
+    // changed rebuild it (the cursor stays).
+    if (clip_list_.is_open()) {
+        const bool library_moved = library_ != nullptr && library_->revision() != library_revision_;
+        if (view().find(list_scene_) == nullptr) {
+            close_clip_list();
+        } else if ((dirty & ui::dirty_scenes) != 0 || moved || library_moved) {
+            refresh_list();
+        }
+    }
     const auto lk = learn_key();
     if (lk != learn_key_) {
         learn_key_ = lk;
@@ -440,6 +481,12 @@ void ScenesComponent::refresh_looks()
     ctx.put_clip = put_clip();
     const auto offset = scroll_.offset();
     const int cols = static_cast<int>(stops_.size());
+    if (hover_row_ >= 0 && hover_column_ >= 0) {
+        if (const auto t = engine_track_in(hover_column_)) {
+            ctx.hover_scene = offset + static_cast<std::size_t>(hover_row_);
+            ctx.hover_track = *t;
+        }
+    }
 
     // The strip's row, if on screen.
     std::optional<int> strip_row;
@@ -673,6 +720,7 @@ void ScenesComponent::close_strip()
 
 void ScenesComponent::set_opened()
 {
+    close_clip_list();
     close_strip();
     put_.exit();
     clipboard_ = engine::no_clip;
@@ -999,7 +1047,9 @@ void ScenesComponent::cell_tapped(std::size_t scene_index, std::size_t engine_tr
     const auto& scene = v.scenes[scene_index];
     const auto slot = engine_track < scene.contents.slots.size() ? scene.contents.slots[engine_track] : engine::no_clip;
     if (slot == engine::no_clip) {
-        return; // an empty cell does nothing: stopping lives in the ■ row (0074)
+        // ADR 0362: an empty cell opens the clip list (stopping lives in the ■ row, 0074).
+        (void)open_clip_list(scene.id, engine_track);
+        return;
     }
     (void)model_.launch_cell(scene.id, engine_track);
     refresh_looks();
@@ -1024,6 +1074,270 @@ void ScenesComponent::put_into(std::size_t scene_index, std::size_t engine_track
                 juce::String::fromUTF8(" \xc2\xb7 ") + shortcut_label("Z") + " UNDOES");
     }
     refresh_looks();
+}
+
+// ---------------------------------------------------------------------------
+// A cell's clip list (issue #328, ADR 0362)
+
+juce::String ScenesComponent::track_text(std::size_t engine_track) const
+{
+    if (list_ != nullptr) {
+        if (const auto pos = list_->position_of(engine_track)) {
+            return "T" + str(ui::track_number(*pos));
+        }
+    }
+    return "T" + str(ui::track_number(engine_track));
+}
+
+bool ScenesComponent::open_clip_list(engine::SceneId scene, std::size_t engine_track, engine::ClipId current)
+{
+    const auto index = view().index_of(scene);
+    if (!isVisible() || index >= view().scenes.size() || engine_track >= ui::max_tracks) {
+        return false;
+    }
+    if (strip_ != StripKind::none) {
+        close_strip();
+    }
+    if (put_.latched()) {
+        put_.exit();
+    }
+    list_scene_ = scene;
+    list_track_ = engine_track;
+    list_current_ = current;
+    list_shift_ = false;
+    list_turn_.reset();
+    bring_into_view(index);
+    if (auto* host = clip_list_.getParentComponent()) {
+        clip_list_.setBounds(host->getLocalBounds());
+    }
+    library_revision_ = ~0ull; // read the library afresh
+    poll_library();
+    const auto list = build_list();
+    const auto first = list.first_cursor();
+    const auto colour = [&] {
+        if (list_ != nullptr) {
+            if (const auto pos = list_->position_of(engine_track)) {
+                return theme::track_colour(list_->colour_at(*pos));
+            }
+        }
+        return theme::track_colour(engine_track);
+    }();
+    clip_list_.show_list(list, list_cell_rect(), colour, first);
+    refresh_looks();
+    return true;
+}
+
+void ScenesComponent::close_clip_list()
+{
+    ++load_serial_; // a load in flight lands nowhere
+    if (!clip_list_.is_open()) {
+        return;
+    }
+    clip_list_.hide_list();
+    list_scene_ = engine::no_scene;
+    list_current_ = engine::no_clip;
+    list_shift_ = false;
+    refresh_looks();
+}
+
+void ScenesComponent::poll_library()
+{
+    if (demo_recent_ || library_ == nullptr || library_->revision() == library_revision_) {
+        return;
+    }
+    library_revision_ = library_->revision();
+    library_entries_ = library_->entries();
+    recent_rows_.clear();
+    recent_rows_.reserve(library_entries_.size());
+    for (const auto& e : library_entries_) {
+        recent_rows_.push_back({e.name, e.beats, e.notes, e.kept_at_unix_ms});
+    }
+}
+
+ui::ClipList ScenesComponent::build_list() const
+{
+    ui::ClipListInput in;
+    in.view = &view();
+    in.clips = model_.set_clips();
+    if (list_ != nullptr) {
+        for (std::size_t pos = 0; pos < list_->count(); ++pos) {
+            const auto t = list_->engine_track(pos);
+            ui::ClipListTrack row;
+            row.engine_track = t;
+            row.number = "T" + ui::track_number(pos);
+            row.name = list_->renamed(t) ? list_->custom_name(t) : std::string();
+            row.colour = list_->colour_at(pos);
+            in.tracks.push_back(std::move(row));
+        }
+    } else {
+        in.tracks.push_back({0, "T01", {}, 0});
+    }
+    in.scene = list_scene_;
+    in.track = list_track_;
+    in.current = list_current_;
+    in.recent = recent_rows_;
+    in.now_unix_ms = juce::Time::currentTimeMillis();
+    in.meter = model_.state().transport.set_beats_per_bar;
+    return ui::build_clip_list(in);
+}
+
+juce::Rectangle<int> ScenesComponent::list_cell_rect() const
+{
+    const auto* host = clip_list_.getParentComponent();
+    const auto index = view().index_of(list_scene_);
+    juce::Rectangle<int> r = getLocalBounds().withSizeKeepingCentre(ui::tracks::cell_w, ui::scenes::row_h);
+    if (index >= scroll_.offset() && index < scroll_.offset() + static_cast<std::size_t>(layout_.rows)) {
+        const int row = static_cast<int>(index - scroll_.offset());
+        for (int c = 0; c < layout_.columns; ++c) {
+            if (engine_track_in(c) == std::optional<std::size_t>(list_track_)) {
+                r = to_juce(ui::scene_cell_rect(layout_, row, c));
+                break;
+            }
+        }
+    }
+    return host != nullptr && host != this ? host->getLocalArea(this, r) : r;
+}
+
+void ScenesComponent::refresh_list()
+{
+    poll_library();
+    const auto at = clip_list_.cursor();
+    const auto colour = clip_list_.list_colour();
+    clip_list_.show_list(build_list(), list_cell_rect(), colour, at);
+}
+
+void ScenesComponent::list_move(int delta)
+{
+    clip_list_.set_cursor(ui::clip_list_move(clip_list_.list(), clip_list_.cursor(), delta));
+}
+
+void ScenesComponent::pick_row(std::size_t row)
+{
+    if (!clip_list_.is_open() || row >= clip_list_.list().rows.size()) {
+        return;
+    }
+    const auto r = clip_list_.list().rows[row];
+    if (r.current) {
+        message("NO CHANGE" + juce::String::fromUTF8(" \xc2\xb7 ") + str(r.name) + " STAYS");
+        close_clip_list();
+        return;
+    }
+    if (r.kind != ui::ClipPickKind::recent) {
+        picked(r, nullptr);
+        return;
+    }
+    // RECENT: read from the library first (its thread), then put in.
+    if (demo_recent_ || library_ == nullptr || r.recent >= library_entries_.size()) {
+        clip_list_.set_status(demo_recent_ ? "DEMO ROWS: NOTHING TO LOAD" : "NO CLIP LIBRARY", true);
+        return;
+    }
+    const auto entry = library_entries_[r.recent];
+    clip_list_.set_status("LOADING " + str(entry.name) + "...", false);
+    const std::uint64_t serial = ++load_serial_;
+    library_->load(entry, [safe = juce::Component::SafePointer<ScenesComponent>(this), serial, r](const platform::LoadedClip& l) {
+        juce::MessageManager::callAsync([safe, l, serial, r] {
+            if (safe == nullptr || safe->load_serial_ != serial || !safe->clip_list_.is_open()) {
+                return;
+            }
+            if (!l.ok) {
+                safe->clip_list_.set_status("LOAD FAILED: " + str(l.error), true);
+                return;
+            }
+            safe->picked(r, &l.contents);
+        });
+    });
+}
+
+void ScenesComponent::picked(const ui::ClipListRow& row, const engine::ClipContents* loaded)
+{
+    const auto scene = list_scene_;
+    const auto track = list_track_;
+    const auto result = ui::pick_clip_into(model_, scene, track, row, loaded, model_.state().transport.set_beats_per_bar);
+    if (!result.changed) {
+        clip_list_.set_status("NOTHING CHANGED", true);
+        return;
+    }
+    edited(scene);
+    const auto clip = model_.clip(result.clip);
+    const juce::String name = clip ? str(clip->name()) : str(row.name);
+    const auto dot = juce::String::fromUTF8(" \xc2\xb7 ");
+    juce::String how = row.kind == ui::ClipPickKind::set_clip ? juce::String("SHARED")
+                       : row.kind == ui::ClipPickKind::new_clip ? juce::String("NEW, EMPTY")
+                                                                : juce::String("FROM RECENT CLIPS");
+    message(name + " INTO " + str(ui::scene_title(view(), scene)) + dot + track_text(track) + dot + how +
+            (result.launched ? dot + "LAUNCHES AT THE QUANTIZE" : juce::String()) + dot + shortcut_label("Z") +
+            " UNDOES");
+    close_clip_list();
+}
+
+void ScenesComponent::perform_list(ui::ClipListAction action, bool pressed, float value, bool continuous)
+{
+    using A = ui::ClipListAction;
+    if (action == A::shift) {
+        list_shift_ = pressed; // held
+        return;
+    }
+    if (!clip_list_.is_open()) {
+        return;
+    }
+    const auto& l = clip_list_.list();
+    const auto step = [&](int delta) {
+        if (delta == 0) {
+            return;
+        }
+        if (list_shift_) {
+            auto c = clip_list_.cursor();
+            for (int k = 0; k < std::abs(delta); ++k) {
+                c = ui::clip_list_jump(l, c, delta);
+            }
+            clip_list_.set_cursor(c);
+        } else {
+            list_move(delta);
+        }
+    };
+    if (action == A::turn) {
+        if (continuous) {
+            step(list_turn_.turn(value));
+        }
+        return;
+    }
+    if (!pressed) {
+        return;
+    }
+    const auto jump = [&](ui::ClipListSection s) {
+        if (const auto start = ui::clip_list_start(l, s)) {
+            clip_list_.set_cursor(*start);
+        }
+    };
+    switch (action) {
+    case A::prev: step(-1); break;
+    case A::next: step(1); break;
+    case A::pick: pick_row(clip_list_.cursor()); break;
+    case A::close: close_clip_list(); break;
+    case A::jump_new: jump(ui::ClipListSection::new_clip); break;
+    case A::jump_track: jump(ui::ClipListSection::this_track); break;
+    case A::jump_tracks: jump(ui::ClipListSection::other_tracks); break;
+    case A::jump_recent: jump(ui::ClipListSection::recent); break;
+    case A::turn:
+    case A::shift: break;
+    }
+}
+
+void ScenesComponent::part_hover(const ScenePart& part, bool over)
+{
+    if (part.kind() != Kind::cell) {
+        return;
+    }
+    const int row = over ? part.row() : -1;
+    const int column = over ? part.column() : -1;
+    if (!over && (hover_row_ != part.row() || hover_column_ != part.column())) {
+        return; // another cell took it already
+    }
+    if (row != hover_row_ || column != hover_column_) {
+        hover_row_ = row;
+        hover_column_ = column;
+        refresh_looks();
+    }
 }
 
 void ScenesComponent::scroll_rows(int rows)
@@ -1116,6 +1430,29 @@ bool ScenesComponent::key_pressed(const juce::KeyPress& key)
     };
     if (mods.isAltDown()) {
         return false;
+    }
+    // The clip list (issue #328): Esc closes, ▲ ▼ move the cursor (Shift: a
+    // section), PageUp / PageDown a page, Enter picks.
+    if (clip_list_.is_open() && !shortcut_down(mods) && !command_key_down(mods)) {
+        if (code == juce::KeyPress::escapeKey) {
+            close_clip_list();
+            return true;
+        }
+        if (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) {
+            const int dir = code == juce::KeyPress::upKey ? -1 : 1;
+            const auto& l = clip_list_.list();
+            clip_list_.set_cursor(mods.isShiftDown() ? ui::clip_list_jump(l, clip_list_.cursor(), dir)
+                                                     : ui::clip_list_move(l, clip_list_.cursor(), dir));
+            return true;
+        }
+        if (code == juce::KeyPress::pageUpKey || code == juce::KeyPress::pageDownKey) {
+            list_move((code == juce::KeyPress::pageUpKey ? -1 : 1) * std::max(1, clip_list_.placement().rows - 1));
+            return true;
+        }
+        if (code == juce::KeyPress::returnKey) {
+            pick_row(clip_list_.cursor()); // an auto-repeat finds the list closed
+            return true;
+        }
     }
     if (shortcut_down(mods)) { // Cmd on a Mac (issue #269)
         if (code == '.' || code == '>') {
@@ -1233,6 +1570,32 @@ void ScenesComponent::show_demo(const ui::ScenesDemo& demo, const ui::ScenesDemo
     if (demo.cell_strip_scene >= 0 && static_cast<std::size_t>(demo.cell_strip_scene) < setup.scenes.size()) {
         clipboard_ = setup.clips.empty() ? engine::no_clip : setup.clips.front();
         open_cell_strip(setup.scenes[static_cast<std::size_t>(demo.cell_strip_scene)], 1);
+    }
+    if (demo.new_scene) {
+        bring_into_view(view().scenes.size()); // the newest and + SCENE in view
+    }
+    if (demo.pick_scene >= 0 && static_cast<std::size_t>(demo.pick_scene) < setup.scenes.size()) {
+        // Issue #328: the clip list open, with the demo's RECENT CLIPS rows.
+        demo_recent_ = true;
+        recent_rows_.clear();
+        for (const auto& r : ui::demo_recent_clip_rows(juce::Time::currentTimeMillis())) {
+            recent_rows_.push_back({r.name, r.bars * engine::clip_beats_per_bar, r.notes, r.kept_at_unix_ms});
+        }
+        const auto scene = setup.scenes[static_cast<std::size_t>(demo.pick_scene)];
+        std::size_t track = static_cast<std::size_t>(std::max(0, demo.pick_track));
+        if (demo.pick_track < 0) { // the row's last empty cell on screen
+            const auto* row = view().find(scene);
+            for (int c = layout_.columns - 1; c >= 0 && row != nullptr; --c) {
+                const auto t = engine_track_in(c);
+                if (t && (*t >= row->contents.slots.size() || row->contents.slots[*t] == engine::no_clip)) {
+                    track = *t;
+                    break;
+                }
+            }
+        }
+        if (open_clip_list(scene, track)) {
+            clip_list_.set_cursor(static_cast<std::size_t>(std::max(0, demo.pick_cursor)));
+        }
     }
     refresh_looks();
 }
@@ -1581,12 +1944,25 @@ void ScenesComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, cons
     ctx.blink_on = blink_on();
     ctx.put = put_.active();
     ctx.put_clip = put_clip();
+    if (hover_row_ == part.row() && hover_column_ == part.column()) {
+        ctx.hover_scene = *i;
+        ctx.hover_track = *t;
+    }
     const auto l = ui::scene_cell_look(view(), *i, *t, model_.state(), ctx);
     const juce::Colour c = column_colour(part.column());
     const auto rf = r.toFloat();
     if (l.kind == ui::SceneCellKind::empty) {
-        g.setColour(c.withAlpha(0.2f)); // a hairline at 20%
-        g.drawRect(r, 1);
+        if (l.invite) {
+            // ADR 0362: the newest scene's, or under the pointer: a dashed
+            // "+ CLIP" in the track's colour (a tap opens the clip list).
+            g.setColour(c.withAlpha(0.6f));
+            theme::dashed_frame(g, rf.reduced(0.5f), 5.0f, 3.0f);
+            text(g, str(l.name), r, c.withAlpha(0.85f), 15.0f, juce::Justification::centred);
+        } else {
+            g.setColour(c.withAlpha(0.2f)); // a hairline at 20%, a small dim +
+            g.drawRect(r, 1);
+            text(g, str(l.name), r, c.withAlpha(0.35f), 16.0f, juce::Justification::centred);
+        }
         return;
     }
     if (l.kind == ui::SceneCellKind::put_target) {

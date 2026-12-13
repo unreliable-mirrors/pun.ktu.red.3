@@ -17,6 +17,7 @@
 #include <pun/ui/master_tab.hpp>
 #include <pun/ui/midi_fx_row.hpp>
 #include <pun/ui/modulators.hpp>
+#include <pun/ui/scene_clip_list.hpp>
 #include <pun/ui/scenes_view.hpp>
 #include <pun/ui/shape.hpp>
 #include <pun/ui/shape_controls.hpp>
@@ -138,6 +139,10 @@ std::vector<std::string> every_app_action()
     // SCENES.
     for (int k = 0; k <= static_cast<int>(u::SceneActionKind::add); ++k) {
         add(u::scene_action_name({static_cast<u::SceneActionKind>(k), 3, 2}));
+    }
+    // A cell's clip list (issue #328).
+    for (std::size_t i = 0; i < u::clip_list_action_count; ++i) {
+        add(std::string(u::clip_list_action_name(static_cast<u::ClipListAction>(i))));
     }
     // The SONG CHAIN and EXPORT.
     for (std::size_t i = 0; i < u::chain_action_count; ++i) {

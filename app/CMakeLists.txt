@@ -97,6 +97,8 @@ add_library(ui_controls STATIC
     src/ui/ModBrackets.h
     src/ui/SaveSound.cpp
     src/ui/SaveSound.h
+    src/ui/SceneClipList.cpp
+    src/ui/SceneClipList.h
     src/ui/Scenes.cpp
     src/ui/Scenes.h
     src/ui/SetSession.cpp

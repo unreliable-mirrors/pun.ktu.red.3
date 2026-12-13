@@ -70,6 +70,46 @@ void ViewModel::refresh_scenes()
     scenes_.deleted = engine_.deleted_scenes();
 }
 
+ViewModel::SceneClip ViewModel::scene_clip_of(engine::ClipId id, const engine::Clip& clip, std::size_t uses) const
+{
+    SceneClip c;
+    c.id = id;
+    c.version = clip.version();
+    c.name = clip.name();
+    // In bars of the set's meter (ADR 0323); the thumbnail is its first bar.
+    const std::uint32_t meter = engine_.set_meter();
+    c.beats = clip.beats();
+    c.beats_per_bar = meter;
+    c.bars = engine::bars_holding(c.beats, meter);
+    c.uses = uses;
+    c.linked = engine_.clip_linked(id);
+    c.quantize = clip.quantize();
+    constexpr engine::ClipTick sixteenth = engine::ticks_per_beat / 4;
+    c.first_bar_steps = std::min<std::uint32_t>(meter * 4, static_cast<std::uint32_t>(c.first_bar.size()));
+    for (const auto& note : clip.notes()) {
+        if (const engine::ClipTick step = note.start / sixteenth; step < c.first_bar_steps) {
+            c.first_bar[static_cast<std::size_t>(step)] = true;
+        }
+    }
+    return c;
+}
+
+std::vector<ViewModel::SceneClip> ViewModel::set_clips() const
+{
+    std::vector<SceneClip> clips;
+    const auto ids = engine_.clip_store().ids(); // ascending
+    clips.reserve(ids.size());
+    for (const auto id : ids) {
+        const auto clip = engine_.clip_store().get(id);
+        if (!clip) {
+            continue;
+        }
+        const auto* shown = scenes_.clip(id); // the grid's: its uses counted
+        clips.push_back(scene_clip_of(id, *clip, shown != nullptr ? shown->uses : 0));
+    }
+    return clips;
+}
+
 void ViewModel::refresh_scene_clips()
 {
     // Every clip in a slot or on a track, with its uses counted as
@@ -103,26 +143,7 @@ void ViewModel::refresh_scene_clips()
         if (!clip) {
             continue;
         }
-        SceneClip c;
-        c.id = id;
-        c.version = clip->version();
-        c.name = clip->name();
-        // In bars of the set's meter (ADR 0323); the thumbnail is its first bar.
-        const std::uint32_t meter = engine_.set_meter();
-        c.beats = clip->beats();
-        c.beats_per_bar = meter;
-        c.bars = engine::bars_holding(c.beats, meter);
-        c.uses = n;
-        c.linked = engine_.clip_linked(id);
-        c.quantize = clip->quantize();
-        constexpr engine::ClipTick sixteenth = engine::ticks_per_beat / 4;
-        c.first_bar_steps = std::min<std::uint32_t>(meter * 4, static_cast<std::uint32_t>(c.first_bar.size()));
-        for (const auto& note : clip->notes()) {
-            if (const engine::ClipTick step = note.start / sixteenth; step < c.first_bar_steps) {
-                c.first_bar[static_cast<std::size_t>(step)] = true;
-            }
-        }
-        clips.push_back(std::move(c));
+        clips.push_back(scene_clip_of(id, *clip, n));
     }
     scenes_.clips = std::move(clips);
     // AUTO lengths follow their clips.
