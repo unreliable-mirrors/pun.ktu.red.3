@@ -64,7 +64,8 @@
 //                        (empty, n1-n4, arp, arpmod, arpmodoff, chord, armed, offset, off, bypass, latch, edit, add, replace)
 //   --demo-clip-bar=<s>  debug: a sound and a clip on the selected track in a CLIP BAR state (steps, empty,
 //                        playing, armed, rec, linked, copy, recent, undo, heard; issue #85; quarter,
-//                        half, bar: steps at 1/4, 1/2, 1 BAR, issue #132)
+//                        half, bar: steps at 1/4, 1/2, 1 BAR, issue #132; veldrag, veldrag-lane:
+//                        a velocity drag held, its VEL tag, issue #331)
 //   --demo-track-fx=<s>  debug: effects and channel settings on the selected track (engine state), TRACK FX
 //                        (F2) latched, meters in the view state (empty, n4, tremolo, distortion, bitcrusher, lofi, autopan, ratemod, delayreverb, eq,
 //                        filter, comp, mix, mute, cue, clip, bypass, off, edit, add, replace; issue #86;

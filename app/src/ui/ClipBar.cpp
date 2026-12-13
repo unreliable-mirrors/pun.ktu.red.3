@@ -522,6 +522,7 @@ void ClipBarComponent::apply_layout()
     hint_look_.clear();
     apply_learn_mode();
     refresh(now_ms_);
+    update_tag(); // a drag's tag follows its cell
     repaint();
 }
 
@@ -1335,6 +1336,17 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
 
 void ClipBarComponent::paintOverChildren(juce::Graphics& g)
 {
+    // ADR 0365: a velocity drag's VEL tag, over the neighbouring cells, in
+    // the track's colour inverted (a background edge parts it from cells
+    // of the same colour).
+    if (!tag_rect_.isEmpty() && g.clipRegionIntersects(tag_rect_)) {
+        g.setColour(theme::background);
+        g.fillRect(tag_rect_);
+        g.setColour(colour_);
+        g.fillRect(tag_rect_.reduced(2));
+        g.setFont(theme::font(ui::clip_bar::tag_text_px));
+        text_cache::draw(g, tag_text_, tag_rect_.reduced(4, 0), juce::Justification::centred, false, theme::background);
+    }
     if (!learning()) {
         return;
     }
@@ -1503,7 +1515,9 @@ void ClipBarComponent::element_down(const Element& el)
     if (el.kind != Kind::cell && el.kind != Kind::lane_cell) {
         return;
     }
-    drag_ = {};
+    drag_.end();
+    drag_el_ = el;
+    update_tag();
     drag_column_ = el.index;
     length_drag_ = false;
     edge_hold_.reset();
@@ -1563,9 +1577,51 @@ void ClipBarComponent::element_drag(const Element& el, const juce::MouseEvent& e
         length_column_ = column;
         drag_length(true, now_ms_);
     } else if (axis == ui::CellDrag::Axis::velocity) {
-        const std::uint8_t vel = drag_.velocity_for(dy);
-        drag_.sent = edit(engine::ClipEdit::velocity_of(drag_.pitch, drag_.start_step, vel), drag_.sent) || drag_.sent;
-        ui_.touch_row(drag_.pitch);
+        drag_velocity(dy);
+    }
+}
+
+void ClipBarComponent::drag_velocity(float dy)
+{
+    const std::uint8_t vel = drag_.move_velocity(dy);
+    drag_.sent = edit(engine::ClipEdit::velocity_of(drag_.pitch, drag_.start_step, vel), drag_.sent) || drag_.sent;
+    ui_.touch_row(drag_.pitch);
+    update_tag();
+}
+
+std::optional<ui::VelocityTag> ClipBarComponent::velocity_tag() const
+{
+    const auto vel = drag_.tag_velocity();
+    if (!vel || !drag_el_ || height_ == ui::BottomHeight::folded) {
+        return std::nullopt;
+    }
+    const auto i = static_cast<std::size_t>(drag_el_->index);
+    if (drag_el_->kind == Kind::cell) {
+        return ui::velocity_tag(layout_, layout_.cell(static_cast<std::size_t>(drag_el_->row), i), *vel);
+    }
+    if (drag_el_->kind == Kind::lane_cell && !layout_.lane.empty()) {
+        return ui::velocity_tag(layout_, layout_.lane_cell(i), *vel);
+    }
+    return std::nullopt;
+}
+
+void ClipBarComponent::update_tag()
+{
+    const auto t = velocity_tag();
+    const auto rect = t ? to_juce(t->box) : juce::Rectangle<int>();
+    const auto text = t ? juce::String(t->text) : juce::String();
+    if (rect == tag_rect_ && text == tag_text_) {
+        return;
+    }
+    // The bar repaints the old and the new tag's area: the parts under it,
+    // then the tag over them (paintOverChildren).
+    if (!tag_rect_.isEmpty()) {
+        repaint(tag_rect_);
+    }
+    tag_rect_ = rect;
+    tag_text_ = text;
+    if (!tag_rect_.isEmpty()) {
+        repaint(tag_rect_);
     }
 }
 
@@ -1610,8 +1666,11 @@ void ClipBarComponent::element_up(const Element& el, const juce::MouseEvent& e, 
 {
     length_drag_ = false;
     edge_hold_.reset();
+    // The drag ends: its VEL tag goes (ADR 0365).
+    drag_.end();
+    drag_el_.reset();
+    update_tag();
     if (release != ui::PressGesture::Release::tap) {
-        drag_ = {};
         return;
     }
     switch (el.kind) {
@@ -2085,6 +2144,33 @@ void ClipBarComponent::show_demo(const ui::ClipBarDemo& demo)
     }
     if (demo.recent) {
         open_recent(true);
+    }
+    if (demo.vel_drag) {
+        // ADR 0365: a velocity drag held down on a note mid-grid (the second
+        // row's first start from the 5th step), or on the lane's.
+        (void)model_.update(now_ms_);
+        refresh(now_ms_);
+        std::optional<Element> el;
+        for (std::size_t r = cells_.size() > 1 ? 1 : 0; r < cells_.size() && !el; ++r) {
+            for (std::size_t i = 4; i < cells_[r].size() && !el; ++i) {
+                if (cells_[r][i].kind == ui::StepKind::start) {
+                    el = Element{Kind::cell, static_cast<int>(i), static_cast<int>(r)};
+                }
+            }
+        }
+        const auto row = el ? ui_.row_offset() + static_cast<std::size_t>(el->row) : rows_.size();
+        if (demo.vel_drag_lane && lane_part_->isVisible() && row < rows_.size()) {
+            // The lane shows that note's row; the drag on its lane cell.
+            ui_.touch_row(rows_[row].pitch);
+            refresh(now_ms_);
+            el = Element{Kind::lane_cell, el->index, 0};
+        }
+        if (el) {
+            element_down(*el);
+            const float dy = 30.0f; // down: softer
+            (void)drag_.decide(0.0f, dy);
+            drag_velocity(dy);
+        }
     }
     refresh(now_ms_);
 }

@@ -268,7 +268,36 @@ struct CellDrag {
     [[nodiscard]] std::uint32_t length_at(std::uint32_t step, std::uint32_t clip_steps) const noexcept;
     // The velocity for a pointer `dy` px below the press (up is louder).
     [[nodiscard]] std::uint8_t velocity_for(float dy) const noexcept;
+
+    // ADR 0365: a velocity drag's value for `dy` (velocity_for), kept as
+    // the one the VEL tag shows.
+    std::uint8_t move_velocity(float dy) noexcept;
+    // The value the tag shows: while a velocity drag lasts and has moved
+    // (nullopt: no tag).
+    [[nodiscard]] std::optional<std::uint8_t> tag_velocity() const noexcept;
+    // The drag ends (or a new press starts one): the tag goes.
+    void end() noexcept { *this = CellDrag{}; }
+
+private:
+    std::uint8_t shown_ = 0; // the value last moved to (0: none yet)
 };
+
+// ADR 0365: the tag a velocity drag shows over the dragged cell, "VEL 96".
+namespace clip_bar {
+inline constexpr int tag_w = 96;
+inline constexpr int tag_h = 30;
+inline constexpr int tag_gap = 2;       // between the tag and its cell
+inline constexpr float tag_text_px = 20.0f; // stage-readable (at least 14)
+} // namespace clip_bar
+struct VelocityTag {
+    Rect box;          // in the bar
+    std::string text;  // "VEL 96"
+};
+[[nodiscard]] std::string velocity_tag_text(std::uint8_t velocity);
+// The tag of `cell` (a grid or lane cell, in the bar): centred above it, or
+// below it when there's no room above within the rows (the grid's rows from
+// row_y, then the lane); kept inside the grid's width and its rows' height.
+[[nodiscard]] VelocityTag velocity_tag(const ClipBarLayout& layout, Rect cell, std::uint8_t velocity);
 
 // A length drag held at the grid's edge (ADR 0190): after hold_ms there the
 // view moves on by half a page, and again after every hold_ms more.
@@ -545,6 +574,10 @@ struct ClipBarDemo {
     bool recent = false;     // RECENT CLIPS open
     bool undo = false;       // a few edits to undo
     bool heard = false;      // notes heard, not in the clip
+    // ADR 0365: a velocity drag held on a note, its VEL tag showing:
+    // "veldrag" on a grid cell, "veldrag-lane" on the lane (with --bottom=400).
+    bool vel_drag = false;
+    bool vel_drag_lane = false;
     // The demo clip's STEP: "quarter", "half" and "bar" show "steps" at
     // 1/4, 1/2 and 1 BAR (ADR 0152).
     engine::StepLength step = engine::StepLength::sixteenth;

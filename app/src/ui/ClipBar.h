@@ -142,6 +142,9 @@ public:
     [[nodiscard]] const ui::ClipBarUi& bar_ui() const noexcept { return ui_; }
     [[nodiscard]] ClipPart* part(ClipPart::Kind kind, int index = 0, int row = 0) noexcept;
     [[nodiscard]] const std::vector<ui::ClipRow>& rows() const noexcept { return rows_; }
+    // ADR 0365: the VEL tag of the velocity drag on now, in the bar
+    // (nullopt: none).
+    [[nodiscard]] std::optional<ui::VelocityTag> velocity_tag() const;
 
     // Debug (--demo-clip-bar): the demo's own pieces (heard notes, RECENT
     // CLIPS rows) and a few edits to undo.
@@ -248,6 +251,13 @@ private:
         int row = 0;
     };
     std::optional<Element> pressed_;
+    // The cell or lane cell the drag is on, and the VEL tag painted over the
+    // parts (ADR 0365; empty: none): a change repaints the old and new tag.
+    std::optional<Element> drag_el_;
+    juce::Rectangle<int> tag_rect_;
+    juce::String tag_text_;
+    void update_tag();
+    void drag_velocity(float dy); // a velocity drag `dy` px below the press
     [[nodiscard]] std::optional<Element> element_at(const ClipPart& part, juce::Point<int> at) const;
     void paint_element(juce::Graphics& g, ClipPart::Kind kind, int index, int row, juce::Rectangle<int> r) const;
     [[nodiscard]] juce::String element_look(ClipPart::Kind kind, int index, int row, double now_ms) const;

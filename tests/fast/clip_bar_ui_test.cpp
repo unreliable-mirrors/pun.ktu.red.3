@@ -116,6 +116,87 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
     tap(*bar.part(ClipPart::Kind::undo));
     CHECK(model.clip_bar().undo == 2);
     CHECK(std::find_if(notes().begin(), notes().end(), [](const ClipNote& x) { return x.pitch == 60; })->velocity == 100);
+
+    // ADR 0365: while a velocity drag lasts, a VEL tag over the cell shows
+    // the value written, live; it goes at the drag's end. A length drag
+    // shows none.
+    {
+        const juce::ModifierKeys held(juce::ModifierKeys::leftButtonModifier);
+        const auto c3_velocity = [&] {
+            return std::find_if(notes().begin(), notes().end(), [](const ClipNote& x) { return x.pitch == 60; })->velocity;
+        };
+        const auto g3_velocity = [&] {
+            return std::find_if(notes().begin(), notes().end(), [](const ClipNote& x) { return x.pitch == 67 && x.start == 960; })->velocity;
+        };
+        const auto from = cell(1, 0);
+        mouse(from, held);
+        CHECK_FALSE(bar.velocity_tag());
+        mouse(from + juce::Point<int>(0, 15), held);
+        mouse(from + juce::Point<int>(0, 30), held); // down 30 px: 100 - 25.4
+        frame();
+        REQUIRE(bar.velocity_tag());
+        CHECK(bar.velocity_tag()->text == "VEL 75");
+        CHECK(c3_velocity() == 75);
+        const auto c3_cell = bar.bar_layout().cell(1, 0);
+        CHECK(bar.velocity_tag()->box.bottom() < c3_cell.y); // above (C3 isn't the top row)
+        mouse(from + juce::Point<int>(0, -400), held);
+        frame();
+        CHECK(bar.velocity_tag()->text == "VEL 127");
+        mouse(from + juce::Point<int>(0, 400), held);
+        frame();
+        CHECK(bar.velocity_tag()->text == "VEL 1");
+        CHECK(c3_velocity() == 1);
+        mouse(from + juce::Point<int>(0, 400), juce::ModifierKeys());
+        frame();
+        CHECK_FALSE(bar.velocity_tag());
+        tap(*bar.part(ClipPart::Kind::undo)); // one undo step
+        CHECK(c3_velocity() == 100);
+
+        // The top row (G3): below its cell.
+        const auto g3 = cell(0, 4);
+        mouse(g3, held);
+        mouse(g3 + juce::Point<int>(0, -20), held);
+        frame();
+        REQUIRE(bar.velocity_tag());
+        CHECK(bar.velocity_tag()->box.y > bar.bar_layout().cell(0, 4).bottom());
+        mouse(g3 + juce::Point<int>(0, -20), juce::ModifierKeys());
+        frame();
+        CHECK_FALSE(bar.velocity_tag());
+        tap(*bar.part(ClipPart::Kind::undo));
+
+        // A length drag: no tag.
+        mouse(g3, held);
+        mouse(g3 + juce::Point<int>(20, 0), held);
+        frame();
+        CHECK_FALSE(bar.velocity_tag());
+        mouse(g3 + juce::Point<int>(20, 0), juce::ModifierKeys());
+        frame();
+
+        // The lane at 400: the tag above the lane's cell (G3, the row last touched; its note at step 5).
+        window.setSize(1096, 400);
+        bar.setBounds(0, 0, 1096, 400);
+        bar.set_height(pun::ui::BottomHeight::grown);
+        frame();
+        REQUIRE_FALSE(bar.bar_layout().lane.empty());
+        const auto lane_cell = bar.bar_layout().lane_cell(4);
+        const auto lane_at = at(lane_cell);
+        mouse(lane_at, held);
+        mouse(lane_at + juce::Point<int>(0, -12), held); // up 12 px: 100 + 10.2
+        frame();
+        REQUIRE(bar.velocity_tag());
+        CHECK(bar.velocity_tag()->text == "VEL 110");
+        CHECK(bar.velocity_tag()->box.bottom() < lane_cell.y);
+        CHECK(g3_velocity() == 110);
+        mouse(lane_at + juce::Point<int>(0, -12), juce::ModifierKeys());
+        frame();
+        CHECK_FALSE(bar.velocity_tag());
+        tap(*bar.part(ClipPart::Kind::undo));
+        CHECK(g3_velocity() == 100);
+        window.setSize(1096, 220);
+        bar.setBounds(0, 0, 1096, 220);
+        bar.set_height(pun::ui::BottomHeight::normal);
+        frame();
+    }
     // ×2 (a header tile): 2 bars.
     tap(*bar.part(ClipPart::Kind::header, static_cast<int>(pun::ui::ClipHeaderTile::double_len)));
     CHECK(model.clip_bar().shown->beats() == 8);

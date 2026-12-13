@@ -521,6 +521,46 @@ std::uint8_t CellDrag::velocity_for(float dy) const noexcept
     return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v)), 1, 127));
 }
 
+std::uint8_t CellDrag::move_velocity(float dy) noexcept
+{
+    shown_ = velocity_for(dy);
+    return shown_;
+}
+
+std::optional<std::uint8_t> CellDrag::tag_velocity() const noexcept
+{
+    if (axis != Axis::velocity || shown_ == 0) {
+        return std::nullopt;
+    }
+    return shown_;
+}
+
+std::string velocity_tag_text(std::uint8_t velocity)
+{
+    return "VEL " + std::to_string(std::clamp<int>(velocity, 1, 127));
+}
+
+VelocityTag velocity_tag(const ClipBarLayout& layout, Rect cell, std::uint8_t velocity)
+{
+    using namespace clip_bar;
+    VelocityTag t;
+    t.text = velocity_tag_text(velocity);
+    // The room: the grid's width, its rows and the lane (not the header).
+    const int left = layout.grid.x;
+    const int right = layout.grid.right();
+    const int top = layout.row_y;
+    const int bottom = std::max(top + tag_h, layout.grid.bottom());
+    int x = cell.x + cell.w / 2 - tag_w / 2;
+    x = std::max(left, std::min(x, right - tag_w));
+    int y = cell.y - tag_gap - tag_h;
+    if (y < top) {
+        y = cell.bottom() + tag_gap; // no room above: below
+    }
+    y = std::max(top, std::min(y, bottom - tag_h));
+    t.box = {x, y, tag_w, tag_h};
+    return t;
+}
+
 // ---------------------------------------------------------------------------
 // Text
 
@@ -999,6 +1039,11 @@ std::optional<ClipBarDemo> parse_clip_bar_demo(std::string_view name)
         d.undo = true;
     } else if (name == "heard") {
         d.heard = true;
+    } else if (name == "veldrag") {
+        d.vel_drag = true;
+    } else if (name == "veldrag-lane") {
+        d.vel_drag = true;
+        d.vel_drag_lane = true;
     } else {
         return std::nullopt;
     }

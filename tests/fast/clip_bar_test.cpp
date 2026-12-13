@@ -1101,3 +1101,100 @@ TEST_CASE("clip bar: a length drag held at the grid's edge moves the view on (AD
     // Back: dragged left of the start, at least a step.
     CHECK(d.length_at(0, steps) == 1);
 }
+
+TEST_CASE("clip bar: a velocity drag shows VEL and its value, placed by its cell, gone at the end (ADR 0365)",
+          "[ui][clip_bar]")
+{
+    using pun::ui::CellDrag;
+    namespace cb = pun::ui::clip_bar;
+    // The text and the value, up and down, clamped at 1 and 127.
+    CellDrag d;
+    d.first_velocity = 100;
+    CHECK_FALSE(d.tag_velocity()); // no drag yet
+    CHECK(d.decide(0.0f, -9.0f) == CellDrag::Axis::velocity);
+    CHECK_FALSE(d.tag_velocity()); // decided, not moved: nothing written yet
+    CHECK(d.move_velocity(-30.0f) == 125);
+    REQUIRE(d.tag_velocity());
+    CHECK(*d.tag_velocity() == 125);
+    CHECK(pun::ui::velocity_tag_text(*d.tag_velocity()) == "VEL 125");
+    CHECK(d.move_velocity(30.0f) == 75); // down: softer
+    CHECK(*d.tag_velocity() == 75);
+    CHECK(d.move_velocity(-400.0f) == 127);
+    CHECK(pun::ui::velocity_tag_text(*d.tag_velocity()) == "VEL 127");
+    CHECK(d.move_velocity(400.0f) == 1);
+    CHECK(pun::ui::velocity_tag_text(*d.tag_velocity()) == "VEL 1");
+    CHECK(pun::ui::velocity_tag_text(0) == "VEL 1");
+    CHECK(pun::ui::velocity_tag_text(200) == "VEL 127");
+    // Gone at the end of the drag.
+    d.end();
+    CHECK_FALSE(d.tag_velocity());
+    CHECK(d.axis == CellDrag::Axis::none);
+    // A length drag shows none.
+    CellDrag l;
+    l.first_velocity = 100;
+    CHECK(l.decide(9.0f, 0.0f) == CellDrag::Axis::length);
+    CHECK_FALSE(l.tag_velocity());
+    // A lane drag is velocity from the press (the component sets the axis).
+    CellDrag lane;
+    lane.first_velocity = 64;
+    lane.axis = CellDrag::Axis::velocity;
+    CHECK_FALSE(lane.tag_velocity());
+    (void)lane.move_velocity(-15.0f);
+    CHECK(lane.tag_velocity() == std::optional<std::uint8_t>{77});
+
+    CHECK(cb::tag_text_px >= 14.0f); // stage-readable
+    // Placement at 1280 and 1920, 220 and 400 (with the lane).
+    for (const int width : {1280 - 184, 1920 - 184}) {
+        for (const BottomHeight h : {BottomHeight::normal, BottomHeight::grown}) {
+            CAPTURE(width, static_cast<int>(h));
+            const auto layout = pun::ui::layout_clip_bar(width, h);
+            REQUIRE(layout.rows >= 3);
+            const auto in_room = [&](const pun::ui::Rect& r) {
+                return r.x >= layout.grid.x && r.right() <= layout.grid.right() && r.y >= layout.row_y &&
+                       r.bottom() <= layout.grid.bottom() && inside(r, width, static_cast<int>(h));
+            };
+            // A cell mid-grid: centred just above it, the tag's text.
+            const auto mid = layout.cell(1, 7);
+            const auto t = pun::ui::velocity_tag(layout, mid, 96);
+            CHECK(t.text == "VEL 96");
+            CHECK(t.box.w == cb::tag_w);
+            CHECK(t.box.h == cb::tag_h);
+            CHECK(t.box.bottom() == mid.y - cb::tag_gap);
+            CHECK(t.box.x + t.box.w / 2 == mid.x + mid.w / 2);
+            CHECK(in_room(t.box));
+            // The top row: no room above (the header and ruler aren't the
+            // rows), so below the cell.
+            for (const std::size_t i : {std::size_t{0}, std::size_t{7}, layout.cells - 1}) {
+                const auto top = layout.cell(0, i);
+                const auto tt = pun::ui::velocity_tag(layout, top, 64);
+                CHECK(tt.box.y == top.bottom() + cb::tag_gap);
+                CHECK_FALSE(overlaps(tt.box, top));
+                CHECK(in_room(tt.box));
+            }
+            // The edges: the first and the last column stay inside the grid.
+            const auto first = pun::ui::velocity_tag(layout, layout.cell(2, 0), 1);
+            CHECK(first.box.x >= layout.grid.x);
+            CHECK(in_room(first.box));
+            const auto last_cell = layout.cell(2, layout.cells - 1);
+            const auto last = pun::ui::velocity_tag(layout, last_cell, 127);
+            CHECK(in_room(last.box));
+            CHECK(last.box.right() <= layout.grid.right());
+            CHECK(last.box.bottom() == last_cell.y - cb::tag_gap);
+            // A cell at the bar's very edge (not one the layout makes): kept in.
+            const auto edge = pun::ui::velocity_tag(layout, {layout.grid.right() - 10, layout.row_y + 100, 10, 46}, 5);
+            CHECK(edge.box.right() == layout.grid.right());
+            const auto edge_l = pun::ui::velocity_tag(layout, {layout.grid.x, layout.row_y + 100, 10, 46}, 5);
+            CHECK(edge_l.box.x == layout.grid.x);
+            // The lane at 400: above its cell (over the last row), inside.
+            if (h == BottomHeight::grown) {
+                REQUIRE_FALSE(layout.lane.empty());
+                for (const std::size_t i : {std::size_t{0}, std::size_t{5}, layout.cells - 1}) {
+                    const auto lc = layout.lane_cell(i);
+                    const auto lt = pun::ui::velocity_tag(layout, lc, 100);
+                    CHECK(lt.box.bottom() == lc.y - cb::tag_gap);
+                    CHECK(in_room(lt.box));
+                }
+            }
+        }
+    }
+}
