@@ -118,6 +118,7 @@ pun_add_test_suite(tests_fast fast
     fast/sound_channels_test.cpp
     fast/vari_test.cpp
     fast/offset_test.cpp
+    fast/offset_slide_test.cpp
     fast/tremolo_test.cpp
     fast/distortion_test.cpp
     fast/bitcrusher_test.cpp

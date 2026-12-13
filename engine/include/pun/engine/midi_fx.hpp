@@ -99,8 +99,11 @@ struct MidiFxStep {
 // not ended yet): the instrument keeps that note's voice and slides its
 // pitch, from wherever it is now, to `pitch` over `glide_frames` frames
 // (0: at once). GLIDE sends the note off of `glide_from` right after.
-// OFFSET passes the mark on, transposed; the other effects make notes of
-// their own, without it.
+// OFFSET passes the mark on, transposed, and sends marked notes of its own
+// when it moves held notes (ADR 0358). GLIDE passes a mark from a key it
+// holds on (the new pitch takes the old key's place), and ARP takes the
+// new pitch in place of the old in its notes; the other effects make notes
+// of their own, without it.
 struct MidiNote {
     std::uint8_t pitch = 0;
     float velocity = 0.0f; // 0..1 (a note off's is 0)
@@ -559,35 +562,57 @@ private:
 // The semitone offset (issue #57, ADR 0059). Each note out moved by:
 //   offset  -24 .. 24 semitones (rounded; default 0);
 //   mode    0 SEMITONES (default); 1 OCTAVES: the offset snapped to the
-//           nearest whole octave (-24, -12, 0, 12, 24; 6 goes to 12).
+//           nearest whole octave (-24, -12, 0, 12, 24; 6 goes to 12);
+//   slide   0 .. 2000 ms (default 80; issue #323, ADR 0358): how long a
+//           held note takes to slide to a new shift.
 // A note pushed outside 0..127 is dropped, and so is its note off. A note
 // off goes to the pitch its note on went out at, whatever the offset is
 // now: each key keeps the pitches of its note ons still held (up to 8, the
-// last ended first; more are dropped, with their note offs).
+// last ended first; more are dropped, with their note offs), and their
+// velocities.
+// Held notes follow the shift (ADR 0358): when the shift changes (its
+// parameters, or their modulation once the rounded shift changes), the next
+// advance() moves every held note to its key + the new shift, as GLIDE does
+// (MidiNote::glide_from): the new pitch's note on, marked legato from the
+// pitch it went out at, glide_frames = SLIDE (0: at once), then the old
+// pitch's note off. A note whose new pitch is outside 0..127 is stopped (its
+// note off); one back in range starts again, unmarked. reset() (OFF,
+// BYPASS, delete) forgets the move.
 class OffsetMidiEffect final : public MidiEffect {
 public:
-    enum Param : std::size_t { offset = 0, mode = 1 };
+    enum Param : std::size_t { offset = 0, mode = 1, slide = 2 };
     enum Mode : int { semitones = 0, octaves = 1 };
     static constexpr int max_offset = 24;
     static constexpr std::size_t depth = 8;
+    static constexpr float max_slide_ms = 2000.0f;
+    static constexpr float default_slide_ms = 80.0f; // GLIDE's default TIME
 
-    [[nodiscard]] static MidiFxParams defaults() noexcept { return MidiFxParams{}; }
+    [[nodiscard]] static MidiFxParams defaults() noexcept;
     // "SEMITONES", "OCTAVES".
     [[nodiscard]] static const char* mode_name(int mode_index) noexcept;
     // The shift in semitones for an offset and mode.
     [[nodiscard]] static int shift_of(float offset_value, int mode_index) noexcept;
+    // SLIDE in frames at `sample_rate`.
+    [[nodiscard]] std::uint32_t slide_frames(double sample_rate) const noexcept;
 
     OffsetMidiEffect() noexcept { reset(); }
     void reset() noexcept override;
     void set_params(const MidiFxParams& params) noexcept override;
     void note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept override;
+    void advance(const MidiFxTime& time, MidiNoteOut& out) noexcept override;
+    [[nodiscard]] std::int64_t next_due() const noexcept override { return move_due_ ? 0 : midi_fx_never; }
     [[nodiscard]] int shift() const noexcept { return shift_; }
 
 private:
     int shift_ = 0;
+    int moved_shift_ = 0;   // the shift the held notes went out at (as of the last move)
+    float slide_ms_ = default_slide_ms;
+    bool move_due_ = false; // the shift changed with notes held: they move at the next advance()
     std::array<std::array<std::int16_t, depth>, 128> sent_{}; // per key: its held note ons' pitches (-1: dropped)
+    std::array<std::array<float, depth>, 128> velocity_{};    // ... and velocities
     std::array<std::uint8_t, 128> held_{};                    // ... how many
     std::array<std::uint8_t, 128> over_{};                    // ... and those beyond `depth` (dropped)
+    std::size_t held_total_ = 0;                              // held_ summed
 };
 
 // GLIDE (issue #179, ADR 0205): the track monophonic, with last-note

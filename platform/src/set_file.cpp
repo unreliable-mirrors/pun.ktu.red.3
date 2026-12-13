@@ -1037,6 +1037,9 @@ juce::var midi_fx_to_json(const engine::SetMidiFxChain& c)
         if (s.type == engine::MidiFxType::arp) { // issue #304
             slot->setProperty("velocity", static_cast<double>(s.params[engine::ArpMidiEffect::velocity]));
         }
+        if (s.type == engine::MidiFxType::offset) { // issue #323
+            slot->setProperty("slide_ms", static_cast<double>(s.params[engine::OffsetMidiEffect::slide]));
+        }
         slots.add(juce::var(slot));
     }
     o->setProperty("slots", slots);
@@ -1068,6 +1071,14 @@ void midi_fx_from_json(const juce::var& o, engine::SetMidiFxChain& c)
                     const juce::var& x = v["velocity"];
                     s.params[engine::ArpMidiEffect::velocity] =
                         is_number(x) ? static_cast<float>(static_cast<double>(x)) : 1.0f; // the ARP clamps it
+                }
+                if (s.type == engine::MidiFxType::offset) {
+                    // Issue #323 (ADR 0358): only "slide_ms" counts. A set from
+                    // before it has none, and an unused 0 in its place in params.
+                    const juce::var& x = v["slide_ms"];
+                    s.params[engine::OffsetMidiEffect::slide] =
+                        is_number(x) ? static_cast<float>(static_cast<double>(x))
+                                     : engine::OffsetMidiEffect::default_slide_ms; // OFFSET clamps it
                 }
             }
         }

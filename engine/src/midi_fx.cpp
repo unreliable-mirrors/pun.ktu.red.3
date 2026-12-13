@@ -458,7 +458,22 @@ void ArpMidiEffect::note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut
 {
     const std::uint8_t p = in.pitch & 127u;
     take_cut(out);
-    if (in.on) {
+    const auto from = static_cast<std::uint8_t>(in.glide_from & 127);
+    if (in.legato() && from != p && down_[from] == 1 && down_[p] == 0 && in_set_[from] && !in_set_[p]) {
+        // ADR 0358: a key held here moved (an OFFSET before it): the new
+        // pitch takes the old one's place in the notes (and in AS PLAYED's
+        // order). Its note off, right after, is no longer ours.
+        down_[from] = 0;
+        down_[p] = 1;
+        in_set_[from] = false;
+        in_set_[p] = true;
+        for (std::size_t i = 0; i < set_count_; ++i) {
+            if (set_[i].pitch == from) {
+                set_[i] = Entry{p, in.velocity};
+            }
+        }
+        build();
+    } else if (in.on) {
         if (latch_ && down_count_ == 0 && set_count_ > 0) { // after all keys were up: replace
             for (std::size_t i = 0; i < set_count_; ++i) {
                 in_set_[set_[i].pitch] = false;
@@ -1065,16 +1080,81 @@ int OffsetMidiEffect::shift_of(float offset_value, int mode_index) noexcept
     return static_cast<int>(std::lround(o));
 }
 
+MidiFxParams OffsetMidiEffect::defaults() noexcept
+{
+    MidiFxParams p{};
+    p.values[slide] = default_slide_ms;
+    return p;
+}
+
+std::uint32_t OffsetMidiEffect::slide_frames(double sample_rate) const noexcept
+{
+    const double frames = static_cast<double>(slide_ms_) * sample_rate / 1000.0;
+    return static_cast<std::uint32_t>(std::clamp(std::llround(frames), 0LL, static_cast<long long>(UINT32_MAX)));
+}
+
 void OffsetMidiEffect::reset() noexcept
 {
     held_.fill(0);
     over_.fill(0);
+    held_total_ = 0;
+    move_due_ = false;
+    moved_shift_ = shift_;
 }
 
 void OffsetMidiEffect::set_params(const MidiFxParams& params) noexcept
 {
     const int m = clamped(params, mode, 0.0f, 1.0f, 0.0f) >= 0.5f ? octaves : semitones;
-    shift_ = shift_of(params.values[offset], m);
+    const int s = shift_of(params.values[offset], m);
+    slide_ms_ = clamped(params, slide, 0.0f, max_slide_ms, default_slide_ms);
+    if (s != shift_) {
+        shift_ = s;
+        if (held_total_ > 0) {
+            move_due_ = true; // ADR 0358: the held notes move at the next advance()
+        } else {
+            moved_shift_ = s;
+        }
+    }
+}
+
+void OffsetMidiEffect::advance(const MidiFxTime& time, MidiNoteOut& out) noexcept
+{
+    if (!move_due_) {
+        return;
+    }
+    move_due_ = false;
+    const std::uint32_t frames = slide_frames(time.sample_rate);
+    // Up: the highest keys first (down: the lowest), so that no note moves
+    // onto a pitch another held note is still to leave.
+    const bool up = shift_ > moved_shift_;
+    for (std::size_t n = 0; n < 128; ++n) {
+        const std::size_t key = up ? 127 - n : n;
+        const int target = static_cast<int>(key) + shift_;
+        const bool in_range = target >= 0 && target <= 127;
+        for (std::size_t i = 0; i < held_[key]; ++i) {
+            std::int16_t& s = sent_[key][i];
+            if (s == target || (s < 0 && !in_range)) {
+                continue;
+            }
+            if (out.size() + 2 > midi_fx_out_capacity) {
+                move_due_ = true; // the rest at the next advance() (a frame later)
+                return;
+            }
+            if (s >= 0) {
+                if (in_range) { // legato from the pitch it went out at, then that pitch's note off
+                    MidiNote o{static_cast<std::uint8_t>(target), velocity_[key][i], true};
+                    o.glide_from = s;
+                    o.glide_frames = frames;
+                    out.push(o);
+                }
+                out.push(MidiNote{static_cast<std::uint8_t>(s), 0.0f, false}); // out of range: stopped
+            } else {
+                out.push(MidiNote{static_cast<std::uint8_t>(target), velocity_[key][i], true}); // back in range
+            }
+            s = static_cast<std::int16_t>(in_range ? target : -1);
+        }
+    }
+    moved_shift_ = shift_;
 }
 
 void OffsetMidiEffect::note(const MidiNote& in, const MidiFxTime& /*time*/, MidiNoteOut& out) noexcept
@@ -1096,7 +1176,9 @@ void OffsetMidiEffect::note(const MidiNote& in, const MidiFxTime& /*time*/, Midi
             const std::size_t f = static_cast<std::size_t>(in.glide_from) & 127u;
             from = held_[f] > 0 ? sent_[f][held_[f] - 1] : static_cast<std::int16_t>(-1);
         }
+        velocity_[key][held_[key]] = in.velocity;
         sent_[key][held_[key]++] = static_cast<std::int16_t>(in_range ? p : -1);
+        ++held_total_;
         if (in_range) {
             MidiNote o{static_cast<std::uint8_t>(p), in.velocity, true};
             if (from >= 0) {
@@ -1115,6 +1197,7 @@ void OffsetMidiEffect::note(const MidiNote& in, const MidiFxTime& /*time*/, Midi
         return; // not ours
     }
     const std::int16_t p = sent_[key][--held_[key]];
+    --held_total_;
     if (p >= 0) {
         out.push(MidiNote{static_cast<std::uint8_t>(p), 0.0f, false});
     }
@@ -1214,6 +1297,32 @@ void GlideMidiEffect::end(MidiNoteOut& out) noexcept
 void GlideMidiEffect::note(const MidiNote& in, const MidiFxTime& at, MidiNoteOut& out) noexcept
 {
     const std::uint8_t p = in.pitch & 127u;
+    if (in.legato()) {
+        // ADR 0358: a key held here moved (an OFFSET before it): the new
+        // pitch takes its place, and if it sounds it slides there with the
+        // mark's time. Its note off, right after, is no longer ours.
+        const auto f = static_cast<std::uint8_t>(in.glide_from & 127);
+        if (f != p && down_[f] == 1 && down_[p] == 0) {
+            down_[f] = 0;
+            down_[p] = 1;
+            velocity_[p] = in.velocity;
+            for (std::size_t i = 0; i < stack_count_; ++i) {
+                if (stack_[i] == f) {
+                    stack_[i] = p;
+                }
+            }
+            if (sounding_ == f) {
+                MidiNote n{p, in.velocity, true};
+                n.glide_from = static_cast<std::int16_t>(f);
+                n.glide_frames = in.glide_frames;
+                out.push(n);
+                out.push(MidiNote{f, 0.0f, false});
+                sounding_ = p;
+                latched_ = false;
+            }
+            return;
+        }
+    }
     if (in.on) {
         if (down_[p] == 0) {
             down_[p] = 1;
@@ -1318,6 +1427,7 @@ const ModParamSpec* midi_fx_mod_spec(MidiFxType type, std::size_t index) noexcep
     static constexpr ModParamSpec strum{0.0f, ChorderMidiEffect::max_strum_ms, ModCurve::linear};
     static constexpr ModParamSpec tilt{-1.0f, 1.0f, ModCurve::linear};
     static constexpr ModParamSpec glide_time{0.0f, GlideMidiEffect::max_time_ms, ModCurve::linear};
+    static constexpr ModParamSpec slide{0.0f, OffsetMidiEffect::max_slide_ms, ModCurve::linear};
     switch (type) {
     case MidiFxType::glide: return index == GlideMidiEffect::time ? &glide_time : nullptr; // ADR 0205
     case MidiFxType::arp:
@@ -1327,7 +1437,8 @@ const ModParamSpec* midi_fx_mod_spec(MidiFxType type, std::size_t index) noexcep
                                                   : nullptr;
     case MidiFxType::chord:
         return index == ChorderMidiEffect::strum ? &strum : index == ChorderMidiEffect::vel_tilt ? &tilt : nullptr;
-    case MidiFxType::offset: return index == OffsetMidiEffect::offset ? &semitones : nullptr; // rounded by the effect
+    case MidiFxType::offset: // the offset rounded by the effect; SLIDE (ADR 0358)
+        return index == OffsetMidiEffect::offset ? &semitones : index == OffsetMidiEffect::slide ? &slide : nullptr;
     case MidiFxType::pass_through: return index == PassThroughMidiEffect::transpose ? &semitones : nullptr; // tests
     case MidiFxType::none: break;
     }

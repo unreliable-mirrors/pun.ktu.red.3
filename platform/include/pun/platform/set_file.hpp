@@ -123,7 +123,9 @@
 //   <midi fx slot> = { "type": "arp" | "chord" | "offset" | "test",
 //                      "on", "params": [ 11 numbers, by the type's index ],
 //                      "velocity": 0..1 (arp only, issue #304: its Velocity; params[7]
-//                      is not read; without it, a set from before, 1) }
+//                      is not read; without it, a set from before, 1),
+//                      "slide_ms": 0..2000 (offset only, issue #323: its SLIDE;
+//                      params[2] is not read; without it, a set from before, 80) }
 // An effect type is written by its name, never its enum's value. A slot of
 // a type this build doesn't know reads as empty; the other slots keep their
 // places. A missing parameter takes the type's default. Parameters are

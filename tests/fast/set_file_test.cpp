@@ -1232,6 +1232,35 @@ TEST_CASE("an ARP's rate MOD and source round-trip through set.json; an old set 
     CHECK(p[A::source] == 0.0f);
 }
 
+TEST_CASE("an OFFSET's SLIDE round-trips through set.json; an old set opens at 80 ms", "[sets][file][offset-slide]")
+{
+    using O = pun::engine::OffsetMidiEffect; // issue #323, ADR 0358
+    for (const float slide : {0.0f, 80.0f, 1234.0f, 2000.0f}) {
+        CAPTURE(slide);
+        SetState s = rich_mixer();
+        auto& slot = s.channels[3].midi_fx.slots[2];
+        slot.type = pun::engine::MidiFxType::offset;
+        slot.on = true;
+        slot.params = pun::engine::default_midi_fx_params(slot.type).values;
+        slot.params[O::offset] = 7.0f;
+        slot.params[O::slide] = slide;
+        const std::string text = SetFile::to_json(s);
+        const auto read = SetFile::from_json(text);
+        REQUIRE(read.state.has_value());
+        CHECK(*read.state == s);
+
+        // A set saved before it: an unused 0 in its place, no "slide_ms".
+        juce::var json = juce::JSON::parse(juce::String(text));
+        juce::var old_slot = json["channels"][3]["midi_fx"]["slots"][2];
+        old_slot["params"].getArray()->set(static_cast<int>(O::slide), 0.0);
+        old_slot.getDynamicObject()->removeProperty("slide_ms");
+        const auto old = SetFile::from_json(juce::JSON::toString(json).toStdString());
+        REQUIRE(old.state.has_value());
+        CHECK(old.state->channels[3].midi_fx.slots[2].params[O::slide] == 80.0f);
+        CHECK(old.state->channels[3].midi_fx.slots[2].params[O::offset] == 7.0f);
+    }
+}
+
 TEST_CASE("an ARP's Velocity round-trips through set.json; an old set opens at 100%", "[sets][file][arp-velocity]")
 {
     using A = pun::engine::ArpMidiEffect; // issue #304
