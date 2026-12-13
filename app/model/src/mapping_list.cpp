@@ -151,6 +151,7 @@ constexpr Word parts[] = {
     {"direction", "DIRECTION"}, {"dither", "DITHER"}, {"envelope", "ENVELOPE"}, {"feedback", "FEEDBACK"},
     {"filter", "FILTER"}, {"fine", "FINE"}, {"free", "FREE"}, {"into", "INTO"}, {"inversion", "INVERSION"},
     {"latch", "LATCH"}, {"nudge", "NUDGE"}, {"octaves", "OCTAVES"}, {"offset", "OFFSET"}, {"out", "OUT"},
+    {"slide", "SLIDE"}, // ADR 0358: OFFSET's
     {"readout", "READOUT"}, {"rewind", "REWIND"}, {"slope", "SLOPE"}, {"sound", "SOUND"}, {"strum", "STRUM"},
     {"swing", "SWING"}, {"tape", "TAPE"}, {"tilt", "TILT"}, {"tone", "TONE"}, {"type", "TYPE"},
     {"units", "UNITS"}, {"voicing", "VOICING"}, {"wave", "WAVE"}, {"zero", "ZERO"},

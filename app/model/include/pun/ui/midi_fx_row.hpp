@@ -376,6 +376,7 @@ struct StepSegment {
 
 // The detail's strip lines for the CHORD and the OFFSET (and the ARP's
 // line over its segments): e.g. "IN C3  >  OUT C3 E3 G3", "CHORD 0 4 7";
+// OFFSET's first: "SHIFT +7 ST · SLIDE 80 MS" (ADR 0358);
 // GLIDE's: "MONO · SLIDE 80 MS", then its hint (midi_fx_glide_hint) in
 // place of IN -> OUT when it has one; the ARP's on MOD names the modulator
 // it waits for, or why it rests ("M3 IS OFF: THE ARP RESTS").
@@ -405,7 +406,8 @@ struct MidiFxAction {
 // "midifx_copy", "midifx_paste", "midifx_undo" (never pinned).
 [[nodiscard]] std::string midi_fx_action_name(const MidiFxAction& action);
 [[nodiscard]] std::optional<MidiFxAction> parse_midi_fx_action(std::string_view name);
-// A knob (Gate, Swing, Velocity, the ARP's source, Strum, Vel Tilt, Offset, Time): learned as a value action.
+// A knob (Gate, Swing, Velocity, the ARP's source, Strum, Vel Tilt, Offset, Slide, Time): learned as a value
+// action.
 [[nodiscard]] bool is_midi_fx_value_action(std::string_view name);
 
 // ---------------------------------------------------------------------------

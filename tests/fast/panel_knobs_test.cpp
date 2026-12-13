@@ -305,7 +305,8 @@ TEST_CASE("panel knobs: a TRACK FX slot's tiles in reading order, the 400 row's 
           std::vector<std::string>{"mode", "source", "feel", "octaves", "gate", "swing", "latch", "velocity", "ratemode"});
     CHECK(midi_keys(e::MidiFxType::chord) ==
           std::vector<std::string>{"shape", "inversion", "voicing", "strum", "sync", "direction", "tilt"}); // no CAPTURE
-    CHECK(midi_keys(e::MidiFxType::offset) == std::vector<std::string>{"offset", "units"});            // no nudges
+    // OFFSET: no nudges; SLIDE beside Offset, so on knob 2 (ADR 0358).
+    CHECK(midi_keys(e::MidiFxType::offset) == std::vector<std::string>{"offset", "slide", "units"});
     CHECK(u::midi_fx_knob_controls(e::MidiFxType::none).empty());
 }
 

@@ -144,9 +144,9 @@ TEST_CASE("midi fx row: the tiles' lines, their states and what goes through", "
           "7TH \xc2\xb7 INV 1 \xc2\xb7 CLOSE \xc2\xb7 20 MS");
     auto offset = slot(MidiFxType::offset);
     offset.params.values[OffsetMidiEffect::offset] = 7.0f;
-    CHECK(pun::ui::midi_fx_settings(MidiFxType::offset, offset.params) == "+7 ST");
+    CHECK(pun::ui::midi_fx_settings(MidiFxType::offset, offset.params) == "+7 ST \xc2\xb7 80 MS"); // SLIDE (ADR 0358)
     offset.params.values[OffsetMidiEffect::mode] = 1.0f; // OCTAVES: 7 snaps to +12
-    CHECK(pun::ui::midi_fx_settings(MidiFxType::offset, offset.params) == "+1 OCT");
+    CHECK(pun::ui::midi_fx_settings(MidiFxType::offset, offset.params) == "+1 OCT \xc2\xb7 80 MS");
     offset.params.values[OffsetMidiEffect::mode] = 0.0f;
 
     // OFFSET +7 then CHORD 7TH INV 1: C3 goes in as G3, out as 7TH on G3 inverted.
@@ -482,6 +482,72 @@ TEST_CASE("midi fx row: GLIDE's add strip entry, tiles, readouts, hint and learn
     const auto address = pun::engine::midi_fx_address(0, 1, GlideMidiEffect::time);
     CHECK(pun::ui::mod_target_name(address, static_cast<std::uint8_t>(G)) == "T01 MFX2 TIME");
     CHECK(pun::ui::mod_target_value_text(address, static_cast<std::uint8_t>(G), 0.125f) == "250 MS");
+}
+
+TEST_CASE("midi fx row: OFFSET's SLIDE beside Offset, on the tile, learned and a modulation target",
+          "[ui][midi_fx][offset-slide]")
+{
+    // ADR 0358 (issue #324).
+    constexpr auto O = MidiFxType::offset;
+    const auto controls = pun::ui::midi_fx_controls(O);
+    REQUIRE(controls.size() == 6);
+    const auto slide = ctl(O, "slide");
+    CHECK(slide == ctl(O, "offset") + 1); // beside Offset
+    CHECK(controls[slide].label == "Slide");
+    CHECK(controls[slide].kind == pun::ui::FxCtlKind::tile);
+    const auto spec = pun::ui::midi_fx_ctl_value_spec(O, slide);
+    CHECK(spec.min == 0.0f);
+    CHECK(spec.max == 2000.0f);
+    CHECK(spec.def == 80.0f); // a double tap's
+    CHECK(spec.unit == "MS");
+    CHECK(spec.curve == pun::ui::Curve::linear); // as its modulation range
+
+    // The readout and the writes.
+    auto p = pun::engine::default_midi_fx_params(O);
+    CHECK(pun::ui::midi_fx_ctl_state(O, slide, p).value == Approx(80.0f));
+    CHECK(pun::ui::midi_fx_set_value(O, slide, 250.4f) == pun::ui::MidiFxWrites{{OffsetMidiEffect::slide, 250.0f}});
+    CHECK(pun::ui::midi_fx_set_value(O, slide, 5000.0f) == pun::ui::MidiFxWrites{{OffsetMidiEffect::slide, 2000.0f}});
+    CHECK(pun::ui::midi_fx_set_value(O, slide, -3.0f) == pun::ui::MidiFxWrites{{OffsetMidiEffect::slide, 0.0f}});
+
+    // The tile's settings and the strip: the shift, then SLIDE.
+    p.values[OffsetMidiEffect::offset] = 7.0f;
+    CHECK(pun::ui::midi_fx_settings(O, p) == "+7 ST \xc2\xb7 80 MS");
+    p.values[OffsetMidiEffect::slide] = 0.0f;
+    CHECK(pun::ui::midi_fx_settings(O, p) == "+7 ST \xc2\xb7 0 MS");
+    p.values[OffsetMidiEffect::slide] = 1250.0f;
+    p.values[OffsetMidiEffect::mode] = 1.0f;
+    CHECK(pun::ui::midi_fx_settings(O, p) == "+1 OCT \xc2\xb7 1250 MS");
+    auto s = slot(O);
+    s.params = p;
+    std::array<pun::ui::MidiFxStepView, 4> steps{};
+    CHECK(pun::ui::midi_fx_tile_look(s, steps[0], {60}, {72}, false, false).settings == "+1 OCT \xc2\xb7 1250 MS");
+    const auto lines = pun::ui::midi_fx_strip_lines(s, steps[0], {60}, {72});
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0] == "SHIFT +1 OCT \xc2\xb7 SLIDE 1250 MS");
+    CHECK(lines[1] == "IN C3  >  OUT C4");
+
+    // Learn: the name round trip, a value action, the words.
+    MidiFxAction a;
+    a.kind = MidiFxAction::Kind::control;
+    a.slot = 2;
+    a.key = "slide";
+    CHECK(pun::ui::midi_fx_action_name(a) == "midifx_fx3_slide");
+    CHECK(pun::ui::parse_midi_fx_action("midifx_fx3_slide") == a);
+    a.track = 4;
+    CHECK(pun::ui::midi_fx_action_name(a) == "midifx_t05_fx3_slide");
+    CHECK(pun::ui::parse_midi_fx_action("midifx_t05_fx3_slide") == a);
+    CHECK(pun::ui::is_midi_fx_value_action("midifx_fx3_slide"));
+    const auto words = pun::ui::app_action_words("midifx_fx3_slide");
+    CHECK(words.known);
+    CHECK(words.text == "MIDI FX SLOT 3 SLIDE");
+
+    // As a modulation target: "T01 MFX3 SLIDE", in ms; Offset still in ST.
+    const auto address = pun::engine::midi_fx_address(0, 2, OffsetMidiEffect::slide);
+    CHECK(pun::ui::mod_target_name(address, static_cast<std::uint8_t>(O)) == "T01 MFX3 SLIDE");
+    CHECK(pun::ui::mod_target_value_text(address, static_cast<std::uint8_t>(O), 0.125f) == "250 MS");
+    const auto shift = pun::engine::midi_fx_address(0, 2, OffsetMidiEffect::offset);
+    CHECK(pun::ui::mod_target_name(shift, static_cast<std::uint8_t>(O)) == "T01 MFX3 OFFSET");
+    CHECK(pun::ui::mod_target_value_text(shift, static_cast<std::uint8_t>(O), 0.75f) == "+12 ST");
 }
 
 TEST_CASE("midi fx row: the arp's step events fold into the step strip", "[ui][midi_fx]")

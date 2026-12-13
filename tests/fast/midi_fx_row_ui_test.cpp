@@ -187,6 +187,17 @@ TEST_CASE("midi fx row ui: add, edit, the detail and learn drive the engine thro
     cc.value = 1.0f;
     row.perform(*pun::ui::parse_midi_fx_action(cc.name), cc);
     CHECK(chain().slots[1].params.values[pun::engine::OffsetMidiEffect::offset] == 24.0f);
+    // SLIDE beside it (ADR 0358): learned the same way; a CC sets its ms.
+    auto* slide = row.detail().control(1);
+    REQUIRE(slide != nullptr);
+    tap(*slide);
+    CHECK(learn.target() == "midifx_fx2_slide");
+    cc.name = "midifx_fx2_slide";
+    cc.value = 0.25f;
+    row.perform(*pun::ui::parse_midi_fx_action(cc.name), cc);
+    CHECK(chain().slots[1].params.values[pun::engine::OffsetMidiEffect::slide] == 500.0f);
+    frame();
+    CHECK(row.tile_look(1).settings.ends_with(" \xc2\xb7 500 MS"));
     // A press: the ON of FX 1; a pinned mapping on another track's empty chain does nothing.
     pun::engine::AppAction press;
     press.name = "midifx_fx1_on";

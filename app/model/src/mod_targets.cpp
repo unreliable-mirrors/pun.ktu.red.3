@@ -105,7 +105,7 @@ constexpr std::array<std::string_view, 8> arp_names{"MODE", "DIVISION", "FEEL", 
                                                     "GATE", "SWING",    "LATCH", "VELOCITY"}; // issue #304
 constexpr std::array<std::string_view, 8> chord_names{"SHAPE",      "INVERSION", "VOICING",  "STRUM",
                                                       "STRUM SYNC", "STRUM DIR", "VEL TILT", "CUSTOM"};
-constexpr std::array<std::string_view, 2> offset_names{"OFFSET", "MODE"};
+constexpr std::array<std::string_view, 3> offset_names{"OFFSET", "MODE", "SLIDE"}; // ADR 0358
 constexpr std::array<std::string_view, 3> glide_names{"TIME", "SYNC", "HOLD"};
 constexpr std::array<std::string_view, 2> mfx_pass_names{"TRANSPOSE", "DELAY"};
 // REVERB in a slot (ReverbEffect: ReverbParam's indices) and the master.
@@ -290,7 +290,7 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
         case MidiFxType::arp: return Fmt::pct; // gate, swing
         case MidiFxType::chord: return a.param == engine::ChorderMidiEffect::strum ? Fmt::ms : Fmt::tilt;
         case MidiFxType::glide: return Fmt::ms; // TIME
-        case MidiFxType::offset:
+        case MidiFxType::offset: return a.param == engine::OffsetMidiEffect::slide ? Fmt::ms : Fmt::st; // ADR 0358
         case MidiFxType::pass_through: return Fmt::st;
         default: return Fmt::plain;
         }

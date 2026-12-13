@@ -116,14 +116,16 @@ constexpr std::array<MidiFxCtlSpec, 8> chord_controls{{
 }};
 enum ChordCtl : std::size_t { c_shape, c_capture, c_inversion, c_voicing, c_strum, c_sync, c_direction, c_tilt };
 
-constexpr std::array<MidiFxCtlSpec, 5> offset_controls{{
+// SLIDE (ADR 0358): beside Offset, how long held notes take to follow it.
+constexpr std::array<MidiFxCtlSpec, 6> offset_controls{{
     {"offset", "Offset", FxCtlKind::tile, 88},
+    {"slide", "Slide", FxCtlKind::tile, 88},
     {"units", "Mode", FxCtlKind::choice, 120},
     {"nudge_down", "Nudge", FxCtlKind::tap, 56},
     {"nudge_up", "", FxCtlKind::tap, 56},
     {"nudge_zero", "", FxCtlKind::tap, 56},
 }};
-enum OffsetCtl : std::size_t { o_offset, o_units, o_down, o_up, o_zero };
+enum OffsetCtl : std::size_t { o_offset, o_slide, o_units, o_down, o_up, o_zero };
 
 // GLIDE (ADR 0205): the keys say GLIDE, as CHORD has a Sync of its own.
 constexpr std::array<MidiFxCtlSpec, 3> glide_controls{{
@@ -133,8 +135,15 @@ constexpr std::array<MidiFxCtlSpec, 3> glide_controls{{
 }};
 enum GlideCtl : std::size_t { g_time, g_sync, g_hold };
 
-constexpr std::array<std::string_view, 8> value_keys{"gate",  "swing", "velocity", "source",
-                                                     "strum", "tilt",  "offset",   "glide_time"};
+constexpr std::array<std::string_view, 9> value_keys{"gate", "swing",  "velocity",   "source", "strum",
+                                                     "tilt", "offset", "glide_time", "slide"};
+
+// OFFSET's SLIDE: "80 MS".
+std::string offset_slide_text(const MidiFxParams& p)
+{
+    return std::to_string(iparam(p, OffsetMidiEffect::slide, 0, static_cast<int>(OffsetMidiEffect::max_slide_ms))) +
+           " MS";
+}
 
 int glide_sync(const MidiFxParams& p) noexcept
 {
@@ -344,6 +353,8 @@ std::string midi_fx_settings(MidiFxType type, const MidiFxParams& p,
         } else {
             s = signed_int(shift) + " ST";
         }
+        s += dot;
+        s += offset_slide_text(p); // ADR 0358
         break;
     }
     case MidiFxType::glide:
@@ -920,6 +931,10 @@ ValueSpec midi_fx_ctl_value_spec(MidiFxType type, std::size_t ctl)
         if (ctl == o_offset) {
             return spec(-24.0f, 24.0f, 0.0f, "ST", true);
         }
+        if (ctl == o_slide) {
+            // Linear, as GLIDE's Time and its modulation range (ADR 0358).
+            return spec(0.0f, OffsetMidiEffect::max_slide_ms, OffsetMidiEffect::default_slide_ms, "MS");
+        }
         break;
     case MidiFxType::glide:
         if (ctl == g_time) {
@@ -992,6 +1007,7 @@ MidiFxCtlState midi_fx_ctl_state(MidiFxType type, std::size_t ctl, const MidiFxP
             // In OCTAVES the shift that plays (the offset snapped to octaves).
             s.value = octaves ? static_cast<float>(offset_shift(p)) : p.values[OffsetMidiEffect::offset];
             break;
+        case o_slide: s.value = p.values[OffsetMidiEffect::slide]; break;
         case o_units: s.index = octaves ? 1 : 0; break;
         case o_down: s.text = octaves ? "-12" : "-1"; break;
         case o_up: s.text = octaves ? "+12" : "+1"; break;
@@ -1094,6 +1110,9 @@ MidiFxWrites midi_fx_set_value(MidiFxType type, std::size_t ctl, float value)
     case MidiFxType::offset:
         if (ctl == o_offset) {
             return {{OffsetMidiEffect::offset, std::round(v)}};
+        }
+        if (ctl == o_slide) {
+            return {{OffsetMidiEffect::slide, std::round(v)}};
         }
         break;
     case MidiFxType::glide:
@@ -1248,10 +1267,14 @@ std::vector<std::string> midi_fx_strip_lines(const engine::MidiFxSlotStatus& slo
         lines.push_back(io);
         break;
     }
-    case MidiFxType::offset:
-        lines.push_back("SHIFT " + midi_fx_settings(slot.type, slot.params));
+    case MidiFxType::offset: {
+        // "SHIFT +7 ST · SLIDE 80 MS": the shift, and how held notes follow it (ADR 0358).
+        const auto shift = midi_fx_settings(slot.type, slot.params);
+        lines.push_back("SHIFT " + shift.substr(0, shift.find(dot)) + std::string(dot) + "SLIDE " +
+                        offset_slide_text(slot.params));
         lines.push_back(io);
         break;
+    }
     case MidiFxType::glide:
         lines.push_back("MONO \xc2\xb7 SLIDE " + glide_time_text(slot.params) +
                         (glide_hold(slot.params) ? " \xc2\xb7 HOLD: A RELEASED NOTE SOUNDS ON" : ""));
