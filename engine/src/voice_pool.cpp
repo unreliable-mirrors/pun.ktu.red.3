@@ -93,6 +93,8 @@ void VoicePool::reset_zone(Zone& z) noexcept
     z.base_osc[0] = z.base_osc[1] = 0.0;
     z.fm_settings = FmSettings{};
     z.fm_targets = fm_targets(z.fm_settings, sample_rate_);
+    z.pitch_env_settings = PitchEnvSettings{}; // issue #333
+    z.pitch_env = pitch_env_targets(z.pitch_env_settings, sample_rate_);
     z.vari = Vari{}; // issue #296
     for (auto& counters : z.rr) { // issue #196
         std::fill(std::begin(counters), std::end(counters), 0u);
@@ -425,6 +427,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     set_filter(zi, zone);
     set_osc(zi, zone);
     set_fm(zi, zone);
+    set_pitch_env(zi, zone); // issue #333
     // RESUME: where each layer's path is at the key's tape time. The path
     // goes on from there whether the layer sounds or not.
     KeyPath* paths[2] = {nullptr, nullptr};
@@ -685,6 +688,7 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
     set_filter(zi, zone);
     set_osc(zi, zone);
     set_fm(zi, zone);
+    set_pitch_env(zi, zone); // issue #333
     const float level = std::clamp(velocity, 0.0f, 1.0f);
     for (std::size_t i = 0; i < count; ++i) {
         const std::size_t slot = take_slot();
@@ -736,6 +740,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         v.wave = p.wave;
         v.osc_note = static_cast<double>(p.note);
         v.vari = z.vari.now; // issue #296
+        start_pitch_env(v, z, now); // issue #333
         const double step = osc_frequency(v.osc_note + z.osc_semitones[layer]) / sample_rate_ * v.vari;
         v.osc_step = std::min(step, osc_max_step);
         // Phase 0, or FREE: where an oscillator at this pitch running since
@@ -784,6 +789,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     v.base_rate = rate;
     v.unit_rate = rate;
     v.vari = z.vari.now; // issue #296: the zone's VARI as it is
+    start_pitch_env(v, z, now); // issue #333: times the pitch envelope's ratio
     v.rate = (reverse ? -rate : rate) * v.vari;
     v.feed_rate = v.rate;
     v.inv_abs_rate = 1.0 / std::fabs(v.rate);
@@ -1605,6 +1611,42 @@ void VoicePool::set_fm(std::size_t zi, const FmSettings& fm) noexcept
     z.fm_targets = fm_targets(fm, sample_rate_); // the slots follow from their next render
 }
 
+void VoicePool::set_pitch_env(std::size_t zi, const PitchEnvSettings& pitch_env) noexcept
+{
+    Zone& z = zones_[zi];
+    if (pitch_env == z.pitch_env_settings) {
+        return;
+    }
+    z.pitch_env_settings = pitch_env;
+    if (z.mod == nullptr) { // else the sub-block's (apply_modulation)
+        z.pitch_env = pitch_env_targets(pitch_env, sample_rate_); // the notes follow from their next piece
+    }
+}
+
+double VoicePool::pitch_env_at(const PitchEnvTargets& t, std::int64_t start, std::int64_t time) noexcept
+{
+    const std::int64_t piece = clock_detail::floor_div(time, vari_step) * vari_step;
+    const auto from = static_cast<double>(std::max<std::int64_t>(piece - start, 0));
+    const auto to = static_cast<double>(piece + static_cast<std::int64_t>(vari_step) - start);
+    const double share = std::exp(-t.falloff * 0.5 * (from + to));
+    if (!(share >= pitch_env_floor)) {
+        return 0.0; // over
+    }
+    return t.semitones == 0.0 ? 1.0 : std::exp2(t.semitones * share / 12.0);
+}
+
+void VoicePool::start_pitch_env(Voice& v, const Zone& z, std::int64_t now) noexcept
+{
+    v.pitch_env = false;
+    if (!z.pitch_env.on()) {
+        return; // off: as without it
+    }
+    if (const double ratio = pitch_env_at(z.pitch_env, now, now); ratio > 0.0) {
+        v.pitch_env = true;
+        v.vari *= ratio;
+    }
+}
+
 void VoicePool::set_modulation(std::size_t zi, const ZoneModFrame* frames, std::uint32_t count,
                                std::int64_t block_start, std::uint32_t sub_block, bool b_offset) noexcept
 {
@@ -1624,6 +1666,7 @@ void VoicePool::set_modulation(std::size_t zi, const ZoneModFrame* frames, std::
             z.osc_semitones[0] = z.base_osc[0];
             z.osc_semitones[1] = z.base_osc[1];
             z.fm_targets = fm_targets(z.fm_settings, sample_rate_);
+            z.pitch_env = pitch_env_targets(z.pitch_env_settings, sample_rate_); // issue #333
         }
         return;
     }
@@ -1647,6 +1690,7 @@ std::uint32_t VoicePool::apply_modulation(Zone& z, std::int64_t at, bool filter_
     z.osc_semitones[0] = f.osc_semitones[0];
     z.osc_semitones[1] = f.osc_semitones[1];
     z.fm_targets = f.fm;
+    z.pitch_env = f.pitch_env; // issue #333
     auto n = static_cast<std::uint32_t>(sub - rel % sub);
     // Issue #119: the sub-blocks after it that change nothing this voice
     // hears render with it, as one stretch.
@@ -1656,7 +1700,7 @@ std::uint32_t VoicePool::apply_modulation(Zone& z, std::int64_t at, bool filter_
         if (!(next.envelope == f.envelope) || next.balance.a != f.balance.a || next.balance.b != f.balance.b ||
             (filter_heard && !(next.filter == f.filter)) ||
             next.osc_semitones[0] != f.osc_semitones[0] || next.osc_semitones[1] != f.osc_semitones[1] ||
-            !(next.fm == f.fm)) {
+            !(next.fm == f.fm) || !(next.pitch_env == f.pitch_env)) {
             break;
         }
         n += z.mod_sub_block;
@@ -2111,9 +2155,26 @@ void VoicePool::fm_run(std::size_t s, const Zone& z, std::uint32_t frames) noexc
     const bool gliding = g.glide_len > 0 && g.frames_played < g.glide_at + static_cast<std::int64_t>(g.glide_len);
     const double glide_scale = z.fm_targets.ratio / sample_rate_;
     // VARI (issue #296): times the zone's, frame by frame while it moves.
-    const bool moving = z.vari.moving;
+    // The pitch envelope (issue #333): times the note's, as its layers take
+    // it (held for each vari_step piece).
+    const bool pitch_env = g.pitch_env;
+    const bool moving = z.vari.moving || pitch_env;
     const std::int64_t time = g.start_time + g.frames_played;
-    double step = std::min(unit_step * vari_at(z.vari, time), fm_max_step);
+    std::int64_t env_piece = INT64_MIN;
+    double env_ratio = 1.0;
+    const auto speed_at = [&](std::int64_t at) noexcept {
+        double r = vari_at(z.vari, at);
+        if (pitch_env) {
+            if (const std::int64_t p = clock_detail::floor_div(at, vari_step); p != env_piece) {
+                env_piece = p;
+                const double e = pitch_env_at(z.pitch_env, g.start_time, at);
+                env_ratio = e > 0.0 ? e : 1.0;
+            }
+            r *= env_ratio;
+        }
+        return r;
+    };
+    double step = std::min(unit_step * speed_at(time), fm_max_step);
     const double amount = z.fm_targets.amount;
     const double feedback = z.fm_targets.feedback;
     const double c = fm_coeff_;
@@ -2155,7 +2216,7 @@ void VoicePool::fm_run(std::size_t s, const Zone& z, std::uint32_t frames) noexc
             const double unit =
                 gliding ? glide_scale * osc_frequency(note + glide_offset(g, g.frames_played + static_cast<std::int64_t>(i)))
                         : unit_step;
-            step = std::min(unit * vari_at(z.vari, time + i), fm_max_step);
+            step = std::min(unit * speed_at(time + static_cast<std::int64_t>(i)), fm_max_step);
         }
         const double env = envelope.idle() ? 0.0 : static_cast<double>(envelope.next());
         // FEEDBACK from the outputs two and three frames back (not one and
@@ -2981,14 +3042,26 @@ std::uint32_t VoicePool::render_osc(Voice& v, float* left, float* right, std::ui
 
 std::uint32_t VoicePool::render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
-    const Vari& s = zones_[v.zone].vari;
+    const Zone& z = zones_[v.zone];
+    const Vari& s = z.vari;
     std::uint32_t done = 0;
     while (done < frames) {
         std::uint32_t n = frames - done;
         double vari = s.now;
-        if (s.moving) { // to the end of the piece
-            const std::int64_t time = v.start_time + v.frames_played;
+        const std::int64_t time = v.start_time + v.frames_played;
+        const bool piecewise = s.moving || v.pitch_env;
+        if (s.moving) {
             vari = vari_at(s, time);
+        }
+        if (v.pitch_env) { // issue #333: times the pitch envelope's ratio in this piece
+            const double ratio = pitch_env_at(z.pitch_env, v.start_time, time);
+            if (ratio > 0.0) {
+                vari *= ratio;
+            } else {
+                v.pitch_env = false; // over: VARI alone from here
+            }
+        }
+        if (piecewise) { // to the end of the piece
             n = std::min(n, static_cast<std::uint32_t>((clock_detail::floor_div(time, vari_step) + 1) * vari_step - time));
         }
         if (v.vari != vari) {

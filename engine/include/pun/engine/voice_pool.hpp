@@ -262,6 +262,20 @@
 // every 1/64 of the tape while VARI moves. At x1 a voice renders bit for bit
 // as without VARI.
 //
+// The pitch envelope (issue #333, ADR 0367, pitch_env.hpp): a note started
+// with its zone's AMOUNT not 0 has its layers' VARI multiplied by the
+// envelope's ratio, 2^(AMOUNT x 100^(-t / DECAY) / 12), t the time since the
+// note on, so it reaches every way a voice plays as VARI does: the root, a
+// cached or stale copy (KEEP PITCH's stretched copy too), a keymap zone
+// (VARISPEED included), GLIDE, RESUME's path, an oscillator and the slot's FM
+// operator. The ratio is held for each vari_step piece of engine time
+// (taken at the piece's middle; the note's first piece from the note on),
+// following the zone's AMOUNT and DECAY (modulated per sub-block). A live
+// voice's shifter input takes it as it takes VARI (its first start_frames()
+// at the note on's ratio). Once the offset is below pitch_env_floor x AMOUNT
+// the envelope is over and the voice plays at VARI alone; with AMOUNT 0 at the
+// note on it never starts, and the voice renders bit for bit as without it.
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -305,6 +319,7 @@
 
 #include <pun/engine/amp_envelope.hpp>
 #include <pun/engine/fm.hpp>
+#include <pun/engine/pitch_env.hpp>
 #include <pun/engine/pitch_shifter.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/resampler.hpp>
@@ -335,6 +350,7 @@ struct ZoneModFrame {
     double osc_semitones[2] = {0.0, 0.0};
     FmTargets fm; // issue #170
     double vari_octaves = 0.0; // issue #296: VARI's target, log2 (-2..+2)
+    PitchEnvTargets pitch_env; // issue #333
 };
 
 // Where a note's sound comes from (see the top of this file).
@@ -684,6 +700,16 @@ public:
     // The zone's VARI as last rendered (smoothed, modulation included).
     [[nodiscard]] double vari(std::size_t z = 0) const noexcept { return zones_[z].vari.now; }
 
+    // Audio thread (issue #333, ADR 0367). Sets the pitch envelope
+    // (zone.pitch_env) of the zone's notes: a note takes it if AMOUNT is not 0
+    // at its note on, and its envelope follows the zone's AMOUNT and DECAY
+    // (modulation included) from its next piece. A note on sets it to its
+    // zone's too. The engine calls it once per block.
+    void set_pitch_env(const SamplerZone& zone) noexcept { set_pitch_env(0, zone.pitch_env); }
+    void set_pitch_env(std::size_t z, const SamplerZone& zone) noexcept { set_pitch_env(z, zone.pitch_env); }
+    void set_pitch_env(std::size_t z, const PitchEnvSettings& pitch_env) noexcept;
+    [[nodiscard]] const PitchEnvTargets& pitch_env(std::size_t z = 0) const noexcept { return zones_[z].pitch_env; }
+
     // Audio thread (issue #114, see the top of this file): zone z's values
     // for this block, frames[k] for the sub-block of `sub_block` frames that
     // starts at engine sample time block_start + k * sub_block, k < count
@@ -923,10 +949,15 @@ private:
         // VARI (issue #296): |rate| at x1, and the VARI its reads are at (a
         // live voice: its feed). RESUME: the VARI of the path's last segment,
         // and the frames_played from which it may get one for another.
+        // The pitch envelope (issue #333, ADR 0367) is folded into `vari`:
+        // the zone's VARI x the envelope's ratio (see render_voice).
         double unit_rate = 0.0;
         double vari = 1.0;
         double path_vari = 1.0;
         std::int64_t path_next = 0;
+        // The pitch envelope (issue #333): on from a note on with AMOUNT not
+        // 0, off for good once it has fallen below pitch_env_floor.
+        bool pitch_env = false;
         // CHANNELS (issue #294, ADR 0337): what it reads of a stereo sample
         // (its root, a copy, a live shifter's feed, a landing's plain read);
         // anything but STEREO reads one signal for both sides (a mono read,
@@ -1049,7 +1080,11 @@ private:
         return s.steady >= vari_window_ && s.target == s.base;
     }
     [[nodiscard]] static double vari_at(const Vari& s, std::int64_t time) noexcept;
-    // Sets the voice's reads (a live one: its feed) to unit_rate x vari.
+    // Issue #333: the pitch envelope's ratio, with the zone's targets `t`, of
+    // a note started at engine time `start`, in the piece (of vari_step
+    // frames of engine time) holding engine time `time`, at the piece's
+    // middle (its part from the note on); 0 once the envelope is over.
+    [[nodiscard]] static double pitch_env_at(const PitchEnvTargets& t, std::int64_t start, std::int64_t time) noexcept;    // Sets the voice's reads (a live one: its feed) to unit_rate x vari.
     static void apply_vari(Voice& v, double vari) noexcept;
     // RESUME: VARI differs from the path's last segment's.
     [[nodiscard]] static bool path_behind(const Voice& v) noexcept { return v.path != nullptr && v.vari != v.path_vari; }
@@ -1082,6 +1117,10 @@ private:
         // sub-block's while modulated), and the last set_fm().
         FmSettings fm_settings;
         FmTargets fm_targets = pun::engine::fm_targets(FmSettings{}, 48000.0);
+        // Issue #333: the pitch envelope the voices read (pitch_env_settings'
+        // targets, or the sub-block's while modulated), and the last set_pitch_env().
+        PitchEnvSettings pitch_env_settings;
+        PitchEnvTargets pitch_env;
         Vari vari; // issue #296
         KeyTape keys[128] = {};
         double tape_length = 0.0;      // frames; 0: the tape is off (as of the zone's last note on)
@@ -1093,6 +1132,10 @@ private:
         const Keymap* rr_keymap[2] = {nullptr, nullptr};
     };
     [[nodiscard]] double tape_used(const Zone& z, const KeyTape& k, std::int64_t now) const noexcept;
+    // Issue #333: at a layer's start at engine time `now` (v.vari the zone's
+    // VARI), its pitch envelope on if the zone's AMOUNT is not 0, and v.vari
+    // times its ratio.
+    static void start_pitch_env(Voice& v, const Zone& z, std::int64_t now) noexcept;
     // Issue #114: zone z's modulated values at engine sample time `at` into
     // its mix_target, envelope_times and filter_targets; returns the frames
     // from `at` to the end of that sub-block, and of the sub-blocks after it

@@ -388,6 +388,62 @@ TEST_CASE("a track's FM round-trips through set.json; a set without it opens wit
     CHECK(mb.state->modulators.assignments == m.modulators.assignments);
 }
 
+TEST_CASE("a track's pitch envelope round-trips through set.json; a set without it opens with AMOUNT 0",
+          "[sets][file][pitch-env]")
+{
+    // Issue #333 (ADR 0367).
+    pun::engine::SetState s;
+    s.tracks.resize(2);
+    pun::engine::PitchEnvSettings& pe = s.tracks[1].pitch_env;
+    pe.semitones = -17.25;
+    pe.decay_seconds = 0.0375;
+    const std::string json = SetFile::to_json(s);
+    const auto back = SetFile::from_json(json);
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->tracks.size() == 2);
+    CHECK(back.state->tracks[0].pitch_env == pun::engine::PitchEnvSettings{});
+    CHECK(back.state->tracks[1].pitch_env == pe);
+    const juce::var root = juce::JSON::parse(juce::String::fromUTF8(json.c_str()));
+    CHECK(static_cast<double>(root["tracks"][1]["pitch_env"]["amount_semitones"]) == -17.25);
+    CHECK(static_cast<double>(root["tracks"][1]["pitch_env"]["decay_seconds"]) == 0.0375);
+    // From before the pitch envelope: no "pitch_env", AMOUNT 0 (DECAY a new sound's).
+    const auto old = SetFile::from_json(R"({ "format": 1, "tracks": [ { "amp": { "attack_seconds": 0.01 } } ] })");
+    REQUIRE(old.state.has_value());
+    CHECK(old.state->tracks[0].pitch_env.semitones == 0.0);
+    CHECK(old.state->tracks[0].pitch_env == pun::engine::PitchEnvSettings{});
+    // Partial and out of range: the rest default, the values clamped.
+    const auto wild = SetFile::from_json(
+        R"({ "format": 1, "tracks": [ { "pitch_env": { "amount_semitones": 60 } },
+                                       { "pitch_env": { "amount_semitones": -99, "decay_seconds": 0 } },
+                                       { "pitch_env": { "decay_seconds": 9 } } ] })");
+    REQUIRE(wild.state.has_value());
+    REQUIRE(wild.state->tracks.size() == 3);
+    CHECK(wild.state->tracks[0].pitch_env.semitones == 48.0);
+    CHECK(wild.state->tracks[0].pitch_env.decay_seconds == pun::engine::PitchEnvSettings::default_decay_seconds);
+    CHECK(wild.state->tracks[1].pitch_env.semitones == -48.0);
+    CHECK(wild.state->tracks[1].pitch_env.decay_seconds == 0.001);
+    CHECK(wild.state->tracks[2].pitch_env.semitones == 0.0);
+    CHECK(wild.state->tracks[2].pitch_env.decay_seconds == 2.0);
+    // Its modulation targets go by stable names and come back.
+    using P = pun::engine::SoundParam;
+    pun::engine::SetState m;
+    m.modulators.slots[0] = pun::engine::default_modulator_settings(pun::engine::ModType::lfo);
+    for (const P p : {P::pitch_env, P::pitch_decay}) {
+        pun::engine::ModAssignment a;
+        a.modulator = 0;
+        a.target = pun::engine::sound_address(4, p);
+        a.from = -0.25f;
+        a.to = 0.5f;
+        m.modulators.assignments.push_back(a);
+    }
+    const std::string text = SetFile::to_json(m);
+    CHECK(text.find("\"sound/5/pitch_env\"") != std::string::npos);
+    CHECK(text.find("\"sound/5/pitch_decay\"") != std::string::npos);
+    const auto mb = SetFile::from_json(text);
+    REQUIRE(mb.state.has_value());
+    CHECK(mb.state->modulators.assignments == m.modulators.assignments);
+}
+
 TEST_CASE("a set file that can't be opened says why", "[sets][file]")
 {
     TempDir t;

@@ -117,6 +117,7 @@ pun_add_test_suite(tests_fast fast
     fast/glide_land_test.cpp
     fast/sound_channels_test.cpp
     fast/vari_test.cpp
+    fast/pitch_env_test.cpp
     fast/offset_test.cpp
     fast/offset_slide_test.cpp
     fast/tremolo_test.cpp

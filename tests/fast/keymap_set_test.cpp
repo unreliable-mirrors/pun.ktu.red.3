@@ -189,8 +189,17 @@ TEST_CASE("keymap set: a set without keymaps writes set.json and its samples exa
     // written with 8 nulls, not 4: with those 4 taken out, and the sends and
     // returns put back (issue #221), the same bytes. Since format 2 (ADR
     // 0323, clip lengths in beats; this set has no clips) only "format"
-    // differs: with it put back to 1, the same bytes.
+    // differs: with it put back to 1, the same bytes. Since the pitch
+    // envelope (ADR 0367, issue #333) each track has a "pitch_env": with it
+    // taken out, the same bytes.
     std::string json_v1 = json;
+    for (auto p = json_v1.find("\"pitch_env\": {"); p != std::string::npos; p = json_v1.find("\"pitch_env\": {")) {
+        const auto from = json_v1.rfind('\n', p);
+        const auto to = json_v1.find("},", p);
+        REQUIRE(from != std::string::npos);
+        REQUIRE(to != std::string::npos);
+        json_v1.erase(from, to + 2 - from);
+    }
     const std::string format_2 = "\"format\": 2,";
     const auto f = json_v1.find(format_2);
     REQUIRE(f != std::string::npos);
@@ -205,7 +214,7 @@ TEST_CASE("keymap set: a set without keymaps writes set.json and its samples exa
     CHECK(fnv(four_slots) == 0xf5f680e564a5f857ull);
     CHECK(json.find("\"sends\"") == std::string::npos);
     CHECK(json.find("\"returns\"") == std::string::npos);
-    CHECK(json.size() == 8419);
+    CHECK(json_v1.size() == 8419); // format 1 is as long as 2: the pitch envelopes out
     CHECK(fnv(json_v1) == 0xca2be6544be649c9ull);
     const std::vector<std::pair<std::string, std::uint64_t>> reference = {
         {"set.json", fnv(json)}, // the bytes above, format 2

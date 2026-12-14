@@ -75,6 +75,19 @@ void render(e::Engine& engine, int blocks)
 
 } // namespace
 
+TEST_CASE("mod targets: the pitch envelope's AMOUNT and DECAY are named and read in semitones and time",
+          "[ui][modulators][pitch-env]")
+{
+    // Issue #333 (ADR 0367).
+    const auto amount = e::sound_address(3, e::SoundParam::pitch_env);
+    const auto decay = e::sound_address(3, e::SoundParam::pitch_decay);
+    CHECK(pun::ui::mod_target_name(amount, 0) == "T04 PITCH");
+    CHECK(pun::ui::mod_target_name(decay, 0) == "T04 P.DECAY");
+    CHECK(pun::ui::mod_target_value_text(amount, 0, 0.75f) == "+24 ST");
+    CHECK(pun::ui::mod_target_value_text(amount, 0, 0.0f) == "-48 ST");
+    CHECK(pun::ui::mod_target_value_text(decay, 0, 1.0f) == "2.00 S");
+}
+
 TEST_CASE("mod targets: short names per domain, from the registry and the slot's type", "[ui][modulators]")
 {
     using pun::ui::mod_target_name;

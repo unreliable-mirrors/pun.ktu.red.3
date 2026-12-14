@@ -22,6 +22,7 @@
 
 #include <pun/engine/amp_envelope.hpp>
 #include <pun/engine/fm.hpp>
+#include <pun/engine/pitch_env.hpp>
 #include <pun/engine/keymap.hpp>
 #include <pun/engine/loop.hpp>
 #include <pun/engine/oscillator.hpp>
@@ -253,6 +254,10 @@ struct SamplerZone {
     // FM (issue #170, ADR 0192, fm.hpp): one operator per note, on A and B.
     // Read by the voices every block; AMOUNT 0 (the default) is off.
     FmSettings fm;
+    // The pitch envelope (issue #333, ADR 0367, pitch_env.hpp): each note
+    // starts AMOUNT semitones off and falls to its pitch over DECAY, on A and
+    // B. Read by the voices every block; AMOUNT 0 (the default) is off.
+    PitchEnvSettings pitch_env;
     // Slicing (issue #183, ADR 0209, SoundSlices): sound A's PLAY mode and
     // slices; B's is b.slices. Each sound uses its own: with A in SLICES and
     // B in KEYS, a key plays A's slice and B's chromatic note, each where it

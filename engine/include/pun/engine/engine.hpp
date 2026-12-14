@@ -2819,6 +2819,7 @@ private:
         BalanceGains balance;
         int b_offset = 0;
         FmTargets fm; // issue #170
+        PitchEnvTargets pitch_env; // issue #333
         float vari = 1.0f;         // issue #296: the track's, at this block
         double vari_octaves = 0.0; // and its log2
         std::uint32_t done = 0; // sub-blocks worked out in this block

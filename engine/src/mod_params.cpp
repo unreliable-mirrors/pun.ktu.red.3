@@ -124,6 +124,8 @@ const ModParamSpec& sound_param_spec(SoundParam param) noexcept
     case SoundParam::a_cents:
     case SoundParam::b_cents: return sound_osc_cents_spec;
     case SoundParam::vari: return sound_vari_spec; // issue #296
+    case SoundParam::pitch_env: return sound_pitch_env_spec; // issue #333
+    case SoundParam::pitch_decay: return sound_pitch_decay_spec;
     }
     return sound_sustain_spec;
 }

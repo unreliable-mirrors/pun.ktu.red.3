@@ -1620,6 +1620,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             pool_.set_filter(in.track, zone);              // sounding notes glide to a moved filter (issue #24)
             pool_.set_osc(in.track, zone);                 // sounding oscillators follow OCT and cents (issue #168)
             pool_.set_fm(in.track, zone);                  // sounding notes follow the FM (issue #170)
+            pool_.set_pitch_env(in.track, zone);           // and the pitch envelope (issue #333)
         }
     }
     for (std::size_t t = 0; t < track_count_; ++t) { // issue #296: the voices slide to a moved VARI

@@ -435,6 +435,8 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
         case SoundParam::fm_release: value = static_cast<float>(zone.fm.envelope.release_seconds); break;
         case SoundParam::fm_vel: value = zone.fm.env_velocity; break;
         case SoundParam::vari: value = sound_mod_[t].vari; break; // issue #296: the track's
+        case SoundParam::pitch_env: value = static_cast<float>(zone.pitch_env.semitones); break; // issue #333
+        case SoundParam::pitch_decay: value = static_cast<float>(zone.pitch_env.decay_seconds); break;
         }
         spec = &sound_param_spec(p);
         break;
@@ -711,6 +713,9 @@ void Engine::sound_mod_update() noexcept
             set_unit(SoundParam::fm_sustain, sound_sustain_spec, fm.envelope.sustain_level);
             set_unit(SoundParam::fm_release, sound_time_spec, fm.envelope.release_seconds);
             set_unit(SoundParam::fm_vel, sound_filter_vel_spec, fm.env_velocity);
+            set_unit(SoundParam::pitch_env, sound_pitch_env_spec, zone.pitch_env.semitones); // issue #333
+            set_unit(SoundParam::pitch_decay, sound_pitch_decay_spec, zone.pitch_env.decay_seconds);
+            st.pitch_env = pitch_env_targets(zone.pitch_env, sample_rate_);
             st.envelope = AmpEnvelope::times(zone.amp, sample_rate_);
             st.filter = VoiceFilter::targets(zone.filter, sample_rate_);
             st.balance = balance_gains(zone);
@@ -793,6 +798,11 @@ void Engine::sound_mod_update() noexcept
             moved = false; // issue #296
             const double vari = value(SoundParam::vari, st.vari);
             f.vari_octaves = moved ? std::log2(vari) : st.vari_octaves;
+            moved = false; // issue #333: the pitch envelope
+            PitchEnvSettings pitch_env = zone.pitch_env;
+            pitch_env.semitones = value(SoundParam::pitch_env, pitch_env.semitones);
+            pitch_env.decay_seconds = value(SoundParam::pitch_decay, pitch_env.decay_seconds);
+            f.pitch_env = moved ? pitch_env_targets(pitch_env, sample_rate_) : st.pitch_env;
         }
         st.done = std::max(st.done, upto);
         if (st.done > 0) {

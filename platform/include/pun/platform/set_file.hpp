@@ -70,6 +70,7 @@
 //       | a_oct | a_cents | b_oct | b_cents (ADR 0191: the oscillators)
 //       | fm_ratio | fm_fine | fm_amount | fm_feedback | fm_attack | fm_decay
 //       | fm_sustain | fm_release | fm_vel (ADR 0192: FM)
+//       | vari (ADR 0340) | pitch_env | pitch_decay (ADR 0367: the pitch envelope)
 //     "channel/<track>/level" | pan
 //     "track_fx/<track>/<slot>/p<n>" (n 1..8) | "track_fx/<track>/<slot>/mix"
 //     "midi_fx/<track>/<slot>/p<n>" (n 1..9)
@@ -143,6 +144,8 @@
 //             "envelope": { "attack_seconds", "decay_seconds", "sustain_level",
 //                           "release_seconds" }, "vel" }
 //            (ADR 0192; a set without it opens with AMOUNT 0: no FM),
+//     "pitch_env": { "amount_semitones": -48..48, "decay_seconds": 0.001..2 }
+//            (ADR 0367; a set without it opens with AMOUNT 0: no pitch envelope),
 //     "resampler": "sinc" | "linear", "may_play_uncached": true,
 //     "direction": "forward" | "reverse" | "ping_pong",
 //     "tape": { "on", "length_seconds", "rewind_seconds", "mode": "restart" | "resume" },

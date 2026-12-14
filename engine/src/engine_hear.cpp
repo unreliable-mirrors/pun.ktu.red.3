@@ -142,6 +142,7 @@ void Engine::hear_begin_block(std::uint32_t frames) noexcept
             hear_pool_.set_filter(0, zone);
             hear_pool_.set_osc(0, zone);
             hear_pool_.set_fm(0, zone);
+            hear_pool_.set_pitch_env(0, zone); // issue #333
         }
         hear_pool_.set_vari(0, static_cast<double>(varis_[hear_zone_].set.load(std::memory_order_relaxed)));
     }

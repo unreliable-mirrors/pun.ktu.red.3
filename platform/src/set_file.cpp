@@ -672,6 +672,10 @@ juce::var track_to_json(const engine::SetTrack& t, const std::vector<NamedSample
     fm->setProperty("envelope", juce::var(fm_env));
     fm->setProperty("vel", static_cast<double>(t.fm.env_velocity));
     o->setProperty("fm", juce::var(fm));
+    auto* pitch_env = object(); // issue #333 (ADR 0367)
+    pitch_env->setProperty("amount_semitones", t.pitch_env.semitones);
+    pitch_env->setProperty("decay_seconds", t.pitch_env.decay_seconds);
+    o->setProperty("pitch_env", juce::var(pitch_env));
     o->setProperty("resampler", enum_name(t.resampler, resamplers));
     o->setProperty("may_play_uncached", t.may_play_uncached);
     o->setProperty("direction", enum_name(t.direction, directions));
@@ -750,6 +754,14 @@ void track_from_json(const juce::var& o, std::size_t index, engine::SetTrack& t,
         t.fm.env_velocity = static_cast<float>(number_or(fm, "vel", t.fm.env_velocity));
     } else {
         t.fm.amount = 0.0;
+    }
+    // Issue #333 (ADR 0367): a set without "pitch_env" is from before the
+    // pitch envelope: AMOUNT 0, so it sounds as it did.
+    if (const juce::var& pe = o["pitch_env"]; pe.isObject()) {
+        t.pitch_env.semitones = number_or(pe, "amount_semitones", t.pitch_env.semitones);
+        t.pitch_env.decay_seconds = number_or(pe, "decay_seconds", t.pitch_env.decay_seconds);
+    } else {
+        t.pitch_env.semitones = 0.0;
     }
     t.resampler = enum_or(o, "resampler", resamplers, t.resampler);
     t.may_play_uncached = bool_or(o, "may_play_uncached", t.may_play_uncached);
@@ -1620,11 +1632,13 @@ constexpr std::array<const char*, engine::sound_param_count> sound_param_keys{
     // FM (issue #170, ADR 0192)
     "fm_ratio",       "fm_fine",      "fm_amount",      "fm_feedback",    "fm_attack",
     "fm_decay",       "fm_sustain",   "fm_release",     "fm_vel",
-    "vari"}; // issue #296
+    "vari", // issue #296
+    "pitch_env",      "pitch_decay"}; // issue #333 (ADR 0367)
 constexpr std::array<const char*, engine::channel_param_count> channel_param_keys{"level", "pan"};
 constexpr std::array<const char*, engine::mod_domain_count> mod_domain_names{
     "sound", "midi_fx", "track_fx", "channel", "track_comp", "master", "modulator"};
-static_assert(static_cast<int>(engine::SoundParam::vari) == 27 && static_cast<int>(engine::ChannelParam::pan) == 1 &&
+static_assert(static_cast<int>(engine::SoundParam::vari) == 27 &&
+              static_cast<int>(engine::SoundParam::pitch_decay) == 29 && static_cast<int>(engine::ChannelParam::pan) == 1 &&
               static_cast<int>(engine::ModDomain::modulator) == 6);
 
 template <std::size_t N>
