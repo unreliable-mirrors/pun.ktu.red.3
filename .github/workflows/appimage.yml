@@ -17,6 +17,8 @@
 #   downloads "continuous".
 # - The smoke check starts the AppImage under Xvfb and has it draw its frame
 #   into a PNG; no audio device (--driver=none).
+# - scripts/make-appimage.sh checks what it made opens sets (issue #345), in a
+#   temporary home.
 # - No secrets: the workflow needs none.
 
 name: AppImage
@@ -74,7 +76,8 @@ jobs:
           echo "file=pun.ktu.red.3-$want-x86_64.AppImage" >> "$GITHUB_OUTPUT"
           echo "pun.ktu.red.3 $want at $GITHUB_SHA"
 
-      # The README's packages (Building, Linux), JACK and Xvfb.
+      # The README's packages (Building, Linux), JACK and Xvfb; the last line
+      # is what scripts/check-appimage.sh reads the file association with.
       - name: Install packages
         run: |
           sudo apt-get update
@@ -82,7 +85,8 @@ jobs:
             build-essential ninja-build pkg-config \
             libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
             libfreetype-dev libfontconfig1-dev libgl-dev libcurl4-openssl-dev \
-            libjack-jackd2-dev xvfb
+            libjack-jackd2-dev xvfb \
+            desktop-file-utils shared-mime-info libglib2.0-bin
 
       - name: Download appimagetool and the runtime (pinned, checked)
         run: |

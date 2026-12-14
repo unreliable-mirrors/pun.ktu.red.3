@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 unreliable-mirrors
 
-# The AppImage's desktop entry (ADR 0317, scripts/make-appimage.sh).
+# The AppImage's desktop entry (ADR 0317, scripts/make-appimage.sh). It opens
+# sets: MimeType is pun.ktu.red.3.xml's (issue #345, ADR 0371).
 [Desktop Entry]
 Type=Application
 Name=pun.ktu.red/3
 GenericName=Live sampler
 Comment=A live sampler and instrument, played live
-Exec=pun.ktu.red.3
+Exec=pun.ktu.red.3 %f
 Icon=pun.ktu.red.3
 Terminal=false
 Categories=AudioVideo;Audio;Music;
+MimeType=application/x-punk3;

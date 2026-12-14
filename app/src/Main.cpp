@@ -16,7 +16,7 @@
 //                        argument that isn't a flag, relative to the working directory; one that can't be
 //                        read says CAN'T OPEN on the red line and the app starts as without it
 //
-// One running app (issue #341, ADR 0371; Windows and macOS): a start while the app runs hands its
+// One running app (issue #341, #345, ADR 0371; Windows, macOS, Linux): a start while the app runs hands its
 // set file to it (the unsaved box asks first) and quits; without a file the running app comes to
 // the front. Test and automation runs are independent: they neither hand over nor receive, so they
 // never touch the player's running app. A run is independent when it has --settings (its own
@@ -202,6 +202,10 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#if JUCE_LINUX
+#include <pun/platform/instance_socket.hpp>
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -216,6 +220,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -452,13 +457,74 @@ private:
 // the first start in a group (ui::Launch::group) holds a lock named after
 // it and listens; a later start in the group hands its set file over
 // through JUCE's broadcast message ("<group>/<hand-over line>") and quits.
-// The broadcast reaches only Windows and macOS (JUCE's is a no-op on Linux:
-// #345; Android runs one app anyway), so elsewhere every run is on its own.
+// The broadcast reaches only Windows and macOS (JUCE's is a no-op on Linux),
+// so on Linux the lock and the hand-over are platform::InstanceSocket's
+// (issue #345). Android runs one app anyway.
+enum class InstanceStart {
+    first,       // the running app of its group, or on its own
+    handed_over, // the running app has it: quit
+    no_answer,   // Linux: one runs but doesn't answer: say so and quit
+};
+
+#if JUCE_LINUX
+constexpr bool one_instance_supported = true;
+
+class InstanceLink final {
+public:
+    explicit InstanceLink(const std::string& group) : socket_(group) {}
+
+    [[nodiscard]] InstanceStart start(const ui::Launch& launch)
+    {
+        switch (socket_.start(launch.set_file.string())) {
+        case platform::InstanceSocket::Result::first:
+            return InstanceStart::first;
+        case platform::InstanceSocket::Result::handed_over:
+            return InstanceStart::handed_over;
+        case platform::InstanceSocket::Result::no_answer:
+            return InstanceStart::no_answer;
+        case platform::InstanceSocket::Result::unavailable:
+            break;
+        }
+        alone_ = true;
+        return InstanceStart::first;
+    }
+    [[nodiscard]] bool alone() const noexcept { return alone_; }
+
+    // Later starts arrive on the socket's thread and go to the message
+    // thread, which answers them; one that stopped waiting is dropped, and so
+    // is one that comes while the app quits (its start then runs by itself).
+    void listen(std::function<void(const ui::Launch&)> on_start)
+    {
+        on_start_ = std::make_shared<std::function<void(const ui::Launch&)>>(std::move(on_start));
+        socket_.listen([weak = std::weak_ptr(on_start_)](std::shared_ptr<platform::HandedOver> handed) {
+            juce::MessageManager::callAsync([weak, handed = std::move(handed)] {
+                const auto on = weak.lock();
+                if (on == nullptr) {
+                    return;
+                }
+                if (!handed->take()) {
+                    log("another start: gave up waiting; not opened");
+                    return;
+                }
+                // The path is an argument of its own, so it's checked as the command line's.
+                (*on)(ui::parse_launch(std::vector<std::string>{handed->path()}, {}));
+            });
+        });
+    }
+
+private:
+    std::shared_ptr<std::function<void(const ui::Launch&)>> on_start_;
+    platform::InstanceSocket socket_; // its thread ends before on_start_ goes
+    bool alone_ = false;
+};
+#else
 #if JUCE_WINDOWS || JUCE_MAC
 constexpr bool one_instance_supported = true;
 #else
 constexpr bool one_instance_supported = false;
 #endif
+
+std::filesystem::path working_directory();
 
 class InstanceLink final : public juce::ActionListener {
 public:
@@ -477,39 +543,44 @@ public:
     InstanceLink& operator=(const InstanceLink&) = delete;
 
     // The first start in the group: the lock is ours (until the app ends).
-    [[nodiscard]] bool claim() { return lock_.enter(0); }
-
-    // A later start: the line to the running app. It may come to the front
-    // (Windows lets only the foreground process give that right away).
-    void hand_over(const std::string& line) const
+    // A later start: the line goes to the running app, which may come to the
+    // front (Windows lets only the foreground process give that right away).
+    [[nodiscard]] InstanceStart start(const ui::Launch& launch)
     {
+        if (lock_.enter(0)) {
+            return InstanceStart::first;
+        }
 #if JUCE_WINDOWS
         (void)AllowSetForegroundWindow(ASFW_ANY);
 #endif
+        const std::string line = ui::hand_over_line(launch);
         juce::MessageManager::broadcastMessage(prefix_ + juce::String(juce::CharPointer_UTF8(line.c_str())));
+        return InstanceStart::handed_over;
     }
+    [[nodiscard]] bool alone() const noexcept { return false; }
 
     // The first start: lines handed over arrive here, on the message thread.
-    void listen(std::function<void(const juce::String&)> on_line)
+    void listen(std::function<void(const ui::Launch&)> on_start)
     {
-        on_line_ = std::move(on_line);
+        on_start_ = std::move(on_start);
         juce::MessageManager::getInstance()->registerBroadcastListener(this);
         listening_ = true;
     }
 
     void actionListenerCallback(const juce::String& message) override
     {
-        if (on_line_ && message.startsWith(prefix_)) {
-            on_line_(message.substring(prefix_.length()));
+        if (on_start_ && message.startsWith(prefix_)) {
+            on_start_(ui::parse_launch(message.substring(prefix_.length()).toStdString(), working_directory()));
         }
     }
 
 private:
     juce::InterProcessLock lock_;
     juce::String prefix_;
-    std::function<void(const juce::String&)> on_line_;
+    std::function<void(const ui::Launch&)> on_start_;
     bool listening_ = false;
 };
+#endif
 
 std::filesystem::path working_directory()
 {
@@ -542,13 +613,17 @@ public:
         const ui::Launch launch = ui::parse_launch(launch_args, working_directory());
         if (one_instance_supported && launch.single_instance()) {
             instance_ = std::make_unique<InstanceLink>(launch.group());
-            if (!instance_->claim()) {
-                instance_->hand_over(ui::hand_over_line(launch));
+            const InstanceStart start = instance_->start(launch);
+            if (start != InstanceStart::first) {
                 instance_.reset();
-                quit(); // nothing else started: no log, no device, no window
+                if (start == InstanceStart::no_answer) {
+                    say_no_answer_and_quit(launch);
+                } else {
+                    quit(); // nothing else started: no log, no device, no window
+                }
                 return;
             }
-            instance_->listen([this](const juce::String& line) { anotherInstanceStarted(line); });
+            instance_->listen([this](const ui::Launch& other) { another_start(other); });
         }
 
         // Long options take their value as --name=value (juce::ArgumentList).
@@ -961,6 +1036,7 @@ public:
         log(juce::String("one running app: ")
             + (!one_instance_supported   ? "not on this platform (every run is on its own)"
                : !launch.single_instance() ? "no (a test run: --settings, --quit-after, --snapshot... )"
+               : instance_->alone()         ? "no (no folder only this user can open: XDG_RUNTIME_DIR, /tmp)"
                                            : "yes, as " + juce::String(launch.group())));
         if (!launch.set_file.empty()) {
             open_set_from_outside(launch.set_file);
@@ -1157,7 +1233,11 @@ public:
     // front, as far as the OS lets it.
     void anotherInstanceStarted(const juce::String& command_line) override
     {
-        const ui::Launch launch = ui::parse_launch(command_line.toStdString(), working_directory());
+        another_start(ui::parse_launch(command_line.toStdString(), working_directory()));
+    }
+
+    void another_start(const ui::Launch& launch)
+    {
         log("another start: " + (launch.set_file.empty() ? juce::String("to the front") : "a set"));
         bring_to_front();
         if (!launch.set_file.empty()) {
@@ -1176,6 +1256,25 @@ public:
             return false;
         }
         return main_window_->content().sets()->open_from_outside(path);
+    }
+
+    // Linux (issue #345): one runs but doesn't answer. No second app on the
+    // same devices, so this start ends; the player hears why.
+    static void say_no_answer_and_quit(const ui::Launch& launch)
+    {
+        const juce::String problem = visible_name + " is running but doesn't answer";
+        std::cerr << problem << (launch.set_file.empty() ? "" : "; the set was not opened") << std::endl;
+        juce::JUCEApplicationBase::getInstance()->setApplicationReturnValue(1);
+        if (launch.independent) {
+            quit(); // a test run: nobody to press OK
+            return;
+        }
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+                                         .withIconType(juce::MessageBoxIconType::WarningIcon)
+                                         .withTitle(visible_name)
+                                         .withMessage(problem + ". Try again, or close it first.")
+                                         .withButton("OK"),
+                                     [](int) { quit(); });
     }
 
     void bring_to_front()

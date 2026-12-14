@@ -17,10 +17,10 @@
 #                downloads nothing itself
 # <out-dir>      default build/appimage: the AppDir and the AppImage go there
 #
-# The AppDir: the app (stripped), its desktop entry, its icon
-# (assets/icon, ADR 0355), and the notices as in the Windows zip
-# (LICENSE, THIRD-PARTY-NOTICES, CONTENT-LICENSE, SOURCE.txt) plus the
-# runtime's own (packaging/linux/APPIMAGE-RUNTIME-NOTICE), in
+# The AppDir: the app (stripped), its desktop entry, the MIME type of a
+# set (issue #345), its icon (assets/icon, ADR 0355), and the notices as in
+# the Windows zip (LICENSE, THIRD-PARTY-NOTICES, CONTENT-LICENSE,
+# SOURCE.txt) plus the runtime's own (packaging/linux/APPIMAGE-RUNTIME-NOTICE), in
 # usr/share/doc/pun.ktu.red.3. No libraries are bundled: the app needs only
 # what a desktop Linux has (ALSA, X11, OpenGL, FreeType, fontconfig; JACK if
 # it is there).
@@ -60,15 +60,20 @@ icons="$appdir/usr/share/icons/hicolor"
 rm -rf "$appdir" "$image"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$doc"
 
-# The app. The AppImage's entry point runs it.
+# The app. The AppImage's entry point, AppRun, runs it.
 install -m 755 "$bin" "$appdir/usr/bin/$name"
 strip --strip-unneeded "$appdir/usr/bin/$name"
-ln -s "usr/bin/$name" "$appdir/AppRun"
+install -m 755 "$root/packaging/linux/AppRun.sh" "$appdir/AppRun"
 
 # The desktop entry, at the top (appimagetool reads it there) and where a
 # desktop looks for it once the AppImage is integrated.
 cp "$root/packaging/linux/$name.desktop" "$appdir/$name.desktop"
 cp "$root/packaging/linux/$name.desktop" "$appdir/usr/share/applications/$name.desktop"
+
+# The MIME type of a set (.punk3), and what AppRun's --register-files runs
+# (issue #345).
+install -D -m 644 "$root/packaging/linux/$name.xml" "$appdir/usr/share/mime/packages/$name.xml"
+install -D -m 755 "$root/packaging/linux/register-files.sh" "$appdir/usr/share/$name/register-files.sh"
 
 # The icon, each size as drawn, where a desktop looks for it; the 256 px one
 # also at the top, for appimagetool and the AppImage's thumbnail.
@@ -90,4 +95,7 @@ printf 'pun.ktu.red/3 %s is free software under the GNU AGPLv3. Its source: %s\n
 # without FUSE (a CI runner, a container).
 ARCH=x86_64 "$tool" --appimage-extract-and-run --no-appstream --runtime-file "$runtime" "$appdir" "$image"
 chmod 755 "$image"
+
+# What is in it, unpacked again: the files that open a set (issue #345).
+sh "$root/scripts/check-appimage.sh" "$image"
 echo "make-appimage: $image ($(stat -c %s "$image") bytes)"

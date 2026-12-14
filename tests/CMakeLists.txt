@@ -310,6 +310,10 @@ if(TARGET platform)
     set_source_files_properties(support/mp3_decoder.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     # Issue #200: the stored sets of each format change (tests/data/sets).
     target_compile_definitions(tests_platform_fast PRIVATE PUN_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(tests_platform_fast PRIVATE fast/instance_socket_test.cpp) # issue #345
+        target_link_libraries(tests_platform_fast PRIVATE ui_model) # the command line it carries
+    endif()
     pun_target_defaults(tests_platform_fast)
     pun_precompile_juce_tests(tests_platform_fast)
     pun_discover_tests(tests_platform_fast fast SPLIT_RT_GUARD)

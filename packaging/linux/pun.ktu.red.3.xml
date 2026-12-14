@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (C) 2026 unreliable-mirrors
+
+The MIME type of a set, .punk3 (issue #345, ADR 0371), in the AppImage's
+usr/share/mime/packages. Known by its name. By its content only where the
+name says nothing: a zip whose first entry is set.json, which is how the app
+writes one ("PK\3\4", the name's length 8 at 26, the name at 30). Not
+.punset, the older sets: the app opens them, but doesn't claim them.
+-->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-punk3">
+    <comment>pun.ktu.red/3 set</comment>
+    <sub-class-of type="application/zip"/>
+    <icon name="pun.ktu.red.3"/>
+    <magic priority="60">
+      <match type="string" offset="0" value="PK\003\004">
+        <match type="little16" offset="26" value="8">
+          <match type="string" offset="30" value="set.json"/>
+        </match>
+      </match>
+    </magic>
+    <glob pattern="*.punk3"/>
+  </mime-type>
+</mime-info>

@@ -36,6 +36,11 @@ add_library(platform STATIC
     src/sfz_import.cpp)
 add_library(pun::platform ALIAS platform)
 
+# One running app on Linux (issue #345); JUCE does it on Windows and macOS.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(platform PRIVATE src/instance_socket.cpp)
+endif()
+
 target_include_directories(platform PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
 

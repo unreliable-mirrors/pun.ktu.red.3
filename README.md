@@ -51,7 +51,9 @@ ctest --preset linux-debug -L rt-guard    # audio-thread guard tests (debug buil
 
 Our targets build with GCC's warnings as errors (`-Wmissing-field-initializers` is off, ADR 0313). JACK is built in when its headers are installed (the configure says which); otherwise ALSA only. The presets build into `build/linux-debug`, `build/linux-release` and `build/linux-dist` (the shipping build, with link-time optimisation). `scripts/make-instruments-pack.sh` takes the same arguments as the PowerShell version. Under WSL2, keep the checkout in the Linux file system (e.g. `~/src`), not under `/mnt/c`: builds there are much slower.
 
-The Linux download, `pun.ktu.red.3-<version>-x86_64.AppImage`, is built by the `AppImage` workflow (`.github/workflows/appimage.yml`, ADR 0317) on Ubuntu 22.04, so it runs on any 64-bit Linux with glibc 2.35 or newer; the site's release script starts it and fetches the result. `scripts/make-appimage.sh` is its packaging step: the AppDir (the app, its desktop entry, the icon, the notices) and appimagetool.
+The Linux download, `pun.ktu.red.3-<version>-x86_64.AppImage`, is built by the `AppImage` workflow (`.github/workflows/appimage.yml`, ADR 0317) on Ubuntu 22.04, so it runs on any 64-bit Linux with glibc 2.35 or newer; the site's release script starts it and fetches the result. `scripts/make-appimage.sh` is its packaging step: the AppDir (the app, its desktop entry, the MIME type of a set, the icon, the notices) and appimagetool; it ends with `scripts/check-appimage.sh`, which checks the file association in a temporary home.
+
+On Linux a double click on a set (`.punk3`) opens it in the app once the AppImage is integrated (ADR 0371): by AppImageLauncher or a similar tool, or by the AppImage itself, only when you ask: `./pun.ktu.red.3-<version>-x86_64.AppImage --register-files` writes its menu entry, the MIME type and the icon into `~/.local/share` (again after you move the file), and `--unregister-files` removes them. Without that, name the set on the command line or drop it on the app. A set opened from outside goes to the app that is already running.
 
 ## Building (macOS, Apple Clang)
 

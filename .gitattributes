@@ -16,3 +16,5 @@ gradlew text eol=lf
 # Images, byte for byte
 *.ico binary
 *.png binary
+# The Linux MIME type, the same
+packaging/linux/*.xml text eol=lf
