@@ -192,7 +192,7 @@ TEST_CASE("factory sounds: every sound comes through the clamp as written, and t
         CHECK(plan.sound.modulators.assignments.size() == s.assignments.size());
     }
 #ifdef PUN_ASSETS_DIR
-    std::ifstream in(std::string(PUN_ASSETS_DIR) + "/sounds/factory-sounds.json", std::ios::binary);
+    std::ifstream in(PUN_ASSETS_DIR "/sounds/factory-sounds.json", std::ios::binary);
     std::stringstream text;
     text << in.rdbuf();
     CHECK(text.str() == pun::app::factory_sounds_json());
