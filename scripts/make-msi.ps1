@@ -30,6 +30,9 @@
 #   the programs for .punk3 (OpenWithProgids); as the only one, Windows uses it.
 #   A default the player chose, or another program's, stays. Not .punset, the
 #   name from before the first release: the app still opens those itself.
+#   Windows Installer doesn't tell Explorer: the app does, at its first start
+#   after the install (issue #363), which is how open windows get the icon. It
+#   finds the install by InstallFolder in our key.
 # - Every build is its own product with the same upgrade code: it replaces an
 #   older or equal version, and refuses to replace a newer one.
 # - It never closes a running app and never restarts Windows. With its window

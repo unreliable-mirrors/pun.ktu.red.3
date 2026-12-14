@@ -210,6 +210,7 @@
 #if JUCE_LINUX
 #include <pun/platform/instance_socket.hpp>
 #elif JUCE_WINDOWS
+#include <pun/platform/file_types.hpp>
 #include <pun/platform/instance_pipe.hpp>
 #endif
 
@@ -1166,6 +1167,11 @@ public:
                 }
             });
         }
+#if JUCE_WINDOWS
+        if (!launch.independent) {
+            tell_file_types();
+        }
+#endif
         log(saved != nullptr
                 ? "opening saved device settings from " + settings_->file().getFullPathName()
 #if JUCE_WINDOWS
@@ -1309,6 +1315,28 @@ public:
                                          .withButton("OK"),
                                      [](int) { quit(); });
     }
+
+#if JUCE_WINDOWS
+    // Issue #363: the installed app, at its first start after an install or
+    // an upgrade, has Explorer show the .punk3 icon at once.
+    void tell_file_types()
+    {
+        const auto to_path = [](const juce::File& f) { return std::filesystem::path(f.getFullPathName().toWideCharPointer()); };
+        switch (platform::tell_file_types(platform::find_install(),
+                                          to_path(juce::File::getSpecialLocation(juce::File::currentExecutableFile)),
+                                          to_path(settings_->file().getSiblingFile("file-types.txt")))) {
+        case platform::FileTypes::not_installed:
+            log("file types: not the installed app; nothing to tell Windows");
+            break;
+        case platform::FileTypes::known:
+            log("file types: Windows was told after this install");
+            break;
+        case platform::FileTypes::told:
+            log("file types: told Windows that they changed");
+            break;
+        }
+    }
+#endif
 
     void bring_to_front()
     {

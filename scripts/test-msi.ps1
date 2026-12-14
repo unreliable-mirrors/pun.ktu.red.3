@@ -242,8 +242,9 @@ function Use-Folder([string]$folder) {
     $script:appDir = $folder
     $script:appExe = Join-Path $folder 'pun.ktu.red.3.exe'
 }
-function Start-App([string]$arguments = '') {
-    $p = if ($arguments) { Start-Process $appExe -ArgumentList $arguments -PassThru } else { Start-Process $appExe -PassThru }
+function Start-App([string]$arguments = '', [string]$from = '') {
+    if (-not $from) { $from = $appExe }
+    $p = if ($arguments) { Start-Process $from -ArgumentList $arguments -PassThru } else { Start-Process $from -PassThru }
     for ($i = 0; $i -lt 300; $i++) {
         $p.Refresh()
         if ($p.HasExited) { throw "FAILED: the installed exe ended at once ($($p.ExitCode))" }
@@ -259,6 +260,23 @@ function Test-Alive($p) {
     Assert (-not $p.HasExited -and $p.Responding) 'the running app plays on'
 }
 function Stop-App($p) { $p.Kill(); $p.WaitForExit() }
+# The real app's start, and what it says of the file types in its log (issue #363):
+# after each install the first one tells the shell, once.
+$typesLog = Join-Path $env:APPDATA 'pun.ktu.red.3\pun.ktu.red.3.log'
+function Get-TypesLine { @(Select-String -LiteralPath $typesLog -SimpleMatch 'file types: ' -ErrorAction SilentlyContinue | ForEach-Object Line) }
+function Start-RealApp([string]$says, [bool]$tells, [string]$from = '') {
+    if (-not $Exe) { return Start-App }
+    Start-Sleep 2 # messages still on their way
+    $lines, $told = (Get-TypesLine).Count, [TypesChanged]::Count
+    $p = Start-App $realArguments $from
+    for ($i = 0; $i -lt 100 -and (Get-TypesLine).Count -eq $lines; $i++) { Start-Sleep -Milliseconds 200 }
+    $new = @(Get-TypesLine | Select-Object -Skip $lines)
+    Assert ($new.Count -eq 1 -and $new[0].EndsWith($says)) "the app's log says: $($new -join '; ')"
+    for ($i = 0; $i -lt $(if ($tells) { 50 } else { 10 }) -and [TypesChanged]::Count -eq $told; $i++) { Start-Sleep -Milliseconds 200 }
+    $got = [TypesChanged]::Count - $told
+    Assert (($got -ge 1) -eq $tells) "the shell heard that file types changed: $got time(s)"
+    $p
+}
 
 # The installed products with our upgrade code.
 function Get-Product { , @(Use-Com $installer GetProperty RelatedProducts @($upgradeCode) | ForEach-Object { $_ }) }
@@ -450,7 +468,7 @@ try {
     Invoke-Msi 'Install' "/i $($a.Msi) /qn"
     Test-Installed $a.Dir '1.0.1'
     Start-Sleep 2
-    # Only told, not asserted: it depends on the shell running here.
+    # Only told, not asserted: 0 so far, so the app does it (Start-RealApp).
     Write-Host "  Windows Installer told the shell that file types changed: $([TypesChanged]::Count - $told) time(s); Explorer runs: $([bool](Get-Process explorer -ErrorAction SilentlyContinue))"
     Test-DoubleClick 'a'
     $names = (Get-ChildItem $appDir | Sort-Object Name | ForEach-Object Name) -join ', '
@@ -493,7 +511,13 @@ try {
     Invoke-Msi 'Upgrade to the real app' "/i $($e.Msi) /qn"
     Test-Installed $e.Dir '1.1.0'
     if ($Exe) { Test-Icon $appExe }
-    $app = Start-App $realArguments
+    if ($Exe) {
+        Write-Host 'The real app, not installed (as from the zip)'
+        Stop-App (Start-RealApp 'nothing to tell Windows' $false $Exe)
+        Write-Host 'Its first start after the install, then the second'
+        Stop-App (Start-RealApp 'told Windows that they changed' $true)
+    }
+    $app = Start-RealApp 'Windows was told after this install' $false
     $p = Open-Msi 'With windows while the real app runs, cancelled' $f $appDir
     Push-Button $p 'Install'
     Wait-Window $p 'is running. Close it when'
@@ -516,7 +540,7 @@ try {
     Close-Done $p
     Test-Installed $e.Dir '1.1.0'
 
-    $app = Start-App $realArguments
+    $app = Start-RealApp 'told Windows that they changed' $true # installed anew
     $p = Start-Msi 'Uninstall with a progress bar while the app runs' "/x $($e.Msi) /qb"
     Wait-Window $p 'Retry' # Windows Installer's own window
     Push-Button $p 'Cancel'
