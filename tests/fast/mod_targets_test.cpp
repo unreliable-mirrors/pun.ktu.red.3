@@ -6,6 +6,7 @@
 // the polarity / SEL / depth / remove writes, scrolling, the layout at 1280
 // and 1920 for 220 and 400, the two-step bin and MIDI learn names.
 
+#include <pun/engine/chop_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
@@ -15,6 +16,7 @@
 #include <pun/engine/track_compressor.hpp>
 #include <pun/ui/mod_targets.hpp>
 #include <pun/ui/modulators.hpp>
+#include <pun/ui/track_fx.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -86,6 +88,23 @@ TEST_CASE("mod targets: the pitch envelope's AMOUNT and DECAY are named and read
     CHECK(pun::ui::mod_target_value_text(amount, 0, 0.75f) == "+24 ST");
     CHECK(pun::ui::mod_target_value_text(amount, 0, 0.0f) == "-48 ST");
     CHECK(pun::ui::mod_target_value_text(decay, 0, 1.0f) == "2.00 S");
+}
+
+TEST_CASE("mod targets: CHOP's controls are named, RATE and PATTERN read by name", "[ui][modulators][chop]")
+{
+    // Issue #337 (ADR 0369).
+    using C = e::ChopEffect;
+    const auto kind = static_cast<std::uint8_t>(e::EffectType::chop);
+    const auto at = [](std::size_t param) { return e::track_fx_address(0, 1, param); };
+    CHECK(pun::ui::track_fx_name(e::EffectType::chop) == "CHOP");
+    CHECK(pun::ui::mod_target_name(at(C::rate), kind).find("RATE") != std::string::npos);
+    CHECK(pun::ui::mod_target_name(at(C::swing), kind).find("SWING") != std::string::npos);
+    CHECK(pun::ui::mod_target_value_text(at(C::rate), kind, 0.4f) == "1/16");
+    CHECK(pun::ui::mod_target_value_text(at(C::pattern), kind, 0.0f) == "USER");
+    CHECK(pun::ui::mod_target_value_text(at(C::pattern), kind, 1.0f) == C::pattern_name(8));
+    CHECK(pun::ui::mod_target_value_text(at(C::depth), kind, 0.5f) == "50%");
+    CHECK(pun::ui::mod_target_value_text(at(C::swing), kind, 1.0f) == "75%");
+    CHECK(pun::ui::mod_offset_unit_text(at(C::rate), kind, 0.4f, 0.4f) == "1/32"); // the choice it reaches
 }
 
 TEST_CASE("mod targets: short names per domain, from the registry and the slot's type", "[ui][modulators]")
