@@ -168,8 +168,8 @@ TEST_CASE("track fx ui: COMP from + ADD, its tiles, the KEY list by the TRACKS r
     CHECK_FALSE(key->isShowing());
     CHECK_FALSE(tab.part(K::strip_head, 0).isVisible());
     CHECK(tab.part(K::strip_text, 0).isShowing()); // the hint
-    const auto options = pun::ui::comp_key_options(row, 0);
-    CHECK(options[1].state == pun::ui::CompKeyOption::State::own); // T01: this track
+    const auto options = pun::ui::fx_key_options(EffectType::comp, row, 0);
+    CHECK(options[1].state == pun::ui::FxKeyOption::State::own); // T01: this track
     CHECK(options[2].key == 3);                                     // T02: engine track 2
     // This track (dotted) does nothing; T02 sets KEY to engine track 2 (+1).
     tap(tab.part(K::key_option, 1));

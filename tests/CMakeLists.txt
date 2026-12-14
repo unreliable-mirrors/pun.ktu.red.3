@@ -448,6 +448,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/top_bar_test.cpp
         fast/top_bar_ui_test.cpp
         fast/track_fx_comp_ui_test.cpp
+        fast/track_fx_gate_ui_test.cpp
         fast/track_fx_copy_test.cpp
         fast/track_fx_copy_ui_test.cpp
         fast/track_fx_move_test.cpp

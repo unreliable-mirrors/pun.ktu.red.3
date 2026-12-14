@@ -157,6 +157,10 @@ struct TrackView {
     // meter window's largest, as the channel COMP's comp_gr_db), by slot;
     // 0 when it stops reducing, is OFF or leaves the slot.
     std::array<float, 8> fx_gr_db{};
+    // Issue #336 (ADR 0383): the reduction at the window's end, and a GATE
+    // slot's light then: open (attacking, open or holding).
+    std::array<float, 8> fx_gr_now_db{};
+    std::array<bool, 8> fx_gate_open{};
     bool clip_latched = false;
     std::array<float, 8> bar_peaks{};
     std::uint32_t peak_bar = 0;

@@ -11,6 +11,7 @@
 #include "support/test_samples.hpp"
 
 #include <pun/engine/comp_effect.hpp>
+#include <pun/engine/gate_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
@@ -316,6 +317,28 @@ TEST_CASE("assign mode: COMP's tiles, KEY HPF and Mix are targets; its KEY is no
     CHECK(r.target("trackfx_fx2_keyhpf") == e::track_fx_address(0, 1, C::key_hpf));
     CHECK(r.target("trackfx_fx2_mix") == e::track_fx_address(0, 1, e::track_fx_mix_param));
     CHECK_FALSE(r.target("trackfx_fx2_key"));
+}
+
+TEST_CASE("assign mode: GATE's tiles, KEY HPF and Mix are targets; its KEY is not", "[ui][assign]")
+{
+    // Issue #336 (ADR 0383).
+    Rig r;
+    REQUIRE(r.model->set_track_fx(0, 1, e::EffectType::gate));
+    r.frame();
+    using G = e::GateEffect;
+    const std::pair<const char*, std::size_t> tiles[] = {
+        {"trackfx_fx2_thresh", G::threshold}, {"trackfx_fx2_attack", G::attack}, {"trackfx_fx2_hold", G::hold},
+        {"trackfx_fx2_release", G::release},  {"trackfx_fx2_range", G::range},   {"trackfx_fx2_keyhpf", G::key_hpf},
+        {"trackfx_fx2_mix", e::track_fx_mix_param}};
+    for (const auto& [name, param] : tiles) {
+        INFO(name);
+        const auto t = r.target(name);
+        REQUIRE(t);
+        CHECK(*t == e::track_fx_address(0, 1, param));
+        CHECK(r.engine.mod_target_spec(*t) != nullptr); // the engine takes it
+    }
+    CHECK_FALSE(r.target("trackfx_fx2_key"));
+    CHECK_FALSE(r.target("trackfx_fx2_ratio")); // COMP's
 }
 
 TEST_CASE("assign mode: MIDI FX knobs map to their parameter; choices and taps have none", "[ui][assign]")

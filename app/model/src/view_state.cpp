@@ -79,6 +79,8 @@ std::uint32_t fold_meter(ViewState& state, const engine::MeterEvent& m) noexcept
     if (m.is_fx_gr()) { // issue #257: a COMP slot's GR, for its head
         if (m.fx_gr_slot() < t->fx_gr_db.size()) {
             t->fx_gr_db[m.fx_gr_slot()] = m.left;
+            t->fx_gr_now_db[m.fx_gr_slot()] = m.right; // issue #336: with a GATE's light
+            t->fx_gate_open[m.fx_gr_slot()] = m.open;
             return dirty_meters;
         }
         return dirty_none;

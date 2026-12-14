@@ -85,7 +85,8 @@
 //                        (F2) latched, meters in the view state (empty, n4, tremolo, distortion, bitcrusher, lofi, autopan, ratemod, delayreverb, eq,
 //                        filter, comp, mix, mute, cue, clip, bypass, off, edit, add, replace; issue #86;
 //                        n6, n6p2, n6add, n6edit, issue #219; spec, specpre: VIEW = SPECTRUM with the
-//                        readout at 1.2 kHz and --demo-spectrum's mix, issue #225)
+//                        readout at 1.2 kHz and --demo-spectrum's mix, issue #225; gatefx, gateopen, gatekey:
+//                        a gated reverb and two more GATEs, the KEY list open, issue #336)
 //   --demo-panel-knobs=<id> debug: that panel focused for the knobs, its K tags held ("trackfx_fx2",
 //                        "midifx_fx1"; issue #236; "shape_env", "shape_fm", "shape_wave_a"... issue
 //                        #237), once it exists

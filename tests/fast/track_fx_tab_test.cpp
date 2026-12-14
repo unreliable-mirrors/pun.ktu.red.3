@@ -18,8 +18,11 @@
 // picture against EqEffect::response_db, learn, units.
 // COMP (issue #257): its 3 x 2 with KEY, readouts and writes, the KEY list
 // by the TRACKS row, the head with KEY and GR, the curve, learn, units.
+// GATE (issue #336): its light and 3 x 2 in the order of use, the KEY with
+// DRY first, the read-out in the view state, the picture, learn, units.
 
 #include <pun/engine/comp_effect.hpp>
+#include <pun/engine/gate_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/fx_chain.hpp>
@@ -36,6 +39,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <vector>
 
@@ -724,11 +728,11 @@ TEST_CASE("track fx: LO-FI in the add strip, its tiles at 1280 and 1920, readout
 {
     using L = pun::engine::LofiEffect;
     // The add strip: LO-FI fifth (AUTOPAN after it, issue #215; DELAY, REVERB: #220; EQ: #228).
-    CHECK(pun::ui::track_fx_addable.size() == 10); // COMP: #257
+    CHECK(pun::ui::track_fx_addable.size() == 11); // COMP: #257; GATE: #336
     CHECK(pun::ui::track_fx_addable[4] == EffectType::lofi);
     CHECK(pun::ui::track_fx_name(EffectType::lofi) == "LO-FI");
     const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, 1000, 72});
-    REQUIRE(add.types.size() == 10);
+    REQUIRE(add.types.size() == 11);
     CHECK(add.types[4].w >= 44);
     CHECK(add.types[4].right() <= add.cancel.x);
 
@@ -1539,8 +1543,8 @@ TEST_CASE("track fx: COMP in the add strip, one 3 x 2 with KEY at every width, r
 {
     // Issue #257 (ADR 0300, 0301).
     using C = pun::engine::CompEffect;
-    // The add strip: COMP last, in the dynamics colour, 44 px at least before CANCEL.
-    REQUIRE(pun::ui::track_fx_addable.size() == 10);
+    // The add strip: COMP before GATE (#336), in the dynamics colour, 44 px at least before CANCEL.
+    REQUIRE(pun::ui::track_fx_addable.size() == 11);
     CHECK(pun::ui::track_fx_addable[9] == EffectType::comp);
     CHECK(pun::ui::track_fx_name(EffectType::comp) == "COMP");
     CHECK(pun::ui::track_fx_code(EffectType::comp) == "CMP");
@@ -1659,23 +1663,23 @@ TEST_CASE("track fx: COMP in the add strip, one 3 x 2 with KEY at every width, r
     CHECK(pun::ui::track_fx_set_choice(comp, key, 5) == pun::ui::TfxWrites{{C::key, 5.0f}});
     CHECK(pun::ui::track_fx_set_choice(comp, key, 40) == pun::ui::TfxWrites{{C::key, 16.0f}});
     CHECK(pun::ui::track_fx_ctl_state(comp, key).index == 0);
-    CHECK(pun::ui::comp_key(comp) == 0);
+    CHECK(pun::ui::fx_key(comp) == 0);
     comp.params.values[C::key] = 5.0f;
     comp.params.values[C::release] = 300.0f;
     CHECK(pun::ui::track_fx_ctl_state(comp, key).index == 5);
-    CHECK(pun::ui::comp_key(comp) == 5);
+    CHECK(pun::ui::fx_key(comp) == 5);
     CHECK(pun::ui::track_fx_ctl_state(comp, release).value == 300.0f);
     CHECK(pun::ui::track_fx_ctl_state(comp, hpf).value == C::hpf_off_hz);
     CHECK(pun::ui::track_fx_flash_text(comp, key, 48000.0) == "KEY T05");
-    CHECK(pun::ui::comp_key(slot(EffectType::eq)) == 0);
+    CHECK(pun::ui::fx_key(slot(EffectType::eq)) == 0);
 
     // KEY's list: SELF, the row's tracks in its order (the own one dotted),
     // then the engine tracks not on the row (dotted).
     pun::ui::TrackList row(pun::ui::max_tracks, 4);
     row.rename(0, "KICK_4");
     REQUIRE(row.move(2, -1)); // the row: engine 0, 2, 1, 3
-    using S = pun::ui::CompKeyOption::State;
-    const auto options = pun::ui::comp_key_options(row, 2);
+    using S = pun::ui::FxKeyOption::State;
+    const auto options = pun::ui::fx_key_options(EffectType::comp, row, 2);
     REQUIRE(options.size() == 17);
     CHECK(options[0].key == 0);
     CHECK(options[0].label == "SELF");
@@ -1697,17 +1701,17 @@ TEST_CASE("track fx: COMP in the add strip, one 3 x 2 with KEY at every width, r
         CHECK(options[k].state == S::unused);
         CHECK(options[k].label.empty());
     }
-    CHECK(pun::ui::comp_key_choices(row, 2) == std::vector<int>{0, 1, 2, 4});
-    CHECK(pun::ui::comp_key_choices(pun::ui::TrackList(pun::ui::max_tracks, 1), 0) == std::vector<int>{0});
-    CHECK(pun::ui::comp_key_label(0, &row) == "SELF");
-    CHECK(pun::ui::comp_key_label(2, &row) == "T03"); // by the row's number
-    CHECK(pun::ui::comp_key_label(2, nullptr) == "T02"); // the engine's
-    CHECK(pun::ui::comp_key_label(9, &row) == "T09");  // off the row: the engine's
-    CHECK(pun::ui::comp_hpf_text(20.0f) == "OFF");
-    CHECK(pun::ui::comp_hpf_text(500.0f) == "500HZ");
-    CHECK(pun::ui::comp_gr_text(4.46f) == "GR -4.5");
-    CHECK(pun::ui::comp_gr_text(0.0f) == "GR 0.0");
-    CHECK(pun::ui::comp_gr_text(0.01f) == "GR 0.0");
+    CHECK(pun::ui::fx_key_choices(EffectType::comp, row, 2) == std::vector<int>{0, 1, 2, 4});
+    CHECK(pun::ui::fx_key_choices(EffectType::comp, pun::ui::TrackList(pun::ui::max_tracks, 1), 0) == std::vector<int>{0});
+    CHECK(pun::ui::fx_key_label(0, &row) == "SELF");
+    CHECK(pun::ui::fx_key_label(2, &row) == "T03"); // by the row's number
+    CHECK(pun::ui::fx_key_label(2, nullptr) == "T02"); // the engine's
+    CHECK(pun::ui::fx_key_label(9, &row) == "T09");  // off the row: the engine's
+    CHECK(pun::ui::fx_key_hpf_text(20.0f) == "OFF");
+    CHECK(pun::ui::fx_key_hpf_text(500.0f) == "500HZ");
+    CHECK(pun::ui::fx_gr_text(4.46f) == "GR -4.5");
+    CHECK(pun::ui::fx_gr_text(0.0f) == "GR 0.0");
+    CHECK(pun::ui::fx_gr_text(0.01f) == "GR 0.0");
 
     // The head: "4.0:1 · -18.0 DB", the KEY by the row's number; its own
     // track is SELF; the GR live (only a COMP has one; 0 while OFF).
@@ -1854,6 +1858,248 @@ TEST_CASE("track fx: COMP in the add strip, one 3 x 2 with KEY at every width, r
     pun::ui::demo_track_fx_state(vs, *demo, 1, 0.0);
     CHECK(vs.tracks[1].fx_gr_db[0] == 6.5f);
     CHECK(vs.tracks[1].fx_gr_db[1] == 3.0f);
+}
+
+TEST_CASE("track fx: GATE in the add strip, its light over one 3 x 2 at every width, readouts, the KEY with DRY first, "
+          "the read-out in the view state, the picture, learn and mod target units",
+          "[ui][track_fx]")
+{
+    // Issue #336 (ADR 0368, 0383).
+    using G = pun::engine::GateEffect;
+    namespace u = pun::ui;
+    const auto gate = slot(EffectType::gate);
+    CHECK(u::track_fx_addable.back() == EffectType::gate);
+    CHECK(u::track_fx_name(EffectType::gate) == "GATE");
+    CHECK(u::track_fx_code(EffectType::gate) == "GTE");
+    CHECK(u::track_fx_dynamics(EffectType::gate));
+    for (const int w : {1096 - 60, 1736 - 60}) {
+        for (const bool paste : {false, true}) {
+            const auto add = u::layout_track_fx_add(Rect{60, 4, w, 72}, paste);
+            CHECK(add.types.back().w >= 44);
+            CHECK(add.types.back().right() <= add.cancel.x);
+        }
+    }
+
+    // The controls in the order of use; what COMP has too keeps its key and kind.
+    const auto specs = u::track_fx_controls(EffectType::gate);
+    const char* keys[] = {"thresh", "attack", "hold", "release", "range", "key", "keyhpf", "mix"};
+    REQUIRE(specs.size() == std::size(keys));
+    for (std::size_t k = 0; k < specs.size(); ++k) {
+        INFO(keys[k]);
+        CHECK(specs[k].key == keys[k]);
+        CHECK(specs[k].kind == (k == 5 ? u::TfxCtlKind::choice : u::TfxCtlKind::tile));
+        CHECK(specs[k].second == (k >= 6));
+    }
+    for (const int width : {1280 - 184, 1920 - 184}) {
+        for (const auto h : {BottomHeight::normal, BottomHeight::grown}) {
+            INFO(width << " " << static_cast<int>(h));
+            const auto l = u::layout_track_fx(width, h);
+            const auto s = u::layout_track_fx_slot(l.slots[0], EffectType::gate, h);
+            // The light: the slot's width, between the head and the tiles.
+            CHECK(s.gate.w == l.slots[0].w);
+            CHECK(s.gate.h == u::track_fx::gate_h);
+            CHECK(s.gate.y >= s.head.bottom());
+            for (std::size_t k = 0; k < specs.size(); ++k) {
+                const bool shown = k < 6 || h == BottomHeight::grown;
+                CHECK(s.controls[k].empty() == !shown);
+                if (shown) {
+                    CHECK(s.controls[k].w >= 44);
+                    CHECK(s.controls[k].h >= 62); // the label and a 44 px tile
+                    CHECK(inside(s.controls[k], l.slots[0]));
+                    CHECK_FALSE(overlaps(s.controls[k], s.gate));
+                }
+            }
+            CHECK(s.picture.empty() == (h != BottomHeight::grown));
+            // Panel knobs: the order of use.
+            const std::vector<std::size_t> first{0, 1, 2, 3, 4, 5};
+            const std::vector<std::size_t> all{0, 1, 2, 3, 4, 5, 6, 7};
+            CHECK(u::track_fx_knob_controls(width, h, 0, EffectType::gate) == (h == BottomHeight::grown ? all : first));
+            // No other type has the light.
+            CHECK(u::layout_track_fx_slot(l.slots[0], EffectType::comp, h).gate.empty());
+            // The KEY list's 18 places, apart.
+            const auto kl = u::layout_track_fx_key(u::layout_track_fx_strip(l));
+            REQUIRE(kl.options.size() == 18);
+            CHECK(kl.options[17].w >= 64);
+            CHECK(kl.options[17].h >= 60);
+            CHECK(kl.options[17].right() < kl.cancel.x);
+        }
+        const auto f = u::layout_track_fx(width, BottomHeight::folded);
+        CHECK(u::layout_track_fx_slot(f.slots[0], EffectType::gate, BottomHeight::folded).gate.empty());
+    }
+
+    // Ranges, defaults, readouts and writes: the engine's (ADR 0383).
+    const auto at_key = [&](const char* k) { return ctl(EffectType::gate, k); };
+    const auto spec_is = [&](const char* k, float min, float max, float def) {
+        INFO(k);
+        const auto s = u::track_fx_ctl_value_spec(gate, at_key(k));
+        CHECK(s.min == Approx(min));
+        CHECK(s.max == Approx(max));
+        CHECK(s.def == Approx(def));
+        CHECK(u::track_fx_ctl_state(gate, at_key(k)).value == Approx(def)); // a new GATE
+    };
+    spec_is("thresh", -80.0f, 0.0f, -30.0f);
+    spec_is("attack", 0.1f, 50.0f, 0.5f);
+    spec_is("hold", 0.0f, 500.0f, 120.0f);
+    spec_is("release", 5.0f, 2000.0f, 60.0f);
+    spec_is("range", -80.0f, 0.0f, -80.0f);
+    spec_is("keyhpf", 20.0f, 500.0f, 20.0f);
+    spec_is("mix", 0.0f, 100.0f, 100.0f);
+    const auto text = [&](const char* k, float v) { return u::track_fx_value_text(gate, at_key(k), v, 48000.0).value_or("?"); };
+    CHECK(text("thresh", -30.0f) == "-30.0 DB");
+    CHECK(text("range", -80.0f) == "-80.0 DB"); // a value, not -INF
+    CHECK(text("attack", 0.5f) == "0.5MS");
+    CHECK(text("attack", 12.0f) == "12MS");
+    CHECK(text("hold", 0.0f) == "0MS");
+    CHECK(text("hold", 120.0f) == "120MS");
+    CHECK(text("release", 1200.0f) == "1.20S");
+    CHECK(text("keyhpf", 20.0f) == "OFF");
+    CHECK(text("keyhpf", 120.0f) == "120HZ");
+    CHECK(u::track_fx_set_value(gate, at_key("thresh"), -99.0f) == u::TfxWrites{{G::threshold, -80.0f}}); // clamped
+    CHECK(u::track_fx_set_value(gate, at_key("hold"), 200.0f) == u::TfxWrites{{G::hold, 200.0f}});
+    CHECK(u::track_fx_set_value(gate, at_key("range"), -20.0f) == u::TfxWrites{{G::range, -20.0f}});
+    CHECK(u::track_fx_set_value(gate, at_key("keyhpf"), 20.5f) == u::TfxWrites{{G::key_hpf, 20.0f}}); // OFF
+    CHECK(u::track_fx_set_value(gate, at_key("mix"), 50.0f) == u::TfxWrites{{u::mix_index, 0.5f}});
+    CHECK(u::track_fx_set_value(gate, at_key("key"), 3.0f).empty()); // a choice
+
+    // KEY: DRY (17) by default; DRY first in the list, then COMP's options.
+    const auto key = at_key("key");
+    CHECK(u::fx_key(gate) == pun::engine::fx_key_dry);
+    CHECK(u::track_fx_ctl_state(gate, key).index == 17);
+    CHECK(u::track_fx_ctl_choices(EffectType::gate, key).size() == 18);
+    CHECK(u::track_fx_ctl_choices(EffectType::gate, key)[17] == "DRY");
+    CHECK(u::track_fx_flash_text(gate, key, 48000.0) == "KEY DRY");
+    CHECK(u::track_fx_set_choice(gate, key, 17) == u::TfxWrites{{G::key, 17.0f}});
+    CHECK(u::track_fx_set_choice(gate, key, 40) == u::TfxWrites{{G::key, 17.0f}});
+    CHECK(u::track_fx_set_choice(slot(EffectType::comp), ctl(EffectType::comp, "key"), 17) ==
+          u::TfxWrites{{G::key, 16.0f}}); // COMP has no DRY
+    u::TrackList row(u::max_tracks, 4);
+    row.rename(0, "KICK_4");
+    const auto options = u::fx_key_options(EffectType::gate, row, 1);
+    const auto comps = u::fx_key_options(EffectType::comp, row, 1);
+    REQUIRE(options.size() == u::fx_key_option_count);
+    REQUIRE(comps.size() == options.size() - 1);
+    CHECK(options[0].key == 17);
+    CHECK(options[0].label == "DRY");
+    CHECK(options[0].state == u::FxKeyOption::State::pick);
+    for (std::size_t k = 0; k < comps.size(); ++k) {
+        CHECK(options[k + 1] == comps[k]);
+    }
+    CHECK(u::fx_key_choices(EffectType::gate, row, 1) == std::vector<int>{17, 0, 1, 3, 4});
+    CHECK(u::fx_key_label(17, &row) == "DRY");
+    CHECK(u::fx_key_caption(EffectType::gate, options[0]) == "THIS TRACK, NO FX");
+    CHECK(u::fx_key_caption(EffectType::gate, options[1]) == "THIS SLOT'S INPUT");
+    CHECK(u::fx_key_caption(EffectType::gate, options[2]) == "KICK_4");
+    CHECK(u::fx_key_title(EffectType::gate) == "THE SOUND THAT OPENS IT");
+    auto own = gate;
+    own.params.values[G::key] = 2.0f;
+    CHECK(u::fx_key_shown(own, 1) == 0); // its own track is SELF
+    CHECK(u::fx_key_shown(own, 0) == 2);
+    CHECK(u::fx_key_shown(gate, 1) == 17);
+
+    // The head: the threshold and the KEY, always.
+    CHECK(u::track_fx_summary(gate, 48000.0, &row) == "-30.0 DB \xc2\xb7 KEY DRY");
+    CHECK(u::track_fx_summary(own, 48000.0, &row, 1) == "-30.0 DB \xc2\xb7 KEY SELF");
+    CHECK(u::track_fx_summary(own, 48000.0, &row, 0) == "-30.0 DB \xc2\xb7 KEY T02");
+
+    // The light: OPEN, CLOSED, OFF (the slot OFF or BYPASS); the bar full at RANGE.
+    const auto look = [&](const pun::engine::FxSlotStatus& s, bool bypass, float gr, bool open) {
+        return u::track_fx_slot_look(1, s, bypass, {}, 48000.0, gr, &row, 0, {}, open);
+    };
+    auto half = gate;
+    half.params.values[G::range] = -20.0f;
+    CHECK(look(gate, false, 80.0f, false).gate == u::GateLight::closed);
+    CHECK(look(gate, false, 80.0f, false).gate_fill == 1.0f);
+    CHECK(look(half, false, 10.0f, false).gate_fill == Approx(0.5f));
+    CHECK(look(half, false, 10.0f, false).gr_tenths == 100);
+    CHECK(look(gate, false, 0.0f, true).gate == u::GateLight::open);
+    CHECK(look(gate, false, 0.0f, true).gate_fill == 0.0f);
+    half.params.values[G::range] = 0.0f; // never closes: no division by nothing
+    CHECK(look(half, false, 0.0f, false).gate_fill == 0.0f);
+    CHECK(look(gate, true, 0.0f, true).gate == u::GateLight::off);
+    auto off = gate;
+    off.on = false;
+    CHECK(look(off, false, 80.0f, false).gate == u::GateLight::off);
+    CHECK(look(off, false, 80.0f, false).gate_fill == 0.0f);
+    CHECK(look(slot(EffectType::comp), false, 3.0f, false).gate == u::GateLight::none);
+    CHECK(u::gate_light_text(u::GateLight::open) == "OPEN");
+    CHECK(u::gate_light_text(u::GateLight::closed) == "CLOSED");
+
+    // The read-out folds by slot: the reduction now and the light.
+    {
+        u::ViewState s;
+        CHECK((u::fold_event(s, Event::make_meter(1, 80.0f, 12.0f, 0, MeterEvent::fx_gr(2), true)) & u::dirty_meters) != 0);
+        CHECK(s.tracks[1].fx_gr_db[2] == 80.0f);
+        CHECK(s.tracks[1].fx_gr_now_db[2] == 12.0f);
+        CHECK(s.tracks[1].fx_gate_open[2]);
+        CHECK_FALSE(s.tracks[1].fx_gate_open[1]);
+        CHECK_FALSE(s.tracks[0].fx_gate_open[2]);
+        (void)u::fold_event(s, Event::make_meter(1, 80.0f, 80.0f, 0, MeterEvent::fx_gr(2), false));
+        CHECK_FALSE(s.tracks[1].fx_gate_open[2]);
+        CHECK(s.tracks[1].fx_gr_now_db[2] == 80.0f);
+        (void)u::fold_event(s, Event::make_meter(1, 0.5f, 0.5f, 0, 2)); // the slot's output level leaves it
+        CHECK(s.tracks[1].fx_gr_now_db[2] == 80.0f);
+    }
+
+    // The picture: closed at RANGE, open at the top, closed again.
+    half.params.values[G::range] = -20.0f;
+    const auto p = u::track_fx_picture(half, 120);
+    CHECK(p.a.empty());
+    REQUIRE(p.solid.size() > 4);
+    CHECK(p.solid.front()[0] == 0.0f);
+    CHECK(p.solid.back()[0] == 1.0f);
+    CHECK(p.solid.front()[1] == Approx(0.75f)); // -20 of -80 dB
+    CHECK(p.solid.back()[1] == Approx(0.75f));
+    float top = 0.0f;
+    for (std::size_t i = 0; i < p.solid.size(); ++i) {
+        top = std::max(top, p.solid[i][1]);
+        CHECK((i == 0 || p.solid[i][0] >= p.solid[i - 1][0]));
+    }
+    CHECK(top == Approx(1.0f));
+    CHECK(p.caption == "GAIN \xc2\xb7 SHUT 190 MS AFTER"); // 10 + HOLD 120 + RELEASE 60
+
+    // The KEY list's words, and that it stays open on a GATE.
+    pun::engine::FxChainStatus chain;
+    chain.slots[2] = gate;
+    CHECK(u::track_fx_strip_hint(TrackFxUi::Mode::key, chain, 2) ==
+          "DRY: THIS TRACK BEFORE ALL ITS EFFECTS \xc2\xb7 SELF: WHAT COMES INTO SLOT 3, EFFECTS BEFORE IT INCLUDED");
+    TrackFxUi ui;
+    ui.open_key(2);
+    ui.validate(chain);
+    CHECK(ui.mode() == TrackFxUi::Mode::key);
+    chain.slots[2] = slot(EffectType::eq);
+    ui.validate(chain);
+    CHECK(ui.mode() == TrackFxUi::Mode::slots);
+
+    // MIDI learn: the tiles are value actions, KEY a press; every word known.
+    for (const auto* k : keys) {
+        TrackFxAction a{TrackFxAction::Kind::fx_control};
+        a.slot = 2;
+        a.key = k;
+        const auto name = u::track_fx_action_name(a);
+        INFO(name);
+        CHECK(u::parse_track_fx_action(name) == a);
+        CHECK(u::is_track_fx_value_action(name) == (std::string_view(k) != "key"));
+        CHECK(u::app_action_words(name).known);
+    }
+
+    // Mod targets, in their units.
+    const auto kind = static_cast<std::uint8_t>(EffectType::gate);
+    const auto at = [](std::size_t param) { return pun::engine::track_fx_address(0, 1, param); };
+    CHECK(u::mod_target_name(at(G::hold), kind) == "T01 FX2 HOLD");
+    CHECK(u::mod_target_value_text(at(G::threshold), kind, 0.0f) == "-80.0 DB");
+    CHECK(u::mod_target_value_text(at(G::range), kind, 1.0f) == "0.0 DB");
+
+    // The demos.
+    const auto demo = u::parse_track_fx_demo("gatefx");
+    REQUIRE(demo);
+    CHECK(demo->fx.size() == 4);
+    CHECK(u::parse_track_fx_demo("gatekey")->mode == TrackFxUi::Mode::key);
+    u::ViewState vs;
+    u::demo_track_fx_state(vs, *demo, 1, 0.0);
+    CHECK_FALSE(vs.tracks[1].fx_gate_open[1]);
+    CHECK(vs.tracks[1].fx_gr_now_db[1] == 80.0f);
+    u::demo_track_fx_state(vs, *u::parse_track_fx_demo("gateopen"), 2, 0.0);
+    CHECK(vs.tracks[2].fx_gate_open[1]);
 }
 
 TEST_CASE("track fx: edits through the view model reach the engine; slots stay where they are", "[ui][track_fx]")

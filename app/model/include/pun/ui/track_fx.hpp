@@ -68,19 +68,19 @@ static_assert(track_fx_slots == engine::fx_slot_count);
 [[nodiscard]] std::string track_fx_page_name(std::size_t page);
 
 // The types + ADD offers, in order (the test effect is the utility window's).
-inline constexpr std::array<engine::EffectType, 10> track_fx_addable{
+inline constexpr std::array<engine::EffectType, 11> track_fx_addable{
     engine::EffectType::tremolo, engine::EffectType::distortion, engine::EffectType::bitcrusher,
     engine::EffectType::filter,  engine::EffectType::lofi,       engine::EffectType::autopan,
     engine::EffectType::delay,   engine::EffectType::reverb,     engine::EffectType::eq,
-    engine::EffectType::comp};
-// LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220; EQ: #228; COMP: #257
+    engine::EffectType::comp,    engine::EffectType::gate};
+// LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220; EQ: #228; COMP: #257; GATE: #336
 
-// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "AUTOPAN", "DELAY", "REVERB", "EQ", "COMP", "TEST"; "" for none.
+// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "AUTOPAN", "DELAY", "REVERB", "EQ", "COMP", "GATE", "TEST"; "" for none.
 [[nodiscard]] std::string track_fx_name(engine::EffectType type);
 // The three letters of a narrow head (under 110 px; ADR 0248): "TRM", "DST",
-// "CRS", "FLT", "LOF", "PAN", "DLY", "RVB", "EQ", "CMP"; "" for none.
+// "CRS", "FLT", "LOF", "PAN", "DLY", "RVB", "EQ", "CMP", "GTE"; "" for none.
 [[nodiscard]] std::string track_fx_code(engine::EffectType type);
-// Issue #257 (ADR 0300): a dynamics effect (COMP), drawn in the dynamics
+// Issue #257 (ADR 0300), #336: a dynamics effect (COMP, GATE), drawn in the dynamics
 // colour (the GR bars' grey) in + ADD and for its GR.
 [[nodiscard]] bool track_fx_dynamics(engine::EffectType type) noexcept;
 // Filled slots (holes allowed: slots never move).
@@ -188,43 +188,59 @@ using TfxWrites = std::vector<std::pair<std::size_t, float>>;
 
 class TrackList; // tracks_row.hpp
 
-// COMP (issue #257; ADR 0300, 0301). Its KEY (CompEffect::key): 0 SELF, else
-// the engine track + 1. The KEY's options as the tile's list shows them:
-// SELF, the TRACKS row's tracks in its order ("T03", the track's name and
-// colour; the COMP's own track dotted, as SELF already is it), then the
-// engine tracks not on the row (dotted: not in use). 17 in all.
-struct CompKeyOption {
+// The KEY of COMP (issue #257; ADR 0300, 0301) and GATE (issue #336, ADR
+// 0383): 0 SELF, the engine track + 1, or a GATE's DRY (engine::fx_key_dry,
+// the track before its TRACK FX). The KEY's options as the tile's list shows
+// them: a GATE's DRY, SELF, the TRACKS row's tracks in its order ("T03", the
+// track's name and colour; the effect's own track dotted, as SELF already is
+// it), then the engine tracks not on the row (dotted: not in use). 17 in all
+// for COMP, 18 for GATE.
+inline constexpr std::size_t fx_key_option_count = 2 + max_tracks;
+struct FxKeyOption {
     enum class State : std::uint8_t { pick, own, unused };
-    int key = 0;            // the KEY it sets: 0 SELF, engine track + 1
-    std::string label;      // "SELF", "T03" (the row's number); "" not in use
-    std::string name;       // the track's name ("KICK_4", "TRACK 03"); "" for SELF and not in use
+    int key = 0;            // the KEY it sets: 0 SELF, engine track + 1, 17 DRY
+    std::string label;      // "DRY", "SELF", "T03" (the row's number); "" not in use
+    std::string name;       // the track's name ("KICK_4", "TRACK 03"); "" for DRY, SELF and not in use
     std::uint8_t colour = 0; // the track's palette index (tracks)
     State state = State::pick;
-    friend bool operator==(const CompKeyOption&, const CompKeyOption&) = default;
+    friend bool operator==(const FxKeyOption&, const FxKeyOption&) = default;
 };
-[[nodiscard]] std::vector<CompKeyOption> comp_key_options(const TrackList& row, std::size_t own_track);
-// The KEYs a tap or a panel knob steps through: SELF, then the row's other
+[[nodiscard]] std::vector<FxKeyOption> fx_key_options(engine::EffectType type, const TrackList& row,
+                                                         std::size_t own_track);
+// The KEYs a tap or a panel knob steps through: a GATE's DRY, SELF, then the row's other
 // tracks in its order (the options a tap in the list picks).
-[[nodiscard]] std::vector<int> comp_key_choices(const TrackList& row, std::size_t own_track);
-// A slot's KEY (0 SELF, 1..16; rounded and clamped as CompEffect::key_track).
-[[nodiscard]] int comp_key(const engine::FxSlotStatus& slot) noexcept;
-// "SELF"; "T03" by the row's number when the key track is on the row, else
+[[nodiscard]] std::vector<int> fx_key_choices(engine::EffectType type, const TrackList& row, std::size_t own_track);
+// A slot's KEY (rounded and clamped as engine::effect_key_source; SELF for a
+// type without one), and as shown on `own_track`: its own track is SELF.
+[[nodiscard]] int fx_key(const engine::FxSlotStatus& slot) noexcept;
+[[nodiscard]] int fx_key_shown(const engine::FxSlotStatus& slot, std::size_t own_track) noexcept;
+// "DRY", "SELF"; "T03" by the row's number when the key track is on the row, else
 // by the engine's (no row: the engine's).
-[[nodiscard]] std::string comp_key_label(int key, const TrackList* row);
+[[nodiscard]] std::string fx_key_label(int key, const TrackList* row);
+// The KEY list's words: what the KEY does ("THE SOUND THAT OPENS IT"), and the
+// line under an option (DRY "THIS TRACK, NO FX", a track's name).
+[[nodiscard]] std::string fx_key_title(engine::EffectType type);
+[[nodiscard]] std::string fx_key_caption(engine::EffectType type, const FxKeyOption& option);
 // KEY HPF's readout: "OFF" at its bottom (20 Hz), else "120HZ".
-[[nodiscard]] std::string comp_hpf_text(float hz);
-// The GR on a COMP's head: "GR -4.5" ("GR 0.0" while not reducing).
-[[nodiscard]] std::string comp_gr_text(float gr_db);
+[[nodiscard]] std::string fx_key_hpf_text(float hz);
+// The GR on a COMP's or a GATE's head: "GR -4.5" ("GR 0.0" while not reducing).
+[[nodiscard]] std::string fx_gr_text(float gr_db);
 
 // The head's key settings: "1/16 · SINE · 62%", "SOFT · +12 DB · 80%",
 // "08 BIT · 12.0K · 50%", "LP · 1000 HZ · RESO 0.20", "AGE 40% · 2 MS LATE",
 // "1/8D · FB 35% · ST" / "375 MS · FB 35% · PING", "2.0 S · PRE 10 MS" /
 // "FROZEN · 2.0 S · PRE 10 MS"; COMP (issue #257) "4.0:1 · -18.0 DB · KEY
-// T03" (no KEY while SELF; `row` names the key track); TREMOLO and AUTOPAN
+// T03" (no KEY while SELF; `row` names the key track); GATE (issue #336)
+// "-30.0 DB · KEY DRY"; TREMOLO and AUTOPAN
 // on MOD "M9 STEP · 62%" (issue #305); "OFF · ..." when off.
 [[nodiscard]] std::string track_fx_summary(const engine::FxSlotStatus& slot, double sample_rate,
                                            const TrackList* row = nullptr, std::size_t own_track = max_tracks,
                                            ModSettingsSpan modulators = {});
+
+// A GATE's light (issue #336): OPEN (attacking, open or holding), CLOSED, or
+// OFF (the slot OFF or the chain on BYPASS: it passes everything).
+enum class GateLight : std::uint8_t { none, off, closed, open };
+[[nodiscard]] std::string gate_light_text(GateLight light); // "OPEN", "CLOSED", "OFF"
 
 // One slot as drawn (compared to repaint only on a change).
 struct TrackFxSlotLook {
@@ -234,15 +250,20 @@ struct TrackFxSlotLook {
     bool on = true;
     bool bypassed = false;
     SegmentMeter meter;
-    // Issue #257: COMP's GR on the head, in tenths of a dB (live); gr only for a COMP.
+    // Issue #257: COMP's GR on the head, in tenths of a dB (live); gr only for a COMP
+    // or a GATE (issue #336: with its light, and how far it is closed, 0..1
+    // of its RANGE).
     bool gr = false;
     int gr_tenths = 0;
+    GateLight gate = GateLight::none;
+    float gate_fill = 0.0f;
     friend bool operator==(const TrackFxSlotLook&, const TrackFxSlotLook&) = default;
 };
 [[nodiscard]] TrackFxSlotLook track_fx_slot_look(std::size_t slot, const engine::FxSlotStatus& status, bool bypass,
                                                  const std::array<float, 2>& peak, double sample_rate,
                                                  float gr_db = 0.0f, const TrackList* row = nullptr,
-                                                 std::size_t own_track = max_tracks, ModSettingsSpan modulators = {});
+                                                 std::size_t own_track = max_tracks, ModSettingsSpan modulators = {},
+                                                 bool gate_open = false);
 
 // LO-FI (issue #193, ADR 0222 / 0225): a band knob's readout from its 0..1
 // value: "OPEN" at 0, else the corner, "640HZ" / "4.2K" (LOW-PASS 20 kHz
@@ -283,7 +304,9 @@ struct TrackFxSlotLook {
 // COMP (issue #257): the channel COMP's transfer curve (comp_picture's
 // axes) with the slot's Makeup and Mix (parallel: the dry blended in), `b`
 // the 1:1 line; captioned "IN > OUT · KNEE 6.0 DB" plus " · MIX 50%" below
-// 100%.
+// 100%. GATE (issue #336): its gain (0 to -80 dB) over time round one hit,
+// ATTACK, HOLD and RELEASE to scale; captioned with the time from the hit's
+// end until it is shut, "GAIN · SHUT 190 MS AFTER".
 struct FxPicture {
     std::vector<float> a;
     std::vector<float> b;
@@ -363,6 +386,7 @@ inline constexpr int slot_gap = 6;
 inline constexpr int slot_max = 256;   // 0060
 inline constexpr int chain_w = 56;
 inline constexpr int head_h = 44;
+inline constexpr int gate_h = 32;      // a GATE's light and reduction, over its tiles (issue #336)
 inline constexpr int label_h = 18;     // the label line (0102)
 inline constexpr int tile_min = 44;
 inline constexpr int tile_max = 112;
@@ -409,6 +433,7 @@ struct TrackFxSlotLayout {
     Rect head;                  // name, settings, meter: tap at 64 unfolds; long press edits
     std::vector<Rect> controls; // in track_fx_controls() order; empty where not shown
     Rect picture;               // 400
+    Rect gate;                  // a GATE's light and reduction, between the head and the tiles (not folded)
 };
 [[nodiscard]] TrackFxSlotLayout layout_track_fx_slot(Rect slot, engine::EffectType type, BottomHeight height);
 
@@ -486,14 +511,14 @@ struct TrackFxStripLayout {
 };
 [[nodiscard]] TrackFxStripLayout layout_track_fx_strip(const TrackFxLayout& tab);
 
-// A COMP's KEY list (issue #257, ADR 0300): in the strips' place, from the
+// The KEY list of a COMP (issue #257, ADR 0300) or a GATE (#336): in the strips' place, from the
 // buttons' top to the heads' bottom (folded: empty; folding closes it), the
-// title on the left and CANCEL on the right as + ADD's, the 17 options
-// between them in two rows (SELF and 8 tracks over the other 8); the hint on
-// the note line under them.
+// title on the left and CANCEL on the right as + ADD's, the 18 places
+// between them in two rows of 9 (COMP's 17 options leave the last free); the
+// hint on the note line under them.
 struct TrackFxKeyLayout {
     Rect title;
-    std::array<Rect, 1 + max_tracks> options{};
+    std::array<Rect, fx_key_option_count> options{};
     Rect cancel;
     Rect hint;
 };
@@ -840,6 +865,7 @@ struct TrackFxDemo {
     std::optional<std::size_t> paste_at;
     // Issue #257: COMP slots' GR in the view state (slot, dB).
     std::vector<std::pair<std::size_t, float>> fx_gr;
+    std::vector<std::size_t> gates_open; // issue #336
     // Issue #257: the TRACKS row for the demo, named in order (empty: as it is).
     std::vector<std::string> row;
     // Issue #305: modulators in the bank (modulator, settings), their outputs

@@ -66,6 +66,9 @@
 //   the add strip's room (SELF, the TRACKS row's tracks with their names and
 //   colours, this track and those not in use dotted; CANCEL, Esc or folding
 //   close it); its GR first on the head's settings line, live.
+// - GATE (issue #336; ADR 0368, 0383): COMP's KEY list with DRY first, and
+//   its light (OPEN filled, CLOSED a frame) and reduction over its tiles; a
+//   head without them (folded, the peek) reads OPEN or CLOSED.
 // - Rate MOD (issue #305, ADR 0348): on TREMOLO and AUTOPAN the Rate tile
 //   picks the modulator (M9 over STEP, OFF or EMPTY); Shape, Phase and On
 //   Scene Launch dim; at 400 TREMOLO's picture is the modulator's moving
@@ -110,6 +113,7 @@ public:
         move_note, move_undo,       // issue #230 (ADR 0266): the note after a move and UNDO (a paste's too, #231)
         paste_add, pick_copy, pick_paste, // issue #231 (ADR 0268): + ADD's PASTE, the picked slot's COPY / PASTE
         key_title, key_option,            // issue #257: a COMP's KEY list, its title and options (SELF, the tracks)
+        gate,                             // issue #336: a GATE's light and reduction
     };
     TfxPart(TrackFxComponent& owner, Kind kind, int index = 0);
 
@@ -129,7 +133,7 @@ private:
     juce::String image_look_;
 };
 
-// A COMP's KEY tile (issue #257, ADR 0300): a choice tile whose tap opens
+// A COMP's or a GATE's KEY tile (issue #257, ADR 0300): a choice tile whose tap opens
 // the KEY list. It shows the KEY ("SELF", "T03") in the key track's colour,
 // the track's name under it and a bar of its colour at the foot.
 class KeyTile final : public Control {
@@ -165,7 +169,7 @@ public:
     // F4 MASTER (400).
     std::function<void()> on_open_master;
     // Issue #257: the TRACKS row (its order, names and colours), for a
-    // COMP's KEY. Unset: the engine's first tracks as a row.
+    // COMP's and GATE's KEY. Unset: the engine's first tracks as a row.
     std::function<const ui::TrackList&()> track_list;
 
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
@@ -223,11 +227,11 @@ public:
     [[nodiscard]] const std::optional<ui::TrackFxPaste>& last_paste() const noexcept { return last_paste_; }
     // The note box's text as shown (empty: none), for tests.
     [[nodiscard]] juce::String toast() const { return move_note_->isVisible() ? toast_text() : juce::String(); }
-    // Issue #257: a COMP's KEY list as laid out (tests).
+    // Issue #257: the KEY list as laid out (tests).
     [[nodiscard]] const ui::TrackFxKeyLayout& key_layout() const noexcept { return key_layout_; }
-    // The KEYs a tap or a turn steps through for the selected track (SELF,
-    // then the row's other tracks).
-    [[nodiscard]] std::vector<int> key_choices() const;
+    // The KEYs a tap or a turn steps through for the selected track (a
+    // GATE's DRY, SELF, then the row's other tracks).
+    [[nodiscard]] std::vector<int> key_choices(engine::EffectType type = engine::EffectType::comp) const;
 
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
@@ -295,6 +299,7 @@ private:
     void build_hits();
     void update_pan_dots(double now_ms);
     // A head outside its full slot (the peek, the folded row, the strips).
+    void paint_gate(juce::Graphics& g, juce::Rectangle<int> r, std::size_t slot) const; // issue #336
     void paint_head(juce::Graphics& g, juce::Rectangle<int> r, std::size_t slot, bool selected,
                     const juce::String& flash) const;
     void toggle_on(std::size_t slot);
@@ -332,10 +337,12 @@ private:
     void release_spectrum();
     [[nodiscard]] bool spectrum_shown() const noexcept;
     [[nodiscard]] bool eq_picture_shown() const noexcept;
-    // Issue #257: the row the KEY names, the KEY options for `track`, and
-    // whether a slot's control is a COMP's KEY.
+    // Issue #257: the row the KEY names, the KEY options for `track`, a
+    // slot's place among them (SELF's when it isn't one), and whether a
+    // slot's control is a KEY.
     [[nodiscard]] const ui::TrackList& row() const;
-    [[nodiscard]] std::vector<int> key_choices_of(std::size_t track) const;
+    [[nodiscard]] std::vector<int> key_choices_of(engine::EffectType type, std::size_t track) const;
+    [[nodiscard]] int key_choice_index(const engine::FxSlotStatus& slot, std::size_t track) const;
     [[nodiscard]] static bool is_key_ctl(engine::EffectType type, std::size_t ctl) noexcept;
 
     ui::ViewModel& model_;
@@ -354,6 +361,7 @@ private:
     std::unique_ptr<TfxPart> height_tile_;
     std::array<std::unique_ptr<TfxPart>, ui::track_fx_slots> slots_;
     std::array<std::unique_ptr<TfxPart>, ui::track_fx_slots> pictures_;
+    std::array<std::unique_ptr<TfxPart>, ui::track_fx_slots> gates_; // issue #336
     std::array<SlotControls, ui::track_fx_slots> slot_controls_;
     std::unique_ptr<TfxPart> add_title_;
     std::array<std::unique_ptr<TfxPart>, ui::track_fx_addable.size()> picks_;
@@ -412,10 +420,10 @@ private:
     std::optional<ui::TrackFxPaste> last_paste_;
     std::optional<std::size_t> demo_paste_;
 
-    // Issue #257: a COMP's KEY list (title, 17 options; CANCEL is + ADD's),
+    // Issue #257: the KEY list (title, COMP's 17 options, GATE's 18; CANCEL is + ADD's),
     // its layout, and the row when no track_list is given.
     std::unique_ptr<TfxPart> key_title_;
-    std::array<std::unique_ptr<TfxPart>, 1 + ui::max_tracks> key_options_;
+    std::array<std::unique_ptr<TfxPart>, ui::fx_key_option_count> key_options_;
     ui::TrackFxKeyLayout key_layout_;
     mutable std::optional<ui::TrackList> own_row_;
 
