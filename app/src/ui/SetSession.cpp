@@ -568,6 +568,21 @@ void SetSession::open_path(const std::filesystem::path& path)
     handle(flow_.request(ui::SetAction::open_recent, dirty()));
 }
 
+bool SetSession::open_from_outside(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        message("CAN'T OPEN: SET NOT FOUND", ui::MessageKind::failure);
+        return false;
+    }
+    if (opening() || flow_.busy() || choosing_) {
+        message("CAN'T OPEN: BUSY", ui::MessageKind::failure);
+        return false;
+    }
+    open_path(path);
+    return true;
+}
+
 void SetSession::save_to(const std::filesystem::path& path)
 {
     request_save({ui::with_set_extension(path), false});

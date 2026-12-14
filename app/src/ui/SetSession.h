@@ -173,6 +173,15 @@ public:
 
     // Without a chooser (OPEN RECENT #141, tests): through the unsaved box.
     void open_path(const std::filesystem::path& path);
+    // A set from outside the app (issue #341, ADR 0371): the command line, a
+    // second start handing its file over; later a drop (#342) and the OS's
+    // file association (#343-#345). As OPEN... from the menu: through the
+    // unsaved box, then OPENED <NAME>, or CAN'T OPEN: <reason> in red with
+    // the set as it was. A file that isn't there says CAN'T OPEN: SET NOT
+    // FOUND without asking; while another open, the box or a chooser is
+    // under way it says CAN'T OPEN: BUSY and nothing else happens. True when
+    // the open (or the box) started.
+    bool open_from_outside(const std::filesystem::path& path);
     // A save to `path` (with .punk3 added unless it ends in .punk3 or
     // .punset); it becomes the set's file once written.
     void save_to(const std::filesystem::path& path);

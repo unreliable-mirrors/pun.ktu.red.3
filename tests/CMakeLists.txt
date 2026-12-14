@@ -340,6 +340,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/keymap_edit_ui_test.cpp
         fast/keymap_varispeed_edit_test.cpp
         fast/keymap_varispeed_ui_test.cpp
+        fast/launch_test.cpp
         fast/layer_cache_test.cpp
         fast/layer_cache_ui_test.cpp
         fast/licence_panel_ui_test.cpp

@@ -798,3 +798,66 @@ TEST_CASE("set session: a 3.0.1 set's sends move into slots, and the message say
     CHECK(r.engine.track_fx(2).slots[0].type == e::EffectType::reverb);
     CHECK(r.engine.track_fx(0).slots[1].type == e::EffectType::none);
 }
+
+TEST_CASE("set session: a set from outside the app opens as OPEN... does, after the box", "[ui][sets][launch]")
+{
+    // Issue #341 (ADR 0371): the command line's set, or one a second start
+    // hands over.
+    Rig r;
+    auto& s = *r.session;
+    REQUIRE(r.model.set_tempo(123.0));
+    r.next_choice = r.temp.dir / "My Sets" / "Friday Gig";
+    fs::create_directories(r.temp.dir / "My Sets");
+    s.command(u::SetCommand::save_as);
+    REQUIRE(r.settle());
+    const fs::path gig = r.temp.dir / "My Sets" / "Friday Gig.punk3";
+    REQUIRE(fs::is_regular_file(gig));
+    s.command(u::SetCommand::new_set);
+    REQUIRE(r.settle());
+    const int choosers = r.choosers;
+
+    // Clean: it opens at once, no chooser.
+    CHECK(s.open_from_outside(gig));
+    REQUIRE(r.settle());
+    CHECK(r.last() == "OPENED FRIDAY GIG");
+    CHECK(s.path() == gig);
+    CHECK(r.tempo() == 123.0);
+    CHECK(r.choosers == choosers);
+    CHECK(s.recent().paths().front() == gig); // on top of OPEN RECENT
+
+    // Unsaved changes: the box asks first; CANCEL keeps the set.
+    REQUIRE(r.model.set_tempo(99.0));
+    CHECK(s.open_from_outside(gig));
+    REQUIRE(s.prompt().asking());
+    CHECK(s.prompt().detail() == "SAVE THEM BEFORE OPENING ANOTHER SET?");
+    // While the box asks, another one is turned away.
+    CHECK_FALSE(s.open_from_outside(gig));
+    CHECK(r.last() == "CAN'T OPEN: BUSY");
+    CHECK(r.messages.back().second == u::MessageKind::failure);
+    s.prompt().press(2); // CANCEL
+    REQUIRE(r.settle());
+    CHECK(r.tempo() == 99.0);
+    CHECK(s.dirty());
+    // DON'T SAVE: it opens.
+    CHECK(s.open_from_outside(gig));
+    s.prompt().press(1);
+    REQUIRE(r.settle());
+    CHECK(r.last() == "OPENED FRIDAY GIG");
+    CHECK(r.tempo() == 123.0);
+    CHECK_FALSE(s.dirty());
+
+    // Not there: said in red, no box, the set as it was.
+    REQUIRE(r.model.set_tempo(101.0));
+    CHECK_FALSE(s.open_from_outside(r.temp.dir / "gone.punk3"));
+    CHECK_FALSE(s.prompt().asking());
+    CHECK(r.last() == "CAN'T OPEN: SET NOT FOUND");
+    CHECK(r.messages.back().second == u::MessageKind::failure);
+    CHECK(r.tempo() == 101.0);
+    // Not a set: the usual CAN'T OPEN after the box.
+    { std::ofstream(r.temp.dir / "notes.punk3") << "not a zip"; }
+    CHECK(s.open_from_outside(r.temp.dir / "notes.punk3"));
+    s.prompt().press(1);
+    REQUIRE(r.settle());
+    CHECK(r.last() == "CAN'T OPEN: NOT A ZIP");
+    CHECK(s.path() == gig);
+}

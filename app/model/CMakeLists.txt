@@ -21,6 +21,7 @@ add_library(ui_model STATIC
     src/import_sound.cpp
     src/instruments.cpp
     src/keymap_edit.cpp
+    src/launch.cpp
     src/layer_cache.cpp
     src/licence_view.cpp
     src/macro_knobs.cpp

@@ -11,8 +11,22 @@
 // records the startup timings (window shown / painted, each open attempt,
 // device opened) in ms after process start.
 //
-// Command line (for diagnostics and automated smoke runs):
-//   --utility            also open the utility window (device setup, diagnostics, engine tests)
+// Command line:
+//   <file.punk3>         open that set at start (or an older .punset; issue #341, ADR 0371): the first
+//                        argument that isn't a flag, relative to the working directory; one that can't be
+//                        read says CAN'T OPEN on the red line and the app starts as without it
+//
+// One running app (issue #341, ADR 0371; Windows and macOS): a start while the app runs hands its
+// set file to it (the unsaved box asks first) and quits; without a file the running app comes to
+// the front. Test and automation runs are independent: they neither hand over nor receive, so they
+// never touch the player's running app. A run is independent when it has --settings (its own
+// settings folder) or ends, captures or measures itself: --quit-after, --snapshot, --snapshot-gl,
+// --gallery-snapshot, --capture-frames, --measure-frames (ui::parse_launch, pun/ui/launch.hpp).
+//   --instance-id=<id>   tests: take part in the one-app rule even when independent, in the group
+//                        "pun.ktu.red.3-<id>" (two test runs check the hand-over without the player's app)
+//
+// For diagnostics and automated smoke runs:
+//   --utility           also open the utility window (device setup, diagnostics, engine tests)
 //   --gallery            also open the control gallery (every control primitive in every state)
 //   --gallery-snapshot=<file>  open the gallery; 1.5 s after start render it into a PNG and log its paint time
 //   --size=<w>x<h>       the frame's size, exact (default: 1920x1080 fitted inside the monitor's work area
@@ -168,6 +182,7 @@
 #include <pun/platform/recent_sounds.hpp>
 #include <pun/platform/take_library.hpp>
 #include <pun/platform/test_tone.hpp>
+#include <pun/ui/launch.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -184,8 +199,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace pun::app {
 namespace {
@@ -412,6 +431,76 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GalleryWindow)
 };
 
+// One running app (issue #341, ADR 0371). JUCE's own handling
+// (moreThanOneInstanceAllowed) can't let test runs be independent or make a
+// relative path absolute before it is handed over, so the app does it:
+// the first start in a group (ui::Launch::group) holds a lock named after
+// it and listens; a later start in the group hands its set file over
+// through JUCE's broadcast message ("<group>/<hand-over line>") and quits.
+// The broadcast reaches only Windows and macOS (JUCE's is a no-op on Linux:
+// #345; Android runs one app anyway), so elsewhere every run is on its own.
+#if JUCE_WINDOWS || JUCE_MAC
+constexpr bool one_instance_supported = true;
+#else
+constexpr bool one_instance_supported = false;
+#endif
+
+class InstanceLink final : public juce::ActionListener {
+public:
+    explicit InstanceLink(const std::string& group)
+        : lock_(juce::String(juce::CharPointer_UTF8(group.c_str())) + "-instance"),
+          prefix_(juce::String(juce::CharPointer_UTF8(group.c_str())) + "/")
+    {
+    }
+    ~InstanceLink() override
+    {
+        if (listening_) {
+            juce::MessageManager::getInstance()->deregisterBroadcastListener(this);
+        }
+    }
+    InstanceLink(const InstanceLink&) = delete;
+    InstanceLink& operator=(const InstanceLink&) = delete;
+
+    // The first start in the group: the lock is ours (until the app ends).
+    [[nodiscard]] bool claim() { return lock_.enter(0); }
+
+    // A later start: the line to the running app. It may come to the front
+    // (Windows lets only the foreground process give that right away).
+    void hand_over(const std::string& line) const
+    {
+#if JUCE_WINDOWS
+        (void)AllowSetForegroundWindow(ASFW_ANY);
+#endif
+        juce::MessageManager::broadcastMessage(prefix_ + juce::String(juce::CharPointer_UTF8(line.c_str())));
+    }
+
+    // The first start: lines handed over arrive here, on the message thread.
+    void listen(std::function<void(const juce::String&)> on_line)
+    {
+        on_line_ = std::move(on_line);
+        juce::MessageManager::getInstance()->registerBroadcastListener(this);
+        listening_ = true;
+    }
+
+    void actionListenerCallback(const juce::String& message) override
+    {
+        if (on_line_ && message.startsWith(prefix_)) {
+            on_line_(message.substring(prefix_.length()));
+        }
+    }
+
+private:
+    juce::InterProcessLock lock_;
+    juce::String prefix_;
+    std::function<void(const juce::String&)> on_line_;
+    bool listening_ = false;
+};
+
+std::filesystem::path working_directory()
+{
+    return std::filesystem::path(juce::File::getCurrentWorkingDirectory().getFullPathName().toWideCharPointer());
+}
+
 // The name the user sees (ADR 0239): the window titles and the log's first
 // line. getApplicationName() stays pun.ktu.red.3 (PRODUCT_NAME): it names the
 // exe and the log file, as the folders and file formats keep that name.
@@ -421,11 +510,31 @@ class Application final : public juce::JUCEApplication {
 public:
     const juce::String getApplicationName() override { return JUCE_APPLICATION_NAME_STRING; }
     const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
+    // One running app is the app's own rule (InstanceLink), not JUCE's.
     bool moreThanOneInstanceAllowed() override { return true; }
 
     void initialise(const juce::String& command_line) override
     {
         const juce::ArgumentList args(getApplicationName(), command_line);
+
+        // Issue #341 (ADR 0371): the set named on the command line, and one
+        // running app: a later start hands its set over and quits. The
+        // arguments as the OS split them (quotes and spaces resolved).
+        std::vector<std::string> launch_args;
+        for (const auto& a : getCommandLineParameterArray()) {
+            launch_args.push_back(a.toStdString());
+        }
+        const ui::Launch launch = ui::parse_launch(launch_args, working_directory());
+        if (one_instance_supported && launch.single_instance()) {
+            instance_ = std::make_unique<InstanceLink>(launch.group());
+            if (!instance_->claim()) {
+                instance_->hand_over(ui::hand_over_line(launch));
+                instance_.reset();
+                quit(); // nothing else started: no log, no device, no window
+                return;
+            }
+            instance_->listen([this](const juce::String& line) { anotherInstanceStarted(line); });
+        }
 
         // Long options take their value as --name=value (juce::ArgumentList).
         const juce::String settings_arg = args.getValueForOption("--settings");
@@ -822,6 +931,16 @@ public:
         // EXPORT (issue #160): the panel's choices next to the device settings.
         main_window_->content().attach_export(std::filesystem::path(
             settings_->file().getSiblingFile("export-settings.txt").getFullPathName().toWideCharPointer()));
+        // Issue #341: the set named on the command line opens now (a
+        // recovery offer then waits for the next start, as when OPEN...
+        // comes first); one that can't be read says so on the red line.
+        log(juce::String("one running app: ")
+            + (!one_instance_supported   ? "not on this platform (every run is on its own)"
+               : !launch.single_instance() ? "no (a test run: --settings, --quit-after, --snapshot... )"
+                                           : "yes, as " + juce::String(launch.group())));
+        if (!launch.set_file.empty()) {
+            open_set_from_outside(launch.set_file);
+        }
         if (args.containsOption("--demo-change")) { // debug: the dot, no box (autosave, issue #142)
             juce::Timer::callAfterDelay(800, [this] {
                 if (view_model_ != nullptr) {
@@ -965,6 +1084,7 @@ public:
 
     void shutdown() override
     {
+        instance_.reset(); // a later start is the first again
         save_settings();
         save_window_state();
         if (main_window_ != nullptr) {
@@ -1005,6 +1125,45 @@ public:
         }
         juce::Logger::setCurrentLogger(nullptr);
         logger_.reset();
+    }
+
+    // Issue #341 (ADR 0371): a later start handed its command line over
+    // (InstanceLink), or macOS passed a file (Finder). With a set file it
+    // opens (unsaved changes asked first); either way the frame comes to the
+    // front, as far as the OS lets it.
+    void anotherInstanceStarted(const juce::String& command_line) override
+    {
+        const ui::Launch launch = ui::parse_launch(command_line.toStdString(), working_directory());
+        log("another start: " + (launch.set_file.empty() ? juce::String("to the front") : "a set"));
+        bring_to_front();
+        if (!launch.set_file.empty()) {
+            open_set_from_outside(launch.set_file);
+        }
+    }
+
+    // A set from outside the app (issue #341, ADR 0371): the command line,
+    // another start, later the OS's file association (#343-#345). Through
+    // the unsaved box, as OPEN... (SetSession::open_from_outside, which a
+    // drop on the frame, #342, calls too).
+    bool open_set_from_outside(const std::filesystem::path& path)
+    {
+        log("opening a set from outside: " + juce::String(path.wstring().c_str()));
+        if (main_window_ == nullptr || main_window_->content().sets() == nullptr) {
+            return false;
+        }
+        return main_window_->content().sets()->open_from_outside(path);
+    }
+
+    void bring_to_front()
+    {
+        if (main_window_ == nullptr) {
+            return;
+        }
+        if (main_window_->isMinimised()) {
+            main_window_->setMinimised(false);
+        }
+        main_window_->toFront(true);
+        main_window_->content().grabKeyboardFocus();
     }
 
     // The window's close, Alt+F4 (issue #140): unsaved changes ask first.
@@ -1303,6 +1462,7 @@ private:
         log(describe(adapter_->status()));
     }
 
+    std::unique_ptr<InstanceLink> instance_; // issue #341: the first start's lock and listener
     std::unique_ptr<platform::SettingsFile> settings_;
     std::unique_ptr<juce::FileLogger> logger_;
     std::unique_ptr<platform::ClipLibrary> clips_;   // KEEP and RECENT CLIPS (issue #38)
