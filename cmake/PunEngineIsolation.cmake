@@ -7,18 +7,21 @@
 # pun_check_engine_isolation(<target>) walks the target's link closure
 # (LINK_LIBRARIES and INTERFACE_LINK_LIBRARIES, recursively) and the include
 # directories of every target in it, and stops the configure with an error if
-# it finds JUCE, platform/, app/, speech/ or eSpeak NG. A second, compile-time guard lives in
+# it finds JUCE, platform/, app/, speech/, eSpeak NG or LAME. A second, compile-time guard lives in
 # engine/src/isolation_check.cpp and tests/fast/engine_isolation_test.cpp
 # (#error if a JUCE, platform or speech header is reachable).
 
 function(pun_check_engine_isolation root)
-    set(forbidden_targets platform app juce_modules speech pun::speech speech_render pun::speech_render espeak_ng espeak_ng_files)
+    set(forbidden_targets platform app juce_modules speech pun::speech speech_render pun::speech_render espeak_ng espeak_ng_files lame_mp3)
     set(forbidden_dirs
         "${PROJECT_SOURCE_DIR}/platform"
         "${PROJECT_SOURCE_DIR}/app"
         "${PROJECT_SOURCE_DIR}/speech")
     if(DEFINED juce_SOURCE_DIR)
         list(APPEND forbidden_dirs "${juce_SOURCE_DIR}")
+    endif()
+    if(DEFINED lame_SOURCE_DIR)
+        list(APPEND forbidden_dirs "${lame_SOURCE_DIR}")
     endif()
     if(DEFINED espeak-ng_SOURCE_DIR)
         list(APPEND forbidden_dirs "${espeak-ng_SOURCE_DIR}")

@@ -188,6 +188,25 @@ TEST_CASE("export panel ui: EXPORT opens it, the choices, CHANGE, RENDER's progr
         CHECK(saved.tail == pun::ui::ExportTailChoice::s2);
         CHECK(saved.stems);
     }
+    // MP3 320 (issue #361): 96 is dim and 48 is used for it; the choice of 96
+    // is kept for the others.
+    tap(*panel.button("rate3"));
+    CHECK(panel.button("rate3")->selected());
+    tap(*panel.button("format5"));
+    CHECK(panel.choices().format == pun::ui::ExportFormatChoice::mp3_320);
+    CHECK(panel.button("format5")->selected());
+    CHECK(panel.button("rate3")->unavailable());
+    CHECK_FALSE(panel.button("rate3")->selected());
+    CHECK(panel.button("rate2")->selected());
+    CHECK_FALSE(panel.info_text().contains("~"));
+    tap(*panel.button("rate0"));
+    tap(*panel.button("rate3")); // dim: nothing happens
+    CHECK(panel.choices().rate == pun::ui::ExportRateChoice::set);
+    CHECK(pun::ui::parse_export_choices(juce::File(settings.wstring().c_str()).loadFileAsString().toStdString()) ==
+          panel.choices());
+    tap(*panel.button("format1"));
+    CHECK_FALSE(panel.button("rate3")->unavailable());
+
     // Back to WAV 24 without stems, no tail (a short render).
     tap(*panel.button("format1"));
     tap(*panel.button("tail0"));
@@ -266,4 +285,21 @@ TEST_CASE("export panel ui: EXPORT opens it, the choices, CHANGE, RENDER's progr
     window.removeFromDesktop();
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
+}
+
+TEST_CASE("export panel ui: with MP3, a line says when the set's rate is brought down", "[ui][export]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(96000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    model.update(0.0);
+    ExportPanel panel(model);
+    panel.setSize(1096, pun::ui::export_panel::height); // the panel's width at 1280x800
+    panel.set_opened();
+    CHECK(panel.note_text().isEmpty()); // WAV 24 at 96
+    panel.button("format5")->on_tap();
+    CHECK(panel.note_text() == "MP3 AT 48 KHZ (SET IS 96)");
+    panel.button("rate1")->on_tap();
+    CHECK(panel.note_text().isEmpty()); // 44.1 was asked for
 }

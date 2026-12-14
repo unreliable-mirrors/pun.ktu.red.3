@@ -106,6 +106,19 @@ if(PUN_BUILD_SPEECH)
     endif()
 endif()
 
+# LAME 3.100 (LGPL-2.0-or-later): EXPORT's MP3 320 (issue #361, ADR 0386). Only
+# its encoder sources are used: platform/lame/CMakeLists.txt compiles them. The
+# release archive from the LAME project on SourceForge.
+if(PUN_BUILD_APP)
+    FetchContent_Declare(lame
+        URL https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz
+        URL_HASH SHA256=ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR not-its-cmake
+        SYSTEM)
+    FetchContent_MakeAvailable(lame)
+endif()
+
 # Signalsmith Stretch (MIT): the pitch shifter (ADR 0002, 0024, 0027; issue
 # #9), for the pitch cache's renders and the live shifters. Header-only; the
 # engine uses it in one source file (engine/src/pitch_shifter.cpp). It needs

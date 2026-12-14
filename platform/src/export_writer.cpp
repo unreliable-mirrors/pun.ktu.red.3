@@ -3,8 +3,9 @@
 
 #include <pun/platform/export_writer.hpp>
 
-#include <pun/platform/app_folders.hpp>
+#include "mp3_encoder.hpp"
 
+#include <pun/platform/app_folders.hpp>
 #include <pun/platform/export_resampler.hpp>
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -98,16 +99,21 @@ private:
     juce::FileOutputStream& to_;
 };
 
-// A final file being written (WAV or FLAC, through JUCE).
+// A final file being written (WAV or FLAC through JUCE, MP3 through LAME).
 class FinalFile {
 public:
-    bool open(const fs::path& path, const ExportFormat& format, double rate)
+    bool open(const fs::path& path, const ExportFormat& format, double rate, const std::string& title,
+              const std::string& album)
     {
         bits_ = export_bits(format.depth);
         is_float_ = format.depth == ExportDepth::float32;
         file_ = std::make_unique<juce::FileOutputStream>(to_juce(path));
         if (!file_->openedOk()) {
             return false;
+        }
+        if (format.type == ExportType::mp3) {
+            mp3_ = std::make_unique<Mp3Encoder>();
+            return mp3_->open(*file_, rate, title, album);
         }
         std::unique_ptr<juce::OutputStream> stream = std::make_unique<Forwarding>(*file_);
         auto options = juce::AudioFormatWriterOptions{}
@@ -126,10 +132,10 @@ public:
         return writer_ != nullptr;
     }
 
-    // `frames` frames times `gain`, quantised (16-bit: with dither).
+    // `frames` frames times `gain`, quantised (16-bit: with dither; MP3: not).
     bool write(const float* left, const float* right, std::size_t frames, float gain, Dither& dither)
     {
-        if (writer_ == nullptr) {
+        if (writer_ == nullptr && mp3_ == nullptr) {
             return false;
         }
         const float* in[2] = {left, right};
@@ -142,7 +148,9 @@ public:
                 }
             }
             bool ok = false;
-            if (is_float_) {
+            if (mp3_ != nullptr) {
+                ok = mp3_->write(floats_[0].data(), floats_[1].data(), n);
+            } else if (is_float_) {
                 const float* chans[3] = {floats_[0].data(), floats_[1].data(), nullptr};
                 ok = writer_->writeFromFloatArrays(chans, channel_count, static_cast<int>(n));
             } else {
@@ -171,15 +179,18 @@ public:
         if (file_ == nullptr) {
             return false;
         }
+        const bool encoded = mp3_ == nullptr || mp3_->finish();
+        mp3_.reset();
         writer_.reset();
         file_->flush();
-        const bool ok = file_->getStatus().wasOk();
+        const bool ok = encoded && file_->getStatus().wasOk();
         file_.reset();
         return ok;
     }
 
     void abandon()
     {
+        mp3_.reset();
         writer_.reset();
         file_.reset();
     }
@@ -187,6 +198,7 @@ public:
 private:
     std::unique_ptr<juce::FileOutputStream> file_;
     std::unique_ptr<juce::AudioFormatWriter> writer_;
+    std::unique_ptr<Mp3Encoder> mp3_; // MP3: instead of writer_
     std::array<std::vector<float>, 2> floats_;
     std::array<std::vector<int>, 2> ints_;
     int bits_ = 24;
@@ -234,6 +246,8 @@ struct ExportWriter::Output {
     fs::path final_path; // the finished file
     fs::path tmp_path;   // the final format, until the rename
     fs::path raw_path;   // the first pass's floats (two passes)
+    std::string title;   // MP3's tag: the set's name, or a stem's track
+    std::string album;   // MP3's tag: for a stem, the set's name
     std::unique_ptr<ExportResampler> resampler;
     FinalFile file;
     std::ofstream raw;
@@ -251,7 +265,20 @@ ExportStamp ExportStamp::now()
     return ExportStamp{t.getYear(), t.getMonth() + 1, t.getDayOfMonth(), t.getHours(), t.getMinutes()};
 }
 
-std::string_view export_extension(ExportType type) { return type == ExportType::flac ? ".flac" : ".wav"; }
+std::string_view export_extension(ExportType type)
+{
+    switch (type) {
+    case ExportType::flac: return ".flac";
+    case ExportType::mp3: return ".mp3";
+    case ExportType::wav: break;
+    }
+    return ".wav";
+}
+
+double export_normalize_target_db(ExportType type) noexcept
+{
+    return type == ExportType::mp3 ? mp3_normalize_db : export_normalize_db;
+}
 
 int export_bits(ExportDepth depth)
 {
@@ -263,7 +290,14 @@ int export_bits(ExportDepth depth)
     return 24;
 }
 
-double export_rate(const ExportFormat& format, double source_rate) { return format.rate > 0.0 ? format.rate : source_rate; }
+double export_rate(const ExportFormat& format, double source_rate)
+{
+    const double rate = format.rate > 0.0 ? format.rate : source_rate;
+    if (format.type != ExportType::mp3 || !(rate > 0.0) || rate > 768000.0) {
+        return rate;
+    }
+    return std::llround(rate) % 44100 == 0 ? 44100.0 : 48000.0;
+}
 
 std::uint64_t estimate_export_bytes(double seconds, int channels, const ExportFormat& format, double source_rate,
                                     int stems)
@@ -276,7 +310,13 @@ std::uint64_t estimate_export_bytes(double seconds, int channels, const ExportFo
     const std::uint64_t pcm = frames * static_cast<std::uint64_t>(channels) *
                               static_cast<std::uint64_t>(export_bits(format.depth) / 8);
     std::uint64_t per_file = 0;
-    if (format.type == ExportType::flac) {
+    if (format.type == ExportType::mp3) {
+        // LAME's header frame, then the audio with the encoder's delay (576)
+        // and at least as much padding, in whole frames of 1152.
+        const std::uint64_t count = 1 + (frames + 2 * 576 + 1151) / 1152;
+        per_file = static_cast<std::uint64_t>(
+            std::llround(static_cast<double>(count) * 1152.0 * (mp3_kbps * 1000 / 8) / std::round(rate)));
+    } else if (format.type == ExportType::flac) {
         per_file = static_cast<std::uint64_t>(std::llround(static_cast<double>(pcm) * flac_size_ratio));
     } else {
         per_file = wav_header_bytes + pcm + (pcm & 1);
@@ -459,6 +499,15 @@ ExportResult ExportWriter::begin()
             o->final_path = finals[i];
             o->tmp_path = with_suffix(finals[i], ".tmp");
             o->dither = Dither(dither_seed + i);
+            const std::string set = settings_.set_name.empty() ? "UNTITLED" : settings_.set_name;
+            if (i == 0) {
+                o->title = set;
+            } else {
+                const ExportStem& stem = settings_.stems[i - 1];
+                const bool named = stem.kind == ExportStem::Kind::track && !stem.name.empty();
+                o->title = named ? stem.name : export_stem_name(stem);
+                o->album = set;
+            }
             if (resample) {
                 o->resampler = std::make_unique<ExportResampler>(settings_.source_rate, out_rate, channel_count);
             }
@@ -472,7 +521,7 @@ ExportResult ExportWriter::begin()
                 if (!out.raw) {
                     return fail(export_reason::cant_write);
                 }
-            } else if (!out.file.open(out.tmp_path, settings_.format, out_rate)) {
+            } else if (!out.file.open(out.tmp_path, settings_.format, out_rate, out.title, out.album)) {
                 return fail(export_reason::cant_write);
             }
         }
@@ -588,7 +637,7 @@ ExportResult ExportWriter::finish()
         result_.frames = mix.frames;
         result_.gain = 1.0;
         if (settings_.normalize && mix.peak > 0.0f) {
-            result_.gain = std::pow(10.0, export_normalize_db / 20.0) / static_cast<double>(mix.peak);
+            result_.gain = std::pow(10.0, export_normalize_target_db(settings_.format.type) / 20.0) / static_cast<double>(mix.peak);
         }
 
         // The second pass: the gain and dither, into the final format.
@@ -603,7 +652,8 @@ ExportResult ExportWriter::finish()
             for (auto& op : outputs_) {
                 Output& o = *op;
                 std::ifstream in(o.raw_path, std::ios::binary);
-                if (!in || !o.file.open(o.tmp_path, settings_.format, output_rate())) {
+                if (!in || !o.file.open(o.tmp_path, settings_.format, output_rate(), o.title, o.album)) {
+                    in.close(); // or Windows keeps the file
                     return fail(export_reason::cant_write);
                 }
                 for (std::int64_t at = 0; at < o.frames;) {

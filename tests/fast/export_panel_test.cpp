@@ -265,6 +265,63 @@ TEST_CASE("export panel: the range's bars, the length and the size texts", "[ui]
     CHECK_FALSE(ui::export_is_flac(ui::ExportFormatChoice::wav24));
 }
 
+// Issue #361, ADR 0386.
+TEST_CASE("export panel: MP3 320 has no 96 kHz, says when SET is brought down, and has no stems note", "[ui][export]")
+{
+    using ui::ExportFormatChoice;
+    using ui::ExportRateChoice;
+    CHECK(ui::export_format_word(ExportFormatChoice::mp3_320) == "MP3 320");
+    for (std::size_t f = 0; f < ui::export_format_count; ++f) {
+        const auto format = static_cast<ExportFormatChoice>(f);
+        const bool mp3 = format == ExportFormatChoice::mp3_320;
+        CHECK(ui::export_is_mp3(format) == mp3);
+        CHECK_FALSE((mp3 && ui::export_is_flac(format)));
+        // 96 is dim for MP3 and goes out at 48; the rest are offered.
+        for (std::size_t k = 0; k < ui::export_rate_count; ++k) {
+            const auto rate_choice = static_cast<ExportRateChoice>(k);
+            const bool dim = mp3 && rate_choice == ExportRateChoice::r96000;
+            CHECK(ui::export_rate_reason(format, rate_choice) == (dim ? "MAX 48" : ""));
+            CHECK(ui::export_effective_rate(format, rate_choice) == (dim ? ExportRateChoice::r48000 : rate_choice));
+        }
+    }
+
+    // The line, with the writer's own rate.
+    ExportChoices c;
+    const auto line = [&](double set_rate) {
+        const platform::ExportFormat f{ui::export_is_mp3(c.format) ? platform::ExportType::mp3 : platform::ExportType::wav,
+                                       platform::ExportDepth::int24, ui::export_rate_hz(c.rate)};
+        return ui::export_rate_note(c, set_rate, platform::export_rate(f, set_rate));
+    };
+    CHECK(line(96000.0).empty()); // WAV
+    c.format = ExportFormatChoice::mp3_320;
+    CHECK(line(96000.0) == "MP3 AT 48 KHZ (SET IS 96)");
+    CHECK(line(88200.0) == "MP3 AT 44.1 KHZ (SET IS 88.2)");
+    CHECK(line(192000.0) == "MP3 AT 48 KHZ (SET IS 192)");
+    CHECK(line(48000.0).empty());
+    CHECK(line(44100.0).empty());
+    CHECK(line(0.0).empty());
+    c.rate = ExportRateChoice::r44100; // asked for: nothing to say
+    CHECK(line(96000.0).empty());
+
+    // MP3 stems add up only roughly: no promise.
+    CHECK(ui::export_stems_note(true, true, true, true).empty());
+
+    // Two minutes: 4.8 million bytes, no ~.
+    const platform::ExportFormat mp3{platform::ExportType::mp3, platform::ExportDepth::int24, 0.0};
+    CHECK(ui::export_size_text(platform::estimate_export_bytes(120.0, 2, mp3, 48000.0, 0), false) == "5 MB");
+
+    // Remembered, with the rate that was chosen.
+    c.rate = ExportRateChoice::r96000;
+    CHECK(ui::export_choices_text(c).find("format=mp3_320\nrate=96000\n") != std::string::npos);
+    CHECK(ui::parse_export_choices(ui::export_choices_text(c)) == c);
+
+    // The format row fits the panel at 1280x800 (1096 px wide), in touch sizes.
+    const auto l = ui::layout_export_panel(1096);
+    CHECK(l.format.back().w >= 88);
+    CHECK(l.rate_label.x >= l.format.back().right());
+    CHECK(l.rate.back().right() <= 1096 - ui::export_panel::pad);
+}
+
 TEST_CASE("export panel: the settings file round trip; the defaults; bad lines ignored", "[ui][export]")
 {
     const ExportChoices defaults;
@@ -417,6 +474,28 @@ TEST_CASE("export job: a small set end to end, the stems without the silent trac
               std::vector<std::string>{"01 KICK.wav", "02 SINE.wav", "MASTER.wav"});
         for (const auto& f : o.files) {
             CHECK(std::filesystem::exists(f));
+        }
+    }
+
+    // MP3 (issue #361): the same, as .mp3 files of 320 kbps.
+    {
+        const auto folder = root / "mp3" / "exports";
+        auto spec = spec_for(set, folder, true);
+        spec.write.format.type = platform::ExportType::mp3;
+        spec.write.normalize = true;
+        app::ExportJob job(std::move(spec));
+        job.start();
+        REQUIRE(wait_for([&] { return job.finished(); }, 60.0));
+        const auto& o = job.outcome();
+        REQUIRE(o.status == app::ExportOutcome::Status::done);
+        CHECK(o.silent == 14);
+        CHECK(o.seconds == 2.0);
+        CHECK(names_in(folder) == std::vector<std::string>{"TEST SET 2026-11-26 1430", "TEST SET 2026-11-26 1430.mp3"});
+        CHECK(names_in(o.stems_folder) == std::vector<std::string>{"01 KICK.mp3", "02 SINE.mp3", "MASTER.mp3"});
+        for (const auto& f : o.files) {
+            const auto bytes = std::filesystem::file_size(f);
+            CHECK(bytes > 80000); // 40,000 bytes a second
+            CHECK(bytes < 84000);
         }
     }
 

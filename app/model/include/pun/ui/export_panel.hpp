@@ -9,14 +9,16 @@
 //
 // - EXPORT on the chain's line opens the panel upward, above the chain.
 // - What it holds: the range (SONG / FROM SEL / STEP / SCENE with N bars),
-//   the format (WAV 16 / 24 / 32F, FLAC 16 / 24), the rate (SET / 44.1 / 48 /
-//   96), STEMS and NORMALIZE, the tail (OFF / 2 S / 4 S / UNTIL SILENCE), the
+//   the format (WAV 16 / 24 / 32F, FLAC 16 / 24, MP3 320), the rate (SET /
+//   44.1 / 48 / 96), STEMS and NORMALIZE, the tail (OFF / 2 S / 4 S / UNTIL SILENCE), the
 //   length (m:ss at the set's tempo) and the estimated size, the folder with
 //   CHANGE (this export only), and RENDER.
 // - With an empty chain only SCENE is offered (the selected or playing
 //   scene). FROM SEL and STEP need a selected step. A choice that isn't
 //   offered now stays chosen (and remembered) but the render uses SONG, or
 //   SCENE for the empty chain.
+// - MP3 (issue #361, ADR 0386) has no rate above 48 kHz: 96 is dim and 48 is
+//   used in its place, and a line says when SET is brought down.
 // - RENDER: PREPARING n/N, then a percentage, fills the key; CANCEL stops it.
 //   One export at a time.
 // - The choices (not the folder, not the scene's bars) are remembered in the
@@ -41,12 +43,12 @@
 namespace pun::ui {
 
 enum class ExportRangeChoice : std::uint8_t { song, from_sel, step, scene };
-enum class ExportFormatChoice : std::uint8_t { wav16, wav24, wav32f, flac16, flac24 };
+enum class ExportFormatChoice : std::uint8_t { wav16, wav24, wav32f, flac16, flac24, mp3_320 };
 enum class ExportRateChoice : std::uint8_t { set, r44100, r48000, r96000 };
 enum class ExportTailChoice : std::uint8_t { off, s2, s4, until_silence };
 
 inline constexpr std::size_t export_range_count = 4;
-inline constexpr std::size_t export_format_count = 5;
+inline constexpr std::size_t export_format_count = 6;
 inline constexpr std::size_t export_rate_count = 4;
 inline constexpr std::size_t export_tail_count = 4;
 
@@ -63,17 +65,27 @@ struct ExportChoices {
 };
 
 // The buttons' words: "SONG", "FROM SEL", "STEP", "SCENE"; "WAV 16" ...
-// "FLAC 24"; "SET", "44.1", "48", "96"; "OFF", "2 S", "4 S", "UNTIL SILENCE".
+// "FLAC 24", "MP3 320"; "SET", "44.1", "48", "96"; "OFF", "2 S", "4 S", "UNTIL SILENCE".
 [[nodiscard]] std::string_view export_range_word(ExportRangeChoice c) noexcept;
 [[nodiscard]] std::string_view export_format_word(ExportFormatChoice c) noexcept;
 [[nodiscard]] std::string_view export_rate_word(ExportRateChoice c) noexcept;
 [[nodiscard]] std::string_view export_tail_word(ExportTailChoice c) noexcept;
 
-// The format's parts: FLAC or WAV, its bits (16, 24, 32 float).
+// The format's parts: FLAC, MP3 or WAV, its bits (16, 24, 32 float; MP3 takes
+// the floats).
 [[nodiscard]] bool export_is_flac(ExportFormatChoice c) noexcept;
+[[nodiscard]] bool export_is_mp3(ExportFormatChoice c) noexcept;
 [[nodiscard]] int export_format_bits(ExportFormatChoice c) noexcept;
 // Hz, or 0 for the set's rate.
 [[nodiscard]] double export_rate_hz(ExportRateChoice c) noexcept;
+// The rate used for a format: the choice, or 48 for 96 with MP3 (which stays
+// chosen, for the next WAV or FLAC).
+[[nodiscard]] ExportRateChoice export_effective_rate(ExportFormatChoice format, ExportRateChoice rate) noexcept;
+// Why a rate isn't offered for a format: "MAX 48" under 96 with MP3, else "".
+[[nodiscard]] std::string_view export_rate_reason(ExportFormatChoice format, ExportRateChoice rate) noexcept;
+// The line when MP3 can't go out at the set's rate: "MP3 AT 48 KHZ (SET IS 96)".
+// `out_rate`: the rate it goes out at (platform::export_rate).
+[[nodiscard]] std::string export_rate_note(const ExportChoices& choices, double set_rate, double out_rate);
 // The fixed tail in seconds (0 for OFF and UNTIL SILENCE).
 [[nodiscard]] double export_tail_seconds(ExportTailChoice c) noexcept;
 
@@ -128,8 +140,9 @@ inline constexpr std::uint32_t export_max_bars = 256;
 [[nodiscard]] std::string shorten_folder(std::string_view folder, std::size_t max_chars);
 
 // The note when stems are on and the master COMP or LIMIT is on (0182: the
-// stems then add up to the master's input, not the master file).
-[[nodiscard]] std::string export_stems_note(bool stems, bool master_comp_on, bool master_limit_on);
+// stems then add up to the master's input, not the master file). Not for MP3,
+// whose stems add up only roughly.
+[[nodiscard]] std::string export_stems_note(bool stems, bool master_comp_on, bool master_limit_on, bool mp3 = false);
 // Issue #177 (ADR 0203): the export renders the set as captured, solo
 // included; while any track is soloed the length line says so: "SOLO ON"
 // ("" otherwise).
@@ -198,6 +211,7 @@ inline constexpr int bars_w = 112;
 inline constexpr int stems_w = 112;
 inline constexpr int normalize_w = 152;
 inline constexpr int rate_label_w = 72;
+inline constexpr int format_w = 92;
 } // namespace export_panel
 
 struct ExportPanelLayout {

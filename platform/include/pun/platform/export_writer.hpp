@@ -4,8 +4,8 @@
 #pragma once
 
 // EXPORT's file writer (issue #159, ADR 0182, 0008): the rendered mix, and
-// the stems if asked, as WAV 16 / 24 / 32-bit float or FLAC 16 / 24, at the
-// source rate or another one.
+// the stems if asked, as WAV 16 / 24 / 32-bit float, FLAC 16 / 24 or MP3 320
+// (issue #361, ADR 0386), at the source rate or another one.
 //
 // It takes plain blocks of float stereo (planar or interleaved) at the
 // source rate, per output: output 0 is the mix, 1.. the stems in the order
@@ -22,9 +22,17 @@
 // same file), 24-bit is rounded, 32-bit float is written as is. Values past
 // full scale clip at 16 / 24 bits.
 //
+// MP3 (LAME, constant 320 kbps, joint stereo): 44.1 or 48 kHz only, so
+// export_rate() gives one of them for any rate asked. The encoder gets the
+// floats, without dither, clipped at full scale. An ID3v2 tag holds the title
+// (the set's name; a stem's track name) and, for a stem, the set as the album;
+// the LAME header holds the encoder's delay and padding, so a player that
+// reads it plays the render's exact length.
+//
 // Normalize: the mix's peak (sample peak, measured after the rate
-// conversion) goes to -0.3 dBFS over the whole export, and every stem gets
-// the same gain, so they still add up. That needs the whole export first:
+// conversion) goes to -0.3 dBFS (MP3: -1, as decoding can raise it) over the
+// whole export, and every stem gets the same gain, so they still add up (MP3:
+// roughly, each file being coded apart). That needs the whole export first:
 // the first pass converts the rate and writes 32-bit float temporary files
 // (`<file>.f32.tmp`, raw interleaved floats); finish() then applies the gain
 // and dither and writes the final files. Without normalize there is one
@@ -59,8 +67,8 @@
 
 namespace pun::platform {
 
-enum class ExportType : std::uint8_t { wav, flac };
-enum class ExportDepth : std::uint8_t { int16, int24, float32 }; // FLAC: 16 or 24
+enum class ExportType : std::uint8_t { wav, flac, mp3 };
+enum class ExportDepth : std::uint8_t { int16, int24, float32 }; // FLAC: 16 or 24; MP3 has none
 
 struct ExportFormat {
     ExportType type = ExportType::wav;
@@ -120,8 +128,13 @@ inline constexpr std::string_view file_exists = "THE FILE ALREADY EXISTS";
 inline constexpr std::string_view not_started = "NOT STARTED";
 } // namespace export_reason
 
-// The target peak of normalize: -0.3 dBFS.
+// The target peak of normalize: -0.3 dBFS, -1 dBFS for MP3.
 inline constexpr double export_normalize_db = -0.3;
+inline constexpr double mp3_normalize_db = -1.0;
+[[nodiscard]] double export_normalize_target_db(ExportType type) noexcept;
+
+// MP3's one bit rate.
+inline constexpr int mp3_kbps = 320;
 
 // FLAC's size in the estimate, as a share of the PCM size: a rough figure
 // for music (lossless FLAC at level 5 typically gives 50-70%; silence and
@@ -131,15 +144,17 @@ inline constexpr double flac_size_ratio = 0.6;
 // kept for an RF64 upgrade, fmt, data).
 inline constexpr std::uint64_t wav_header_bytes = 104;
 
-// ".wav" or ".flac".
+// ".wav", ".flac" or ".mp3".
 [[nodiscard]] std::string_view export_extension(ExportType type);
 [[nodiscard]] int export_bits(ExportDepth depth);
-// The output's rate: the format's, or the source's when 0.
+// The output's rate: the format's, or the source's when 0. MP3 goes out at
+// 44.1 kHz for 44.1 and its multiples (88.2, 176.4), at 48 for the rest.
 [[nodiscard]] double export_rate(const ExportFormat& format, double source_rate);
 
 // The files' size in bytes: `seconds` of audio at the output rate, the mix
 // plus `stems` stem files. WAV is exact (header and samples); FLAC is
-// flac_size_ratio of the PCM size.
+// flac_size_ratio of the PCM size; MP3 is exact to within a frame (40,000
+// bytes a second, and LAME's header and padding), its small tag left out.
 [[nodiscard]] std::uint64_t estimate_export_bytes(double seconds, int channels, const ExportFormat& format,
                                                   double source_rate, int stems);
 

@@ -17,13 +17,14 @@ namespace {
 
 constexpr std::array<std::string_view, export_range_count> range_words{"SONG", "FROM SEL", "STEP", "SCENE"};
 constexpr std::array<std::string_view, export_format_count> format_words{"WAV 16", "WAV 24", "WAV 32F", "FLAC 16",
-                                                                         "FLAC 24"};
+                                                                         "FLAC 24", "MP3 320"};
 constexpr std::array<std::string_view, export_rate_count> rate_words{"SET", "44.1", "48", "96"};
 constexpr std::array<std::string_view, export_tail_count> tail_words{"OFF", "2 S", "4 S", "UNTIL SILENCE"};
 
 // The settings file's values.
 constexpr std::array<std::string_view, export_range_count> range_keys{"song", "from_sel", "step", "scene"};
-constexpr std::array<std::string_view, export_format_count> format_keys{"wav16", "wav24", "wav32f", "flac16", "flac24"};
+constexpr std::array<std::string_view, export_format_count> format_keys{"wav16", "wav24", "wav32f", "flac16", "flac24",
+                                                                        "mp3_320"};
 constexpr std::array<std::string_view, export_rate_count> rate_keys{"set", "44100", "48000", "96000"};
 constexpr std::array<std::string_view, export_tail_count> tail_keys{"off", "2", "4", "until_silence"};
 
@@ -117,6 +118,8 @@ bool export_is_flac(ExportFormatChoice c) noexcept
     return c == ExportFormatChoice::flac16 || c == ExportFormatChoice::flac24;
 }
 
+bool export_is_mp3(ExportFormatChoice c) noexcept { return c == ExportFormatChoice::mp3_320; }
+
 int export_format_bits(ExportFormatChoice c) noexcept
 {
     switch (c) {
@@ -124,7 +127,8 @@ int export_format_bits(ExportFormatChoice c) noexcept
     case ExportFormatChoice::flac16: return 16;
     case ExportFormatChoice::wav24:
     case ExportFormatChoice::flac24: return 24;
-    case ExportFormatChoice::wav32f: return 32;
+    case ExportFormatChoice::wav32f:
+    case ExportFormatChoice::mp3_320: return 32;
     }
     return 24;
 }
@@ -138,6 +142,30 @@ double export_rate_hz(ExportRateChoice c) noexcept
     case ExportRateChoice::r96000: return 96000.0;
     }
     return 0.0;
+}
+
+ExportRateChoice export_effective_rate(ExportFormatChoice format, ExportRateChoice rate) noexcept
+{
+    return export_is_mp3(format) && rate == ExportRateChoice::r96000 ? ExportRateChoice::r48000 : rate;
+}
+
+std::string_view export_rate_reason(ExportFormatChoice format, ExportRateChoice rate) noexcept
+{
+    return export_effective_rate(format, rate) == rate ? std::string_view{} : std::string_view("MAX 48");
+}
+
+std::string export_rate_note(const ExportChoices& choices, double set_rate, double out_rate)
+{
+    if (!export_is_mp3(choices.format) || choices.rate != ExportRateChoice::set || !(set_rate > 0.0) ||
+        std::llround(set_rate) == std::llround(out_rate)) {
+        return {};
+    }
+    const auto khz = [](double hz) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%.6g", hz / 1000.0);
+        return std::string(buf);
+    };
+    return "MP3 AT " + khz(out_rate) + " KHZ (SET IS " + khz(set_rate) + ")";
 }
 
 double export_tail_seconds(ExportTailChoice c) noexcept
@@ -361,9 +389,9 @@ std::string export_solo_note(bool any_solo)
     return any_solo ? "SOLO ON" : "";
 }
 
-std::string export_stems_note(bool stems, bool master_comp_on, bool master_limit_on)
+std::string export_stems_note(bool stems, bool master_comp_on, bool master_limit_on, bool mp3)
 {
-    if (!stems || (!master_comp_on && !master_limit_on)) {
+    if (!stems || mp3 || (!master_comp_on && !master_limit_on)) {
         return {};
     }
     const char* what = master_comp_on && master_limit_on ? "COMP AND LIMIT" : (master_comp_on ? "COMP" : "LIMIT");
@@ -511,7 +539,7 @@ ExportPanelLayout layout_export_panel(int width) noexcept
     // Line 2: the format and the rate.
     x = row(y2, l.format_label, label_w, pad);
     for (std::size_t i = 0; i < export_format_count; ++i) {
-        l.format[i] = put(x, y2, 100);
+        l.format[i] = put(x, y2, format_w);
     }
     x += group_gap - gap;
     x = row(y2, l.rate_label, rate_label_w, x);

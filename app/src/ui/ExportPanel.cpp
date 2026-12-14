@@ -58,13 +58,15 @@ std::string path_utf8(const std::filesystem::path& p)
 platform::ExportFormat platform_format(const ui::ExportChoices& c)
 {
     platform::ExportFormat f;
-    f.type = ui::export_is_flac(c.format) ? platform::ExportType::flac : platform::ExportType::wav;
+    f.type = ui::export_is_mp3(c.format)    ? platform::ExportType::mp3
+             : ui::export_is_flac(c.format) ? platform::ExportType::flac
+                                            : platform::ExportType::wav;
     switch (ui::export_format_bits(c.format)) {
     case 16: f.depth = platform::ExportDepth::int16; break;
     case 32: f.depth = platform::ExportDepth::float32; break;
     default: f.depth = platform::ExportDepth::int24; break;
     }
-    f.rate = ui::export_rate_hz(c.rate);
+    f.rate = ui::export_rate_hz(ui::export_effective_rate(c.format, c.rate));
     return f;
 }
 
@@ -478,7 +480,7 @@ void ExportPanel::refresh(bool force)
     k << (any_solo ? 1 : 0) << "|" << static_cast<int>(chain.version) << "|" << static_cast<int>(chain.steps.size()) << "|"
       << (sel ? static_cast<int>(*sel) : -1) << "|" << static_cast<int>(sc) << "|" << static_cast<int>(bars) << "|"
       << tr.tempo_bpm << "|" << static_cast<int>(tr.beats_per_bar) << "|" << (run ? 1 : 0) << "|"
-      << (master.comp.on ? 1 : 0) << (master.limit.on ? 1 : 0) << "|" << str(ui::export_choices_text(choices_)) << "|"
+      << (master.comp.on ? 1 : 0) << (master.limit.on ? 1 : 0) << "|" << master.sample_rate << "|" << str(ui::export_choices_text(choices_)) << "|"
       << static_cast<int>(model_.scenes().generation) << "|" << (learn ? 1 : 0) << "|"
       << (hooks_.track_count ? static_cast<int>(hooks_.track_count()) : 0) << "|" << getWidth();
     // The folder follows the set's file, CHANGE and --export-folder.
@@ -507,7 +509,10 @@ void ExportPanel::refresh(bool force)
         button("format" + std::to_string(i))->set_selected(static_cast<std::size_t>(choices_.format) == i);
     }
     for (std::size_t i = 0; i < ui::export_rate_count; ++i) {
-        button("rate" + std::to_string(i))->set_selected(static_cast<std::size_t>(choices_.rate) == i);
+        const auto rate = ui::export_effective_rate(choices_.format, choices_.rate);
+        auto* b = button("rate" + std::to_string(i));
+        b->set_unavailable(str(ui::export_rate_reason(choices_.format, static_cast<ui::ExportRateChoice>(i))));
+        b->set_selected(static_cast<std::size_t>(rate) == i);
     }
     for (std::size_t i = 0; i < ui::export_tail_count; ++i) {
         button("tail" + std::to_string(i))->set_selected(static_cast<std::size_t>(choices_.tail) == i);
@@ -525,7 +530,7 @@ void ExportPanel::refresh(bool force)
     // The length, the size and the note.
     const auto range_bars = ui::export_range_bars(options_.effective, chain, sel, bars);
     const double music = ui::export_bars_seconds(range_bars, tr.tempo_bpm, tr.beats_per_bar);
-    const int stems = choices_.stems ? static_cast<int>(hooks_.track_count ? hooks_.track_count() : 0) + 3 : 0;
+    const int stems = choices_.stems ? static_cast<int>(hooks_.track_count ? hooks_.track_count() : 0) + 1 : 0; // and MASTER
     const auto bytes = platform::estimate_export_bytes(ui::export_estimate_seconds(music, choices_.tail), 2,
                                                        platform_format(choices_), master.sample_rate, stems);
     const bool approx = ui::export_is_flac(choices_.format) || choices_.tail == ui::ExportTailChoice::until_silence;
@@ -537,7 +542,12 @@ void ExportPanel::refresh(bool force)
     if (const auto solo = ui::export_solo_note(any_solo); !solo.empty()) {
         info_ << utf8(" \xc2\xb7 ") << str(solo); // the render is the set as captured, solo included (0203)
     }
-    note_ = str(ui::export_stems_note(choices_.stems, master.comp.on, master.limit.on));
+    note_ = str(ui::export_stems_note(choices_.stems, master.comp.on, master.limit.on,
+                                      ui::export_is_mp3(choices_.format)));
+    if (note_.isEmpty()) {
+        note_ = str(ui::export_rate_note(choices_, master.sample_rate,
+                                         platform::export_rate(platform_format(choices_), master.sample_rate)));
+    }
     if (note_.isEmpty() && scene_range && sc != engine::no_scene) {
         const auto i = model_.scenes().index_of(sc);
         const auto* row = model_.scenes().find(sc);

@@ -297,10 +297,15 @@ if(TARGET platform)
         fast/sfz_import_test.cpp
         fast/set_io_test.cpp
         fast/export_resampler_test.cpp
+        fast/export_mp3_test.cpp
         fast/export_writer_test.cpp
+        support/mp3_decoder.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
-    target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    # The MP3 encoder (issue #361), platform's own: tested with a disk that fills up.
+    target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/platform/src")
+    # JUCE's MP3 decoder, compiled for the tests only: its flag comes before the header.
+    set_source_files_properties(support/mp3_decoder.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     # Issue #200: the stored sets of each format change (tests/data/sets).
     target_compile_definitions(tests_platform_fast PRIVATE PUN_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
     pun_target_defaults(tests_platform_fast)

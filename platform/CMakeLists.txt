@@ -5,6 +5,7 @@
 # (audio device, MIDI, files, input sources; ADR 0001). Links engine + JUCE.
 
 add_subdirectory(juce)
+add_subdirectory(lame)
 
 add_library(platform STATIC
     src/platform.cpp
@@ -31,6 +32,7 @@ add_library(platform STATIC
     src/recovery_file.cpp
     src/export_resampler.cpp
     src/export_writer.cpp
+    src/mp3_encoder.cpp
     src/sfz_import.cpp)
 add_library(pun::platform ALIAS platform)
 
@@ -40,7 +42,9 @@ target_include_directories(platform PUBLIC
 target_link_libraries(platform
     PUBLIC
         engine
-        juce_modules)
+        juce_modules
+    PRIVATE
+        lame_mp3)
 
 pun_target_defaults(platform)
 pun_precompile_juce(platform)
