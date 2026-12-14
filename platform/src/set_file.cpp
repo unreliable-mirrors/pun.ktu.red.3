@@ -492,6 +492,7 @@ void speech_from_json(const juce::var& o, engine::SetSound& sound)
             out = o[name].toString().toStdString();
         }
     };
+    s.voice = "classic"; // the plain voice, where a file has none
     string("voice", s.voice);
     string("language", s.language);
     s.words_per_minute =

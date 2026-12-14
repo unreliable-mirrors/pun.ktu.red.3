@@ -37,8 +37,8 @@ struct Rendered {
     [[nodiscard]] bool ok() const noexcept { return speech != nullptr; }
 };
 
-// Any thread but the audio thread; milliseconds to seconds. The voice
-// "classic" is the only one so far (NEURAL: issue #348).
+// Any thread but the audio thread; milliseconds to seconds. The voices are
+// speech::voices(); another is an error with its name (NEURAL: issue #348).
 [[nodiscard]] Rendered render(const engine::SpeechRequest& request) noexcept;
 
 // Renders everything missing, on this thread, and adds it. Returns what

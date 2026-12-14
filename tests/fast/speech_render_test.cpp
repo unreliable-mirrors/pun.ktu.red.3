@@ -17,9 +17,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace pun::engine;
@@ -61,6 +65,62 @@ SetState singing_set()
     return s;
 }
 
+SamplerZone zone_of(std::shared_ptr<const SpeechAudio> speech)
+{
+    SamplerZone zone;
+    zone.speech = SpeechSound::make(pun::test::speech_settings("x"), {{"x", std::move(speech)}});
+    zone.amp = AmpEnvelopeSettings{0.0, 0.0, 1.0f, 0.0};
+    return zone;
+}
+
+// A syllable held on a note, `frames` of it at 48 kHz.
+std::vector<float> sung(const SamplerZone& zone, std::uint32_t syllable, int key, std::int64_t frames = 28800)
+{
+    VoicePool pool{4, 4, 1};
+    pool.prepare(48000.0);
+    pool.set_balance(zone);
+    pool.set_envelope(zone);
+    std::vector<float> left(64);
+    std::vector<float> right(64);
+    std::vector<float> out;
+    REQUIRE(pool.note_on(0, zone, false, nullptr, nullptr, nullptr, static_cast<std::uint8_t>(key), 1.0f, 0,
+                         SpeechNote{0, syllable}) == KeySource::speech);
+    for (std::int64_t at = 0; at < frames; at += 64) {
+        std::fill(left.begin(), left.end(), 0.0f);
+        pool.render(left.data(), right.data(), 64, at);
+        out.insert(out.end(), left.begin(), left.end());
+    }
+    return out;
+}
+
+// How well a sung note is on its key.
+struct Tuned {
+    double cents = 0.0;   // off it: the strongest of the first harmonics
+    double on = 0.0;      // the energy on the harmonics
+    double between = 0.0; // halfway between them: an octave down, or no pitch
+    double rms = 0.0;
+};
+
+Tuned tuned(std::span<const float> v, int key)
+{
+    Tuned t;
+    const double hz = osc_frequency(key);
+    int strongest = 1;
+    for (int h = 1; h * hz < 6000.0; ++h) {
+        const double m = pun::test::dft_magnitude(v, 48000.0, h * hz);
+        const double off = pun::test::dft_magnitude(v, 48000.0, (h - 0.5) * hz);
+        t.on += m * m;
+        t.between += off * off;
+        if (h <= 4 && m > pun::test::dft_magnitude(v, 48000.0, strongest * hz)) {
+            strongest = h;
+        }
+    }
+    const double heard = pun::test::peak_frequency(v, 48000.0, strongest * hz * 0.97, strongest * hz * 1.03);
+    t.cents = pun::test::cents_between(heard, strongest * hz);
+    t.rms = pun::test::rms(v);
+    return t;
+}
+
 } // namespace
 
 TEST_CASE("speech render: a set's missing speech, rendered by the library, sings in the export", "[speech]")
@@ -96,49 +156,123 @@ TEST_CASE("speech render: TUNE sings the library's voice on the note, from C2 to
     const auto r = pun::speech::render({"classic", "en-us", 175, "mirrors sing of silver and the quiet water"});
     REQUIRE(r.ok());
     REQUIRE_FALSE(r.speech->pitch().empty());
-    SamplerZone zone;
-    zone.speech = SpeechSound::make(pun::test::speech_settings("x"), {{"x", r.speech}});
-    zone.amp = AmpEnvelopeSettings{0.0, 0.0, 1.0f, 0.0};
-    VoicePool pool{4, 4, 1};
-    pool.prepare(48000.0);
-    pool.set_balance(zone);
-    pool.set_envelope(zone);
-    std::vector<float> left(64);
-    std::vector<float> right(64);
+    const SamplerZone zone = zone_of(r.speech);
     for (std::size_t s = 0; s < r.speech->syllables().size(); ++s) {
         for (const int key : {48, 55, 62, 69, 76, 84}) {
             CAPTURE(r.speech->syllables()[s].text, s, key);
-            std::vector<float> out;
-            REQUIRE(pool.note_on(0, zone, false, nullptr, nullptr, nullptr, static_cast<std::uint8_t>(key), 1.0f, 0,
-                                 SpeechNote{0, static_cast<std::uint32_t>(s)}) == KeySource::speech);
-            for (std::int64_t at = 0; at < 52800; at += 64) { // held, 1.1 s
-                std::fill(left.begin(), left.end(), 0.0f);
-                pool.render(left.data(), right.data(), 64, at);
-                out.insert(out.end(), left.begin(), left.end());
-            }
-            pool.reset();
-            pool.set_balance(zone);
-            pool.set_envelope(zone);
-            const auto v = std::span<const float>(out).subspan(28800, 24000);
+            const auto out = sung(zone, static_cast<std::uint32_t>(s), key, 52800); // held, 1.1 s
             // The strongest of the first harmonics is where it should be, and
             // nothing sounds an octave down.
-            const double hz = osc_frequency(key);
-            int strongest = 1;
-            double on = 0.0;
-            double between = 0.0;
-            for (int h = 1; h * hz < 6000.0; ++h) {
-                const double m = pun::test::dft_magnitude(v, 48000.0, h * hz);
-                const double off = pun::test::dft_magnitude(v, 48000.0, (h - 0.5) * hz);
-                on += m * m;
-                between += off * off;
-                if (h <= 4 && m > pun::test::dft_magnitude(v, 48000.0, strongest * hz)) {
-                    strongest = h;
+            const Tuned t = tuned(std::span<const float>(out).subspan(28800, 24000), key);
+            CHECK(std::abs(t.cents) < 3.0);
+            CHECK(t.between < t.on * 0.02);
+            CHECK(t.rms > 0.02);
+        }
+    }
+}
+
+TEST_CASE("speech render: a new SPEECH sound starts on a feminine voice; a voice nobody has is an error", "[speech]")
+{
+    const auto voices = pun::speech::voices();
+    const auto found = std::ranges::find(voices, std::string(SpeechSettings{}.voice), &pun::speech::Voice::id);
+    REQUIRE(found != voices.end());
+    CHECK(found->kind == pun::speech::VoiceKind::feminine);
+
+    SetState s = singing_set();
+    s.tracks[0].a.speech.voice = "classic/nobody";
+    const auto failed = pun::speech::render_missing(s);
+    REQUIRE(failed.size() == 2);
+    CHECK(failed[0].error.find("classic/nobody") != std::string::npos);
+
+    // Another voice: its texts are rendered again.
+    s = singing_set();
+    CHECK(pun::speech::render_missing(s).empty());
+    const auto before = s.tracks[0].a.speech_renders;
+    s.tracks[0].a.speech.voice = "classic/amber";
+    const auto sound = SpeechSound::with_settings(SpeechSound::make(singing_set().tracks[0].a.speech, before),
+                                                  s.tracks[0].a.speech);
+    CHECK(sound->renders().empty());
+}
+
+TEST_CASE("speech render: the feminine voices are higher, in pitch and in their formants", "[speech]")
+{
+    constexpr std::array<const char*, 5> kana{"か", "き", "く", "け", "こ"};
+    struct Heard {
+        double pitch = 0.0;
+        // Round the first formant, the middle of each vowel's sound, in Hz:
+        // all sung on one note, so only the voice differs.
+        std::array<double, 5> formant{};
+    };
+    const auto hear = [&](const std::string& voice) {
+        Heard out;
+        for (std::size_t k = 0; k < kana.size(); ++k) {
+            const auto r = pun::speech::render({voice, "ja", 120, kana[k]});
+            REQUIRE(r.ok());
+            const auto note = sung(zone_of(r.speech), 0, 48);
+            const auto v = std::span<const float>(note).subspan(14400, 12000);
+            double sum = 0.0;
+            for (int h = 2; h * osc_frequency(48) < 1300.0; ++h) {
+                const double hz = h * osc_frequency(48);
+                const double m = pun::test::dft_magnitude(v, 48000.0, hz);
+                sum += m * m;
+                out.formant[k] += m * m * hz;
+            }
+            REQUIRE(sum > 0.0);
+            out.formant[k] /= sum;
+        }
+        const auto r = pun::speech::render({voice, "ja", 150, "よるの そらに ほしが ひかる"});
+        REQUIRE(r.ok());
+        out.pitch = r.speech->pitch().middle(-1);
+        return out;
+    };
+    const Heard plain = hear("classic");
+    for (const pun::speech::Voice& voice : pun::speech::voices()) {
+        if (voice.kind != pun::speech::VoiceKind::feminine) {
+            continue;
+        }
+        const Heard heard = hear(voice.id);
+        double higher = 0.0;
+        for (std::size_t k = 0; k < kana.size(); ++k) {
+            higher += heard.formant[k] / plain.formant[k] / 5.0;
+        }
+        CAPTURE(voice.id, plain.pitch, heard.pitch, higher);
+        CHECK(heard.pitch > plain.pitch + 6.0);
+        CHECK(higher > 1.05);
+    }
+}
+
+TEST_CASE("speech render: TUNE finds each voice's pitch, and sings it on the note", "[speech][tune]")
+{
+    struct Line {
+        const char* language;
+        const char* text;
+    };
+    for (const pun::speech::Voice& voice : pun::speech::voices()) {
+        for (const Line& line : {Line{"ja", "よるの らーん"}, Line{"en-us", "silver"}}) {
+            const auto r = pun::speech::render({voice.id, line.language, 150, line.text});
+            REQUIRE(r.ok());
+            const SamplerZone zone = zone_of(r.speech);
+            const auto syllables = r.speech->syllables();
+            for (std::size_t s = 0; s < syllables.size(); ++s) {
+                CAPTURE(voice.id, line.language, s, syllables[s].text);
+                CHECK(r.speech->hold(s).on());
+                if (voice.kind != pun::speech::VoiceKind::whisper) {
+                    // No octave taken for another.
+                    CHECK(std::abs(r.speech->pitch().middle(static_cast<std::int32_t>(s)) - r.speech->pitch().middle(-1)) < 7.0);
+                }
+                for (const int key : {57, 72}) {
+                    CAPTURE(key);
+                    const auto out = sung(zone, static_cast<std::uint32_t>(s), key, 22400);
+                    const Tuned t = tuned(std::span<const float>(out).subspan(14400, 8000), key);
+                    CHECK(t.rms > 0.01);
+                    if (voice.kind == pun::speech::VoiceKind::whisper) {
+                        CHECK(t.between < t.on); // breath, but leaning on the note
+                    } else {
+                        CHECK(std::abs(t.cents) < 3.0);
+                        CHECK(t.between < t.on * 0.03);
+                    }
                 }
             }
-            const double heard = pun::test::peak_frequency(v, 48000.0, strongest * hz * 0.97, strongest * hz * 1.03);
-            CHECK(std::abs(pun::test::cents_between(heard, strongest * hz)) < 3.0);
-            CHECK(between < on * 0.02);
-            CHECK(pun::test::rms(v) > 0.02);
         }
     }
 }

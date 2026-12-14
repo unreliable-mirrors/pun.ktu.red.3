@@ -4,7 +4,7 @@
 #pragma once
 
 // Text to speech with syllable marks (issue #347, ADR 0374): the CLASSIC
-// voice, eSpeak NG, with its data compiled in. Nothing is read from disk or
+// voices, eSpeak NG, with its data compiled in. Nothing is read from disk or
 // sent anywhere, and nothing is played: the caller gets samples.
 //
 // speak() takes milliseconds to seconds, allocates and locks: call it from a
@@ -25,6 +25,25 @@ struct Language {
 // Every language the program contains, sorted by name.
 std::vector<Language> languages();
 
+enum class VoiceKind {
+    feminine,
+    masculine,
+    whisper, // no pitch of its own: in TUNE its breath takes on the note
+};
+
+// Every voice speaks every language (issue #362, ADR 0389).
+struct Voice {
+    std::string id;   // "classic/amber": what Request::voice takes, and a set stores
+    std::string name; // "Amber"
+    VoiceKind kind = VoiceKind::masculine;
+};
+
+// The feminine ones first, then the masculine ones, then the whisper.
+std::vector<Voice> voices();
+
+// eSpeak NG's plain voice, as before there were others.
+inline constexpr const char* plain_voice = "classic";
+
 inline constexpr int min_words_per_minute = 80;
 inline constexpr int max_words_per_minute = 450;
 inline constexpr int default_words_per_minute = 175;
@@ -36,6 +55,7 @@ struct Request {
     std::string text; // UTF-8, spoken as plain text (no markup)
     std::string language = "en-us";
     int words_per_minute = default_words_per_minute; // clamped to the range above
+    std::string voice = plain_voice;
 };
 
 struct Word {
@@ -71,6 +91,7 @@ struct Speech {
 enum class Error {
     none,
     unknown_language, // not one of languages()
+    unknown_voice,    // not one of voices()
     invalid_text,     // not UTF-8
     text_too_long,    // over max_text_bytes
     engine_failed,    // eSpeak NG or memory; see Result::message

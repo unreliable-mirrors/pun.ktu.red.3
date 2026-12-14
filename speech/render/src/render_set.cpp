@@ -35,11 +35,7 @@ Rendered render(const engine::SpeechRequest& request) noexcept
     Rendered out;
     try {
         out.request = request;
-        if (request.voice != "classic") {
-            out.error = "no voice \"" + request.voice + "\"";
-            return out;
-        }
-        const Result r = speak({request.text, request.language, request.words_per_minute});
+        const Result r = speak({request.text, request.language, request.words_per_minute, request.voice});
         if (!r.ok()) {
             out.error = r.message.empty() ? "speech failed" : r.message;
             return out;

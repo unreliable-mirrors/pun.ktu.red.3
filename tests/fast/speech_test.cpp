@@ -173,6 +173,93 @@ TEST_CASE("speech: odd texts in every language keep the marks in order", "[speec
     }
 }
 
+TEST_CASE("speech: the voices, feminine first, each with its own sound in every kind of language", "[speech]")
+{
+    const std::vector<s::Voice> voices = s::voices();
+    REQUIRE(voices.size() == 8);
+    CHECK(std::ranges::count(voices, s::VoiceKind::feminine, &s::Voice::kind) == 4);
+    CHECK(std::ranges::count(voices, s::VoiceKind::masculine, &s::Voice::kind) == 3);
+    CHECK(std::ranges::count(voices, s::VoiceKind::whisper, &s::Voice::kind) == 1);
+    CHECK(voices.front().kind == s::VoiceKind::feminine);
+    CHECK(std::ranges::count(voices, s::plain_voice, &s::Voice::id) == 1);
+
+    struct Line {
+        const char* language;
+        const char* text;
+    };
+    for (const Line& line : {Line{"en-us", "silver rain, quiet water"}, Line{"ja", "よるの そらに ほしが ひかる"},
+                             Line{"es", "la luna canta"}, Line{"de", "der Mond singt leise"}, Line{"lt", "žalia žuvis"},
+                             Line{"ko", "나무"}}) {
+        std::vector<s::Speech> said;
+        for (const s::Voice& voice : voices) {
+            CAPTURE(voice.id, line.language);
+            s::Result result = s::speak({line.text, line.language, 160, voice.id});
+            REQUIRE(result.ok());
+            check_marks(line.text, result.speech);
+            for (const s::Speech& other : said) {
+                CHECK_FALSE((result.speech.audio == other.audio)); // a missing variant would be the plain voice
+                CHECK(result.speech.syllables.size() == other.syllables.size());
+            }
+            said.push_back(std::move(result.speech));
+        }
+    }
+    // A voice leaves nothing behind for the next call.
+    const s::Speech plain = say("over the water");
+    (void)s::speak({"over the water", "en-us", 175, "classic/mist"});
+    CHECK((say("over the water").audio == plain.audio));
+}
+
+TEST_CASE("speech: odd texts in every voice keep the marks in order", "[speech]")
+{
+    for (const s::Voice& voice : s::voices()) {
+        for (const char* language : {"en-us", "ja", "ar", "ru", "hi", "vi"}) {
+            for (const char* const text : {"8526!4 777777777777 99,999.999 MCMXCIX 3rd", "ywkl xz wvuhggcs khnvbsclyoohkylzlez",
+                                           "žalia ночь γάτα नमस्ते 안녕 んー っ ゃ مرحبا שלום \U0001F600"}) {
+                INFO(voice.id << ", " << language << ": " << text);
+                const s::Result result = s::speak({text, language, 450, voice.id});
+                REQUIRE(result.ok());
+                std::size_t at = 0;
+                for (const s::Syllable& syllable : result.speech.syllables) {
+                    REQUIRE(syllable.start >= at);
+                    REQUIRE(syllable.vowel_end > syllable.vowel_start);
+                    REQUIRE(syllable.end >= syllable.vowel_end);
+                    at = syllable.end;
+                }
+                REQUIRE(at <= result.speech.audio.size());
+            }
+        }
+    }
+}
+
+// Syllables follow the vowels that sound, not the moras (issue #362): a long
+// vowel is one, a small tsu closes the syllable before it, small kana go with
+// theirs, and ん mostly ends a syllable but is one before a vowel, a glide, s or h.
+TEST_CASE("speech: Japanese in kana, a syllable for each vowel that sounds", "[speech]")
+{
+    struct Case {
+        const char* text;
+        std::size_t syllables;
+    };
+    for (const Case& c : {Case{"さくら", 3}, Case{"らーめん", 2}, Case{"コーヒー", 2}, Case{"おかあさん", 3},
+                          Case{"きっと", 2}, Case{"まって", 2}, Case{"がっこー", 2}, Case{"あっ", 1},
+                          Case{"きゃ きゅ きょ", 3}, Case{"ちゅ しゃ じゃ", 3}, Case{"ティー ファ チェ", 3},
+                          Case{"そんな", 2}, Case{"にゃんこ", 2}, Case{"ほんや", 3}, Case{"せんせい", 4},
+                          Case{"わたしわ そらえ いく", 9}, Case{"うみを みる", 5}, Case{"ありがとう", 5}}) {
+        for (const char* voice : {"classic", "classic/silver"}) {
+            CAPTURE(c.text, voice);
+            const s::Result result = s::speak({c.text, "ja", 150, voice});
+            REQUIRE(result.ok());
+            check_marks(c.text, result.speech);
+            CHECK(result.speech.syllables.size() == c.syllables);
+        }
+    }
+    // The long vowel is longer, and is what is held.
+    const s::Speech held = say("らー", "ja");
+    const s::Speech quick = say("ら", "ja");
+    const auto vowel = [](const s::Speech& speech) { return speech.syllables[0].vowel_end - speech.syllables[0].vowel_start; };
+    CHECK(vowel(held) > vowel(quick));
+}
+
 TEST_CASE("speech: a higher rate is shorter", "[speech]")
 {
     const std::string text = "A slow train over the river";
@@ -248,6 +335,8 @@ TEST_CASE("speech: errors are returned", "[speech]")
     fails({.text = "hello", .language = "xx-none"}, s::Error::unknown_language);
     fails({.text = "hello", .language = ""}, s::Error::unknown_language);
     fails({.text = "hello", .language = "../en"}, s::Error::unknown_language);
+    fails({.text = "hello", .voice = "classic/nobody"}, s::Error::unknown_voice);
+    fails({.text = "hello", .voice = ""}, s::Error::unknown_voice);
     fails({.text = "caf\xC3"}, s::Error::invalid_text);
     fails({.text = std::string(s::max_text_bytes + 1, 'a')}, s::Error::text_too_long);
     // And the next call is fine.

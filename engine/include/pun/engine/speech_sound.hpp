@@ -51,11 +51,12 @@ struct SpeechSettings {
     static constexpr int default_words_per_minute = 175;
     static constexpr std::size_t max_text_bytes = 16384; // a text's, a clip's too
     static constexpr std::size_t max_name_bytes = 128;   // the voice's and the language's
+    static constexpr const char* default_voice = "classic/silver"; // a new sound's: feminine (issue #362, ADR 0389)
 
     bool on = false; // off: the sound is not SPEECH
     SpeechWords words = SpeechWords::syllables;
     SpeechMode mode = SpeechMode::tune;
-    std::string voice = "classic"; // names a voice for whoever renders; the engine only compares it
+    std::string voice = default_voice; // names a voice for whoever renders; the engine only compares it
     std::string language = "en-us";
     int words_per_minute = default_words_per_minute;
     std::string text; // the sound's default: a clip without a TEXT, and live notes without a clip
@@ -142,7 +143,7 @@ struct SpeechHold {
 //
 // A mark is one period of the voice, at the same place in each (by likeness to
 // the one before, beginning at a loud one). A voiced part is a run of marks;
-// outside them the speech has no pitch (silence, s, t, a whisper).
+// outside them the speech has no pitch (silence, s, t).
 class SpeechPitch {
 public:
     struct Mark {

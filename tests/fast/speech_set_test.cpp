@@ -155,6 +155,25 @@ TEST_CASE("speech set: a set without SPEECH or TEXTs says nothing of them; a dam
     CHECK(damaged.state->tracks[1].b.speech_controls.blend == 0.0);
 }
 
+TEST_CASE("speech set: every sound keeps its voice; one without a voice in the file is the plain one", "[speech][set]")
+{
+    SetState s = speech_set();
+    s.tracks[0].a.speech.voice = "classic/mist"; // issue #362
+    std::string json = SetFile::to_json(s);
+    const auto read = SetFile::from_json(json);
+    REQUIRE(read.state);
+    CHECK(read.state->tracks[0].a.speech.voice == "classic/mist");
+    CHECK(read.state->tracks[1].b.speech.voice == "classic");
+    CHECK(missing_speech(*read.state)[0].voice == "classic/mist"); // asked for in its own voice
+    const std::string key = "\"voice\": \"classic/mist\"";
+    const auto at = json.find(key);
+    REQUIRE(at != std::string::npos);
+    json.replace(at, key.size(), "\"voices\": 1");
+    const auto old = SetFile::from_json(json);
+    REQUIRE(old.state);
+    CHECK(old.state->tracks[0].a.speech.voice == "classic");
+}
+
 TEST_CASE("speech set: a saved sound and a kept clip carry it", "[speech][set]")
 {
     const TempDir tmp;

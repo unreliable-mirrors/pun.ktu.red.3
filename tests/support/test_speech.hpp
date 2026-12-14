@@ -134,6 +134,7 @@ inline constexpr std::int64_t sung_vowel_to = 12840;
 {
     engine::SpeechSettings s;
     s.on = true;
+    s.voice = "classic";
     s.words = words;
     s.text = std::move(text);
     return s;

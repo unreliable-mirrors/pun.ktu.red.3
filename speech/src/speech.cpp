@@ -24,22 +24,22 @@ namespace pun::speech {
 
 namespace {
 
-struct Voice {
+struct LanguageFile {
     Language language;
     std::string file; // "gmw/en-US"
 };
 
 // The voice files' "name" and first "language" lines.
-std::vector<Voice> read_voices()
+std::vector<LanguageFile> read_languages()
 {
     constexpr std::string_view folder = "lang/";
-    std::vector<Voice> voices;
+    std::vector<LanguageFile> found;
     for (std::size_t i = 0; i < pun_speech_file_count; ++i) {
         const pun_speech_file& file = pun_speech_files[i];
         const std::string_view name = file.name;
         if (!name.starts_with(folder))
             continue;
-        Voice voice;
+        LanguageFile voice;
         voice.file = name.substr(folder.size());
         std::string_view text(reinterpret_cast<const char*>(file.data), file.size);
         while (!text.empty()) {
@@ -55,17 +55,36 @@ std::vector<Voice> read_voices()
                 voice.language.id = line.substr(0, line.find(' '));
             }
         }
-        voices.push_back(std::move(voice));
+        found.push_back(std::move(voice));
     }
-    std::ranges::sort(voices, {}, [](const Voice& voice) { return voice.language.name; });
-    return voices;
+    std::ranges::sort(found, {}, [](const LanguageFile& file) { return file.language.name; });
+    return found;
 }
 
-const std::vector<Voice>& voices()
+const std::vector<LanguageFile>& language_files()
 {
-    static const std::vector<Voice> list = read_voices();
+    static const std::vector<LanguageFile> list = read_languages();
     return list;
 }
+
+// The voices besides the plain one are eSpeak NG's variants, whose files
+// CMakeLists.txt embeds (speech_variants) under the names here.
+struct VoiceEntry {
+    const char* id;
+    const char* name;
+    VoiceKind kind;
+    const char* variant; // "" for none
+};
+constexpr VoiceEntry voice_table[] = {
+    {"classic/amber", "Amber", VoiceKind::feminine, "amber"},
+    {"classic/willow", "Willow", VoiceKind::feminine, "willow"},
+    {"classic/silver", "Silver", VoiceKind::feminine, "silver"},
+    {"classic/mist", "Mist", VoiceKind::feminine, "mist"},
+    {plain_voice, "Classic", VoiceKind::masculine, ""},
+    {"classic/flint", "Flint", VoiceKind::masculine, "flint"},
+    {"classic/slate", "Slate", VoiceKind::masculine, "slate"},
+    {"classic/hush", "Hush", VoiceKind::whisper, "hush"},
+};
 
 bool same_id(std::string_view a, std::string_view b)
 {
@@ -132,7 +151,7 @@ int on_audio(short* samples, int count, espeak_EVENT* events)
 // eSpeak NG set up with a voice, for one call.
 class Engine {
 public:
-    Engine(const Voice& voice, int words_per_minute, Capture& target)
+    Engine(const LanguageFile& language, const VoiceEntry& voice, int words_per_minute, Capture& target)
     {
         espeak_ng_InitializePath("pun");
         if (!check(espeak_ng_Initialize(nullptr)))
@@ -140,7 +159,11 @@ public:
         // Blocks of a second: room for the events of any rate (220 a block).
         if (!check(espeak_ng_InitializeOutput(ENOUTPUT_MODE_SYNCHRONOUS, 1000, nullptr)))
             return;
-        if (!check(espeak_ng_SetVoiceByName(voice.file.c_str())))
+        // "gmw/en-US+amber"
+        std::string name = language.file;
+        if (*voice.variant != 0)
+            name += std::string("+") + voice.variant;
+        if (!check(espeak_ng_SetVoiceByName(name.c_str())))
             return;
         espeak_ng_SetParameter(espeakRATE, words_per_minute, 0);
         espeak_ng_SetPhonemeEvents(1, 0);
@@ -382,10 +405,14 @@ Result speak_or_throw(const Request& request)
     const auto characters = decode_utf8(request.text);
     if (!characters)
         return failure(Error::invalid_text, "the text isn't valid UTF-8");
-    const auto voice = std::ranges::find_if(
-        voices(), [&](const Voice& candidate) { return same_id(candidate.language.id, request.language); });
-    if (voice == voices().end())
+    const auto language = std::ranges::find_if(language_files(), [&](const LanguageFile& candidate) {
+        return same_id(candidate.language.id, request.language);
+    });
+    if (language == language_files().end())
         return failure(Error::unknown_language, "no language \"" + request.language + "\"");
+    const auto voice = std::ranges::find_if(voice_table, [&](const VoiceEntry& entry) { return request.voice == entry.id; });
+    if (voice == std::end(voice_table))
+        return failure(Error::unknown_voice, "no voice \"" + request.voice + "\"");
 
     // One character for one character: eSpeak NG's positions count them.
     std::string text;
@@ -398,7 +425,8 @@ Result speak_or_throw(const Request& request)
 
     const std::lock_guard lock(engine_mutex);
     Capture captured;
-    Engine engine(*voice, std::clamp(request.words_per_minute, min_words_per_minute, max_words_per_minute), captured);
+    Engine engine(*language, *voice,
+                  std::clamp(request.words_per_minute, min_words_per_minute, max_words_per_minute), captured);
     if (engine.status() == ENS_OK)
         engine.speak(text);
     if (captured.failed)
@@ -420,8 +448,16 @@ Result speak_or_throw(const Request& request)
 std::vector<Language> languages()
 {
     std::vector<Language> list;
-    for (const Voice& voice : voices())
-        list.push_back(voice.language);
+    for (const LanguageFile& file : language_files())
+        list.push_back(file.language);
+    return list;
+}
+
+std::vector<Voice> voices()
+{
+    std::vector<Voice> list;
+    for (const VoiceEntry& entry : voice_table)
+        list.push_back({entry.id, entry.name, entry.kind});
     return list;
 }
 

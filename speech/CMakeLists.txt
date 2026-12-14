@@ -40,6 +40,10 @@ set(speech_voices
     roa/ca roa/ca-ba roa/ca-nw roa/ca-va eu
     cel/ga cel/gd cel/cy itc/la art/eo gmw/af
     poz/id poz/ms bnt/sw aav/vi inc/hi ko jpx/ja sem/ar sem/he)
+# eSpeak NG's voice variants (its voices/!v/), as our name=its file (issue #362,
+# ADR 0389); src/speech.cpp lists them by our names.
+set(speech_variants
+    amber=f1 willow=f2 silver=f4 mist=f5 flint=m5 slate=m7 hush=whisperf)
 
 # --- eSpeak NG --------------------------------------------------------------
 
@@ -105,6 +109,7 @@ add_custom_command(
     COMMAND make_speech_data "${es}" "${CMAKE_CURRENT_BINARY_DIR}/data" "${speech_data}"
             --dictionaries ${speech_dictionaries}
             --voices ${speech_voices}
+            --variants ${speech_variants}
     # The sources are a pinned archive: a new one rebuilds the tool as well.
     DEPENDS make_speech_data
     COMMENT "Compiling eSpeak NG's phonemes and dictionaries"

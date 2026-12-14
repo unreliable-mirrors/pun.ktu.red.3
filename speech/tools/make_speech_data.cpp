@@ -7,6 +7,7 @@
 //
 //   make_speech_data <espeak-ng source> <work folder> <out.c>
 //                    --dictionaries en de ... --voices gmw/en gmw/de ...
+//                    --variants name=file ...
 
 #include <espeak-ng/espeak_ng.h>
 #include <espeak-ng/speak_lib.h>
@@ -18,6 +19,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -82,6 +84,18 @@ std::string read_file(const fs::path& path)
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
+// A voice variant (issue #362) without its echo: 130 ms later the voice has
+// another pitch, and the two beat against each other in TUNE.
+std::string without_echo(const std::string& text)
+{
+    std::istringstream lines(text);
+    std::string out;
+    for (std::string line; std::getline(lines, line);)
+        if (!line.starts_with("echo"))
+            out += line + '\n';
+    return out;
+}
+
 struct Entry {
     std::string name;
     std::size_t offset;
@@ -129,17 +143,20 @@ void write_c_file(const fs::path& out, const std::vector<std::pair<std::string, 
 void run(const std::vector<std::string>& args)
 {
     if (args.size() < 4)
-        throw std::runtime_error("usage: make_speech_data <espeak-ng> <work> <out.c> --dictionaries ... --voices ...");
+        throw std::runtime_error("usage: make_speech_data <espeak-ng> <work> <out.c> --dictionaries ... --voices ... --variants ...");
     const fs::path source = args[0];
     const fs::path work = args[1];
     std::vector<std::string> dictionaries;
     std::vector<std::string> voices;
+    std::vector<std::string> variants;
     std::vector<std::string>* list = nullptr;
     for (std::size_t i = 3; i < args.size(); ++i) {
         if (args[i] == "--dictionaries")
             list = &dictionaries;
         else if (args[i] == "--voices")
             list = &voices;
+        else if (args[i] == "--variants")
+            list = &variants;
         else if (list != nullptr)
             list->push_back(args[i]);
     }
@@ -187,6 +204,13 @@ void run(const std::vector<std::string>& args)
         files.emplace_back(code + "_dict", read_file(data / (code + "_dict")));
     for (const std::string& voice : voices)
         files.emplace_back("lang/" + voice, read_file(data / "lang" / voice));
+    for (const std::string& variant : variants) {
+        const std::size_t split = variant.find('=');
+        if (split == std::string::npos)
+            throw std::runtime_error("--variants takes name=file, not " + variant);
+        files.emplace_back("voices/!v/" + variant.substr(0, split),
+                           without_echo(read_file(source / "espeak-ng-data" / "voices" / "!v" / variant.substr(split + 1))));
+    }
     write_c_file(args[2], files);
 }
 
