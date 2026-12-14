@@ -2326,11 +2326,11 @@ void Engine::post_meters() noexcept
         for (std::size_t i = 0; i < n; ++i) {
             post(Event::make_meter(static_cast<std::uint32_t>(t), slots[i].left, slots[i].right, at, slots[i].slot));
         }
-        // COMP slots' gain reduction (issue #255): dB, as the channel COMP's.
+        // COMP and GATE slots' gain reduction (issues #255, #335): dB, as the channel COMP's.
         const std::size_t g = fx_[t]->take_gr_meters(slots);
         for (std::size_t i = 0; i < g; ++i) {
             post(Event::make_meter(static_cast<std::uint32_t>(t), slots[i].left, slots[i].right, at,
-                                   MeterEvent::fx_gr(slots[i].slot)));
+                                   MeterEvent::fx_gr(slots[i].slot), slots[i].open));
         }
         // The compressor's gain reduction (issue #47): dB, not a peak.
         float gr_max = 0.0f;

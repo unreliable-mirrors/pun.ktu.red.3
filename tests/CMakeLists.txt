@@ -130,6 +130,7 @@ pun_add_test_suite(tests_fast fast
     fast/eq_test.cpp
     fast/comp_effect_test.cpp
     fast/comp_key_test.cpp
+    fast/gate_effect_test.cpp
     fast/reverb_effect_test.cpp
     fast/track_filter_test.cpp
     fast/track_compressor_test.cpp

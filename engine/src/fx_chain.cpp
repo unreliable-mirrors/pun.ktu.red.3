@@ -3,8 +3,6 @@
 
 #include <pun/engine/fx_chain.hpp>
 
-#include <pun/engine/comp_effect.hpp>
-
 #include <algorithm>
 #include <limits>
 #include <mutex>
@@ -23,7 +21,9 @@ constexpr std::size_t unit_left = 4;   // one effect's input (its Mix)
 constexpr std::size_t unit_right = 5;
 constexpr std::size_t matched_left = 6; // its phase-matched dry (issue #63)
 constexpr std::size_t matched_right = 7;
-constexpr std::size_t scratch_buffers = 8;
+constexpr std::size_t key_dry_left = 8; // the chain's input (GATE's KEY DRY, issue #335)
+constexpr std::size_t key_dry_right = 9;
+constexpr std::size_t scratch_buffers = 10;
 
 constexpr std::uint64_t asleep = std::numeric_limits<std::uint64_t>::max() / 2;
 
@@ -50,6 +50,12 @@ float wet_target(const FxUnit& u) noexcept
 float match_target(const FxUnit& u, float wet) noexcept
 {
     return u.matched_dry && wet > 0.0f ? 1.0f : 0.0f;
+}
+
+// Runs on a silent bus too, while the chain sleeps (issue #335).
+bool listens(const FxUnit& u) noexcept
+{
+    return u.running && u.type == EffectType::gate;
 }
 
 void start_running(FxUnit& u) noexcept
@@ -378,6 +384,7 @@ void FxChain::prepare(double sample_rate, std::uint32_t max_block, std::uint32_t
     settle_next_ = true;
     slot_posted_sound_ = {};
     slot_posted_gr_ = {};
+    slot_posted_open_ = {};
 }
 
 // ---- audio thread ----
@@ -540,25 +547,45 @@ void FxChain::run_list(const Units& units, std::size_t count, bool newer, bool m
     }
 }
 
+// A GATE that runs keys from the chain's input (issue #335).
+bool FxChain::wants_dry() const noexcept
+{
+    const auto wants = [](const Units& units, std::size_t count) noexcept {
+        return std::any_of(units.begin(), units.begin() + static_cast<std::ptrdiff_t>(count), [](const FxUnit* u) {
+            return listens(*u) && u->instance[u->live]->key_in_use() == fx_key_dry;
+        });
+    };
+    return wants(run_, run_count_) || wants(old_, old_count_);
+}
+
+// COMP's and GATE's KEY from another track (issue #256): that track's buffer
+// at this call's frame, for this call (each instance its own call). KEY DRY
+// (issue #335): the chain's input.
+void FxChain::give_key(Effect& e, EffectType type) const noexcept
+{
+    if (!effect_has_key(type)) {
+        return;
+    }
+    const int key = e.key_in_use();
+    if (key == fx_key_dry) {
+        e.set_key(dry_left_, dry_right_);
+    } else if (key != fx_key_self && keys_ != nullptr) {
+        const auto source = static_cast<std::size_t>(key - 1);
+        if (source >= keys_->tracks) {
+            e.set_key(keys_->silence, keys_->silence);
+        } else if (source != keys_->self) {
+            e.set_key(keys_->left[source] + keys_->offset, keys_->right[source] + keys_->offset);
+        }
+    }
+}
+
 void FxChain::run_unit(FxUnit& u, bool newer, float* left, float* right, std::uint32_t frames,
                        FxScratch& scratch) noexcept
 {
     float* dl = scratch.get(unit_left);
     float* dr = scratch.get(unit_right);
     Effect& e = *u.instance[newer && u.spare_in_new ? 1 - u.live : u.live];
-    // COMP's KEY from another track (issue #256): that track's buffer at
-    // this call's frame, for this call (each instance its own call).
-    if (keys_ != nullptr && u.type == EffectType::comp) {
-        const int key = static_cast<const CompEffect&>(e).key_in_use();
-        if (key != CompEffect::key_self) {
-            const auto source = static_cast<std::size_t>(key - 1);
-            if (source >= keys_->tracks) {
-                e.set_key(keys_->silence, keys_->silence);
-            } else if (source != keys_->self) {
-                e.set_key(keys_->left[source] + keys_->offset, keys_->right[source] + keys_->offset);
-            }
-        }
-    }
+    give_key(e, u.type);
     if (sources_ != nullptr && effect_has_rate_source(u.type)) { // Rate MOD (issue #302), for this call
         e.set_rate_source(sources_->outputs + u.rate_source.load(std::memory_order_relaxed) * sources_->stride);
     }
@@ -652,6 +679,7 @@ std::size_t FxChain::take_gr_meters(std::array<FxSlotMeter, fx_slot_count>& out)
         FxUnit* u = now != nullptr ? now->slots[s].get() : nullptr;
         float max_db = 0.0f;
         float now_db = 0.0f;
+        bool open = false;
         if (u != nullptr) {
             // The instance the slot is heard from (during a move, the new
             // order's); an OFF slot once faded out reads nothing.
@@ -660,12 +688,14 @@ std::size_t FxChain::take_gr_meters(std::array<FxSlotMeter, fx_slot_count>& out)
                 max_db = 0.0f;
                 now_db = 0.0f;
             }
+            open = u->running && e.gate_open();
         }
         const bool reduced = max_db > 0.0f;
-        if (reduced || slot_posted_gr_[s]) {
-            out[n++] = FxSlotMeter{static_cast<std::uint8_t>(s), max_db, now_db};
+        if (reduced || slot_posted_gr_[s] || open != slot_posted_open_[s]) {
+            out[n++] = FxSlotMeter{static_cast<std::uint8_t>(s), max_db, now_db, open};
         }
         slot_posted_gr_[s] = reduced;
+        slot_posted_open_[s] = open;
     }
     return n;
 }
@@ -710,13 +740,12 @@ std::uint32_t FxChain::key_sources() const noexcept
 {
     std::uint32_t mask = 0;
     const auto add = [&mask](const FxUnit& u) noexcept {
-        if (u.type != EffectType::comp || !(u.running || u.on.load(std::memory_order_relaxed))) {
+        if (!effect_has_key(u.type) || !(u.running || u.on.load(std::memory_order_relaxed))) {
             return;
         }
-        EffectParams p;
-        p.values[CompEffect::key] = u.params[CompEffect::key].load(std::memory_order_relaxed);
-        const int key = CompEffect::key_track(p); // not modulated: the base is what the effect gets
-        if (key != CompEffect::key_self && key <= 32) {
+        // Not modulated: the base is what the effect gets.
+        const int key = effect_key_source(u.type, u.params[fx_key_param].load(std::memory_order_relaxed));
+        if (key != fx_key_self && key <= fx_key_tracks) { // DRY is the chain's own input
             mask |= 1u << (key - 1);
         }
     };
@@ -834,6 +863,17 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
     }
     if (!awake) {
         quiet_ = std::min(quiet_ + frames, asleep);
+        // GATEs go on following their keys (issue #335). Their output is the
+        // silent input's: silence; KEY DRY is that input too (no dry_left_).
+        keys_ = keys;
+        for (std::size_t i = 0; i < run_count_; ++i) {
+            if (listens(*run_[i])) {
+                Effect& e = *run_[i]->instance[run_[i]->live];
+                give_key(e, run_[i]->type);
+                e.process(left, right, frames);
+            }
+        }
+        keys_ = nullptr;
         if (held_ != nullptr && exchange_.retire(held_)) {
             held_ = nullptr;
         }
@@ -843,6 +883,14 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
 
     keys_ = keys; // for run_unit, this call only (issue #256)
     sources_ = sources;
+    if (wants_dry()) { // issue #335
+        float* const l = scratch.get(key_dry_left);
+        float* const r = scratch.get(key_dry_right);
+        std::copy_n(left, frames, l);
+        std::copy_n(right, frames, r);
+        dry_left_ = l;
+        dry_right_ = r;
+    }
     if (bypass_ramp_.settled() && bypass_ramp_.target == 0.0f) {
         run_chain(left, right, frames, scratch, true);
     } else {
@@ -861,6 +909,8 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
         }
     }
     keys_ = nullptr;
+    dry_left_ = nullptr;
+    dry_right_ = nullptr;
     sources_ = nullptr;
     end_block(frames);
     if (held_ != nullptr && !changing() && exchange_.retire(held_)) {

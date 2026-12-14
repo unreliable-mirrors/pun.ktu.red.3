@@ -50,6 +50,7 @@ enum class EffectType : std::uint8_t {
     reverb = 9,        // issue #218 (ReverbEffect below)
     eq = 10,           // issue #227 (EqEffect below)
     comp = 11,         // issue #255 (CompEffect, comp_effect.hpp)
+    gate = 12,         // issue #335 (GateEffect, gate_effect.hpp)
 };
 
 // The bar grid's time over one block (issue #43, ADR 0061: the grid is the
@@ -78,6 +79,20 @@ struct EffectTime {
 // `index` of `type`, matching its TRACK FX tile's 0..1, or nullptr when it
 // is not modulatable (a choice, a switch, unused). Mix is fx_mix_spec.
 [[nodiscard]] const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept;
+
+// The KEY of an effect that listens to one (COMP: ADR 0300; GATE: ADR 0368):
+// a choice parameter, 0 SELF (the slot's own input), 1..16 the track number
+// (T1..T16, the track index + 1) and, for GATE only, 17 DRY: the track's own
+// signal before its TRACK FX (the chain's input, ADR 0383).
+inline constexpr int fx_key_self = 0;
+inline constexpr int fx_key_tracks = 16; // the keyable tracks, T1..T16
+inline constexpr int fx_key_dry = 17;
+// The types that have a KEY, and the index of its parameter (the same for all).
+[[nodiscard]] bool effect_has_key(EffectType type) noexcept;
+inline constexpr std::size_t fx_key_param = 6;
+// The KEY a parameter value means for `type`: rounded and clamped to its
+// choices; SELF for NaN and for types without a KEY.
+[[nodiscard]] int effect_key_source(EffectType type, float value) noexcept;
 
 // Rate MOD (issue #302, ADR 0348): an effect whose rate_mode is MOD follows a
 // modulator's output instead of its own cycle. Which one (M1..M16) is the
@@ -189,17 +204,22 @@ public:
     // each call). The buffers stay the caller's and must stay valid through
     // that call. Effects without a key ignore it.
     virtual void set_key(const float* /*left*/, const float* /*right*/) noexcept {}
+    // The KEY of the last set_params (fx_key_*); SELF for effects without one.
+    [[nodiscard]] virtual int key_in_use() const noexcept { return fx_key_self; }
     // Rate MOD (issue #302, ADR 0348). Audio thread, before a process() call,
     // for that call only (as set_key): the rate source's outputs, one per
     // rate_source_span frames from the call's first frame (0..1, or
     // rate_source_none). Without it there is no movement. Effects without a
     // rate source ignore it.
     virtual void set_rate_source(const float* /*outputs*/) noexcept {}
-    // A gain-reduction meter (issue #255: COMP). Audio thread, at the end of
+    // A gain-reduction meter (issue #255: COMP; #335: GATE). Audio thread, at the end of
     // a meter window: the window's largest reduction and the reduction now,
     // in dB (>= 0; 0 below comp_gr_meter_floor_db), and the next window
     // starts. False for effects that have none.
     virtual bool take_gr_meter(float& /*max_db*/, float& /*now_db*/) noexcept { return false; }
+    // Audio thread (issue #335): a GATE that is open now (attacking, open or
+    // holding). False for the others.
+    [[nodiscard]] virtual bool gate_open() const noexcept { return false; }
 };
 
 // Off the audio thread: a new, unprepared effect of `type` (nullptr for

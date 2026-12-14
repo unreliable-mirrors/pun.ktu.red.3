@@ -83,6 +83,11 @@
 // the chain's own track is SELF. key_sources() tells the engine which
 // tracks this chain keys from, so it renders those first.
 //
+// GATE (issue #335, ADR 0368, 0383) has COMP's KEY, and DRY: the chain keeps
+// a copy of its input while a GATE listens to it. A GATE is also run on a
+// silent bus, where the rest of the chain sleeps: it follows its key and
+// closes, so it is in the right state when sound comes back.
+//
 // Rate MOD (issue #302, ADR 0348): the engine hands process() the outputs
 // of every modulator (FxRateSources). Before each call of a TREMOLO or an
 // AUTOPAN, the chain hands it those of the slot's rate source
@@ -165,6 +170,7 @@ struct FxSlotMeter {
     std::uint8_t slot = 0;
     float left = 0.0f;
     float right = 0.0f;
+    bool open = false; // take_gr_meters: a GATE that is open (issue #335)
 };
 
 struct FxChainSnapshot {
@@ -196,7 +202,7 @@ struct FxChainStatus {
     bool bypass = false;
 };
 
-// The keys a chain's COMPs may read (issue #256, ADR 0300), for one call of
+// The keys a chain's COMPs and GATEs may read (issue #256, ADR 0300), for one call of
 // FxChain::process. Made by the engine; nothing here is owned.
 struct FxKeys {
     const float* const* left = nullptr;  // per track (`tracks` of them): its key, from frame 0 of the block
@@ -293,7 +299,7 @@ public:
                  const FxRateSources* sources = nullptr) noexcept;
 
     // Audio thread, before process() (issue #256): the tracks this chain's
-    // COMPs key from, bit k for track k (KEY k + 1), its own included; over
+    // COMPs and GATEs key from, bit k for track k (KEY k + 1), its own included; over
     // the effects it runs now (ON, or still fading), a move's old order too.
     // A structure change it hasn't taken up yet counts from the block it
     // does.
@@ -306,12 +312,13 @@ public:
     // Starts the next window. Returns how many it wrote.
     std::size_t take_meters(std::array<FxSlotMeter, fx_slot_count>& out) noexcept;
     // Audio thread, at the end of a meter window (issue #255, ADR 0300): the
-    // gain reduction of the slots whose effect has a GR meter (COMP,
+    // gain reduction of the slots whose effect has a GR meter (COMP, GATE,
     // Effect::take_gr_meter): per slot of the current structure that reduced
     // in the window, `left` its largest reduction and `right` the reduction
     // now (dB); plus one 0 / 0 for a slot that reduced in the last window
     // posted and doesn't now (stopped reducing, OFF and faded out, emptied,
-    // replaced). Starts the next window. Returns how many it wrote.
+    // replaced). `open`: a GATE that is open; a slot is also written when that
+    // changed. Starts the next window. Returns how many it wrote.
     std::size_t take_gr_meters(std::array<FxSlotMeter, fx_slot_count>& out) noexcept;
 
     // Audio thread (issue #119, the readouts): the type in `slot` of the
@@ -333,6 +340,8 @@ private:
     void begin_change(const FxChainSnapshot* old_snapshot, const FxChainSnapshot* new_snapshot) noexcept;
     void settle() noexcept;
     void end_block(std::uint32_t frames) noexcept;
+    [[nodiscard]] bool wants_dry() const noexcept;
+    void give_key(Effect& e, EffectType type) const noexcept;
     void run_chain(float* left, float* right, std::uint32_t frames, FxScratch& scratch, bool metered) noexcept;
     void run_unit(FxUnit& u, bool newer, float* left, float* right, std::uint32_t frames, FxScratch& scratch) noexcept;
     void run_list(const Units& units, std::size_t count, bool newer, bool metered, float* left, float* right,
@@ -365,9 +374,12 @@ private:
     bool settle_next_ = false;               // after prepare()
     std::uint32_t restarts_seen_ = 0;        // restart_requests_ handled
     const FxKeys* keys_ = nullptr;           // this process() call's keys (issue #256)
+    const float* dry_left_ = nullptr;        // ... its input (GATE's KEY DRY), or null
+    const float* dry_right_ = nullptr;
     const FxRateSources* sources_ = nullptr; // ... and its modulators' outputs (issue #302)
     std::array<bool, fx_slot_count> slot_posted_sound_{}; // the slot's last meter window had sound (issue #62)
     std::array<bool, fx_slot_count> slot_posted_gr_{};    // ... its last GR window reduced (issue #255)
+    std::array<bool, fx_slot_count> slot_posted_open_{};  // ... its GATE was open (issue #335)
 };
 
 } // namespace pun::engine

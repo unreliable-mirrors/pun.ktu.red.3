@@ -414,7 +414,10 @@ struct RecEvent {
 // fx_gr_base + the FX slot (fx_gr(), is_fx_gr(), fx_gr_slot()), the values
 // dB of reduction as compressor_gr's (`left` the window's largest, `right`
 // the reduction at its end), posted while it reduces plus one 0 / 0 when it
-// stops, is turned OFF or leaves the slot.
+// stops, is turned OFF or leaves the slot. A GATE slot's (issue #335, ADR
+// 0383) is the same, with `open`: the gate is open (attacking, open or
+// holding); closed it reduces by its RANGE, so it is posted all the time it
+// is closed, and also when `open` changes (with RANGE at 0 dB too).
 struct MeterEvent {
     static constexpr std::uint32_t main_channel = 0xFFFFFFFFu;
     // Issue #52: the CUE output (after CUE MIX and the CUE level), posted
@@ -427,7 +430,7 @@ struct MeterEvent {
     // the window's peaks after the fader, linear; > 1 on a side that clipped).
     static constexpr std::uint8_t limiter_gr = 0xFDu;
     static constexpr std::uint8_t clip = 0xFCu;
-    // Issue #255: a COMP slot's gain reduction, fx_gr_base + the slot (8 slots: 0xF0..0xF7).
+    // Issue #255: a COMP or GATE slot's gain reduction, fx_gr_base + the slot (8 slots: 0xF0..0xF7).
     static constexpr std::uint8_t fx_gr_base = 0xF0u;
     static constexpr std::uint8_t fx_gr_slots = 8;
     [[nodiscard]] static constexpr std::uint8_t fx_gr(std::size_t fx_slot) noexcept
@@ -438,6 +441,7 @@ struct MeterEvent {
     float left;
     float right;
     std::uint8_t slot; // an FX slot of the track, compressor_gr or channel_output (issue #62); make_meter sets it
+    bool open;         // fx_gr of a GATE slot that is open (issue #335); false for every other meter
 
     [[nodiscard]] constexpr bool is_main() const noexcept { return channel == main_channel; }
     [[nodiscard]] constexpr bool is_cue() const noexcept { return channel == cue_channel; }
@@ -659,10 +663,11 @@ struct Event {
 
     [[nodiscard]] static constexpr Event make_meter(std::uint32_t channel, float left, float right,
                                                     std::int64_t sample_time = 0,
-                                                    std::uint8_t slot = MeterEvent::channel_output) noexcept
+                                                    std::uint8_t slot = MeterEvent::channel_output,
+                                                    bool open = false) noexcept
     {
         Event e{EventType::meter, sample_time, {}};
-        e.payload.meter = MeterEvent{channel, left, right, slot};
+        e.payload.meter = MeterEvent{channel, left, right, slot, open};
         return e;
     }
 

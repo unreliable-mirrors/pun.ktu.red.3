@@ -889,6 +889,7 @@ const char* effect_key(engine::EffectType t)
     case T::eq: return "eq"; // issue #227
     case T::reverb: return "reverb";   // issue #218
     case T::comp: return "comp"; // issue #255
+    case T::gate: return "gate"; // issue #335
     case T::none: break;
     }
     return "none";
@@ -898,7 +899,7 @@ engine::EffectType effect_of_key(const juce::String& key)
 {
     using T = engine::EffectType;
     for (const T t : {T::pass_through, T::tremolo, T::distortion, T::bitcrusher, T::filter, T::lofi, T::autopan,
-                      T::delay, T::reverb, T::eq, T::comp}) {
+                      T::delay, T::reverb, T::eq, T::comp, T::gate}) {
         if (key == effect_key(t)) {
             return t;
         }
@@ -969,11 +970,11 @@ juce::var fx_to_json(const engine::SetFxChain& c)
         slot->setProperty("on", s.on);
         slot->setProperty("mix", static_cast<double>(s.mix));
         slot->setProperty("params", param_list_to_json(s.params));
-        if (s.type == engine::EffectType::comp) { // issue #255: the KEY, readable: "SELF" or the track number
-            engine::EffectParams p;
-            p.values = s.params;
-            const int key = engine::CompEffect::key_track(p);
-            slot->setProperty("key", key == engine::CompEffect::key_self ? juce::var("SELF") : juce::var(key));
+        if (engine::effect_has_key(s.type)) { // issues #255, #335: the KEY, readable: "SELF", "DRY" or the track number
+            const int key = engine::effect_key_source(s.type, s.params[engine::fx_key_param]);
+            slot->setProperty("key", key == engine::fx_key_self  ? juce::var("SELF")
+                                     : key == engine::fx_key_dry ? juce::var("DRY")
+                                                                 : juce::var(key));
         }
         if (engine::effect_has_rate_source(s.type)) { // issue #302: Rate MOD's modulator, 1..16
             slot->setProperty("rate_source", static_cast<int>(s.rate_source) + 1);
@@ -1012,16 +1013,18 @@ void fx_from_json(const juce::var& o, engine::SetFxChain& c)
                         s.rate_source = static_cast<std::uint8_t>(m - 1);
                     }
                 }
-                if (s.type == engine::EffectType::comp && v.hasProperty("key")) { // issue #255: it wins over params[6]
+                if (engine::effect_has_key(s.type) && v.hasProperty("key")) { // issues #255, #335: it wins over params[6]
                     const juce::var& key = v["key"];
                     if (key.isString()) {
                         if (key.toString().equalsIgnoreCase("SELF")) {
-                            s.params[engine::CompEffect::key] = static_cast<float>(engine::CompEffect::key_self);
+                            s.params[engine::fx_key_param] = static_cast<float>(engine::fx_key_self);
+                        } else if (s.type == engine::EffectType::gate && key.toString().equalsIgnoreCase("DRY")) {
+                            s.params[engine::fx_key_param] = static_cast<float>(engine::fx_key_dry);
                         }
                     } else if (key.isInt() || key.isInt64() || key.isDouble()) {
                         const double n = static_cast<double>(key);
-                        if (n >= 0.0 && n <= engine::CompEffect::max_key_track) {
-                            s.params[engine::CompEffect::key] = static_cast<float>(std::lround(n));
+                        if (n >= 0.0 && n <= engine::fx_key_tracks) {
+                            s.params[engine::fx_key_param] = static_cast<float>(std::lround(n));
                         }
                     }
                 }

@@ -20,6 +20,7 @@ add_library(engine STATIC
     src/delay_effect.cpp
     src/eq_effect.cpp
     src/comp_effect.cpp
+    src/gate_effect.cpp
     src/reverb_effect.cpp
     src/fx_chain.cpp
     src/midi_fx.cpp

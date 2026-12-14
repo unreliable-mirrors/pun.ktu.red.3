@@ -1088,17 +1088,16 @@ bool Engine::reset_track(std::size_t t)
 
     // The channel strip, CUE, the source, the monitor and the take length.
     restore_channel(t, SetChannel{});
-    // COMP's KEY (issue #256, ADR 0300): the other tracks' COMPs keyed from
-    // it go back to SELF.
+    // COMP's and GATE's KEY (issues #256, #335; ADR 0300): the other tracks'
+    // COMPs and GATEs keyed from it go back to SELF.
     for (std::size_t o = 0; o < track_count_; ++o) {
         if (o == t) {
             continue;
         }
         const FxChainStatus fx = track_fx(o);
         for (std::size_t s = 0; s < fx_slot_count; ++s) {
-            if (fx.slots[s].type == EffectType::comp &&
-                CompEffect::key_track(fx.slots[s].params) == static_cast<int>(t) + 1) {
-                ok = set_track_fx_param(o, s, CompEffect::key, static_cast<float>(CompEffect::key_self)) && ok;
+            if (effect_key_source(fx.slots[s].type, fx.slots[s].params.values[fx_key_param]) == static_cast<int>(t) + 1) {
+                ok = set_track_fx_param(o, s, fx_key_param, static_cast<float>(fx_key_self)) && ok;
             }
         }
     }

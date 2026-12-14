@@ -613,6 +613,7 @@ std::string track_fx_name(EffectType type)
     case EffectType::reverb: return "REVERB"; // issue #220
     case EffectType::eq: return "EQ"; // issue #228
     case EffectType::comp: return "COMP"; // issue #257
+    case EffectType::gate: return "GATE"; // issue #335
     case EffectType::pass_through: return "TEST";
     case EffectType::none: break;
     }
@@ -632,6 +633,7 @@ std::string track_fx_code(EffectType type)
     case EffectType::reverb: return "RVB";
     case EffectType::eq: return "EQ";
     case EffectType::comp: return "CMP";
+    case EffectType::gate: return "GTE";
     case EffectType::pass_through: return "TST";
     case EffectType::none: break;
     }

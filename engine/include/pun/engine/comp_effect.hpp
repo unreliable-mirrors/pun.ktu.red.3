@@ -50,6 +50,7 @@
 // nothing.
 
 #include <pun/engine/effect.hpp>
+#include <pun/engine/key_high_pass.hpp>
 #include <pun/engine/track_compressor.hpp>
 
 #include <cstddef>
@@ -70,10 +71,10 @@ public:
     static constexpr std::size_t key_hpf = 7;
 
     static constexpr float default_release_ms = 120.0f; // ADR 0300 (the channel COMP's is 100)
-    static constexpr int key_self = 0;
-    static constexpr int max_key_track = 16;   // T1..T16
-    static constexpr float hpf_off_hz = 20.0f; // KEY HPF's bottom: OFF
-    static constexpr float max_hpf_hz = 500.0f;
+    static constexpr int key_self = fx_key_self;
+    static constexpr int max_key_track = fx_key_tracks;          // T1..T16
+    static constexpr float hpf_off_hz = KeyHighPass::off_hz; // KEY HPF's bottom: OFF
+    static constexpr float max_hpf_hz = KeyHighPass::max_hz;
     static constexpr double ramp_seconds = 0.02; // Thresh, Ratio, Knee, Makeup (the channel's smoothing)
 
     // The KEY of `params`: 0 SELF, or the track number 1..16.
@@ -95,8 +96,8 @@ public:
     // Tests: the reduction now (dB), the KEY in use, the KEY HPF in use
     // (0: OFF).
     [[nodiscard]] float gain_reduction_db() const noexcept { return comp_.gain_reduction_db(); }
-    [[nodiscard]] int key_in_use() const noexcept { return key_; }
-    [[nodiscard]] float hpf_hz() const noexcept { return hpf_ ? hpf_hz_ : 0.0f; }
+    [[nodiscard]] int key_in_use() const noexcept override { return key_; }
+    [[nodiscard]] float hpf_hz() const noexcept { return hpf_.hz(); }
 
 private:
     double rate_ = 48000.0;
@@ -105,20 +106,11 @@ private:
     bool primed_ = false; // false after reset: the next set_params jumps to its values
 
     int key_ = key_self;
-    bool hpf_ = false;
-    float hpf_hz_ = hpf_off_hz;
-    // The KEY HPF: a TPT state-variable filter (Butterworth Q), per side.
-    double a1_ = 1.0;
-    double a2_ = 0.0;
-    double a3_ = 0.0;
-    double ic_[2][2]{}; // [side][ic1, ic2]
+    KeyHighPass hpf_;
 
     const float* key_left_ = nullptr; // set_key(), for the next process() only
     const float* key_right_ = nullptr;
     std::vector<float> key_buffer_[2]; // the filtered key (max_block each)
-
-    void set_hpf(float hz) noexcept;
-    void filter_key(const float* in, float* out, int side, std::uint32_t frames) noexcept;
 };
 
 } // namespace pun::engine

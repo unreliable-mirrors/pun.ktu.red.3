@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// COMP's KEY from another track (issue #256, ADR 0300): the render order of
+// COMP's and GATE's KEY from another track (issues #256, #335; ADR 0300): the render order of
 // the TRACK FX chains and the key buffers.
 //
 // The key is the key track's bus right after its TRACK FX chain (before
@@ -15,7 +15,7 @@
 // them keep their order (with no KEY anywhere: track order).
 //
 // The buffers are made in prepare() (one stereo block per keyable track,
-// T1..T16, and a silent block). A track that some COMP keys from copies
+// T1..T16, and a silent block). A track that some COMP or GATE keys from copies
 // its bus into its buffer after its chain (write_key); a silent bus points
 // its key at the silent block. A key not written this block is the last
 // block's if that one was written (a cycle), else silence. The audio

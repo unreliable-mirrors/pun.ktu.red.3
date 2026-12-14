@@ -13,6 +13,7 @@
 #include "support/test_samples.hpp"
 
 #include <pun/engine/comp_effect.hpp>
+#include <pun/engine/gate_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/set_state.hpp>
@@ -1612,6 +1613,62 @@ TEST_CASE("a COMP effect round-trips through set.json as type comp, its KEY as S
     const auto read3 = SetFile::from_json(juce::JSON::toString(edited).toStdString());
     REQUIRE(read3.state.has_value());
     CHECK(read3.state->channels[3].fx.slots[0].params[CompEffect::key] == 0.0f);
+}
+
+TEST_CASE("a GATE effect round-trips through set.json as type gate, its KEY as DRY, SELF or a track number", "[sets][file][gate]")
+{
+    using pun::engine::GateEffect;
+    SetState s = rich_mixer();
+    auto& slot = s.channels[2].fx.slots[3]; // issue #335
+    slot.type = EffectType::gate;
+    slot.on = true;
+    slot.mix = 0.75f;
+    slot.params = pun::engine::default_effect_params(EffectType::gate).values; // KEY DRY
+    slot.params[GateEffect::threshold] = -42.5f;
+    slot.params[GateEffect::attack] = 2.5f;
+    slot.params[GateEffect::hold] = 333.0f;
+    slot.params[GateEffect::release] = 750.0f;
+    slot.params[GateEffect::range] = -24.0f;
+    slot.params[GateEffect::key_hpf] = 160.0f;
+    auto& keyed = s.channels[3].fx.slots[0];
+    keyed.type = EffectType::gate;
+    keyed.params = pun::engine::default_effect_params(EffectType::gate).values;
+    keyed.params[GateEffect::key] = 3.0f;
+    auto& self = s.channels[3].fx.slots[1];
+    self = keyed;
+    self.params[GateEffect::key] = 0.0f;
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    const juce::var a = json["channels"][2]["fx"]["slots"][3];
+    CHECK(a["type"].toString() == "gate");
+    CHECK(a["key"].toString() == "DRY");
+    CHECK(static_cast<int>(json["channels"][3]["fx"]["slots"][0]["key"]) == 3);
+    CHECK(json["channels"][3]["fx"]["slots"][1]["key"].toString() == "SELF");
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(*read.state == s);
+
+    // "key" wins over params[6]; one out of range leaves params[6] as it is.
+    // DRY is GATE's alone: a COMP's KEY stays.
+    const auto with_key = [&](const juce::var& key, const char* type) {
+        juce::var edited = juce::JSON::parse(juce::String(text));
+        auto* o = edited["channels"][3]["fx"]["slots"][0].getDynamicObject();
+        o->setProperty("type", type);
+        o->setProperty("key", key);
+        const auto r = SetFile::from_json(juce::JSON::toString(edited).toStdString());
+        REQUIRE(r.state.has_value());
+        return r.state->channels[3].fx.slots[0].params[GateEffect::key];
+    };
+    CHECK(with_key("dry", "gate") == static_cast<float>(pun::engine::fx_key_dry));
+    CHECK(with_key("self", "gate") == 0.0f);
+    CHECK(with_key(12, "gate") == 12.0f);
+    CHECK(with_key(99, "gate") == 3.0f);
+    CHECK(with_key("dry", "comp") == 3.0f);
+
+    // Without params or a key: the defaults.
+    const auto bare = SetFile::from_json(R"({ "format": 1, "channels": [ { "fx": { "slots": [ { "type": "gate" } ] } } ] })");
+    REQUIRE(bare.state.has_value());
+    CHECK(bare.state->channels[0].fx.slots[0].params == pun::engine::default_effect_params(EffectType::gate).values);
 }
 
 TEST_CASE("VARI and its modulation round-trip through set.json; a set without it opens at x1", "[sets][file][vari]")

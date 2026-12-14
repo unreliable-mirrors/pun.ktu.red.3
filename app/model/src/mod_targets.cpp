@@ -4,6 +4,7 @@
 #include <pun/ui/mod_targets.hpp>
 
 #include <pun/engine/comp_effect.hpp>
+#include <pun/engine/gate_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/master_limiter.hpp>
@@ -101,6 +102,8 @@ constexpr std::array<std::string_view, 8> eq_names{"LOW CUT",  "LOW GAIN", "LOW 
 // COMP in a slot (issue #257, CompEffect's indices: CompParam's, then KEY and KEY HPF).
 constexpr std::array<std::string_view, 8> slot_comp_names{"THRESH", "RATIO",  "ATTACK", "RELEASE",
                                                           "MAKEUP", "KNEE",   "KEY",    "KEY HPF"};
+// GATE in a slot (issue #335, GateEffect's indices; 5 is unused).
+constexpr std::array<std::string_view, 8> gate_names{"THRESH", "ATTACK", "HOLD", "RELEASE", "RANGE", "", "KEY", "KEY HPF"};
 // MIDI FX by type (midi_fx.hpp).
 constexpr std::array<std::string_view, 8> arp_names{"MODE", "DIVISION", "FEEL",  "OCTAVES",
                                                     "GATE", "SWING",    "LATCH", "VELOCITY"}; // issue #304
@@ -133,6 +136,7 @@ std::string track_fx_param_name(engine::EffectType type, std::size_t param)
     case EffectType::reverb: n = pick(reverb_names, param); break;
     case EffectType::eq: n = pick(eq_names, param); break; // issue #228
     case EffectType::comp: n = pick(slot_comp_names, param); break; // issue #257
+    case EffectType::gate: n = pick(gate_names, param); break; // issue #335
     case EffectType::none: break;
     }
     return n.empty() ? param_number(param) : std::string(n);
@@ -198,7 +202,7 @@ std::string modulator_setting_name(ModType type, std::size_t setting)
 // vari: "1.00X", as its SHAPE tile (issue #297).
 enum class Fmt : std::uint8_t {
     plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp, delay_hp, delay_lp,
-    eq_cut, q, comp_hpf, vari
+    eq_cut, q, comp_hpf, vari, gate_db
 };
 
 Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
@@ -284,6 +288,16 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
             default: return Fmt::db;
             }
         }
+        case EffectType::gate: { // issue #335: dB down to -80, ms; KEY HPF as COMP's
+            using G = engine::GateEffect;
+            switch (a.param) {
+            case G::threshold:
+            case G::range: return Fmt::gate_db;
+            case G::key_hpf: return Fmt::comp_hpf;
+            case G::key: return Fmt::plain;
+            default: return Fmt::ms;
+            }
+        }
         default: return Fmt::plain;
         }
     }
@@ -348,6 +362,7 @@ std::string format(Fmt f, float v)
         }
         std::snprintf(b, sizeof b, v > 0.05f ? "+%.1f DB" : "%.1f DB", d);
         break;
+    case Fmt::gate_db: std::snprintf(b, sizeof b, "%.1f DB", d); break; // -80 is a value, not -INF
     case Fmt::hz:
         if (v >= 10000.0f) {
             std::snprintf(b, sizeof b, "%.1fK HZ", d / 1000.0);
@@ -582,7 +597,8 @@ std::string signed_delta(Fmt f, float d)
     const float m = std::abs(d);
     const double dd = static_cast<double>(d);
     switch (f) {
-    case Fmt::db: std::snprintf(b, sizeof b, "%s%.1f DB", sign, static_cast<double>(m)); break;
+    case Fmt::db:
+    case Fmt::gate_db: std::snprintf(b, sizeof b, "%s%.1f DB", sign, static_cast<double>(m)); break;
     case Fmt::hz:
     case Fmt::tone:
     case Fmt::lofi_lp:

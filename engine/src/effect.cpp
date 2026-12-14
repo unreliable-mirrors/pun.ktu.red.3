@@ -5,6 +5,7 @@
 
 #include <pun/engine/comp_effect.hpp> // issue #255
 #include <pun/engine/delay_effect.hpp> // issue #217
+#include <pun/engine/gate_effect.hpp> // issue #335
 #include <pun/engine/reverb_network.hpp> // the REVERB's parameters (issue #218)
 
 #include <algorithm>
@@ -17,7 +18,7 @@ bool valid_effect_type(EffectType type) noexcept
     return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion
            || type == EffectType::bitcrusher || type == EffectType::filter || type == EffectType::lofi
            || type == EffectType::autopan || type == EffectType::delay || type == EffectType::reverb
-           || type == EffectType::eq || type == EffectType::comp;
+           || type == EffectType::eq || type == EffectType::comp || type == EffectType::gate;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -35,6 +36,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::eq: return "EQ";
     case EffectType::reverb: return "REVERB";
     case EffectType::comp: return "COMP";
+    case EffectType::gate: return "GATE";
     }
     return "?";
 }
@@ -106,6 +108,14 @@ EffectParams default_effect_params(EffectType type) noexcept
         p.values[CompEffect::release] = CompEffect::default_release_ms;
         p.values[CompEffect::key] = static_cast<float>(CompEffect::key_self);
         p.values[CompEffect::key_hpf] = CompEffect::hpf_off_hz;
+    } else if (type == EffectType::gate) { // issue #335: a gated reverb after a REVERB (KEY DRY)
+        p.values[GateEffect::threshold] = GateEffect::default_threshold_db;
+        p.values[GateEffect::attack] = GateEffect::default_attack_ms;
+        p.values[GateEffect::hold] = GateEffect::default_hold_ms;
+        p.values[GateEffect::release] = GateEffect::default_release_ms;
+        p.values[GateEffect::range] = GateEffect::default_range_db;
+        p.values[GateEffect::key] = static_cast<float>(fx_key_dry);
+        p.values[GateEffect::key_hpf] = KeyHighPass::off_hz;
     }
     // LO-FI (issue #192): every parameter 0 (neutral, the band open).
     return p;
@@ -152,6 +162,10 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
     static constexpr ModParamSpec reverb_decay{0.2f, 20.0f, ModCurve::log};
     static constexpr ModParamSpec reverb_pre{0.0f, 200.0f, ModCurve::linear};
     static constexpr ModParamSpec comp_hpf{CompEffect::hpf_off_hz, CompEffect::max_hpf_hz, ModCurve::log};
+    static constexpr ModParamSpec gate_db{GateEffect::min_db, 0.0f, ModCurve::linear}; // THRESHOLD, RANGE
+    static constexpr ModParamSpec gate_attack{GateEffect::min_attack_ms, GateEffect::max_attack_ms, ModCurve::log};
+    static constexpr ModParamSpec gate_hold{0.0f, GateEffect::max_hold_ms, ModCurve::linear};
+    static constexpr ModParamSpec gate_release{GateEffect::min_release_ms, GateEffect::max_release_ms, ModCurve::log};
     switch (type) {
     case EffectType::pass_through: // the test effect (no tile): gain and offset
         return index == PassThroughEffect::gain     ? &pass_gain
@@ -211,8 +225,34 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
         return index < comp_param_count       ? comp_mod_spec(index)
                : index == CompEffect::key_hpf ? &comp_hpf
                                               : nullptr;
+    case EffectType::gate: // issue #335: all but KEY, a choice
+        switch (index) {
+        case GateEffect::threshold:
+        case GateEffect::range: return &gate_db;
+        case GateEffect::attack: return &gate_attack;
+        case GateEffect::hold: return &gate_hold;
+        case GateEffect::release: return &gate_release;
+        case GateEffect::key_hpf: return &comp_hpf;
+        default: return nullptr;
+        }
     default: return nullptr;
     }
+}
+
+static_assert(CompEffect::key == fx_key_param && GateEffect::key == fx_key_param);
+
+bool effect_has_key(EffectType type) noexcept
+{
+    return type == EffectType::comp || type == EffectType::gate;
+}
+
+int effect_key_source(EffectType type, float value) noexcept
+{
+    if (!effect_has_key(type) || std::isnan(value)) {
+        return fx_key_self;
+    }
+    const int last = type == EffectType::gate ? fx_key_dry : fx_key_tracks;
+    return static_cast<int>(std::lround(std::clamp(value, 0.0f, static_cast<float>(last))));
 }
 
 bool effect_has_rate_source(EffectType type) noexcept
@@ -234,6 +274,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     case EffectType::eq: return std::make_unique<EqEffect>();
     case EffectType::reverb: return std::make_unique<ReverbEffect>();
     case EffectType::comp: return std::make_unique<CompEffect>();
+    case EffectType::gate: return std::make_unique<GateEffect>();
     case EffectType::none: break;
     }
     return nullptr;
