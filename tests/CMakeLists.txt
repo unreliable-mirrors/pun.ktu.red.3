@@ -313,6 +313,9 @@ if(TARGET platform)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_sources(tests_platform_fast PRIVATE fast/instance_socket_test.cpp) # issue #345
         target_link_libraries(tests_platform_fast PRIVATE ui_model) # the command line it carries
+    elseif(WIN32)
+        target_sources(tests_platform_fast PRIVATE fast/instance_pipe_test.cpp) # issue #365
+        target_link_libraries(tests_platform_fast PRIVATE ui_model)
     endif()
     pun_target_defaults(tests_platform_fast)
     pun_precompile_juce_tests(tests_platform_fast)

@@ -36,9 +36,11 @@ add_library(platform STATIC
     src/sfz_import.cpp)
 add_library(pun::platform ALIAS platform)
 
-# One running app on Linux (issue #345); JUCE does it on Windows and macOS.
+# One running app on Linux (issue #345) and Windows (issue #365); JUCE does it on macOS.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(platform PRIVATE src/instance_socket.cpp)
+elseif(WIN32)
+    target_sources(platform PRIVATE src/instance_pipe.cpp)
 endif()
 
 target_include_directories(platform PUBLIC

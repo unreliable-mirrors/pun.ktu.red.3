@@ -209,6 +209,8 @@
 
 #if JUCE_LINUX
 #include <pun/platform/instance_socket.hpp>
+#elif JUCE_WINDOWS
+#include <pun/platform/instance_pipe.hpp>
 #endif
 
 #if defined(_WIN32)
@@ -460,34 +462,41 @@ private:
 // (moreThanOneInstanceAllowed) can't let test runs be independent or make a
 // relative path absolute before it is handed over, so the app does it:
 // the first start in a group (ui::Launch::group) holds a lock named after
-// it and listens; a later start in the group hands its set file over
-// through JUCE's broadcast message ("<group>/<hand-over line>") and quits.
-// The broadcast reaches only Windows and macOS (JUCE's is a no-op on Linux),
-// so on Linux the lock and the hand-over are platform::InstanceSocket's
-// (issue #345). Android runs one app anyway.
+// it and listens; a later start in the group hands its set file over, waits
+// for the answer and quits: platform::InstancePipe's on Windows (issue #365)
+// and platform::InstanceSocket's on Linux (issue #345). On macOS it is JUCE's
+// lock and broadcast message ("<group>/<hand-over line>"), which has no
+// answer. Android runs one app anyway.
 enum class InstanceStart {
     first,       // the running app of its group, or on its own
     handed_over, // the running app has it: quit
-    no_answer,   // Linux: one runs but doesn't answer: say so and quit
+    no_answer,   // Windows, Linux: one runs but doesn't answer: say so and quit
 };
 
-#if JUCE_LINUX
+#if JUCE_LINUX || JUCE_WINDOWS
 constexpr bool one_instance_supported = true;
+
+#if JUCE_LINUX
+using Meeting = platform::InstanceSocket;
+#else
+using Meeting = platform::InstancePipe;
+#endif
 
 class InstanceLink final {
 public:
-    explicit InstanceLink(const std::string& group) : socket_(group) {}
+    explicit InstanceLink(const std::string& group) : meeting_(group) {}
 
     [[nodiscard]] InstanceStart start(const ui::Launch& launch)
     {
-        switch (socket_.start(launch.set_file.string())) {
-        case platform::InstanceSocket::Result::first:
+        const std::u8string set_file = launch.set_file.u8string(); // on Linux the name's bytes as they are
+        switch (meeting_.start(std::string(set_file.begin(), set_file.end()))) {
+        case Meeting::Result::first:
             return InstanceStart::first;
-        case platform::InstanceSocket::Result::handed_over:
+        case Meeting::Result::handed_over:
             return InstanceStart::handed_over;
-        case platform::InstanceSocket::Result::no_answer:
+        case Meeting::Result::no_answer:
             return InstanceStart::no_answer;
-        case platform::InstanceSocket::Result::unavailable:
+        case Meeting::Result::unavailable:
             break;
         }
         alone_ = true;
@@ -495,13 +504,13 @@ public:
     }
     [[nodiscard]] bool alone() const noexcept { return alone_; }
 
-    // Later starts arrive on the socket's thread and go to the message
+    // Later starts arrive on the meeting's thread and go to the message
     // thread, which answers them; one that stopped waiting is dropped, and so
     // is one that comes while the app quits (its start then runs by itself).
     void listen(std::function<void(const ui::Launch&)> on_start)
     {
         on_start_ = std::make_shared<std::function<void(const ui::Launch&)>>(std::move(on_start));
-        socket_.listen([weak = std::weak_ptr(on_start_)](std::shared_ptr<platform::HandedOver> handed) {
+        meeting_.listen([weak = std::weak_ptr(on_start_)](std::shared_ptr<platform::HandedOver> handed) {
             juce::MessageManager::callAsync([weak, handed = std::move(handed)] {
                 const auto on = weak.lock();
                 if (on == nullptr) {
@@ -519,11 +528,11 @@ public:
 
 private:
     std::shared_ptr<std::function<void(const ui::Launch&)>> on_start_;
-    platform::InstanceSocket socket_; // its thread ends before on_start_ goes
+    Meeting meeting_; // its thread ends before on_start_ goes
     bool alone_ = false;
 };
 #else
-#if JUCE_WINDOWS || JUCE_MAC
+#if JUCE_MAC
 constexpr bool one_instance_supported = true;
 #else
 constexpr bool one_instance_supported = false;
@@ -548,16 +557,12 @@ public:
     InstanceLink& operator=(const InstanceLink&) = delete;
 
     // The first start in the group: the lock is ours (until the app ends).
-    // A later start: the line goes to the running app, which may come to the
-    // front (Windows lets only the foreground process give that right away).
+    // A later start: the line goes to the running app.
     [[nodiscard]] InstanceStart start(const ui::Launch& launch)
     {
         if (lock_.enter(0)) {
             return InstanceStart::first;
         }
-#if JUCE_WINDOWS
-        (void)AllowSetForegroundWindow(ASFW_ANY);
-#endif
         const std::string line = ui::hand_over_line(launch);
         juce::MessageManager::broadcastMessage(prefix_ + juce::String(juce::CharPointer_UTF8(line.c_str())));
         return InstanceStart::handed_over;
@@ -1047,7 +1052,7 @@ public:
         log(juce::String("one running app: ")
             + (!one_instance_supported   ? "not on this platform (every run is on its own)"
                : !launch.single_instance() ? "no (a test run: --settings, --quit-after, --snapshot... )"
-               : instance_->alone()         ? "no (no folder only this user can open: XDG_RUNTIME_DIR, /tmp)"
+               : instance_->alone()         ? "no (no place to meet that only this user can open)"
                                            : "yes, as " + juce::String(launch.group())));
         if (args.containsOption("--demo-change")) { // debug: the dot, no box (autosave, issue #142)
             juce::Timer::callAfterDelay(800, [this] {
@@ -1286,8 +1291,8 @@ public:
         }
     }
 
-    // Linux (issue #345): one runs but doesn't answer. No second app on the
-    // same devices, so this start ends; the player hears why.
+    // Windows, Linux (issue #365, #345): one runs but doesn't answer. No second
+    // app on the same devices, so this start ends; the player hears why.
     static void say_no_answer_and_quit(const ui::Launch& launch)
     {
         const juce::String problem = visible_name + " is running but doesn't answer";

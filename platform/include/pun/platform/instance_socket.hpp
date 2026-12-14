@@ -5,8 +5,8 @@
 
 // One running app on Linux (issue #345, ADR 0371): the first start holds a
 // lock and listens on a Unix socket; a later start hands its set file to it.
-// (JUCE's message between two apps does nothing on Linux; Windows and macOS
-// use that instead, so this is built on desktop Linux only.)
+// (JUCE's message between two apps does nothing on Linux. Built on desktop Linux
+// only: Windows has instance_pipe.hpp, macOS uses JUCE's.)
 //
 // - Where: $XDG_RUNTIME_DIR, else /run/user/<uid>, else /tmp/pun.ktu.red.3-<uid>
 //   (made, only for this user). A folder counts only if it is this user's and
