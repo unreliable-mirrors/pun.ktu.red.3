@@ -416,6 +416,7 @@ TEST_CASE("clip bar: text, pages, CLEAR ALL, the undo line and a copy's line", "
     }
     CHECK(names.size() == pun::ui::clip_bar_action_count);
     CHECK(pun::ui::clip_bar_action_name(pun::ui::ClipBarAction::hum) == "clip_hum");
+    CHECK(pun::ui::clip_bar_action_name(pun::ui::ClipBarAction::text) == "clip_text");
     CHECK_FALSE(pun::ui::parse_clip_bar_action("clip_nothing"));
     CHECK(pun::ui::header_action(pun::ui::ClipHeaderTile::page) == pun::ui::ClipBarAction::follow);
 }

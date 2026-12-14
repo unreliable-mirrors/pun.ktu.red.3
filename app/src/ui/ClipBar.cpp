@@ -1299,8 +1299,10 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         // What the note sings (issue #354), on its own ground over the
         // velocity; lit with the note while it sounds.
         if (const auto syllable = cell_syllable(row, i); syllable.text.isNotEmpty()) {
-            g.setFont(theme::font(16.0f));
-            const int w = juce::roundToInt(text_cache::width(theme::font(16.0f), syllable.text)) + 6;
+            // Kana, kanji and hangul look small beside Latin letters of their size.
+            const auto font = theme::font(syllable.text[0] < 0x2e80 ? 16.0f : 20.0f);
+            g.setFont(font);
+            const int w = juce::roundToInt(text_cache::width(font, syllable.text)) + 6;
             const auto plate = syllable.area.withWidth(std::min(w, syllable.area.getWidth()));
             if (!cl.sounding) {
                 g.setColour(theme::background);
@@ -1331,7 +1333,8 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         text_cache::draw(g, "Text", top.removeFromLeft(30), juce::Justification::centredLeft, false, ground(theme::lavender));
         if (!none) {
             const auto whole = str(text_.line.line.text);
-            const bool fits = text_cache::width(theme::font(10.0f), whole) * 0.8f <= static_cast<float>(top.getWidth());
+            const bool fits = layout_.text_line.empty() && // at 400 it stands over the tile
+                              text_cache::width(theme::font(10.0f), whole) <= static_cast<float>(top.getWidth());
             text_cache::draw_fitted(g, fits ? whole : str(text_.line.brief), top, juce::Justification::centredRight, 1, 0.75f,
                                     ground(line_ink(text_.line.line)));
         }
@@ -1991,6 +1994,8 @@ void ClipBarComponent::open_text()
     const auto& text = contents()->text;
     visit_ = {model_.state().selected, view().clip, 0, text};
     auto& field = text_strip_.field();
+    const auto own = ui::clip_words(model_.shape().zone, {}); // what is sung without any
+    field.set_hint(own.text.empty() ? juce::String("TYPE THE WORDS TO SING") : str(own.text));
     field.show(str(text));
     field.moveCaretToEnd();
     text_open_ = true;
@@ -2149,7 +2154,6 @@ bool ClipBarComponent::update_text()
         text_clip_ = v.clip;
         text_track_ = track;
         text_strip_.show(next.line.line);
-        text_strip_.field().set_hint(settings.text.empty() ? juce::String("TYPE THE WORDS TO SING") : str(settings.text));
     } else {
         labels_.clear();
     }
