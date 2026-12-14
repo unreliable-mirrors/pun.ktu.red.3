@@ -293,6 +293,42 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     turn(1, 4);
     CHECK(controls.env_view() == EnvView::fm);
 
+    // Issue #358 (ADR 0378): on into PITCH: Pitch is K1, P.Decay K2, the
+    // switch K3. The rest of that turn of knob 1 isn't Pitch's: it does
+    // nothing until the knob rested.
+    turn(1, 8);
+    REQUIRE(controls.env_view() == EnvView::pitch);
+    CHECK(panels.focus_model().id() == "shape_env");
+    CHECK(panels.shown_tags().size() == 3);
+    CHECK(panels.tag_of("shape_pitch_env") == 1);
+    CHECK(panels.tag_of("shape_pitch_decay") == 2);
+    CHECK(panels.tag_of("shape_envelope") == 3);
+    tag_in_label_row(1, ShapeCtl::pitch_env);
+    turn(1, 5);
+    turn(1, 5);
+    CHECK(zone().pitch_env.semitones == 0.0);
+    turn(2, 20); // another knob at once
+    CHECK(zone().pitch_env.decay_seconds > 0.1);
+    now += PanelKnobController::step_rest_ms;
+    frame();
+    turn(1, 10);
+    CHECK(zone().pitch_env.semitones > 0.0);
+    CHECK(zone().pitch_env.semitones == std::round(zone().pitch_env.semitones));
+    CHECK(controls.env_view() == EnvView::pitch);
+    turn(1, -28);
+    CHECK(zone().pitch_env.semitones < 0.0);
+    turn(2, -20); // knobs 1-3 end where they started: each has 127 units of travel
+    // The switch on knob 3, back to FM: K1 again.
+    turn(3, -8);
+    CHECK(controls.env_view() == EnvView::fm);
+    CHECK(panels.tag_of("shape_envelope") == 1);
+    const auto fm_decay = zone().fm.envelope.decay_seconds;
+    turn(3, -8); // the same turn: not FM's Decay
+    CHECK(zone().fm.envelope.decay_seconds == Approx(fm_decay));
+    now += PanelKnobController::step_rest_ms;
+    frame();
+    turn(3, 16);
+
     // The FM row: a tap on Feedback; Ratio, Fine, Amount, Feedback on 1-4.
     tap(ShapeCtl::fm_feedback);
     REQUIRE(panels.focus_model().id() == "shape_fm");

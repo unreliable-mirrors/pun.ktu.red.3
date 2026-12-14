@@ -95,7 +95,7 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
             post_message(text, kind);
         }
     };
-    // Issue #152: AMP | FILTER flipped. An envelope handle held ends where it
+    // Issue #152: the envelope switch flipped. An envelope handle held ends where it
     // is (it was the other envelope's); the display redraws.
     controls_->on_env_view = [this](ui::EnvView) {
         if (!is_tab(drag_.handle) && drag_.handle != ui::Handle::none && !demo_drag_) {
@@ -756,7 +756,7 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
         demo_drag_ = false;
         drag_ = {};
     }
-    const auto hit = ui::hit_handle(layout_, sounds_, ui::shape_envelope(zone_, env()), e.x, e.y, bounds_rect());
+    const auto hit = ui::hit_handle(layout_, sounds_, zone_, env(), e.x, e.y, bounds_rect());
     if (hit.handle == ui::Handle::none && !learning()) {
         // Issue #191: a warp marker (its beat tab under the wave, or its line
         // on the wave) of the sound in the WARP view.
@@ -866,8 +866,10 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
     case ui::Handle::loop_start: hx = static_cast<double>(s.loop_start); break;
     case ui::Handle::loop_end: hx = static_cast<double>(s.loop_end); break;
     default: {
-        const auto g = ui::envelope_geometry(ui::shape_envelope(zone_, env()), sounds_[0], 2);
-        const auto& p = hit.handle == ui::Handle::attack ? g.a : hit.handle == ui::Handle::decay ? g.d : g.r;
+        const auto g = ui::view_env_geometry(zone_, env(), sounds_[0], 2);
+        const auto& p = hit.handle == ui::Handle::attack    ? g.a
+                        : hit.handle == ui::Handle::release ? g.r
+                                                            : g.d; // D, or the pitch envelope's one
         // From the point itself (not the handle, which may be kept inside
         // the block), so the value moves from where it is.
         hx = p[0];
@@ -1205,7 +1207,7 @@ void ShapeComponent::double_tap(const juce::MouseEvent& e)
     if (learning() || drag_.handle != ui::Handle::none) {
         return;
     }
-    if (ui::hit_handle(layout_, sounds_, ui::shape_envelope(zone_, env()), e.x, e.y, bounds_rect()).handle != ui::Handle::none) {
+    if (ui::hit_handle(layout_, sounds_, zone_, env(), e.x, e.y, bounds_rect()).handle != ui::Handle::none) {
         return;
     }
     const int i = ui::hit_wave(layout_, e.x, e.y);
@@ -1716,7 +1718,8 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
 {
     const auto& s = sounds_[0];
     const auto view_env = env();
-    const auto geo = ui::envelope_geometry(ui::shape_envelope(zone_, view_env), s);
+    const bool pitch = view_env == ui::EnvView::pitch; // issue #358
+    const auto geo = ui::view_env_geometry(zone_, view_env, s);
     const auto pt = [&](const std::array<double, 2>& p) {
         return juce::Point<float>(static_cast<float>(std::clamp(ui::frame_x(strip.wave, ui::view_of(s), p[0]), -1e5, 1e5)),
                                   static_cast<float>(ui::level_y(strip.wave, p[1])));
@@ -1755,7 +1758,18 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
             curve(ghost, theme::lavender.withAlpha(0.28f), theme::lavender.withAlpha(0.14f), 1.0f);
         }
         // Issue #171: FM's at AMOUNT 0 (off) is drawn dim, as its tiles.
-        const bool off = view_env == ui::EnvView::fm && !zone_.fm.on();
+        // Issue #358: the pitch envelope's at PITCH OFF too (flat).
+        const bool off = (view_env == ui::EnvView::fm && !zone_.fm.on()) || (pitch && !zone_.pitch_env.on());
+        if (pitch) {
+            // Issue #358: 0 semitones across the middle, and a thin line from
+            // the fall's start to the handle (PITCH's level, P.DECAY's time).
+            g.setColour(theme::lavender.withAlpha(0.28f));
+            const auto zero = pt({0.0, ui::pitch_level(0.0)}).y;
+            g.fillRect(static_cast<float>(strip.wave.x), zero - 0.5f, static_cast<float>(strip.wave.w), 1.0f);
+            const auto corner = pt(geo.d);
+            g.drawLine({pt(geo.a), corner}, 1.0f);
+            g.drawLine({corner, {corner.x, zero}}, 1.0f);
+        }
         curve(geo, off ? theme::dim(theme::lavender) : theme::lavender, theme::dim(theme::lavender), 2.0f);
     }
     const auto handle = [&](const std::array<double, 2>& p, ui::Handle h, const char* letter) {
@@ -1794,6 +1808,10 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
             g.fillRect(r);
             text(g, label, r, theme::background, 13.0f, juce::Justification::centred);
         }
+    }
+    if (pitch) {
+        handle(geo.d, ui::Handle::pitch, "P");
+        return;
     }
     handle(geo.r, ui::Handle::release, "R");
     handle(geo.d, ui::Handle::decay, "D");

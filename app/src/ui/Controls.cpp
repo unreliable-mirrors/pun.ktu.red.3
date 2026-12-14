@@ -664,6 +664,14 @@ void ChoiceTile::set_struck(const juce::String& reason)
     }
 }
 
+void ChoiceTile::set_mark(bool mark)
+{
+    if (mark != mark_) {
+        mark_ = mark;
+        repaint();
+    }
+}
+
 void ChoiceTile::set_active(bool active)
 {
     if (active != active_) {
@@ -751,6 +759,10 @@ void ChoiceTile::paint(juce::Graphics& g)
                                  text_cache::width(font, text) + 6.0f);
         const auto mid = text_area.toFloat().getCentre();
         g.drawLine(mid.x - w / 2.0f, mid.y + 1.0f, mid.x + w / 2.0f, mid.y + 1.0f, 2.0f);
+    }
+    if (mark_) {
+        g.setColour(theme::lavender);
+        g.fillRect(tile.getRight() - 4 - mark_size, tile.getY() + 4, mark_size, mark_size);
     }
     draw_border(g, tile, false);
 }

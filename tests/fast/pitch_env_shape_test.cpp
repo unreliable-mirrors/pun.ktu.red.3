@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// The pitch envelope in SHAPE (issue #334, ADR 0367, 0377), the plain part:
-// PITCH and P.DECAY, a section of their own after A/B (a panel group too), in
-// every envelope view; at 1920 they end the third row, at 1280 (every row
-// full) they are a third page; inside the controls' area, overlapping
-// nothing. PITCH in whole semitones reading "+24 ST" and OFF at 0, P.DECAY
+// The pitch envelope in SHAPE (issues #334, #358, ADR 0367, 0377, 0378), the
+// plain part: PITCH and P.DECAY are the envelope switch's fourth view, in
+// its first two places, at 1280 and 1920, nothing moving between the views;
+// the switch's mark; the panel knobs; the wave's curve and its handle. PITCH in whole semitones reading "+24 ST" and OFF at 0, P.DECAY
 // in ms or s; their defaults (0, 100 ms) for a double-click; P.DECAY dims
 // while PITCH is OFF. Learn names, value actions, modulation targets; the
 // edits reach the engine; the "pitchenv" demo state.
@@ -68,125 +67,220 @@ bool overlap(const Rect& a, const Rect& b)
 
 constexpr std::array pitch_knobs{ShapeCtl::pitch_env, ShapeCtl::pitch_decay};
 
-// The page `ctl` is shown on (-1: none).
-int page_of(const Rect& area, ShapeCtl ctl, EnvView env)
-{
-    const auto first = pun::ui::layout_shape_controls(area, 0, env);
-    for (int p = 0; p < first.pages; ++p) {
-        if (pun::ui::layout_shape_controls(area, p, env).shown[i(ctl)]) {
-            return p;
-        }
-    }
-    return -1;
-}
+constexpr std::array all_views{EnvView::amp, EnvView::filter, EnvView::fm, EnvView::pitch};
 
 } // namespace
 
-TEST_CASE("pitch env shape: PITCH and P.DECAY inside the controls at 1280 and 1920, every view, no overlaps",
+TEST_CASE("pitch env shape: PITCH and P.DECAY in the PITCH view, in the envelope's first two places; nothing moves",
           "[ui][shape][pitch_env]")
 {
-    using pun::ui::shape_ctl::item_gap;
-    using pun::ui::shape_ctl::section_gap;
-    // In every envelope view, for a sample, an oscillator and a keymap alike.
-    for (const auto env : {EnvView::amp, EnvView::filter, EnvView::fm}) {
+    // Issue #358 (ADR 0378): the fourth view, for every kind of sound.
+    pun::ui::ShapeSoundView osc{};
+    osc.osc = true;
+    pun::ui::ShapeSoundView keymap{};
+    keymap.keymap = true;
+    for (const auto env : all_views) {
         for (const auto c : pitch_knobs) {
-            CHECK(pun::ui::shape_ctl_in_view(c, env));
-            pun::ui::ShapeSoundView osc{};
-            osc.osc = true;
-            CHECK(pun::ui::shape_ctl_in_view(c, env, osc));
-            pun::ui::ShapeSoundView keymap{};
-            keymap.keymap = true;
-            CHECK(pun::ui::shape_ctl_in_view(c, env, keymap));
-            CHECK_FALSE(pun::ui::shape_ctl_place_of(c)); // places of their own
+            CHECK(pun::ui::shape_ctl_in_view(c, env) == (env == EnvView::pitch));
+            CHECK(pun::ui::shape_ctl_in_view(c, env, osc) == (env == EnvView::pitch));
+            CHECK(pun::ui::shape_ctl_in_view(c, env, keymap) == (env == EnvView::pitch));
         }
     }
+    CHECK(pun::ui::env_view_name(EnvView::pitch) == "PITCH");
+    CHECK(pun::ui::env_view_count == all_views.size());
+    CHECK(pun::ui::shape_ctl_place_of(ShapeCtl::pitch_env) == ShapeCtl::attack);
+    CHECK(pun::ui::shape_ctl_place_of(ShapeCtl::pitch_decay) == ShapeCtl::decay);
     CHECK(pun::ui::shape_ctl_spec(ShapeCtl::pitch_env).label == "Pitch");
     CHECK(pun::ui::shape_ctl_spec(ShapeCtl::pitch_decay).label == "P.Decay");
-    CHECK(pun::ui::shape_ctl_spec(ShapeCtl::pitch_env).width >= 44);
-    CHECK(pun::ui::shape_ctl_spec(ShapeCtl::pitch_decay).width >= 44);
+    for (const auto c : pitch_knobs) {
+        CHECK(pun::ui::shape_ctl_spec(c).width == pun::ui::shape_ctl_spec(*pun::ui::shape_ctl_place_of(c)).width);
+        CHECK(pun::ui::shape_ctl_spec(c).width >= 44);
+    }
+    constexpr std::array adsr{ShapeCtl::attack, ShapeCtl::decay, ShapeCtl::sustain, ShapeCtl::release};
+    constexpr std::array filter{ShapeCtl::filter_attack, ShapeCtl::filter_decay, ShapeCtl::filter_sustain,
+                                ShapeCtl::filter_release, ShapeCtl::filter_vel};
+    constexpr std::array fm{ShapeCtl::fm_attack, ShapeCtl::fm_decay, ShapeCtl::fm_sustain, ShapeCtl::fm_release,
+                            ShapeCtl::fm_vel};
 
-    for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{960, 372, true},
-                                  std::tuple{1440, 652, false}, std::tuple{1440, 652, true}}) {
+    // 1280 and 1920, A alone and A/B.
+    for (const auto& [w, h, b, pages] :
+         {std::tuple{960, 372, false, 2}, std::tuple{960, 372, true, 4}, std::tuple{1440, 652, false, 1},
+          std::tuple{1440, 652, true, 1}}) {
         const auto area = pun::ui::layout_shape(w, h, b).controls;
-        for (const auto env : {EnvView::amp, EnvView::filter, EnvView::fm}) {
-            INFO("width " << w << " B " << b << " view " << static_cast<int>(env));
-            const int page = page_of(area, ShapeCtl::pitch_env, env);
-            REQUIRE(page >= 0);
-            const auto l = pun::ui::layout_shape_controls(area, page, env);
-            const auto r = [&](ShapeCtl c) { return l.rects[i(c)]; };
-            // Side by side on one row, PITCH first, inside the area (before
-            // the page button), 44 px targets under the label line.
-            REQUIRE(l.shown[i(ShapeCtl::pitch_decay)]);
-            CHECK(r(ShapeCtl::pitch_decay).y == r(ShapeCtl::pitch_env).y);
-            CHECK(r(ShapeCtl::pitch_decay).x == r(ShapeCtl::pitch_env).right() + item_gap);
-            CHECK(r(ShapeCtl::pitch_env).h == pun::ui::shape_ctl::row_h);
-            const int right = l.pages > 1 ? area.right() - pun::ui::shape_ctl::page_w - item_gap : area.right();
-            for (const auto c : pitch_knobs) {
-                CHECK(r(c).x >= area.x);
-                CHECK(r(c).right() <= right);
-                CHECK(r(c).y >= area.y);
-                CHECK(r(c).bottom() <= area.bottom());
-            }
-            // Nothing else shown on that page overlaps them.
-            for (std::size_t k = 0; k < pun::ui::shape_ctl_count; ++k) {
-                const auto ctl = static_cast<ShapeCtl>(k);
-                if (!l.shown[k] || ctl == ShapeCtl::pitch_env || ctl == ShapeCtl::pitch_decay) {
-                    continue;
+        for (int page = 0; page < pages; ++page) {
+            const auto amp = pun::ui::layout_shape_controls(area, page, EnvView::amp);
+            CHECK(amp.pages == pages); // as before 0377
+            for (const auto env : all_views) {
+                INFO("width " << w << " B " << b << " page " << page << " view " << pun::ui::env_view_name(env));
+                const auto l = pun::ui::layout_shape_controls(area, page, env);
+                CHECK(l.pages == amp.pages);
+                CHECK(l.rows == amp.rows);
+                const bool here = l.shown[i(ShapeCtl::envelope)]; // the envelope's page
+                for (const auto c : adsr) {
+                    CHECK(l.shown[i(c)] == (here && env == EnvView::amp));
                 }
-                INFO("control " << k);
-                CHECK_FALSE(overlap(l.rects[k], r(ShapeCtl::pitch_env)));
-                CHECK_FALSE(overlap(l.rects[k], r(ShapeCtl::pitch_decay)));
-            }
-            CHECK_FALSE(overlap(l.page_button, r(ShapeCtl::pitch_decay)));
-            if (w == 1440) {
-                // 1920: one page of three rows (unchanged); they end the third
-                // row, after A/B.
-                CHECK(l.pages == 1);
-                CHECK(l.rows == 3);
-                CHECK(r(ShapeCtl::pitch_env).y == r(ShapeCtl::balance).y);
-                CHECK(r(ShapeCtl::pitch_env).x == r(ShapeCtl::osc_into_b).right() + section_gap);
-            } else if (!b) {
-                // 1280, A alone: a fifth row, the third page, alone.
-                CHECK(l.pages == 3);
-                CHECK(page == 2);
-                CHECK(l.rows == 1);
-                CHECK(r(ShapeCtl::pitch_env).x == area.x);
-            } else {
-                // 1280 with A/B: one row a page, the fifth.
-                CHECK(page == 4);
-                CHECK(l.pages == 5);
+                for (const auto c : filter) {
+                    CHECK(l.shown[i(c)] == (here && env == EnvView::filter));
+                }
+                for (const auto c : fm) {
+                    CHECK(l.shown[i(c)] == (here && env == EnvView::fm));
+                }
+                for (const auto c : pitch_knobs) {
+                    CHECK(l.shown[i(c)] == (here && env == EnvView::pitch));
+                    CHECK(l.rects[i(c)] == amp.rects[i(*pun::ui::shape_ctl_place_of(c))]);
+                }
+                // Every control of no view is where it was in AMP.
+                for (std::size_t k = 0; k < pun::ui::shape_ctl_count; ++k) {
+                    const auto ctl = static_cast<ShapeCtl>(k);
+                    if (pun::ui::shape_ctl_in_view(ctl, EnvView::amp) && pun::ui::shape_ctl_in_view(ctl, env)) {
+                        INFO("control " << k);
+                        CHECK(l.rects[k] == amp.rects[k]);
+                        CHECK(l.shown[k] == amp.shown[k]);
+                    }
+                }
+                // Nothing shown overlaps, in this view either.
+                for (std::size_t k = 0; k < pun::ui::shape_ctl_count; ++k) {
+                    for (std::size_t m = k + 1; here && m < pun::ui::shape_ctl_count; ++m) {
+                        if (l.shown[k] && l.shown[m] && !l.rects[k].empty() && !l.rects[m].empty()) {
+                            CHECK_FALSE(overlap(l.rects[k], l.rects[m]));
+                        }
+                    }
+                }
             }
         }
-        // The rest stays where it was in every view: the first four rows
-        // (1280's first two pages) hold what they held.
-        const auto amp = pun::ui::layout_shape_controls(area, 0, EnvView::amp);
-        const auto flt = pun::ui::layout_shape_controls(area, 0, EnvView::filter);
-        CHECK(amp.rects[i(ShapeCtl::pitch_env)] == flt.rects[i(ShapeCtl::pitch_env)]);
-        CHECK(amp.shown[i(ShapeCtl::pitch_env)] == flt.shown[i(ShapeCtl::pitch_env)]);
-    }
-    // 1280, A alone: the first two pages as before (A/B's row full).
-    {
-        const auto area = pun::ui::layout_shape(960, 372, false).controls;
-        const auto p2 = pun::ui::layout_shape_controls(area, 1);
-        const int edge = area.right() - pun::ui::shape_ctl::page_w - item_gap;
-        CHECK(p2.rows == 2);
-        CHECK(p2.rects[i(ShapeCtl::osc_into_b)].right() == edge);
-        CHECK_FALSE(p2.shown[i(ShapeCtl::pitch_env)]);
     }
 }
 
-TEST_CASE("pitch env shape: PITCH and P.DECAY are a panel group of their own, the ENV group as before",
+TEST_CASE("pitch env shape: the envelope switch is marked while a pitch envelope is on out of view",
           "[ui][shape][pitch_env]")
 {
-    // Not in ENV: a controller with 6 knobs would not reach them after VEL.
-    CHECK(pun::ui::shape_section_group(pun::ui::CtlSection::pitch_env) == ShapeGroup::pitch_env);
-    CHECK(pun::ui::shape_group_id(ShapeGroup::pitch_env) == "shape_pitch_envelope");
-    const std::vector<ShapeCtl> both(pitch_knobs.begin(), pitch_knobs.end());
+    pun::ui::ShapeCtlContext c;
+    auto z = zone_with_sample();
+    for (const auto env : all_views) {
+        c.env = env;
+        z.pitch_env.semitones = 0.0;
+        auto s = pun::ui::shape_ctl_states(z, {}, c);
+        CHECK(at(s, ShapeCtl::envelope).index == static_cast<int>(env));
+        CHECK_FALSE(at(s, ShapeCtl::envelope).mark);
+        z.pitch_env.semitones = -5.0;
+        s = pun::ui::shape_ctl_states(z, {}, c);
+        CHECK(at(s, ShapeCtl::envelope).mark == (env != EnvView::pitch));
+    }
+}
+
+TEST_CASE("pitch env shape: in the PITCH view the ENV panel is PITCH K1, P.DECAY K2, then the switch",
+          "[ui][shape][pitch_env][panel_knobs]")
+{
+    CHECK(pun::ui::shape_group_controls(ShapeGroup::env, EnvView::pitch, {}) ==
+          std::vector{ShapeCtl::pitch_env, ShapeCtl::pitch_decay, ShapeCtl::envelope});
     for (const auto env : {EnvView::amp, EnvView::filter, EnvView::fm}) {
-        CHECK(pun::ui::shape_group_controls(ShapeGroup::pitch_env, env, {}) == both);
-        CHECK(pun::ui::shape_group_controls(ShapeGroup::env, env, {}).size() == (env == EnvView::amp ? 5u : 6u));
+        const auto ctls = pun::ui::shape_group_controls(ShapeGroup::env, env, {});
+        CHECK(ctls.front() == ShapeCtl::envelope);
+        CHECK(ctls.size() == (env == EnvView::amp ? 5u : 6u));
     }
     CHECK(pun::ui::shape_knob_kind(ShapeCtl::pitch_env) == pun::ui::KnobControlKind{});
+    // The panel's rects follow: the two knobs in Attack's and Decay's places.
+    const auto area = pun::ui::layout_shape(1440, 520, false).controls;
+    const auto l = pun::ui::layout_shape_controls(area, 0, EnvView::pitch);
+    const auto panels = pun::ui::shape_knob_panels(l, l.shown, EnvView::pitch, {});
+    const auto* p = pun::ui::panel_by_id(panels, "shape_env");
+    REQUIRE(p != nullptr);
+    REQUIRE(p->controls == std::vector<std::string>{"shape_pitch_env", "shape_pitch_decay", "shape_envelope"});
+    CHECK(p->control_rects[0] == l.rects[i(ShapeCtl::attack)]);
+    CHECK(p->control_rects[1] == l.rects[i(ShapeCtl::decay)]);
+    CHECK(p->kind_of(2) == pun::ui::KnobControlKind::choice(4));
+    CHECK(p->areas.size() == 1);
+}
+
+TEST_CASE("pitch env shape: the wave's fall from PITCH at S to the middle over P.DECAY, its handle grabbed and dragged",
+          "[ui][shape][pitch_env]")
+{
+    using pun::engine::SoundSlot;
+    using pun::ui::Handle;
+    auto z = zone_with_sample(); // 2 s
+    z.shape.start = 9600;
+    z.pitch_env = {24.0, 0.5};
+    const std::array<pun::ui::ShapeSound, 2> sounds{pun::ui::shape_sound(z, SoundSlot::a), pun::ui::ShapeSound{}};
+    CHECK(pun::ui::pitch_level(0.0) == 0.5);
+    CHECK(pun::ui::pitch_level(48.0) == 1.0);
+    CHECK(pun::ui::pitch_level(-48.0) == 0.0);
+    CHECK(pun::ui::level_pitch(0.5) == 0.0);
+    CHECK(pun::ui::level_pitch(2.0) == 48.0);
+    for (const double st : {-48.0, -13.0, 0.0, 7.0, 24.0}) {
+        CHECK(pun::ui::level_pitch(pun::ui::pitch_level(st)) == st);
+    }
+
+    // The curve: the engine's, 1% left at P.DECAY, then flat to E.
+    const auto g = pun::ui::pitch_env_geometry(z.pitch_env, sounds[0]);
+    CHECK(g.points.front()[0] == Approx(9600.0));
+    CHECK(g.points.front()[1] == Approx(0.75));
+    const auto half = g.points[24]; // of 48: half of P.DECAY, a tenth of the way left
+    CHECK(half[0] == Approx(9600.0 + 0.25 * rate));
+    CHECK(half[1] == Approx(pun::ui::pitch_level(2.4)));
+    CHECK(g.points[48][0] == Approx(9600.0 + 0.5 * rate));
+    CHECK(g.points[48][1] == Approx(pun::ui::pitch_level(0.24)));
+    CHECK(g.points.back()[0] == Approx(96000.0));
+    CHECK(g.points.back()[1] == 0.5);
+    CHECK_FALSE(g.cut);
+    CHECK(g.d[0] == Approx(9600.0 + 0.5 * rate));
+    CHECK(g.d[1] == Approx(0.75));
+    // The others' views keep theirs.
+    CHECK(pun::ui::view_env_geometry(z, EnvView::amp, sounds[0]).points ==
+          pun::ui::envelope_geometry(z.amp, sounds[0]).points);
+    CHECK(pun::ui::view_env_geometry(z, EnvView::pitch, sounds[0]).d == g.d);
+
+    // One handle, grabbed in the PITCH view only.
+    const auto layout = pun::ui::layout_shape(960, 372, false);
+    const pun::ui::Rect bounds{0, 0, 960, 372};
+    const auto& wave = layout.strips[0].wave;
+    const auto at_handle = pun::ui::envelope_handle_centre(wave, pun::ui::view_of(sounds[0]), g.d, bounds);
+    const auto hit = [&](EnvView env, int x, int y) {
+        return pun::ui::hit_handle(layout, sounds, z, env, x, y, bounds).handle;
+    };
+    CHECK(hit(EnvView::pitch, at_handle[0] + 10, at_handle[1] - 10) == Handle::pitch);
+    CHECK(hit(EnvView::filter, at_handle[0], at_handle[1]) != Handle::pitch);
+    CHECK(hit(EnvView::pitch, at_handle[0] + 100, at_handle[1]) == Handle::none); // no A, D or R
+
+    // Sideways P.DECAY, up and down PITCH in whole semitones; clamped. The
+    // rest of the zone stays.
+    auto d = pun::ui::drag_handle(z, SoundSlot::a, Handle::pitch, 9600.0 + 0.08 * rate, pun::ui::pitch_level(-12.3),
+                                  false, EnvView::pitch);
+    CHECK(d.pitch_env.decay_seconds == Approx(0.08));
+    CHECK(d.pitch_env.semitones == -12.0);
+    CHECK(d.amp == z.amp);
+    CHECK(d.shape.start == z.shape.start);
+    d = pun::ui::drag_handle(z, SoundSlot::a, Handle::pitch, 0.0, 1.5, false, EnvView::pitch);
+    CHECK(d.pitch_env.decay_seconds == Approx(0.001));
+    CHECK(d.pitch_env.semitones == 48.0);
+    d = pun::ui::drag_handle(z, SoundSlot::a, Handle::pitch, 1.0e9, 0.5, false, EnvView::pitch);
+    CHECK(d.pitch_env.decay_seconds == 2.0);
+    CHECK_FALSE(d.pitch_env.on()); // the middle: OFF
+    // At a speed the times follow it (a played second is more source frames).
+    auto fast = z;
+    fast.shape.mode = pun::engine::TimeMode::speed;
+    fast.shape.speed = 2.0;
+    const auto fs = pun::ui::shape_sound(fast, SoundSlot::a);
+    CHECK(pun::ui::pitch_env_geometry(fast.pitch_env, fs).d[0] == Approx(9600.0 + 0.5 * rate * fs.readout.speed));
+
+    // Past E it is cut, as the others (ADR 0134); not with the loop on.
+    auto late = z;
+    late.pitch_env.decay_seconds = 2.0;
+    const auto cut = pun::ui::pitch_env_geometry(late.pitch_env, sounds[0]);
+    CHECK(cut.cut);
+    CHECK(cut.cut_at[0] == 96000.0);
+    CHECK(pun::ui::past_e(cut, cut.d));
+    auto looped = sounds[0];
+    looped.loop_on = true;
+    CHECK_FALSE(pun::ui::pitch_env_geometry(late.pitch_env, looped).cut);
+
+    // The readout, and the learn / free-knob name: P.DECAY's.
+    const pun::ui::HandleHit held{Handle::pitch, SoundSlot::a};
+    z.pitch_env = {24.0, 0.08};
+    CHECK(pun::ui::shape_readout(z, sounds, held, false, EnvView::pitch) == "PITCH +24 ST, P.DECAY 80 MS");
+    z.pitch_env.semitones = 0.0;
+    CHECK(pun::ui::shape_readout(z, sounds, held, false, EnvView::pitch) == "PITCH OFF, P.DECAY 80 MS");
+    CHECK(pun::ui::shape_readout(late, sounds, held, false, EnvView::pitch).ends_with("CUT AT E"));
+    CHECK(pun::ui::shape_handle_action_name(Handle::pitch, SoundSlot::a, EnvView::pitch) == "shape_pitch_decay");
 }
 
 TEST_CASE("pitch env shape: PITCH in whole semitones reading +24 ST and OFF; P.DECAY in ms and s; defaults",
@@ -310,12 +404,10 @@ TEST_CASE("pitch env shape: the pitchenv demo state", "[ui][shape][pitch_env]")
     const auto d = pun::ui::parse_shape_demo("pitchenv");
     REQUIRE(d.has_value());
     CHECK(d->pitch_env);
-    CHECK(d->filter_env); // the FILTER view chosen
+    CHECK(d->filter_env); // an envelope view chosen: PITCH (issue #358)
     const auto z = pun::ui::demo_shape_zone(*d, rate);
     CHECK(z.pitch_env.semitones == 24.0);
     CHECK(z.pitch_env.decay_seconds == Approx(0.08));
-    const auto p3 = pun::ui::parse_shape_demo("pitchenv-p3");
-    REQUIRE(p3.has_value());
-    CHECK(p3->page == 2);
+
     CHECK(pun::ui::demo_shape_zone(*pun::ui::parse_shape_demo("fenv"), rate).pitch_env == PitchEnvSettings{});
 }

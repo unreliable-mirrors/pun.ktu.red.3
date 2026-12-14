@@ -173,9 +173,9 @@ std::vector<std::string> every_app_action()
     for (std::size_t i = 0; i < u::shape_ctl_count; ++i) {
         add(u::shape_action_name(static_cast<u::ShapeCtl>(i)));
     }
-    for (int h = 1; h <= static_cast<int>(u::Handle::release); ++h) {
+    for (int h = 1; h <= static_cast<int>(u::Handle::pitch); ++h) {
         for (const auto slot : {e::SoundSlot::a, e::SoundSlot::b}) {
-            for (const auto env : {u::EnvView::amp, u::EnvView::filter, u::EnvView::fm}) {
+            for (const auto env : {u::EnvView::amp, u::EnvView::filter, u::EnvView::fm, u::EnvView::pitch}) {
                 add(u::shape_handle_action_name(static_cast<u::Handle>(h), slot, env));
             }
         }

@@ -813,9 +813,14 @@ TEST_CASE("shape: the FILTER view's envelope (issue #152): its handles drag it, 
     CHECK(&pun::ui::shape_envelope(z, EnvView::amp) == &z.amp);
     CHECK(&pun::ui::shape_envelope(z, EnvView::filter) == &z.filter.envelope);
     CHECK(&pun::ui::shape_envelope(z, EnvView::fm) == &z.fm.envelope); // issue #171
-    CHECK(pun::ui::other_envs(EnvView::amp) == std::array{EnvView::filter, EnvView::fm});
-    CHECK(pun::ui::other_envs(EnvView::filter) == std::array{EnvView::amp, EnvView::fm});
-    CHECK(pun::ui::other_envs(EnvView::fm) == std::array{EnvView::amp, EnvView::filter});
+    const auto behind = [](EnvView e) {
+        const auto o = pun::ui::other_envs(e);
+        return std::vector<EnvView>(o.begin(), o.end());
+    };
+    CHECK(behind(EnvView::amp) == std::vector{EnvView::filter, EnvView::fm});
+    CHECK(behind(EnvView::filter) == std::vector{EnvView::amp, EnvView::fm});
+    CHECK(behind(EnvView::fm) == std::vector{EnvView::amp, EnvView::filter});
+    CHECK(behind(EnvView::pitch) == std::vector{EnvView::amp, EnvView::filter, EnvView::fm}); // issue #358
 
     // A, D (and S), R (and S) move the filter's envelope; the amp's stays.
     auto a = pun::ui::drag_handle(z, SoundSlot::a, Handle::attack, 0.25 * rate, 0.0, false, EnvView::filter);

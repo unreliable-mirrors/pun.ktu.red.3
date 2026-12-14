@@ -73,7 +73,7 @@ enum class ShapeCtl : std::uint8_t {
     crossfade,    // tile: X-Fade
     // Issue #152 (ADR 0174): AMP | FILTER, which envelope the display and
     // the A / D / S / R tiles edit (a view's state, not the zone's).
-    envelope,     // choice AMP / FILTER
+    envelope,     // choice AMP / FILTER / FM / PITCH
     attack,       // the amp's (AMP view)
     decay,
     sustain,
@@ -183,8 +183,8 @@ enum class ShapeCtl : std::uint8_t {
     // and a mono sample have none).
     channels,
     // Issue #334 (ADR 0367, 0377): the pitch envelope of the track's sound
-    // (A and B together), a section and a panel group of its own after A/B;
-    // shown in every envelope view and for every kind of sound.
+    // (A and B together), for every kind of sound. Issue #358 (ADR 0378): the
+    // envelope switch's PITCH view, in Attack's and Decay's places.
     pitch_env,    // tile: PITCH -48..+48 semitones, whole; 0 reads OFF
     pitch_decay,  // tile: P.DECAY 1 ms..2 s, "100 MS", "1.20 S"
     count
@@ -206,12 +206,7 @@ enum class CtlKind : std::uint8_t { choice, tile, slider, on, tap, display };
 // Issue #295: channels, CHANNELS alone (64 px), before WARP: at 1280 it
 // starts the third row (the tape's controls narrower: 878 px of 878), at
 // 1920 it follows the new A (the second row 1318 px of 1420).
-// Issue #334 (ADR 0377): pitch_env, PITCH and P.DECAY (118 px), last: at
-// 1920 it ends the third row (after A/B, 1014 px of 1420); at 1280 every row
-// was full, so it is a fifth row (a third page; nothing else moves).
-enum class CtlSection : std::uint8_t {
-    time, root, play, tempo, env, new_a, channels, warp, tape, filter, fm, ab, pitch_env, count
-};
+enum class CtlSection : std::uint8_t { time, root, play, tempo, env, new_a, channels, warp, tape, filter, fm, ab, count };
 
 struct ShapeCtlSpec {
     ShapeCtl id = ShapeCtl::sound;
@@ -329,7 +324,7 @@ struct ShapeSoundView {
 // Issue #152: whether a control belongs to the envelope view `env` (the
 // amp's A / D / S / R only in AMP; the filter's and VEL only in FILTER;
 // every other control in both; issue #171: the FM envelope's and its VEL
-// only in FM). Issue #169: and to the sound's view (the
+// only in FM; issue #358: PITCH and P.DECAY only in PITCH). Issue #169: and to the sound's view (the
 // sample's TIME, ROOT, loop and X-Fade only for a sample; the wave, OCT,
 // cents and FREE only for an oscillator, OCT and cents of its own sound).
 [[nodiscard]] bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound = {}) noexcept;
@@ -370,6 +365,9 @@ struct ShapeCtlState {
     std::string reason;   // unavailable (dotted, crossed out): "NO SOURCE", "NO B", "GIVEN"
     std::string struck;   // crossed out but tappable: "P-P NEEDS LOOP"
     std::string text;     // a tap button's word; a display's lines ('\n')
+    // Issue #358 (ADR 0378): the envelope switch's small mark: a pitch
+    // envelope is on while another view is open.
+    bool mark = false;
     friend bool operator==(const ShapeCtlState&, const ShapeCtlState&) = default;
 };
 using ShapeCtlStates = std::array<ShapeCtlState, shape_ctl_count>;
@@ -542,17 +540,17 @@ struct TempoStripLayout {
 // Wave, Oct, Vari and Cents; a keymap's Sound and Vari; SLICES' Slice Mode and Sens / Parts / Grid in ROOT's
 // places), LOOP the play row (Direction, Loop, X-Fade; an oscillator's
 // FREE; SLICES' CHOKE, ONE-SHOT), ENV the envelope switch (AMP / FILTER /
-// FM) and the envelope it shows (A, D, S, R; FILTER and FM add VEL), WARP
+// FM / PITCH) and the envelope it shows (A, D, S, R; FILTER and FM add VEL;
+// issue #358: PITCH first has Pitch and P.Decay, then the switch), WARP
 // its strip's Sens, TAPE (Tape, Length, Rewind, Mode), FILTER (its type,
 // Cutoff, Reso, Env), FM (Ratio, Fine, Amount, Feedback), A/B (Balance,
 // B Offset). TEMPO and the new A have only buttons (no group). Issue #295:
-// CHANNELS joins LOOP (how the sound plays), after X-Fade. Issue #334: the
-// pitch envelope (Pitch, P.Decay) is a group of its own, PITCH ENV.
-enum class ShapeGroup : std::uint8_t { pitch, loop, env, warp, tape, filter, fm, ab, pitch_env, count };
+// CHANNELS joins LOOP (how the sound plays), after X-Fade.
+enum class ShapeGroup : std::uint8_t { pitch, loop, env, warp, tape, filter, fm, ab, count };
 inline constexpr std::size_t shape_group_count = static_cast<std::size_t>(ShapeGroup::count);
 [[nodiscard]] std::optional<ShapeGroup> shape_section_group(CtlSection section) noexcept;
 // The panel's id: "shape_pitch", "shape_loop", "shape_env", "shape_warp",
-// "shape_tape", "shape_filter", "shape_fm", "shape_ab", "shape_pitch_envelope".
+// "shape_tape", "shape_filter", "shape_fm", "shape_ab".
 [[nodiscard]] std::string_view shape_group_id(ShapeGroup group) noexcept;
 // Issue #241 (ADR 0279): a control's kind on the panel knobs: a tile or a
 // slider continuous, a choice a choice of its options, an ON square a
@@ -562,6 +560,8 @@ inline constexpr std::size_t shape_group_count = static_cast<std::size_t>(ShapeG
 // The group's controls for the knobs (tiles, sliders, choices and ON
 // squares; issue #241) in the view `env` / `sound`, in reading order (their
 // sections' order, then their places left to right); the same on every page.
+// Issue #358 (ADR 0378): in the PITCH view Pitch is K1 and P.Decay K2, so
+// the envelope switch comes after them (K1 in the other views).
 [[nodiscard]] std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeSoundView sound);
 // SHAPE's groups as panels (following the selected track), each group with
 // controls for the knobs in the view: its controls' actions and kinds; while
@@ -598,7 +598,9 @@ inline constexpr std::string_view shape_tempo_set_action = "shape_tempo_set";
 [[nodiscard]] std::string shape_action_name(ShapeCtl ctl);
 // A wave handle: "shape_a_start", "shape_b_loop_end". The envelope's
 // handles are the A, D and R knobs' of the view ("shape_attack"...; FILTER:
-// "shape_filter_attack"..., issue #152).
+// "shape_filter_attack"..., issue #152). The pitch envelope's one handle is
+// P.DECAY's ("shape_pitch_decay"; issue #358), as D, which also carries S,
+// is Decay's.
 [[nodiscard]] std::string shape_handle_action_name(Handle handle, engine::SoundSlot slot,
                                                    EnvView env = EnvView::amp);
 

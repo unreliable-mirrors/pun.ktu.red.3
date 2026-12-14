@@ -149,10 +149,10 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::save_sound, CtlKind::tap, CtlSection::new_a, 44, "Save", "save_sound"},
     // Issue #295 (ADR 0337): CHANNELS, 64 px ("STEREO" as TIME's "SPEED").
     {ShapeCtl::channels, CtlKind::choice, CtlSection::channels, 64, "Channels", "channels"},
-    // Issue #334 (ADR 0367, 0377): the pitch envelope, 56 px each (Release's:
-    // "100 MS" as "0.300S").
-    {ShapeCtl::pitch_env, CtlKind::tile, CtlSection::pitch_env, 56, "Pitch", "pitch_env"},
-    {ShapeCtl::pitch_decay, CtlKind::tile, CtlSection::pitch_env, 56, "P.Decay", "pitch_decay"},
+    // Issue #334 (ADR 0367, 0377): the pitch envelope, 56 px each; issue #358
+    // (ADR 0378): in Attack's and Decay's places.
+    {ShapeCtl::pitch_env, CtlKind::tile, CtlSection::env, 56, "Pitch", "pitch_env"},
+    {ShapeCtl::pitch_decay, CtlKind::tile, CtlSection::env, 56, "P.Decay", "pitch_decay"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -301,6 +301,9 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::b_cents: return ShapeCtl::root_fine;
     case ShapeCtl::osc_free: return ShapeCtl::loop_on;
     case ShapeCtl::fm_vel: return ShapeCtl::filter_vel; // issue #171
+    // Issue #358: the PITCH view's two, in the first two.
+    case ShapeCtl::pitch_env: return ShapeCtl::attack;
+    case ShapeCtl::pitch_decay: return ShapeCtl::decay;
     // Issue #185: SLICES' controls (the layout splits and joins the places
     // of the readouts and of ROOT's - and +).
     case ShapeCtl::slice_to_clip:
@@ -436,6 +439,8 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::fm_sustain:
     case ShapeCtl::fm_release:
     case ShapeCtl::fm_vel: return env == EnvView::fm; // issue #171
+    case ShapeCtl::pitch_env:
+    case ShapeCtl::pitch_decay: return env == EnvView::pitch; // issue #358
     // Issue #169: a sample's TIME, ROOT, loop and X-Fade; an oscillator's
     // wave, OCT, cents and FREE (OCT and cents of the sound shown).
     case ShapeCtl::time_mode:
@@ -522,7 +527,7 @@ std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
     case ShapeCtl::direction: return {"FWD", "REV", "P-P"};
     case ShapeCtl::tape_mode: return {"RESTART", "RESUME"};
     case ShapeCtl::filter_type: return {"OFF", "LP", "HP", "BP"};
-    case ShapeCtl::envelope: return {"AMP", "FILTER", "FM"}; // issue #171: FM
+    case ShapeCtl::envelope: return {"AMP", "FILTER", "FM", "PITCH"}; // issue #171: FM; issue #358: PITCH
     // Issue #185 (ADR 0209, 0212).
     case ShapeCtl::play: return {"KEYS", "SLICES"};
     // Issue #295 (ADR 0337): in SoundChannels' order.
@@ -1055,7 +1060,9 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     set(ShapeCtl::release).value = static_cast<float>(zone.amp.release_seconds);
     // Issue #152 (ADR 0174): the switch, the filter's ADSR and VEL; those dim
     // with the filter off, as its other controls.
-    set(ShapeCtl::envelope).index = static_cast<int>(context.env); // AMP, FILTER, FM (issue #171)
+    set(ShapeCtl::envelope).index = static_cast<int>(context.env); // AMP, FILTER, FM (issue #171), PITCH
+    // Issue #358 (ADR 0378): marked while a pitch envelope is on out of view.
+    set(ShapeCtl::envelope).mark = zone.pitch_env.on() && context.env != EnvView::pitch;
     {
         const auto& fe = zone.filter.envelope;
         set(ShapeCtl::filter_attack).value = static_cast<float>(fe.attack_seconds);
@@ -1778,7 +1785,6 @@ std::optional<ShapeGroup> shape_section_group(CtlSection section) noexcept
     case CtlSection::filter: return ShapeGroup::filter;
     case CtlSection::fm: return ShapeGroup::fm;
     case CtlSection::ab: return ShapeGroup::ab;
-    case CtlSection::pitch_env: return ShapeGroup::pitch_env; // issue #334
     case CtlSection::tempo:
     case CtlSection::new_a:
     case CtlSection::count: break;
@@ -1797,7 +1803,6 @@ std::string_view shape_group_id(ShapeGroup group) noexcept
     case ShapeGroup::filter: return "shape_filter";
     case ShapeGroup::fm: return "shape_fm";
     case ShapeGroup::ab: return "shape_ab";
-    case ShapeGroup::pitch_env: return "shape_pitch_envelope"; // issue #334 (shape_pitch_env is the knob)
     case ShapeGroup::count: break;
     }
     return {};
@@ -1828,7 +1833,7 @@ std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeS
     for (const auto section : {CtlSection::time, CtlSection::root, CtlSection::play, CtlSection::tempo,
                                CtlSection::env, CtlSection::new_a, CtlSection::channels, CtlSection::warp,
                                CtlSection::tape,
-                               CtlSection::filter, CtlSection::fm, CtlSection::ab, CtlSection::pitch_env}) {
+                               CtlSection::filter, CtlSection::fm, CtlSection::ab}) {
         if (shape_section_group(section) != group) {
             continue;
         }
@@ -1841,6 +1846,10 @@ std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeS
         const auto place = [](ShapeCtl c) { return idx(shape_ctl_place_of(c).value_or(c)); };
         std::stable_sort(out.begin() + static_cast<std::ptrdiff_t>(first), out.end(),
                          [&](ShapeCtl a, ShapeCtl b) { return place(a) < place(b); });
+    }
+    if (group == ShapeGroup::env && env == EnvView::pitch) {
+        // Issue #358 (ADR 0378): Pitch is K1, P.Decay K2; the switch after them.
+        std::stable_partition(out.begin(), out.end(), [](ShapeCtl c) { return c != ShapeCtl::envelope; });
     }
     return out;
 }
@@ -1943,6 +1952,7 @@ std::string shape_handle_action_name(Handle handle, SoundSlot slot, EnvView env)
     case Handle::attack: return tile(ShapeCtl::attack, ShapeCtl::filter_attack, ShapeCtl::fm_attack);
     case Handle::decay: return tile(ShapeCtl::decay, ShapeCtl::filter_decay, ShapeCtl::fm_decay);
     case Handle::release: return tile(ShapeCtl::release, ShapeCtl::filter_release, ShapeCtl::fm_release);
+    case Handle::pitch: return shape_action_name(ShapeCtl::pitch_decay); // issue #358
     case Handle::none: break;
     }
     return {};

@@ -256,7 +256,7 @@ TEST_CASE("tempo from loop: TEMPO at 1280 starts the second row under TIME, at 1
     {
         const auto area = pun::ui::layout_shape(960, 372, false).controls;
         const auto l = pun::ui::layout_shape_controls(area, 0);
-        CHECK(l.pages == 3); // issue #334: the pitch envelope's page;
+        CHECK(l.pages == 2);
         const auto r = [&](ShapeCtl x) { return l.rects[i(x)]; };
         REQUIRE(l.shown[i(ShapeCtl::tempo)]);
         CHECK(r(ShapeCtl::tempo).x == area.x);

@@ -621,6 +621,7 @@ void ShapeControls::apply(bool force)
             auto* choice = static_cast<ChoiceTile*>(control);
             choice->set_index(s.index);
             choice->set_struck(str(s.struck));
+            choice->set_mark(s.mark);
             break;
         }
         case CtlKind::tile:

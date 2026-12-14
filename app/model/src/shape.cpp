@@ -734,6 +734,26 @@ double played_seconds(const ShapeSound& s) noexcept
 {
     return static_cast<double>(s.end - s.start) / source_fps(s);
 }
+// ADR 0134: the loop off, the drawn envelope past E is cut there (half a
+// frame of slack: a release that ends at E is not cut).
+void cut_at_end(EnvelopeGeometry& g, const ShapeSound& s)
+{
+    const double E = static_cast<double>(s.end);
+    if (s.loop_on || !(g.points.back()[0] > E + 0.5)) {
+        return;
+    }
+    std::size_t k = 1;
+    while (k < g.points.size() && g.points[k][0] <= E) {
+        ++k;
+    }
+    const auto& p0 = g.points[k - 1];
+    const auto& p1 = g.points[k];
+    const double t = p1[0] > p0[0] ? (E - p0[0]) / (p1[0] - p0[0]) : 0.0;
+    g.cut = true;
+    g.cut_at = {E, p0[1] + std::clamp(t, 0.0, 1.0) * (p1[1] - p0[1])};
+    g.cut_index = k;
+    g.points.insert(g.points.begin() + static_cast<std::ptrdiff_t>(k), g.cut_at);
+}
 } // namespace
 
 EnvelopeGeometry envelope_geometry(const engine::AmpEnvelopeSettings& amp, const ShapeSound& s, int n)
@@ -769,23 +789,51 @@ EnvelopeGeometry envelope_geometry(const engine::AmpEnvelopeSettings& amp, const
     g.a = {at(A), 1.0};
     g.d = {at(A + D), sus};
     g.r = {at(off), sus};
-    // ADR 0134: the loop off, the drawn envelope past E is cut there (half a
-    // frame of slack: a release that ends at E is not cut).
-    const double E = static_cast<double>(s.end);
-    if (!s.loop_on && g.points.back()[0] > E + 0.5) {
-        std::size_t k = 1;
-        while (k < g.points.size() && g.points[k][0] <= E) {
-            ++k;
-        }
-        const auto& p0 = g.points[k - 1];
-        const auto& p1 = g.points[k];
-        const double t = p1[0] > p0[0] ? (E - p0[0]) / (p1[0] - p0[0]) : 0.0;
-        g.cut = true;
-        g.cut_at = {E, p0[1] + std::clamp(t, 0.0, 1.0) * (p1[1] - p0[1])};
-        g.cut_index = k;
-        g.points.insert(g.points.begin() + static_cast<std::ptrdiff_t>(k), g.cut_at);
-    }
+    cut_at_end(g, s);
     return g;
+}
+
+double pitch_level(double semitones) noexcept
+{
+    constexpr double max = engine::PitchEnvSettings::max_semitones;
+    return 0.5 + 0.5 * std::clamp(semitones, -max, max) / max;
+}
+
+double level_pitch(double level) noexcept
+{
+    constexpr double max = engine::PitchEnvSettings::max_semitones;
+    return std::round((std::clamp(level, 0.0, 1.0) - 0.5) * 2.0 * max) + 0.0; // + 0.0: never -0
+}
+
+EnvelopeGeometry pitch_env_geometry(const engine::PitchEnvSettings& pitch, const ShapeSound& s, int n)
+{
+    EnvelopeGeometry g;
+    n = std::max(2, n);
+    engine::PitchEnvSettings p = pitch;
+    engine::clamp_pitch_env(p);
+    const double fps = source_fps(s);
+    const double S = static_cast<double>(s.start);
+    const double end = S + p.decay_seconds * fps;
+    // The engine's own fall, at `n` frames over P.DECAY.
+    const auto targets = engine::pitch_env_targets(p, static_cast<double>(n) / p.decay_seconds);
+    g.points.reserve(static_cast<std::size_t>(n) + 3);
+    for (int i = 0; i <= n; ++i) {
+        const double share = std::exp(-targets.falloff * i);
+        g.points.push_back({S + (end - S) * i / n, pitch_level(p.semitones * share)});
+    }
+    g.points.push_back({std::max(end, static_cast<double>(s.end)), pitch_level(0.0)});
+    g.a = {S, pitch_level(p.semitones)};
+    g.d = {end, pitch_level(p.semitones)};
+    g.r = g.d;
+    g.note_off_seconds = played_seconds(s);
+    cut_at_end(g, s);
+    return g;
+}
+
+EnvelopeGeometry view_env_geometry(const engine::SamplerZone& zone, EnvView env, const ShapeSound& s, int n)
+{
+    return env == EnvView::pitch ? pitch_env_geometry(zone.pitch_env, s, 2 * n)
+                                 : envelope_geometry(shape_envelope(zone, env), s, n);
 }
 
 const engine::AmpEnvelopeSettings& shape_envelope(const engine::SamplerZone& zone, EnvView env) noexcept
@@ -804,6 +852,7 @@ std::string_view env_view_name(EnvView env) noexcept
     case EnvView::amp: return "AMP";
     case EnvView::filter: return "FILTER";
     case EnvView::fm: return "FM";
+    case EnvView::pitch: return "PITCH";
     }
     return "AMP";
 }
@@ -874,6 +923,7 @@ std::string_view handle_name(Handle handle) noexcept
     case Handle::attack: return "ATTACK";
     case Handle::decay: return "DECAY";
     case Handle::release: return "RELEASE";
+    case Handle::pitch: return "PITCH";
     case Handle::none: break;
     }
     return "";
@@ -892,8 +942,12 @@ Rect tab_rect(const WaveStripLayout& strip, const WaveView& view, double frame, 
     return {x, top ? strip.top_tabs.y : strip.bottom_tabs.y, t, t};
 }
 
-HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>& sounds,
-                     const engine::AmpEnvelopeSettings& amp, int x, int y, const Rect& bounds)
+namespace {
+// hit_handle with the envelope's drawn curve: A, D and R, or (`pitch`) its
+// one handle at `d`.
+template <typename Geometry>
+HandleHit hit_handles(const ShapeLayout& layout, const std::array<ShapeSound, 2>& sounds, const Geometry& geometry,
+                      bool pitch, int x, int y, const Rect& bounds)
 {
     HandleHit best;
     double best_d = 1e30;
@@ -930,7 +984,7 @@ HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>&
     }
     // The envelope, on A's wave.
     const auto& strip = layout.strips[0];
-    const auto g = envelope_geometry(amp, sounds[0], 2);
+    const EnvelopeGeometry g = geometry(sounds[0]);
     const auto grab = [&](const std::array<double, 2>& p, Handle h) {
         if (!in_view(view_of(sounds[0]), p[0])) {
             return; // off the view (issue #97): not shown, not grabbed
@@ -939,10 +993,30 @@ HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>&
         const int r = shape::env_grab / 2;
         consider({c[0] - r, c[1] - r, shape::env_grab, shape::env_grab}, h, engine::SoundSlot::a);
     };
+    if (pitch) {
+        grab(g.d, Handle::pitch);
+        return best;
+    }
     grab(g.a, Handle::attack);
     grab(g.d, Handle::decay);
     grab(g.r, Handle::release);
     return best;
+}
+} // namespace
+
+HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>& sounds,
+                     const engine::AmpEnvelopeSettings& amp, int x, int y, const Rect& bounds)
+{
+    return hit_handles(
+        layout, sounds, [&](const ShapeSound& s) { return envelope_geometry(amp, s, 2); }, false, x, y, bounds);
+}
+
+HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>& sounds,
+                     const engine::SamplerZone& zone, EnvView env, int x, int y, const Rect& bounds)
+{
+    return hit_handles(
+        layout, sounds, [&](const ShapeSound& s) { return view_env_geometry(zone, env, s, 2); },
+        env == EnvView::pitch, x, y, bounds);
 }
 
 engine::SamplerZone drag_handle(const engine::SamplerZone& zone, engine::SoundSlot slot, Handle handle, double frame,
@@ -1014,6 +1088,14 @@ engine::SamplerZone drag_handle(const engine::SamplerZone& zone, engine::SoundSl
         }
         return z;
     }
+    case Handle::pitch: {
+        // Issue #358: the zone's (both sounds), drawn on A.
+        const ShapeSound a = slot == engine::SoundSlot::a ? s : shape_sound(zone, engine::SoundSlot::a);
+        z.pitch_env.decay_seconds = (frame - static_cast<double>(a.start)) / source_fps(a);
+        z.pitch_env.semitones = level_pitch(level);
+        engine::clamp_pitch_env(z.pitch_env);
+        return z;
+    }
     case Handle::none: return z;
     }
     engine::set_sound(z, slot, snd);
@@ -1067,6 +1149,19 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
         const bool envelope = dragging.handle == Handle::attack || dragging.handle == Handle::decay ||
                               dragging.handle == Handle::release;
         std::string out = is_b ? "B " : "";
+        if (dragging.handle == Handle::pitch) {
+            // Issue #358: both values as their knobs read, without the padding.
+            const auto value = [](ShapeCtl c, double v) {
+                const std::string t = shape_ctl_value_text(c, static_cast<float>(v)).value_or("");
+                return t.substr(std::min(t.find_first_not_of(' '), t.size()));
+            };
+            out += "PITCH " + value(ShapeCtl::pitch_env, zone.pitch_env.semitones) + ", P.DECAY " +
+                   value(ShapeCtl::pitch_decay, zone.pitch_env.decay_seconds);
+            if (pitch_env_geometry(zone.pitch_env, a, 2).cut) {
+                out += " \xc2\xb7 CUT AT E";
+            }
+            return out;
+        }
         if (envelope && env != EnvView::amp) {
             out += std::string(env_view_name(env)) + " "; // "FILTER ", "FM " (issue #171)
         }
@@ -1098,6 +1193,7 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
         case Handle::release:
             out += fixed(amp.release_seconds, 3) + " S, SUSTAIN " + fixed(amp.sustain_level, 2);
             break;
+        case Handle::pitch:
         case Handle::none: break;
         }
         if (envelope && envelope_geometry(amp, a, 2).cut) {
@@ -1289,7 +1385,7 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.playheads = true;
         return d;
     }
-    // Issue #334: the FILTER envelope chosen, and a pitch envelope.
+    // Issue #334: a pitch envelope, its view chosen (issue #358).
     if (name == "pitchenv") {
         d.filter = true;
         d.filter_env = true;

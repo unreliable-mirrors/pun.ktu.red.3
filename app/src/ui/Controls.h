@@ -238,6 +238,11 @@ public:
     // Crossed out with `reason` under it, yet still tappable (P-P NEEDS LOOP:
     // the direction can still be changed; issue #83). Empty: not struck.
     void set_struck(const juce::String& reason);
+    // Issue #358: a small square in the tile's top right corner: something
+    // set in a choice that isn't shown (SHAPE's envelope switch: PITCH).
+    void set_mark(bool mark);
+    [[nodiscard]] bool marked() const noexcept { return mark_; }
+    static constexpr int mark_size = 7;
     void paint(juce::Graphics& g) override;
 
     void set_mod_action(std::string action) { mod_action_ = std::move(action); }
@@ -256,6 +261,7 @@ private:
     juce::StringArray choices_;
     int index_;
     bool active_ = false;
+    bool mark_ = false;
     juce::String struck_;
 };
 

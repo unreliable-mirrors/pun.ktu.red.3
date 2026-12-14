@@ -150,14 +150,13 @@ TEST_CASE("warp shape: WARP shown for a sample, available only in BARS with KEEP
     }
     CHECK(pun::ui::shape_ctl_spec(ShapeCtl::warp).width == 44);
 
-    // 1280: three pages (the third the pitch envelope's, issue #334); WARP
-    // is in the second page's first row (the tape's), whose controls end
-    // inside the row (878 px of 878).
+    // 1280: two pages still; WARP is in the second page's first row (the
+    // tape's), whose controls end inside the row (878 px of 878).
     {
         const auto area = pun::ui::layout_shape(960, 372, false).controls;
         const int row_end = area.right() - pun::ui::shape_ctl::page_w - pun::ui::shape_ctl::item_gap;
         const auto k = pun::ui::layout_shape_controls(area, 1, EnvView::amp, warp);
-        REQUIRE(k.pages == 3);
+        REQUIRE(k.pages == 2);
         REQUIRE(k.shown[idx(ShapeCtl::warp)]);
         const auto w = k.rects[idx(ShapeCtl::warp)];
         // Issue #295: CHANNELS starts the row, WARP after it.
@@ -168,7 +167,7 @@ TEST_CASE("warp shape: WARP shown for a sample, available only in BARS with KEEP
         CHECK(k.rects[idx(ShapeCtl::filter_env)].y == w.y);
         CHECK(k.rects[idx(ShapeCtl::filter_env)].right() == row_end);
         CHECK_FALSE(k.shown[idx(ShapeCtl::warp_auto)]);
-        CHECK(pun::ui::layout_shape_controls(area, 0, EnvView::amp, warp).pages == 3);
+        CHECK(pun::ui::layout_shape_controls(area, 0, EnvView::amp, warp).pages == 2);
         CHECK_FALSE(pun::ui::layout_shape_controls(area, 0, EnvView::amp, warp).shown[idx(ShapeCtl::warp)]);
         // The view on: the strip to WARP's right, the row's controls there
         // hidden; the first page as it was.

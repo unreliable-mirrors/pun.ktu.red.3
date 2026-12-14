@@ -161,6 +161,13 @@ bool PanelKnobController::turn(const engine::AppAction& knob, float delta, doubl
     const std::string target = p->controls[routed.control];
     const auto kind = p->kind_of(routed.control);
     focus_.used(now_ms);
+    if (stepped_ && stepped_->panel == p->id && stepped_->control == routed.control && stepped_->action != target) {
+        if (now_ms - stepped_->last_ms < step_rest_ms) {
+            stepped_->last_ms = now_ms; // still the turn that changed the panel's controls
+            return true;
+        }
+        stepped_.reset();
+    }
     if (kind.stepped()) {
         if (intercept && intercept(knob, target, delta)) {
             return true; // a choice that is a target (STEP's Length, issue #301), ASN held
@@ -174,6 +181,7 @@ bool PanelKnobController::turn(const engine::AppAction& knob, float delta, doubl
         if (const auto to = focus_.stepped(routed.control, *now, kind.options, delta)) {
             set_choice(target, *to);
             focus_.chose(routed.control, *to, read_choice(target).value_or(*to));
+            stepped_ = Stepped{p->id, routed.control, target, now_ms};
         }
         return true;
     }

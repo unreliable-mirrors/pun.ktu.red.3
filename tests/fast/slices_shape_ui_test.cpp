@@ -151,7 +151,7 @@ TEST_CASE("slices shape ui: SLICES, EQUAL 8, SLICE, a marker dragged, one delete
     CHECK(control(ShapeCtl::slice_sens).getBounds() == fine_bounds);
     CHECK(control(ShapeCtl::slice_choke).getBounds() == loop_bounds);
     CHECK(control(ShapeCtl::slice_one_shot).isShowing());
-    CHECK(controls.pages() == 3); // issue #334: the pitch envelope's page;
+    CHECK(controls.pages() == 2);
 
     // MODE -> EQUAL: PARTS in SENS's place; 16 -> 32 -> 4 -> 8.
     click(control(ShapeCtl::slice_mode));

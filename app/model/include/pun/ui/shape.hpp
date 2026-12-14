@@ -27,6 +27,7 @@
 // Message thread, except WavePeaks' worker.
 
 #include <pun/engine/amp_envelope.hpp>
+#include <pun/engine/pitch_env.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/trim_snap.hpp>
@@ -42,6 +43,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -413,25 +415,50 @@ struct EnvelopeGeometry {
 // state (ShapeControls holds it), not the set's.
 // Issue #171 (ADR 0192): and FM, the FM operator's envelope; the other two
 // are ghosted.
-enum class EnvView : std::uint8_t { amp, filter, fm };
-inline constexpr std::size_t env_view_count = 3;
+// Issue #358 (ADR 0378): and PITCH, the pitch envelope (PITCH and P.DECAY);
+// the other three are ghosted. It has no A / D / S / R.
+enum class EnvView : std::uint8_t { amp, filter, fm, pitch };
+inline constexpr std::size_t env_view_count = 4;
 // The zone's envelope of that view: the amp ADSR, the filter's
 // (FilterSettings::envelope) or the FM operator's (FmSettings::envelope).
-// Drawn with the same curves (0055).
+// Drawn with the same curves (0055). PITCH has no ADSR: the amp's (its
+// curve is pitch_env_geometry's).
 [[nodiscard]] const engine::AmpEnvelopeSettings& shape_envelope(const engine::SamplerZone& zone, EnvView env) noexcept;
 [[nodiscard]] engine::AmpEnvelopeSettings& shape_envelope(engine::SamplerZone& zone, EnvView env) noexcept;
-// The views ghosted behind `env`, in the switch's order.
-[[nodiscard]] constexpr std::array<EnvView, 2> other_envs(EnvView env) noexcept
+inline constexpr std::array<EnvView, 2> envs_behind_amp{EnvView::filter, EnvView::fm};
+inline constexpr std::array<EnvView, 2> envs_behind_filter{EnvView::amp, EnvView::fm};
+inline constexpr std::array<EnvView, 2> envs_behind_fm{EnvView::amp, EnvView::filter};
+inline constexpr std::array<EnvView, 3> envs_behind_pitch{EnvView::amp, EnvView::filter, EnvView::fm};
+// The views ghosted behind `env`, in the switch's order. The pitch
+// envelope is drawn in its own view only (its axis is semitones from the
+// middle; elsewhere the switch carries a mark, issue #358).
+[[nodiscard]] constexpr std::span<const EnvView> other_envs(EnvView env) noexcept
 {
     switch (env) {
-    case EnvView::amp: return {EnvView::filter, EnvView::fm};
-    case EnvView::filter: return {EnvView::amp, EnvView::fm};
-    case EnvView::fm: break;
+    case EnvView::amp: return envs_behind_amp;
+    case EnvView::filter: return envs_behind_filter;
+    case EnvView::fm: return envs_behind_fm;
+    case EnvView::pitch: break;
     }
-    return {EnvView::amp, EnvView::filter};
+    return envs_behind_pitch;
 }
-// The view's word on the readout and the switch: "AMP", "FILTER", "FM".
+// The view's word on the readout and the switch: "AMP", "FILTER", "FM",
+// "PITCH".
 [[nodiscard]] std::string_view env_view_name(EnvView env) noexcept;
+// Issue #358 (ADR 0378): the pitch envelope on the wave. Semitones are
+// levels from the middle: 0 at 0.5, +48 at the top, -48 at the bottom. The
+// curve falls from PITCH at S to the middle over P.DECAY (the engine's
+// exponential, 1% left there), then runs along the middle to E. One handle
+// (`d`): P.DECAY across, PITCH's level up and down, so it sits at the
+// corner over the curve's end. Cut at E as the others (ADR 0134). `a` is
+// the fall's start; `r` isn't used (as `d`).
+[[nodiscard]] EnvelopeGeometry pitch_env_geometry(const engine::PitchEnvSettings& pitch, const ShapeSound& sound,
+                                                  int points_per_curve = 48);
+[[nodiscard]] double pitch_level(double semitones) noexcept;
+[[nodiscard]] double level_pitch(double level) noexcept; // whole semitones
+// The curve of `env`'s view: pitch_env_geometry or envelope_geometry.
+[[nodiscard]] EnvelopeGeometry view_env_geometry(const engine::SamplerZone& zone, EnvView env, const ShapeSound& sound,
+                                                 int points_per_curve = 24);
 // A handle's point past E on a cut envelope (drawn dim, still grabbed).
 [[nodiscard]] bool past_e(const EnvelopeGeometry& g, const std::array<double, 2>& point) noexcept;
 // The "CUT AT E" tag (ADR 0134), tag_h tall and `text_w` + 10 wide: beside
@@ -454,7 +481,8 @@ inline constexpr std::string_view cut_tag_text = "CUT AT E";
 // ---------------------------------------------------------------------------
 // Handles and dragging
 
-enum class Handle : std::uint8_t { none, start, end, loop_start, loop_end, attack, decay, release };
+// pitch: the pitch envelope's one handle (issue #358).
+enum class Handle : std::uint8_t { none, start, end, loop_start, loop_end, attack, decay, release, pitch };
 [[nodiscard]] std::string_view handle_name(Handle handle) noexcept; // "START", "END", "LOOP START", ...
 
 // The tab's rectangle for a handle at `frame` (S / E above the wave, L
@@ -474,12 +502,17 @@ struct HandleHit {
 // nothing. Only a shapeable sound's S, E and L; the envelope always.
 [[nodiscard]] HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>& sounds,
                                    const engine::AmpEnvelopeSettings& amp, int x, int y, const Rect& bounds);
+// The same with the envelope of `env`'s view: A, D and R, or PITCH's one
+// handle (issue #358).
+[[nodiscard]] HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>& sounds,
+                                   const engine::SamplerZone& zone, EnvView env, int x, int y, const Rect& bounds);
 
 // The zone with `handle` of `slot` moved to `frame` (source frames) and, for
 // D and R, the sustain to `level`. S, E and L land on the frame given, or
 // on the sound's snap when `snap` (SHIFT held, ADR 0126); S stays before E, L inside S..E and at least 64
 // frames long. A, D and R are clamped to 0..30 s. The rest of the zone is
-// unchanged. A, D and R move the envelope of `env` (issue #152).
+// unchanged. A, D and R move the envelope of `env` (issue #152); pitch sets
+// P.DECAY from `frame` and PITCH (whole semitones) from `level`.
 [[nodiscard]] engine::SamplerZone drag_handle(const engine::SamplerZone& zone, engine::SoundSlot slot, Handle handle,
                                               double frame, double level, bool snap, EnvView env = EnvView::amp);
 
@@ -499,7 +532,8 @@ struct HandleHit {
 // direction ("REV · PLAYS E -> S", "P-P · ALTERNATING", "P-P NEEDS LOOP");
 // while dragging: that handle's value and how it landed (FREE; with SHIFT,
 // bar.beat.sixteenth on the 1/16 snap, or ZERO-X). An envelope handle of
-// the FILTER view reads "FILTER ATTACK  ..." (issue #152).
+// the FILTER view reads "FILTER ATTACK  ..." (issue #152), the pitch
+// envelope's "PITCH +24 ST, P.DECAY 80 MS" (issue #358).
 [[nodiscard]] std::string shape_readout(const engine::SamplerZone& zone, const std::array<ShapeSound, 2>& sounds,
                                         const HandleHit& dragging, bool snapping, EnvView env = EnvView::amp);
 
@@ -553,7 +587,8 @@ struct ShapeDemo {
     // Issue #297 ("-vari" after any state): the track's VARI at x1.50.
     bool vari = false;
     // Issue #334 ("pitchenv"): "fenv" with a pitch envelope, PITCH +24 ST
-    // falling over P.DECAY 80 ms (a kick's drop).
+    // falling over P.DECAY 80 ms (a kick's drop), the PITCH view chosen
+    // (issue #358; the others ghosted).
     bool pitch_env = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
@@ -564,7 +599,7 @@ struct ShapeDemo {
 // #171: fm (FM on, the FM envelope chosen); issue #189: stretch (BARS with
 // KEEP PITCH, always stretching); issue #191: warp (32 warp markers, the WARP
 // view on); issue #295: channels (a silent left side, CHANNELS R); issue
-// #334: pitchenv (fenv with PITCH +24 ST, P.DECAY 80 ms). A suffix
+// #334: pitchenv (fenv with PITCH +24 ST, P.DECAY 80 ms, the PITCH view). A suffix
 // "-p<n>" shows the controls' page n (from 1): "ab-p3".
 // Issue #97: a view suffix before it: "-zoom", "-whole", "-zooming" ("-fit" is
 // the default): "ab-zoom", "drag-zoom-p2".

@@ -907,8 +907,10 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         sound_in_.shape().set_demo_drag(options_.demo_shape->drag);
         sound_in_.shape().controls().set_page(options_.demo_shape->page); // "-p<n>" (issue #83)
         if (options_.demo_shape->filter_env) {
-            // "fenv" (issue #152); "fm" the FM view (issue #171)
-            sound_in_.shape().controls().set_env_view(options_.demo_shape->fm ? ui::EnvView::fm : ui::EnvView::filter);
+            // "fenv" (issue #152); "fm" the FM view (issue #171); "pitchenv" the PITCH view (issue #358)
+            sound_in_.shape().controls().set_env_view(options_.demo_shape->fm          ? ui::EnvView::fm
+                                                      : options_.demo_shape->pitch_env ? ui::EnvView::pitch
+                                                                                       : ui::EnvView::filter);
         }
         if (options_.demo_shape->tempo) {
             sound_in_.shape().controls().open_tempo_when_ready(); // "tempo" (issue #174)

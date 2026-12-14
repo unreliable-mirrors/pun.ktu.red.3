@@ -110,7 +110,7 @@ TEST_CASE("keep pitch ui: BARS, a tap on KEEP PITCH writes the zone, STRETCHING 
         pun::ui::layout_shape_controls({0, 0, controls.getWidth(), controls.getHeight()}, 0).rects[static_cast<std::size_t>(
             ShapeCtl::tempo)];
     CHECK(control(ShapeCtl::keep_pitch).getX() == tempo_rect.x);
-    CHECK(controls.pages() == 3); // issue #334: the pitch envelope's page;
+    CHECK(controls.pages() == 2);
     CHECK_FALSE(controls.states()[static_cast<std::size_t>(ShapeCtl::keep_pitch)].active);
     CHECK(readout() == "SPEED 1.250 X\n3.20 S  1.60 BARS\nPITCH +3.86 ST");
 

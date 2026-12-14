@@ -89,6 +89,7 @@ public:
     std::function<bool(const engine::AppAction& knob, const std::string& target, float delta)> intercept;
     // The time now, in the same milliseconds as tick() and turn() (a tap shows the tags).
     std::function<double()> clock;
+    static constexpr double step_rest_ms = 500.0;
 
     // A tap on panel `id` (tests, the demo).
     void focus(const std::string& id, double now_ms);
@@ -130,6 +131,17 @@ private:
     juce::Component& root_;
     std::vector<Source> sources_;
     ui::PanelFocus focus_;
+    // Issue #358 (ADR 0378): the choice a panel knob stepped last. When that
+    // step put another control under the same knob (SHAPE's envelope switch
+    // into PITCH, where K1 is Pitch), the rest of the same turn isn't the new
+    // control's: the knob does nothing until it rested for step_rest_ms.
+    struct Stepped {
+        std::string panel;
+        std::size_t control = 0;
+        std::string action;
+        double last_ms = 0.0;
+    };
+    std::optional<Stepped> stepped_;
     bool hold_tags_ = false;
     std::vector<std::unique_ptr<KnobTag>> tags_;
     struct Tagged {

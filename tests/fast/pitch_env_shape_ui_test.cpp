@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// The pitch envelope in SHAPE through a real window (issue #334, ADR 0367,
-// 0377): at 1280 the page button reaches the third page with PITCH and
-// P.DECAY; PITCH reads OFF, drags up in whole semitones to +24 ST and lights
+// The pitch envelope in SHAPE through a real window (issues #334, #358, ADR
+// 0367, 0377, 0378): taps on the envelope switch reach its PITCH view, its
+// words fit its tile, and it is marked while a pitch envelope is on out of
+// view; the wave's handle drags P.DECAY and PITCH; learning and assigning in
+// the PITCH view. PITCH reads OFF, drags up in whole semitones to +24 ST and lights
 // P.DECAY; P.DECAY drags; a double-click puts PITCH back to OFF and P.DECAY
 // to 100 ms; a learned CC sets PITCH; all live in the engine.
 
+#include "AssignMode.h"
 #include "Shape.h"
 #include "ShapeControls.h"
 #include "SoundIn.h"
+#include "TextCache.h"
+#include "Theme.h"
 
 #include "support/desktop_window.hpp"
 
 #include <pun/engine/engine.hpp>
+#include <pun/engine/mod_params.hpp>
+#include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -21,6 +28,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -28,7 +36,7 @@ using Catch::Approx;
 using pun::app::SoundInComponent;
 using pun::ui::ShapeCtl;
 
-TEST_CASE("pitch env shape ui: PITCH and P.DECAY on 1280's third page, dragged, double-clicked and learned",
+TEST_CASE("pitch env shape ui: the PITCH view at 1280: knobs, the wave's handle, the mark, learn and assign",
           "[ui][shape][pitch_env][desktop]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
@@ -125,15 +133,31 @@ TEST_CASE("pitch env shape ui: PITCH and P.DECAY on 1280's third page, dragged, 
         return moved;
     };
 
-    // 1280: three pages; PITCH and P.DECAY alone on the third.
-    CHECK(controls.pages() == 3);
+    // Two pages, as before 0377; AMP -> FILTER -> FM -> PITCH: the two knobs in
+    // Attack's and Decay's places, the rest of them empty.
+    CHECK(controls.pages() == 2);
     CHECK_FALSE(control(ShapeCtl::pitch_env).isShowing());
-    click(controls.page_button());
-    CHECK_FALSE(control(ShapeCtl::pitch_env).isShowing());
-    click(controls.page_button());
-    CHECK(controls.page() == 2);
+    const auto attack_bounds = control(ShapeCtl::attack).getBounds();
+    const auto decay_bounds = control(ShapeCtl::decay).getBounds();
+    auto& tile = dynamic_cast<pun::app::ChoiceTile&>(control(ShapeCtl::envelope));
+    const int word_w = tile.getWidth() - 8; // the tile's text area
+    for (const auto* word : {"AMP", "FILTER", "FM", "PITCH"}) {
+        INFO(word);
+        CHECK(tile.shown_text() == word);
+        CHECK(pun::app::text_cache::width(pun::app::theme::font(15.0f), word) <= static_cast<float>(word_w));
+        if (juce::String(word) != "PITCH") {
+            click(tile);
+        }
+    }
+    CHECK(controls.env_view() == pun::ui::EnvView::pitch);
+    CHECK(zone().pitch_env == pun::engine::PitchEnvSettings{}); // choosing edits nothing
     REQUIRE(control(ShapeCtl::pitch_env).isShowing());
     REQUIRE(control(ShapeCtl::pitch_decay).isShowing());
+    CHECK(control(ShapeCtl::pitch_env).getBounds() == attack_bounds);
+    CHECK(control(ShapeCtl::pitch_decay).getBounds() == decay_bounds);
+    for (const auto c : {ShapeCtl::attack, ShapeCtl::sustain, ShapeCtl::release, ShapeCtl::fm_vel}) {
+        CHECK_FALSE(control(c).isShowing());
+    }
     CHECK(control(ShapeCtl::pitch_env).getWidth() >= 44);
     CHECK_FALSE(control(ShapeCtl::pitch_env).getBounds().intersects(control(ShapeCtl::pitch_decay).getBounds()));
     CHECK(value_control(ShapeCtl::pitch_env).shown_text() == "   OFF");
@@ -179,6 +203,125 @@ TEST_CASE("pitch env shape ui: PITCH and P.DECAY on 1280's third page, dragged, 
     frame();
     CHECK(zone().pitch_env.semitones == 48.0);
     CHECK(zone().pitch_env.decay_seconds == Approx(0.1)); // the rest as it was
+
+    // The wave's handle: at P.DECAY and PITCH's level; sideways and down.
+    auto& shape = block.shape();
+    {
+        pun::engine::SamplerZone z = zone();
+        z.pitch_env = {12.0, 0.2};
+        REQUIRE(model.publish_zone(0, z));
+        frame();
+        frame();
+        const auto& wave = shape.shape_layout().strips[0].wave;
+        const auto handle_at = [&] {
+            const auto& s = shape.sounds()[0];
+            const auto g = pun::ui::pitch_env_geometry(zone().pitch_env, s);
+            const auto c = pun::ui::envelope_handle_centre(wave, pun::ui::view_of(s), g.d,
+                                                           {0, 0, shape.getWidth(), shape.getHeight()});
+            return window.getLocalPoint(&shape, juce::Point<int>(c[0], c[1]));
+        };
+        const auto from = handle_at();
+        const juce::Point<int> by(100, wave.h / 2); // below the middle: negative
+        time += 1000;
+        mouse(from, true);
+        frame();
+        CHECK(shape.dragging().handle == pun::ui::Handle::pitch);
+        for (int k = 1; k <= 10; ++k) {
+            mouse(from + by * k / 10, true);
+            frame();
+        }
+        mouse(from + by, false);
+        frame();
+        CHECK(shape.dragging().handle == pun::ui::Handle::none);
+        CHECK(zone().pitch_env.decay_seconds > 0.25);
+        CHECK(zone().pitch_env.semitones < -12.0);
+        CHECK(zone().pitch_env.semitones == std::round(zone().pitch_env.semitones));
+        CHECK(zone().amp == z.amp);
+        CHECK(handle_at().getDistanceFrom(from + by) <= 3); // under the pointer
+        CHECK(value_control(ShapeCtl::pitch_env).shown_text().startsWith("-"));
+    }
+
+    // MIDI learn in the PITCH view: the knobs and the handle pick their names.
+    {
+        pun::ui::LearnSession learn;
+        shape.set_learn(&learn);
+        learn.start();
+        frame();
+        click(control(ShapeCtl::pitch_env));
+        CHECK(learn.target() == "shape_pitch_env");
+        click(control(ShapeCtl::pitch_decay));
+        CHECK(learn.target() == "shape_pitch_decay");
+        click(tile);
+        CHECK(learn.target() == "shape_envelope"); // picked, not flipped
+        CHECK(controls.env_view() == pun::ui::EnvView::pitch);
+        const auto& s = shape.sounds()[0];
+        const auto g = pun::ui::pitch_env_geometry(zone().pitch_env, s);
+        const auto c = pun::ui::envelope_handle_centre(shape.shape_layout().strips[0].wave, pun::ui::view_of(s), g.d,
+                                                       {0, 0, shape.getWidth(), shape.getHeight()});
+        const auto at = window.getLocalPoint(&shape, juce::Point<int>(c[0], c[1]));
+        time += 1000;
+        mouse(at, true);
+        mouse(at, false);
+        frame();
+        CHECK(learn.target() == "shape_pitch_decay");
+        learn.stop();
+        shape.set_learn(nullptr);
+        frame();
+    }
+
+    // Assigning in the PITCH view: both knobs are targets there, not in AMP.
+    {
+        namespace e = pun::engine;
+        REQUIRE(model.set_modulator(0, e::default_modulator_settings(e::ModType::lfo)));
+        frame();
+        pun::app::AssignOverlay overlay(model, window);
+        overlay.latch(0);
+        overlay.tick();
+        const auto has = [&](const char* action) {
+            return std::any_of(overlay.items().begin(), overlay.items().end(),
+                               [&](const auto& item) { return item.action == action; });
+        };
+        CHECK(has("shape_pitch_env"));
+        CHECK(has("shape_pitch_decay"));
+        CHECK_FALSE(has("shape_attack"));
+        const auto at = centre(control(ShapeCtl::pitch_env));
+        overlay.press_at(at);
+        overlay.release_at(at);
+        frame();
+        CHECK(engine.modulation().find(0, e::sound_address(0, e::SoundParam::pitch_env), false) <
+              engine.modulation().assignment_count());
+        controls.set_env_view(pun::ui::EnvView::amp);
+        overlay.tick();
+        CHECK_FALSE(has("shape_pitch_env"));
+        CHECK(has("shape_attack"));
+        overlay.end();
+        controls.set_env_view(pun::ui::EnvView::pitch);
+        frame();
+    }
+
+    // The mark: on the switch in the other views while PITCH isn't OFF.
+    CHECK(zone().pitch_env.on());
+    CHECK_FALSE(tile.marked());
+    click(tile);
+    CHECK(controls.env_view() == pun::ui::EnvView::amp);
+    CHECK(tile.marked());
+    const auto mark_pixel = [&] {
+        juce::Image img(juce::Image::ARGB, tile.getWidth(), tile.getHeight(), true, juce::SoftwareImageType());
+        juce::Graphics g(img);
+        tile.paintEntireComponent(g, false);
+        return img.getPixelAt(tile.getWidth() - 4 - pun::app::ChoiceTile::mark_size / 2 - 1,
+                              pun::ui::shape_ctl::label_h + 4 + pun::app::ChoiceTile::mark_size / 2);
+    };
+    CHECK(mark_pixel() == pun::app::theme::lavender);
+    click(tile);
+    CHECK(tile.marked());
+    cc.value = 64.0f / 127.0f; // rounds to 0 semitones
+    controls.perform(*pun::ui::parse_shape_action(cc.name), cc); // learned: works in any view
+    frame();
+    frame();
+    CHECK(zone().pitch_env.semitones == 0.0);
+    CHECK_FALSE(tile.marked());
+    CHECK(mark_pixel() != pun::app::theme::lavender);
 
     CHECK_FALSE(block.hasKeyboardFocus(true));
     window.removeFromDesktop();

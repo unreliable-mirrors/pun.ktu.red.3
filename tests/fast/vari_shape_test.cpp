@@ -119,7 +119,7 @@ TEST_CASE("vari shape: a sample, SLICES, a keymap and an oscillator all have it,
     for (const auto& z : {sample_zone(), slices, keymap_zone(), osc, ab}) {
         for (const auto slot : {SoundSlot::a, SoundSlot::b}) {
             const auto view = pun::ui::shape_sound_view(z, slot);
-            for (const auto env : {EnvView::amp, EnvView::filter, EnvView::fm}) {
+            for (const auto env : {EnvView::amp, EnvView::filter, EnvView::fm, EnvView::pitch}) {
                 CHECK(pun::ui::shape_ctl_in_view(ShapeCtl::vari, env, view));
             }
             pun::ui::ShapeCtlContext c;
@@ -158,7 +158,7 @@ TEST_CASE("vari shape: beside Speed at 1280 and 1920, every target 44 px, the ro
         for (const auto& view : {sample, slices, osc, keymap}) {
             INFO("width " << w << " slices " << view.slices << " osc " << view.osc << " keymap " << view.keymap);
             const auto l = layout_shape_controls(area, 0, EnvView::amp, view);
-            CHECK(l.pages == (w == 960 ? 3 : 1)); // issue #334: the pitch envelope's page
+            CHECK(l.pages == (w == 960 ? 2 : 1));
             CHECK(l.rows == (w == 960 ? 2 : 3));
             REQUIRE(l.shown[idx(ShapeCtl::vari)]); // the first page
             const auto r = l.rects[idx(ShapeCtl::vari)];

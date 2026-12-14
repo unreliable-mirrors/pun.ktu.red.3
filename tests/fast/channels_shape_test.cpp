@@ -217,11 +217,10 @@ TEST_CASE("channels: its place at 1280 and 1920, 44 px, the pages as before", "[
     CHECK(big.rows == 3);
     CHECK(big.rects[idx(ShapeCtl::channels)].y == big.rects[idx(ShapeCtl::save_sound)].y);
     CHECK(big.rects[idx(ShapeCtl::channels)].x > big.rects[idx(ShapeCtl::save_sound)].right());
-    // 1280 A alone: two rows a page (a third page for the pitch envelope,
-    // issue #334); CHANNELS starts page 2.
+    // 1280 A alone: still two pages of two rows; CHANNELS starts page 2.
     const auto area = pun::ui::layout_shape(960, 372, false).controls;
     const auto p1 = pun::ui::layout_shape_controls(area, 0, EnvView::amp, sv);
-    CHECK(p1.pages == 3);
+    CHECK(p1.pages == 2);
     CHECK(p1.rows == 2);
     CHECK_FALSE(p1.shown[idx(ShapeCtl::channels)]);
     const auto p2 = pun::ui::layout_shape_controls(area, 1, EnvView::amp, sv);

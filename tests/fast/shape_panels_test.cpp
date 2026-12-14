@@ -78,6 +78,9 @@ TEST_CASE("shape panels: each group's controls, choices and switches in reading 
     CHECK(names(ShapeGroup::env, EnvView::fm, sample) ==
           Names{"shape_envelope", "shape_fm_attack", "shape_fm_decay", "shape_fm_sustain", "shape_fm_release",
                 "shape_fm_vel"});
+    // Issue #358 (ADR 0378): PITCH K1, P.DECAY K2, then the switch.
+    CHECK(names(ShapeGroup::env, EnvView::pitch, sample) ==
+          Names{"shape_pitch_env", "shape_pitch_decay", "shape_envelope"});
     CHECK(names(ShapeGroup::warp, EnvView::amp, sample).empty()); // WARP opens a strip: a button
     CHECK(names(ShapeGroup::tape, EnvView::amp, sample) ==
           Names{"shape_tape", "shape_tape_length", "shape_tape_rewind", "shape_tape_mode"});
@@ -96,7 +99,7 @@ TEST_CASE("shape panels: each group's controls, choices and switches in reading 
         }
     }
     using pun::ui::KnobControlKind;
-    CHECK(pun::ui::shape_knob_kind(ShapeCtl::envelope) == KnobControlKind::choice(3));
+    CHECK(pun::ui::shape_knob_kind(ShapeCtl::envelope) == KnobControlKind::choice(4));
     CHECK(pun::ui::shape_knob_kind(ShapeCtl::sound) == KnobControlKind::choice(2));
     CHECK(pun::ui::shape_knob_kind(ShapeCtl::filter_type) == KnobControlKind::choice(4));
     CHECK(pun::ui::shape_knob_kind(ShapeCtl::tape_mode) == KnobControlKind::choice(2)); // RESTART / RESUME
@@ -174,7 +177,7 @@ TEST_CASE("shape panels: an area per row round each group, none overlapping; tag
         for (int page = 0; page < 2; ++page) {
             const auto l = pun::ui::layout_shape_controls(shape.controls, page, EnvView::fm);
             const auto panels = pun::ui::shape_knob_panels(l, visible_of(l), EnvView::fm, {});
-            REQUIRE(panels.size() == 8); // pitch, loop, env, tape, filter, fm, A/B, the pitch envelope (no WARP strip)
+            REQUIRE(panels.size() == 7); // pitch, loop, env, tape, filter, fm, A/B (no WARP strip)
             for (const auto& p : panels) {
                 INFO(p.id);
                 CHECK(p.follows_track);
@@ -267,8 +270,9 @@ TEST_CASE("shape panels: an area per row round each group, none overlapping; tag
 TEST_CASE("shape panels: a choice that changes its group's controls keeps its knob; the kinds follow the list",
           "[ui][panel_knobs][shape]")
 {
-    // Issue #241 (ADR 0279): the envelope switch is K1 in every view; the
-    // tiles after it are the view's (FILTER and FM add VEL, K6). SLICES' MODE
+    // Issue #241 (ADR 0279): the envelope switch is K1 in AMP, FILTER and FM;
+    // the tiles after it are the view's (FILTER and FM add VEL, K6; PITCH:
+    // the case above and pitch_env_shape_test.cpp). SLICES' MODE
     // keeps K6 while SENS (continuous) and PARTS (a choice of 4) take K7.
     const auto shape = pun::ui::layout_shape(1440, 520, false);
     std::vector<KnobPanel> env_panels;
@@ -278,7 +282,7 @@ TEST_CASE("shape panels: a choice that changes its group's controls keeps its kn
         const auto* p = pun::ui::panel_by_id(panels, "shape_env");
         REQUIRE(p != nullptr);
         CHECK(p->controls.front() == "shape_envelope");
-        CHECK(p->kind_of(0) == pun::ui::KnobControlKind::choice(3));
+        CHECK(p->kind_of(0) == pun::ui::KnobControlKind::choice(4));
         CHECK(p->controls.size() == (env == EnvView::amp ? 5u : 6u));
         for (std::size_t c = 1; c < p->controls.size(); ++c) {
             CHECK(p->kind_of(c) == pun::ui::KnobControlKind{});
