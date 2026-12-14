@@ -72,6 +72,7 @@ inline constexpr int sound_format = 1;
 // The tempo range a set holds: the top bar's (ADR 0070).
 inline constexpr double set_tempo_min_bpm = 20.0;
 inline constexpr double set_tempo_max_bpm = 300.0;
+static_assert(set_tempo_min_bpm == SceneContents::min_tempo_bpm && set_tempo_max_bpm == SceneContents::max_tempo_bpm);
 // The metre: beats per bar, and the note value of a beat (a power of two).
 inline constexpr std::uint32_t set_beats_per_bar_min = 1;
 inline constexpr std::uint32_t set_beats_per_bar_max = 16;

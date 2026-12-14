@@ -38,6 +38,8 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <utility>
+#include <vector>
 
 namespace pun::engine {
 
@@ -139,6 +141,49 @@ struct SoundSlices {
     }
 };
 
+// A KEEP PITCH sound rendered ahead for the tempos the set's scenes ask for
+// (issue #339, ADR 0370), set by the Engine in the snapshot it publishes: a
+// note takes the copy made for the tempo nearest the one it starts at, so
+// a scene's first note plays at its scene's tempo, whenever the sound itself
+// has caught up. `keys`: pitched copies of the keys the scenes' clips play.
+struct TempoCopy {
+    std::shared_ptr<const Sample> sample;
+    ShapeReadout shape; // shape.tempo_bpm: the tempo it is for
+    std::uint8_t root_key = 60;
+    double fine_tune_cents = 0.0;
+    std::vector<std::pair<std::uint8_t, std::shared_ptr<const Sample>>> keys;
+
+    [[nodiscard]] const Sample* key(std::uint8_t note) const noexcept
+    {
+        for (const auto& [n, sample_of] : keys) {
+            if (n == note) {
+                return sample_of.get();
+            }
+        }
+        return nullptr;
+    }
+};
+using TempoCopies = std::vector<TempoCopy>;
+
+// Audio thread. The copy to play at `bpm`, or nullptr: the sound as it is,
+// made for `own_bpm`, is nearer. (As near: the copy, whose keys are ready.)
+[[nodiscard]] inline const TempoCopy* copy_for_tempo(const TempoCopies* copies, double own_bpm, double bpm) noexcept
+{
+    if (copies == nullptr || !(bpm > 0.0)) {
+        return nullptr;
+    }
+    const auto off = [bpm](double tempo) { return tempo > bpm ? tempo / bpm : bpm / tempo; };
+    const TempoCopy* best = nullptr;
+    double least = off(own_bpm);
+    for (const TempoCopy& c : *copies) {
+        if (const double d = off(c.shape.tempo_bpm); d < least || (best == nullptr && d == least)) {
+            least = d;
+            best = &c;
+        }
+    }
+    return best;
+}
+
 // The B sound of a zone (issue #17): everything that is per sound, as the
 // zone's own fields are for A. Shaped and analysed on its own (its S/E,
 // time, detected root, pitch cache) and looped with its own points, in its
@@ -161,6 +206,7 @@ struct SamplerSound {
     // the sample fields and the keymap are ignored.
     std::shared_ptr<const SpeechSound> speech;
     SpeechControls speech_controls; // issue #351
+    std::shared_ptr<const TempoCopies> tempo_copies; // issue #339: as the zone's, for B; set by the Engine
 };
 
 // A read-only view of one of a zone's sounds, for the audio thread (no
@@ -177,6 +223,7 @@ struct SoundView {
     const Keymap* keymap = nullptr;      // issue #196: a KEYMAP (sample nullptr); the oscillator wins
     SoundChannels channels = SoundChannels::stereo; // issue #294: its CHANNELS (the shape's)
     const SpeechSound* speech = nullptr; // issue #350: SPEECH (sample and keymap nullptr); the oscillator wins
+    const TempoCopy* tempo_copy = nullptr; // issue #339: `sample` is this copy
 };
 
 // True if the sound plays: an oscillator, SPEECH (rendered yet or not), a keymap or a sample.
@@ -286,6 +333,9 @@ struct SamplerZone {
     std::shared_ptr<const SpeechSound> speech;
     // Read by the voices every block (issue #351): CORRECT.
     SpeechControls speech_controls;
+    // A's copies for the scenes' tempos (issue #339); nullptr: none. Only
+    // in the snapshots the Engine publishes.
+    std::shared_ptr<const TempoCopies> tempo_copies;
 };
 
 // The SPEECH the zone's sound in `slot` says, or nullptr (none, or the

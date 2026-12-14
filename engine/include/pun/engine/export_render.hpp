@@ -25,6 +25,13 @@
 // start and rendered on at the end, so bar 1 is the first frame and the
 // last bar line is frame music_frames.
 //
+// The tempo (issue #339): the set's at step 1, then the scenes' TEMPOs and
+// ramps as played. A range inside the chain starts at the tempo the steps
+// before it leave, a ramp still under way included; a scene alone at the
+// set's. The length (frames, progress) is counted from the same timeline
+// (Engine::timeline_after). KEEP PITCH plays the copies made for the
+// scenes' tempos, all of them rendered in PREPARING.
+//
 // The tail, after the last bar line (transport stopped):
 //   off            nothing;
 //   seconds        that long (0..max_tail_seconds);
@@ -212,11 +219,6 @@ public:
     [[nodiscard]] ExportProgress progress() const noexcept;
 
     [[nodiscard]] const ExportSettings& settings() const noexcept { return settings_; }
-
-    // The frame of bar line `bars` (bar 1 at frame 0) at `tempo_bpm` and
-    // `rate`, as the engine's grid places it (InternalClock).
-    [[nodiscard]] static std::int64_t bar_frame(std::uint64_t bars, std::uint32_t beats_per_bar, double tempo_bpm,
-                                                double rate) noexcept;
 
 private:
     SetState set_;

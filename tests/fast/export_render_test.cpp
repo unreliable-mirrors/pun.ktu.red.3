@@ -219,6 +219,12 @@ float peak(const std::vector<float>& v, std::size_t from, std::size_t to)
     return p;
 }
 
+// The grid's bar line at one tempo.
+std::int64_t bar_frame(int bars, int beats_per_bar, double bpm, double at_rate)
+{
+    return std::llround(static_cast<double>(bars * beats_per_bar) * 60.0 * at_rate / bpm);
+}
+
 bool same(const Rendered& x, const Rendered& y)
 {
     return x.sink.left.size() == y.sink.left.size() && x.sink.right.size() == y.sink.right.size() &&
@@ -227,13 +233,6 @@ bool same(const Rendered& x, const Rendered& y)
 }
 
 } // namespace
-
-TEST_CASE("export: the bar grid's frames", "[export]")
-{
-    CHECK(ExportRender::bar_frame(3, 4, 240.0, 48000.0) == 3 * bar);
-    CHECK(ExportRender::bar_frame(1, 4, 90.0, 44100.0) == 117600);
-    CHECK(ExportRender::bar_frame(5, 4, 137.0, 48000.0) == std::llround(20.0 * 60.0 * 48000.0 / 137.0));
-}
 
 TEST_CASE("export: each range ends on its last bar line", "[export]")
 {
@@ -297,7 +296,7 @@ TEST_CASE("export: each range ends on its last bar line", "[export]")
         s.sample_rate = 44100.0;
         const Rendered r = render(slow, s);
         REQUIRE(r.result.status == ExportStatus::done);
-        CHECK(r.result.frames == ExportRender::bar_frame(1, 4, 90.0, 44100.0));
+        CHECK(r.result.frames == bar_frame(1, 4, 90.0, 44100.0));
     }
     SECTION("the set's mixer is in place from the first frame (no ramp from the defaults)")
     {
@@ -389,7 +388,7 @@ TEST_CASE("export: the range's bars are of the set's meter", "[export][meter]")
         s.sample_rate = 44100.0;
         const Rendered r = render(set, s);
         REQUIRE(r.result.status == ExportStatus::done);
-        CHECK(r.result.frames == ExportRender::bar_frame(6, 3, 90.0, 44100.0));
+        CHECK(r.result.frames == bar_frame(6, 3, 90.0, 44100.0));
         CHECK(r.result.frames == std::llround(18 * 60.0 * 44100.0 / 90.0));
     }
     SECTION("4/4: as before")

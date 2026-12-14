@@ -1942,6 +1942,8 @@ SetState rich_clips()
         sc.contents.slots = {s.clips[i].id, 0, s.clips[8 - i].id, 0, s.clips[2].id};
         sc.contents.beats = (i * 50) * 4;
         sc.contents.quantize = quantizes[3 - i];
+        sc.contents.tempo_bpm = i == 0 ? 0.0 : 60.5 + i * 31; // issue #339; 0: none, its RAMP kept
+        sc.contents.ramp_bars = i * 5;
         s.scenes.push_back(sc);
     }
     return s;
@@ -1991,6 +1993,9 @@ TEST_CASE("every clip and scene field round-trips through a .punset file", "[set
         CHECK_FALSE(json["scenes"][1].getDynamicObject()->hasProperty(gone));
     }
     CHECK(static_cast<int>(json["scenes"][1]["beats"]) == 200); // 50 bars of 4/4 (ADR 0323)
+    CHECK(static_cast<double>(json["scenes"][1]["tempo"]) == 91.5); // issue #339
+    CHECK_FALSE(json["scenes"][0].getDynamicObject()->hasProperty("tempo")); // none: as an older set
+    CHECK_FALSE(json["scenes"][0].getDynamicObject()->hasProperty("ramp_bars"));
     CHECK_FALSE(json["scenes"][1].getDynamicObject()->hasProperty("bars"));
     CHECK(static_cast<int>(json["clips"][1]["beats"]) == 32);
     CHECK_FALSE(json["clips"][1].getDynamicObject()->hasProperty("bars"));
@@ -2009,7 +2014,7 @@ TEST_CASE("reading clips and scenes skips what is broken and keeps the rest", "[
                    { "id": 7, "name": "SEVEN" } ],
         "scenes": [ { "id": 3, "slots": [ 2, 4, "x", 7, -1 ], "then": "jump", "go_to": 9, "repeat": 500,
                       "bars": -4 },
-                    { "id": 9, "then": "go_to", "go_to": 3 } ] })");
+                    { "id": 9, "then": "go_to", "go_to": 3, "tempo": 900, "ramp_bars": 40 } ] })");
     REQUIRE(r.state.has_value());
     const SetState& s = *r.state;
     REQUIRE(s.clips.size() == 2);
@@ -2030,6 +2035,9 @@ TEST_CASE("reading clips and scenes skips what is broken and keeps the rest", "[
     CHECK(s.scenes[0].contents.slots == std::vector<pun::engine::ClipId>{2, 0, 0, 7, 0});
     CHECK(s.scenes[0].contents.beats == pun::engine::SceneContents::auto_beats);
     CHECK(s.scenes[1].contents.name == "SCENE_009");
+    CHECK_FALSE(s.scenes[0].contents.has_tempo()); // issue #339
+    CHECK(s.scenes[1].contents.tempo_bpm == 300.0);
+    CHECK(s.scenes[1].contents.ramp_bars == 16);
 }
 
 TEST_CASE("a set written with THEN, GO TO and repeat (before ADR 0170) opens with them ignored", "[sets][file]")

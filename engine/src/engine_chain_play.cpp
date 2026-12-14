@@ -39,6 +39,7 @@ static_assert(sizeof(ChainPositionEvent) == 16, "two words under the seqlock");
 
 void Engine::request_chain_keys()
 {
+    plan_scene_tempos(); // issue #339: the clips' keys now
     std::vector<SceneId> seen;
     for (const ChainStep& step : chain_store_.contents().steps) {
         if (std::find(seen.begin(), seen.end(), step.scene) != seen.end()) {
@@ -237,6 +238,7 @@ void Engine::chain_launch(std::size_t index, LaunchQuantize quantize, std::int64
     sp.generation = scenes_now_ != nullptr ? (scenes_now_->generation() & 0xFFFFFFu) : 0u;
     sp.quantize = quantize;
     sp.source = SceneLaunchSource::chain;
+    sp.resumed = false;
     chain_.launching = true;
     chain_.ending = false;
     chain_.launch_step = st->id;

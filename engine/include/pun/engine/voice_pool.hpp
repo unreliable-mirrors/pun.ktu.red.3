@@ -643,6 +643,9 @@ public:
     // Sets both sounds' loops (A's and B's, each onto its own sound).
     void set_loop(const SamplerZone& zone) noexcept { set_loop(0, zone); }
     void set_loop(std::size_t z, const SamplerZone& zone) noexcept;
+    // Audio thread (issue #339): the song's tempo at the next note on: a zone
+    // with TempoCopies plays the one made for the nearest tempo.
+    void set_song_tempo(double bpm) noexcept { song_tempo_ = bpm; }
     // The loop as last set, in frames of loop_sound() (A's, or B's).
     [[nodiscard]] const LoopPoints& loop(SoundSlot sound = SoundSlot::a) const noexcept { return loop(0, sound); }
     [[nodiscard]] const LoopPoints& loop(std::size_t z, SoundSlot sound) const noexcept
@@ -1456,6 +1459,15 @@ private:
     static void pair_up(Pick& a, Pick& b) noexcept;
     [[nodiscard]] Pick pick(const SoundView& sound, const void* owner, const PitchSet* pitches, std::uint8_t note,
                             bool may_play_uncached, std::size_t free_shifters) const noexcept;
+    // Issue #339: the zone's sound in `slot` as the copy made for the song's
+    // tempo, if one is nearer than the sound itself; else as view_of().
+    [[nodiscard]] SoundView tempo_view(const SamplerZone& zone, SoundSlot slot) const noexcept;
+    // pick() from that copy where it can play `note`, else from `sound` (the
+    // zone's); `sound` becomes the one picked from.
+    [[nodiscard]] Pick pick_at_tempo(const SamplerZone& zone, SoundSlot slot, SoundView& sound, const void* owner,
+                                     const PitchSet* pitches, std::uint8_t note, bool may_play_uncached,
+                                     std::size_t free_shifters) const noexcept;
+    void set_loop(std::size_t z, const SoundView& a, const SoundView& b) noexcept;
     // Keymaps (issue #196): a note on a zone with a keymap sound (see the top
     // of this file).
     KeySource note_on_keymap(std::size_t zi, const SamplerZone& zone, bool may_play_uncached, const void* owner,
@@ -1600,6 +1612,7 @@ private:
     std::int64_t fm_base_[2] = {0, 0};
     double fm_coeff_ = 1.0; // the AMOUNT and FEEDBACK glide per frame (~5 ms)
     SpeechNote words_; // the note being started (issue #350)
+    double song_tempo_ = 0.0; // issue #339 (0: not said)
     std::unique_ptr<SpeechGrains[]> speech_grains_; // issue #351: per slot, A and B
     std::unique_ptr<Vocoder[]> vocoders_;           // issue #352: the same
     VocoderBank bank_;

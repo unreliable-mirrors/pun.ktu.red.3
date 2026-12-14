@@ -185,19 +185,16 @@ std::string clock_text(double seconds)
     return buf;
 }
 
-std::string bars_clock(std::uint32_t bars, double tempo_bpm, std::uint32_t beats_per_bar)
-{
-    const double tempo = std::max(1.0, tempo_bpm);
-    return clock_text(static_cast<double>(bars) * std::max<std::uint32_t>(1, beats_per_bar) * 60.0 / tempo);
-}
-
-ChainTimeText chain_time_text(std::uint32_t elapsed, std::uint32_t total, double tempo_bpm,
+ChainTimeText chain_time_text(std::uint32_t elapsed, std::uint32_t total, const engine::SongTimeline& timeline,
                               std::uint32_t beats_per_bar)
 {
+    const auto clock = [&](std::uint32_t bars) {
+        return clock_text(timeline.seconds_at(static_cast<double>(bars) * std::max<std::uint32_t>(1, beats_per_bar)));
+    };
     const int width = digits(std::max(elapsed, total));
     ChainTimeText t;
     t.bars = "BARS " + padded(elapsed, width) + " / " + padded(total, width);
-    t.clock = bars_clock(elapsed, tempo_bpm, beats_per_bar) + " / " + bars_clock(total, tempo_bpm, beats_per_bar);
+    t.clock = clock(elapsed) + " / " + clock(total);
     return t;
 }
 

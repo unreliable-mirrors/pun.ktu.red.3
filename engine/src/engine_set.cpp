@@ -669,6 +669,7 @@ SetTrack set_track_of(const SamplerZone& z)
 void Engine::note_set_command(const Command& command) noexcept
 {
     if (command.type == CommandType::set_tempo) {
+        tempos_sent_.fetch_add(1, std::memory_order_acq_rel); // issue #339
         const double bpm = command.payload.set_tempo.bpm;
         // The clock refuses what it cannot follow (and NaN): no change then.
         if (bpm >= InternalClock::min_tempo_bpm && bpm <= InternalClock::max_tempo_bpm && bpm != set_tempo_bpm_) {
@@ -694,6 +695,10 @@ SetTrack Engine::track_set_locked(const Instrument& in) const
     for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
         const SoundState& s = in.sounds[index(sound)];
         SetSound& d = sound == SoundSlot::b ? t.b : t.a;
+        if (d.shape.mode == TimeMode::bars && d.shape.keep_pitch && followed_tempo_bpm_ != set_tempo_bpm_ &&
+            d.shape.tempo_bpm == followed_tempo_bpm_) {
+            d.shape.tempo_bpm = set_tempo_bpm_; // issue #339: it follows a scene's tempo; the set holds its own
+        }
         if (d.shaped && s.by_hand) {
             d.root_by_hand = true;
             d.hand_pitch = s.hand_pitch;
@@ -1259,7 +1264,7 @@ bool Engine::restore_set(const SetState& state)
     SetState s = state;
     clamp_set_state(s);
     bool ok = true;
-    if (s.transport.tempo_bpm != set_tempo_bpm_) {
+    if (s.transport.tempo_bpm != set_tempo_bpm_ || s.transport.tempo_bpm != song_tempo_bpm()) { // issue #339: a scene's
         ok = push_command(Command::make_set_tempo(s.transport.tempo_bpm)) && ok;
     }
     // The meter (ADR 0323): 3/4 or 4/4 (any other loads as 4/4), from the
@@ -1305,6 +1310,7 @@ bool Engine::restore_set(const SetState& state)
     // KEEP PITCH (issue #188): a sound the set left as it was follows the
     // set's tempo too (a new one took it as it was published).
     (void)follow_tempo();
+    plan_scene_tempos(); // issue #339
     return ok;
 }
 

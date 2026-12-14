@@ -1567,6 +1567,12 @@ juce::var scene_to_json(const engine::SetScene& s)
     o->setProperty("slots", slots);
     o->setProperty("beats", static_cast<int>(k.beats));
     o->setProperty("quantize", quantize_name(k.quantize));
+    if (k.has_tempo()) { // issue #339: absent = none, so older sets read and write the same
+        o->setProperty("tempo", k.tempo_bpm);
+    }
+    if (k.ramp_bars > 0) {
+        o->setProperty("ramp_bars", static_cast<int>(k.ramp_bars));
+    }
     return keep;
 }
 
@@ -1589,6 +1595,8 @@ void scene_from_json(const juce::var& o, engine::SetScene& s)
     k.beats = length_beats(o, 0, engine::SceneContents::max_beats, k.beats); // 0: AUTO
     // "then", "go_to" and "repeat" (written before ADR 0170) are ignored.
     k.quantize = quantize_or(o, "quantize", k.quantize);
+    k.tempo_bpm = number_or(o, "tempo", k.tempo_bpm); // clamped with the set
+    k.ramp_bars = whole_in(o["ramp_bars"], 0, engine::SceneContents::max_ramp_bars, k.ramp_bars);
 }
 
 // ---- the SONG CHAIN (issue #144) ------------------------------------------------

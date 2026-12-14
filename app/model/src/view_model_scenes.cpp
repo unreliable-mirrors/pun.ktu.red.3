@@ -9,6 +9,7 @@
 #include <pun/engine/engine.hpp>
 
 #include <algorithm>
+#include <span>
 
 namespace pun::ui {
 
@@ -417,6 +418,23 @@ std::uint32_t ViewModel::poll_chain(bool scenes_changed)
     chain_polled_ = true;
     refresh_chain();
     return first || before_steps != chain_.steps || before_loop != chain_.loop ? dirty_chain : dirty_none;
+}
+
+engine::SongTimeline ViewModel::chain_timeline(std::size_t first, std::size_t count) const
+{
+    const std::span<const engine::ChainStep> steps(engine_.chain().steps);
+    first = std::min(first, steps.size());
+    auto t = engine_.timeline_after(steps.first(first));
+    engine_.add_to_timeline(t, steps.subspan(first, std::min(count, steps.size() - first)));
+    return t;
+}
+
+engine::SongTimeline ViewModel::scene_timeline(engine::SceneId scene, std::uint32_t bars) const
+{
+    auto t = engine_.timeline_after({});
+    const engine::ChainStep step{engine::no_chain_step, scene, std::max<std::uint32_t>(1, bars), 1};
+    engine_.add_to_timeline(t, {&step, 1});
+    return t;
 }
 
 bool ViewModel::play_chain(std::size_t from_step)

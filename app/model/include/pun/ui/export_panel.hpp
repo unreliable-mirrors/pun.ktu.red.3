@@ -113,12 +113,13 @@ struct ExportRangeOptions {
 [[nodiscard]] ExportRangeOptions export_range_options(ExportRangeChoice chosen, bool chain_empty, bool selected,
                                                       bool has_scene, bool running);
 
-// The range's bars: SONG all the steps (bars x repeat), FROM SEL from the
-// selected step to the end, STEP the selected one, SCENE `scene_bars`.
-[[nodiscard]] std::uint64_t export_range_bars(ExportRangeChoice effective, const ViewModel::ChainView& chain,
-                                              std::optional<std::size_t> selected, std::uint32_t scene_bars) noexcept;
-// Bars as seconds at `tempo_bpm` and `beats_per_bar`.
-[[nodiscard]] double export_bars_seconds(std::uint64_t bars, double tempo_bpm, std::uint32_t beats_per_bar) noexcept;
+// The range's music in seconds (SONG all the steps, bars x repeat; FROM SEL
+// from the selected step to the end; STEP the selected one; SCENE
+// `scene_bars`), at its scenes' tempos and ramps (issue #339),
+// as the export renders it; 0 for a range with nothing in it.
+[[nodiscard]] double export_range_seconds(ExportRangeChoice effective, const ViewModel& model,
+                                          std::optional<std::size_t> selected, engine::SceneId scene,
+                                          std::uint32_t scene_bars);
 
 // The length: "3:24" (the music, plus a fixed tail), "3:24 + TAIL" (until
 // silence: up to 30 s more).

@@ -130,10 +130,10 @@ TEST_CASE("song chain: tile widths, bar cells, the map's proportions and the tim
     CHECK(pun::ui::layout_chain_map(gone, 100)[1].x == 50);
 
     // The time: bars padded to the total's digits, and m:ss at the tempo.
-    const auto time = pun::ui::chain_time_text(12, 128, 120.0, 4);
+    const auto time = pun::ui::chain_time_text(12, 128, pun::engine::SongTimeline(120.0), 4);
     CHECK(time.bars == "BARS 012 / 128");
     CHECK(time.clock == "0:24 / 4:16");
-    CHECK(pun::ui::chain_time_text(3, 8, 90.0, 3).clock == "0:06 / 0:16");
+    CHECK(pun::ui::chain_time_text(3, 8, pun::engine::SongTimeline(90.0), 3).clock == "0:06 / 0:16");
     CHECK(pun::ui::clock_text(3664.9) == "61:04");
     CHECK(pun::ui::clock_text(-3.0) == "0:00");
     CHECK(pun::ui::chain_step_meta(8, 1) == "8 BARS");

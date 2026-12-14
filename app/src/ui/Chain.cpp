@@ -711,16 +711,17 @@ void ChainComponent::refresh(bool force)
     const auto& c = chain();
     const auto& p = position();
     const auto& tr = model_.state().transport;
+    const double tempo = model_.set_tempo_bpm(); // the chain's times start at it (issue #339)
     // The looks are made from the chain, the position, the scenes (names)
     // and the tempo; nothing else moves them.
     const bool moved = std::memcmp(&p, &last_position_, sizeof p) != 0;
-    if (!force && !moved && c.version == last_version_ && tr.tempo_bpm == last_tempo_ &&
+    if (!force && !moved && c.version == last_version_ && tempo == last_tempo_ &&
         tr.beats_per_bar == last_bpb_ && scenes_generation_ == model_.scenes().generation) {
         return;
     }
     last_position_ = p;
     last_version_ = c.version;
-    last_tempo_ = tr.tempo_bpm;
+    last_tempo_ = tempo;
     last_bpb_ = tr.beats_per_bar;
     scenes_generation_ = model_.scenes().generation;
     selection_.follow(c); // the selected step by its id (issue #147)
@@ -738,9 +739,10 @@ void ChainComponent::refresh(bool force)
     now_next_ = ui::chain_now_next(c, scenes, p);
     const auto total = ui::chain_total_bars(spans_, p);
     const auto elapsed = ui::chain_elapsed_bars(p);
-    time_ = ui::chain_time_text(elapsed, total, tr.tempo_bpm, tr.beats_per_bar);
+    const auto timeline = model_.chain_timeline();
+    time_ = ui::chain_time_text(elapsed, total, timeline, tr.beats_per_bar);
     time_next_ = p.is_playing() && !p.is_held() && elapsed < total
-                     ? ui::chain_time_text(elapsed + 1u, total, tr.tempo_bpm, tr.beats_per_bar)
+                     ? ui::chain_time_text(elapsed + 1u, total, timeline, tr.beats_per_bar)
                      : ui::ChainTimeText{};
     const auto playing = ui::chain_playing_index(c, p);
     const auto cued = ui::chain_cued_index(c, p);

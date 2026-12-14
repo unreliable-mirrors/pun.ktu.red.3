@@ -96,6 +96,8 @@ Engine::DuplicateTrackResult Engine::duplicate_track(std::size_t src, std::size_
         r.scene_slots += scene_store_.update(id, std::move(contents)) ? 1u : 0u;
     }
 
+    plan_scene_tempos(); // issue #339: dst's clips' keys
+
     // In sync: dst joins src's clip (and its launch waiting), muted. The
     // playing join goes always: it also settles dst's muted channel.
     const ClipId playing = copy_of(clip_now.playing);

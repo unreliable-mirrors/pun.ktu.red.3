@@ -39,18 +39,6 @@ using ui::ExportTailChoice;
 
 namespace {
 
-ui::ViewModel::ChainView chain_of(std::vector<std::pair<std::uint32_t, std::uint32_t>> bars_repeat)
-{
-    ui::ViewModel::ChainView c;
-    for (const auto& [bars, repeat] : bars_repeat) {
-        ui::ViewModel::ChainStepRow r;
-        r.bars = bars;
-        r.step.repeat = repeat;
-        c.steps.push_back(r);
-    }
-    return c;
-}
-
 engine::ClipNote note(std::uint8_t pitch, engine::ClipTick start, engine::ClipTick length)
 {
     engine::ClipNote n;
@@ -203,18 +191,29 @@ TEST_CASE("export panel: the ranges offered, with an empty chain and without a s
 
 TEST_CASE("export panel: the range's bars, the length and the size texts", "[ui][export]")
 {
-    const auto chain = chain_of({{4, 1}, {8, 2}, {2, 1}}); // 4 + 16 + 2 = 22 bars
-    CHECK(ui::export_range_bars(ExportRangeChoice::song, chain, std::nullopt, 0) == 22);
-    CHECK(ui::export_range_bars(ExportRangeChoice::from_sel, chain, 1, 0) == 18);
-    CHECK(ui::export_range_bars(ExportRangeChoice::step, chain, 1, 0) == 16);
-    CHECK(ui::export_range_bars(ExportRangeChoice::step, chain, 7, 0) == 0);
-    CHECK(ui::export_range_bars(ExportRangeChoice::scene, chain, std::nullopt, 8) == 8);
+    // Each range at its scenes' tempos (issue #339), from a live model.
+    engine::Engine engine(manual_config());
+    ui::ViewModel model(engine, [&](const engine::Command& c) { return engine.push_command(c); });
+    engine::SceneContents c;
+    const auto plain = engine.create_scene(c);
+    c.tempo_bpm = 60.0;
+    const auto slow = engine.create_scene(c);
+    REQUIRE(engine.append_chain_step(plain, 4, 1));
+    REQUIRE(engine.append_chain_step(slow, 8, 2));
+    REQUIRE(engine.append_chain_step(plain, 2, 1));
+    const auto seconds = [&](ExportRangeChoice range, std::optional<std::size_t> selected, engine::SceneId scene = 0,
+                             std::uint32_t bars = 0) {
+        return ui::export_range_seconds(range, model, selected, scene, bars);
+    };
+    CHECK(seconds(ExportRangeChoice::song, std::nullopt) == 8.0 + 64.0 + 8.0);
+    CHECK(seconds(ExportRangeChoice::from_sel, 2) == 8.0); // at the tempo step 2 leaves
+    CHECK(seconds(ExportRangeChoice::from_sel, std::nullopt) == 0.0);
+    CHECK(seconds(ExportRangeChoice::step, 0) == 8.0);
+    CHECK(seconds(ExportRangeChoice::step, 7) == 0.0);
+    CHECK(seconds(ExportRangeChoice::scene, std::nullopt, plain, 8) == 16.0);
+    CHECK(seconds(ExportRangeChoice::scene, std::nullopt, slow, 8) == 32.0);
 
-    // 22 bars of 4/4 at 120 BPM: 44 s.
-    const double s = ui::export_bars_seconds(22, 120.0, 4);
-    CHECK(s == 44.0);
-    CHECK(ui::export_bars_seconds(3, 90.0, 3) == 6.0);
-    CHECK(ui::export_bars_seconds(4, 0.0, 4) == 0.0);
+    const double s = 44.0;
     CHECK(ui::export_length_text(s, ExportTailChoice::off) == "0:44");
     CHECK(ui::export_length_text(s, ExportTailChoice::s4) == "0:48");
     CHECK(ui::export_length_text(204.0, ExportTailChoice::s2) == "3:26");

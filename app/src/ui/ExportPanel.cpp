@@ -479,7 +479,7 @@ void ExportPanel::refresh(bool force)
     juce::String k;
     k << (any_solo ? 1 : 0) << "|" << static_cast<int>(chain.version) << "|" << static_cast<int>(chain.steps.size()) << "|"
       << (sel ? static_cast<int>(*sel) : -1) << "|" << static_cast<int>(sc) << "|" << static_cast<int>(bars) << "|"
-      << tr.tempo_bpm << "|" << static_cast<int>(tr.beats_per_bar) << "|" << (run ? 1 : 0) << "|"
+      << model_.set_tempo_bpm() << "|" << static_cast<int>(tr.beats_per_bar) << "|" << (run ? 1 : 0) << "|"
       << (master.comp.on ? 1 : 0) << (master.limit.on ? 1 : 0) << "|" << master.sample_rate << "|" << str(ui::export_choices_text(choices_)) << "|"
       << static_cast<int>(model_.scenes().generation) << "|" << (learn ? 1 : 0) << "|"
       << (hooks_.track_count ? static_cast<int>(hooks_.track_count()) : 0) << "|" << getWidth();
@@ -528,8 +528,7 @@ void ExportPanel::refresh(bool force)
     button("change")->set_unavailable(run ? "EXPORTING" : "");
 
     // The length, the size and the note.
-    const auto range_bars = ui::export_range_bars(options_.effective, chain, sel, bars);
-    const double music = ui::export_bars_seconds(range_bars, tr.tempo_bpm, tr.beats_per_bar);
+    const double music = ui::export_range_seconds(options_.effective, model_, sel, sc, bars);
     const int stems = choices_.stems ? static_cast<int>(hooks_.track_count ? hooks_.track_count() : 0) + 1 : 0; // and MASTER
     const auto bytes = platform::estimate_export_bytes(ui::export_estimate_seconds(music, choices_.tail), 2,
                                                        platform_format(choices_), master.sample_rate, stems);

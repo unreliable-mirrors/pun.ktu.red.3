@@ -17,8 +17,15 @@
 // never clips: a slot follows its clip's versions, and copy-on-edit
 // (ADR 0075) repoints a slot by giving the scene a new version.
 //
+// TEMPO and RAMP (issue #339, ADR 0370): where a launch of the scene lands
+// (by hand or the SONG CHAIN's; not a single cell's), the song's tempo jumps
+// to TEMPO, or ramps to it, linear in beats, over RAMP bars of the meter
+// there. Without a TEMPO the launch leaves the tempo alone.
+//
 // Normalisation (done when a Scene is built, and by normalize()):
 //   - beats: 0 is AUTO; otherwise clamped to 1..max_beats;
+//   - tempo_bpm: not a number, 0 or less is none (0); otherwise clamped to
+//     min_tempo_bpm..max_tempo_bpm; ramp_bars at most max_ramp_bars;
 //   - slots: normalize(contents, tracks) makes exactly one per track
 //     (missing ones empty, extra ones dropped); a Scene keeps the count it
 //     is given (the engine gives its track count).
@@ -47,13 +54,20 @@ enum class SceneLaunchSource : std::uint8_t {
 struct SceneContents {
     static constexpr std::uint32_t auto_beats = 0; // AUTO: the longest clip in the slots
     static constexpr std::uint32_t max_beats = 1024; // 256 bars of 4/4
+    static constexpr double no_tempo = 0.0; // keep the tempo playing
+    static constexpr double min_tempo_bpm = 20.0; // a set's range (set_state.hpp)
+    static constexpr double max_tempo_bpm = 300.0;
+    static constexpr std::uint32_t max_ramp_bars = 16;
 
     std::string name;
     std::vector<ClipId> slots; // one per track; no_clip: empty
     std::uint32_t beats = auto_beats; // the length in beats (ADR 0323); 0: AUTO
     LaunchQuantize quantize = LaunchQuantize::project;
+    double tempo_bpm = no_tempo;     // TEMPO (issue #339)
+    std::uint32_t ramp_bars = 0;     // RAMP: 0 jumps; kept without a TEMPO, where it does nothing
 
     [[nodiscard]] bool is_auto() const noexcept { return beats == auto_beats; }
+    [[nodiscard]] bool has_tempo() const noexcept { return tempo_bpm > 0.0; }
     friend bool operator==(const SceneContents&, const SceneContents&) = default;
 };
 

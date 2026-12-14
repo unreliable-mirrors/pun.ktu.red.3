@@ -208,6 +208,7 @@ ShapeReadout read_shape(const Sample& source, const SoundShape& shape) noexcept
     r.end = shape.end < 0 ? frames : std::clamp<std::int64_t>(shape.end, r.start + 1, frames);
 
     const double tempo = positive(shape.tempo_bpm) ? shape.tempo_bpm : 120.0;
+    r.tempo_bpm = tempo;
     const double beats = shape.beats_per_bar > 0 ? static_cast<double>(shape.beats_per_bar) : 4.0;
     const double bar_seconds = 60.0 * beats / tempo;
     const double length = static_cast<double>(r.end - r.start) / source.sample_rate();

@@ -621,6 +621,13 @@ public:
         [[nodiscard]] bool empty() const noexcept { return steps.empty(); }
     };
     [[nodiscard]] const ChainView& chain() const noexcept { return chain_; }
+    // Issue #339: the chain's bar lines in time, at its scenes' tempos, from
+    // the set's (Engine::chain_timeline); `count` of its steps from `first`
+    // on, starting at the tempo the ones before leave; and a scene alone.
+    [[nodiscard]] double set_tempo_bpm() const noexcept { return engine_.set_tempo_bpm(); } // the set's
+    [[nodiscard]] engine::SongTimeline chain_timeline() const { return engine_.chain_timeline(); }
+    [[nodiscard]] engine::SongTimeline chain_timeline(std::size_t first, std::size_t count) const;
+    [[nodiscard]] engine::SongTimeline scene_timeline(engine::SceneId scene, std::uint32_t bars) const;
     // Issue #148: how many steps name the scene (Engine::chain_steps_of; the
     // launch column's IN CHAIN ×N).
     [[nodiscard]] std::size_t chain_steps_of(engine::SceneId scene) const noexcept;

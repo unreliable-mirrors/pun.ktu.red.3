@@ -256,6 +256,9 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
     p.owner = owner;
     if (p.shift == 0.0) {
         p.source = KeySource::root;
+    } else if (const Sample* key = sound.tempo_copy != nullptr ? sound.tempo_copy->key(note) : nullptr; key != nullptr) {
+        p.source = KeySource::cached; // issue #339: kept by the snapshot, as the copy itself
+        p.sample = key;
     } else if (pitches != nullptr && pitches->matches(sound) && pitches->current(note) != nullptr) {
         p.source = KeySource::cached;
         p.sample = pitches->current(note);
@@ -272,6 +275,42 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
         p.owner = nullptr;
     }
     return p;
+}
+
+SoundView VoicePool::tempo_view(const SamplerZone& zone, SoundSlot slot) const noexcept
+{
+    SoundView v = view_of(zone, slot);
+    const bool a = slot == SoundSlot::a;
+    const double own = a ? zone.shape_readout.tempo_bpm : zone.b.shape_readout.tempo_bpm;
+    const TempoCopies* copies = a ? zone.tempo_copies.get() : zone.b.tempo_copies.get();
+    if (v.sample == nullptr) {
+        return v; // an oscillator, SPEECH, a keymap, or nothing yet
+    }
+    if (const TempoCopy* c = copy_for_tempo(copies, own, song_tempo_); c != nullptr) {
+        v.sample = c->sample.get();
+        v.shape_readout = &c->shape;
+        v.root_key = c->root_key;
+        v.fine_tune_cents = c->fine_tune_cents;
+        v.tempo_copy = c;
+    }
+    return v;
+}
+
+VoicePool::Pick VoicePool::pick_at_tempo(const SamplerZone& zone, SoundSlot slot, SoundView& sound, const void* owner,
+                                         const PitchSet* pitches, std::uint8_t note, bool may_play_uncached,
+                                         std::size_t free_shifters) const noexcept
+{
+    const SoundView copy = tempo_view(zone, slot);
+    if (copy.tempo_copy != nullptr) {
+        const Pick p = pick(copy, owner, nullptr, note, may_play_uncached, free_shifters);
+        // A key without its copy: the zone's own cache may have it.
+        const bool own_better = p.source == KeySource::live && copy.sample == sound.sample;
+        if (sounds(p.source) && !own_better) {
+            sound = copy;
+            return p;
+        }
+    }
+    return pick(sound, owner, pitches, note, may_play_uncached, free_shifters);
 }
 
 void VoicePool::pair_up(Pick& a, Pick& b) noexcept
@@ -365,9 +404,9 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     if (has_keymap(zone)) {
         return note_on_keymap(zi, zone, may_play_uncached, owner, pitches, pitches_b, note, velocity, now); // issue #196
     }
-    const SoundView sound_a = view_of(zone, SoundSlot::a);
-    const SoundView sound_b = view_of(zone, SoundSlot::b);
-    Pick a = pick(sound_a, owner, pitches, note, may_play_uncached, free_count_);
+    SoundView sound_a = view_of(zone, SoundSlot::a); // issue #339: or a copy for the tempo now
+    SoundView sound_b = view_of(zone, SoundSlot::b);
+    Pick a = pick_at_tempo(zone, SoundSlot::a, sound_a, owner, pitches, note, may_play_uncached, free_count_);
     // B at the key + its offset (ADR 0028), from its own root (ADR 0029).
     // A takes a live shifter first; B gets one if another is free.
     Pick b;
@@ -381,8 +420,8 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
         !sound_b.osc.on() && sound_b.speech == nullptr && sound_b.slices != nullptr && sound_b.slices->slicing();
     const int b_note = b_slices ? static_cast<int>(note) : static_cast<int>(note) + offset;
     if (has_sound(sound_b) && b_note >= 0 && b_note <= 127) {
-        b = pick(sound_b, owner, pitches_b, static_cast<std::uint8_t>(b_note), may_play_uncached,
-                 free_count_ - (a.source == KeySource::live ? 1u : 0u));
+        b = pick_at_tempo(zone, SoundSlot::b, sound_b, owner, pitches_b, static_cast<std::uint8_t>(b_note),
+                          may_play_uncached, free_count_ - (a.source == KeySource::live ? 1u : 0u));
     }
     last_b_source_ = b.source;
     last_b_note_ = static_cast<std::uint8_t>(std::clamp(b_note, 0, 127));
@@ -458,7 +497,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     const std::size_t slot = take_slot();
 
     z.direction = zone.direction; // the zone's direction, loop, balance, envelope and filter
-    set_loop(zi, zone);
+    set_loop(zi, sound_a, sound_b);
     set_balance(zi, zone);
     set_envelope(zi, zone);
     set_filter(zi, zone);
@@ -670,7 +709,7 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
                                     const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note,
                                     float velocity, std::int64_t now) noexcept
 {
-    const SoundView views[2] = {view_of(zone, SoundSlot::a), view_of(zone, SoundSlot::b)};
+    SoundView views[2] = {view_of(zone, SoundSlot::a), view_of(zone, SoundSlot::b)};
     const PitchSet* sets[2] = {pitches, pitches_b};
     const Zone& zm = zones_[zi];
     const int offset = zm.mod_b_offset ? zm.mod[zm.mod_count - 1].b_offset
@@ -686,7 +725,7 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
     KeySource aggregate[2] = {KeySource::none, KeySource::none};
     std::size_t shifters = free_count_; // A takes live shifters first, as note_on
     for (std::uint8_t l = 0; l < 2; ++l) {
-        const SoundView& s = views[l];
+        SoundView& s = views[l];
         if (!has_sound(s) || notes[l] < 0 || notes[l] > 127) {
             continue;
         }
@@ -696,7 +735,8 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
                                     aggregate[l]);
             continue;
         }
-        Pick p = pick(s, owner, sets[l], n, may_play_uncached, shifters);
+        Pick p = pick_at_tempo(zone, l == 0 ? SoundSlot::a : SoundSlot::b, s, owner, sets[l], n, may_play_uncached,
+                               shifters);
         aggregate[l] = p.source;
         if (p.source == KeySource::live) {
             --shifters;
@@ -734,7 +774,7 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
         }
     }
     z.direction = zone.direction; // the zone's direction, loop, balance, envelope and filter
-    set_loop(zi, zone);
+    set_loop(zi, views[0], views[1]);
     set_balance(zi, zone);
     set_envelope(zi, zone);
     set_filter(zi, zone);
@@ -1209,8 +1249,14 @@ bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owne
     const int offset = zm.mod_b_offset ? zm.mod[zm.mod_count - 1].b_offset
                                        : std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset,
                                                     SamplerZone::max_b_offset);
-    const SoundView views[2] = {view_of(zone, SoundSlot::a), view_of(zone, SoundSlot::b)};
+    SoundView views[2] = {view_of(zone, SoundSlot::a), view_of(zone, SoundSlot::b)};
     Voice* layers[2] = {&slots_array_[slot], &b_array_[slot]};
+    for (std::size_t l = 0; l < 2; ++l) { // issue #339: a note on a copy for the tempo slides on it
+        const SoundView copy = tempo_view(zone, l == 0 ? SoundSlot::a : SoundSlot::b);
+        if (copy.tempo_copy != nullptr && layers[l]->loop_sound == copy.sample) {
+            views[l] = copy;
+        }
+    }
     int notes[2] = {static_cast<int>(note), static_cast<int>(note) + offset};
     std::size_t shifters = 0;
     for (std::size_t l = 0; l < 2; ++l) {
@@ -1490,6 +1536,11 @@ void VoicePool::aim_landing(Voice& v, const SoundView& s, const void* owner, con
     if (shift == 0.0) {
         source = KeySource::root;
         sample = s.sample;
+        by = owner;
+    } else if (const Sample* key = s.tempo_copy != nullptr ? s.tempo_copy->key(note) : nullptr;
+               key != nullptr && key->frames() == s.sample->frames()) { // issue #339
+        source = KeySource::cached;
+        sample = key;
         by = owner;
     } else if (pitches != nullptr && pitches->matches(s)) {
         const Sample* copy = pitches->current(note);
@@ -1910,9 +1961,14 @@ void VoicePool::set_direction(std::size_t zi, PlayDirection direction) noexcept
 
 void VoicePool::set_loop(std::size_t zi, const SamplerZone& zone) noexcept
 {
+    set_loop(zi, view_of(zone, SoundSlot::a), view_of(zone, SoundSlot::b));
+}
+
+void VoicePool::set_loop(std::size_t zi, const SoundView& a, const SoundView& b) noexcept
+{
     Zone& z = zones_[zi];
     for (std::size_t l = 0; l < 2; ++l) {
-        const SoundView sound = view_of(zone, l == 0 ? SoundSlot::a : SoundSlot::b);
+        const SoundView& sound = l == 0 ? a : b;
         if (sound.sample == nullptr) {
             z.loops[l] = {};
             z.loop_sounds[l] = nullptr;

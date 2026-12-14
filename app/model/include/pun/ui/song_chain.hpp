@@ -31,6 +31,7 @@
 
 #include <pun/engine/chain.hpp>
 #include <pun/engine/event.hpp>
+#include <pun/engine/tempo_map.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/view_model.hpp>
 #include <pun/ui/view_state.hpp>
@@ -110,16 +111,16 @@ inline constexpr const char* empty_hint = "+ CHAIN ON A SCENE ADDS IT";
 [[nodiscard]] std::string chain_step_meta(std::uint32_t bars, std::uint32_t repeat);
 // "0:00", "2:08", "61:04": `seconds` rounded down.
 [[nodiscard]] std::string clock_text(double seconds);
-// A number of bars as m:ss at `tempo_bpm` and `beats_per_bar`.
-[[nodiscard]] std::string bars_clock(std::uint32_t bars, double tempo_bpm, std::uint32_t beats_per_bar);
 
 struct ChainTimeText {
     std::string bars;  // "BAR 012 / 128" (elapsed padded to the total's digits)
     std::string clock; // "0:24 / 4:16"
     friend bool operator==(const ChainTimeText&, const ChainTimeText&) = default;
 };
-[[nodiscard]] ChainTimeText chain_time_text(std::uint32_t elapsed, std::uint32_t total, double tempo_bpm,
-                                            std::uint32_t beats_per_bar);
+// `timeline`: the chain's (ViewModel::chain_timeline; issue #339: its
+// scenes' tempos and ramps are in it), in bars of `beats_per_bar`.
+[[nodiscard]] ChainTimeText chain_time_text(std::uint32_t elapsed, std::uint32_t total,
+                                            const engine::SongTimeline& timeline, std::uint32_t beats_per_bar);
 
 // What the NEXT line ends with: a step, END (STOP), or LOOP (the glyph is drawn).
 enum class ChainNextGlyph : std::uint8_t { none, step, end, loop };

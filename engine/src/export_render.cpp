@@ -35,6 +35,8 @@ EngineConfig offline_config(std::size_t tracks, const ExportSettings& settings)
     config.sound_workers = 1;
     config.voice_position_hz = 0.0; // no playheads to post
     config.meter_hz = 0.0;          // nor meters
+    config.tempo_copies = 64;       // issue #339: rendered before the first block, so there is time
+    config.tempo_copy_bytes = std::size_t{1} << 30;
     return config;
 }
 
@@ -131,14 +133,6 @@ struct StemLine {
 
 ExportRender::ExportRender(SetState set, ExportSettings settings) : set_(std::move(set)), settings_(settings) {}
 
-std::int64_t ExportRender::bar_frame(std::uint64_t bars, std::uint32_t beats_per_bar, double tempo_bpm,
-                                     double rate) noexcept
-{
-    // InternalClock::grid_beat_frame with the tempo anchored at beat 0, frame 0.
-    const double frames_per_beat = 60.0 * rate / tempo_bpm;
-    return std::llround(static_cast<double>(bars * beats_per_bar) * frames_per_beat);
-}
-
 ExportProgress ExportRender::progress() const noexcept
 {
     ExportProgress p;
@@ -175,6 +169,7 @@ ExportResult ExportRender::run(ExportSink& sink)
         s.chain.loop = false; // the chain once
         const ExportRange& range = settings_.range;
         const bool scene_range = range.kind == ExportRangeKind::scene;
+        std::vector<ChainStep> before; // the chain's steps before the range (issue #339: their tempos)
         switch (range.kind) {
         case ExportRangeKind::song:
             if (s.chain.steps.empty()) {
@@ -185,6 +180,10 @@ ExportResult ExportRender::run(ExportSink& sink)
         case ExportRangeKind::step:
             if (range.step >= s.chain.steps.size()) {
                 return finish(failed("no such chain step"));
+            }
+            for (std::size_t i = 0; i < range.step; ++i) {
+                const SetChainStep& step = s.chain.steps[i];
+                before.push_back({no_chain_step, step.scene, step.length, step.repeat});
             }
             if (range.kind == ExportRangeKind::step) {
                 s.chain.steps = {s.chain.steps[range.step]};
@@ -216,27 +215,29 @@ ExportResult ExportRender::run(ExportSink& sink)
             return finish(failed("the set did not fit the engine's queue"));
         }
 
-        // The range's length, in bars of the set's meter (issue #332): the
-        // engine's own meter and tempo only take the set's on its first
-        // block (they wait in the queue), so they are not read here.
-        const std::uint32_t meter = engine->set_meter();
-        const auto scene_bars = [&](SceneId scene) -> std::uint64_t { // as Engine::scene_length_bars
-            return engine->scene_length_bars(scene) == 0 ? 0 : bars_holding(engine->scene_length_beats(scene), meter);
-        };
-        std::uint64_t bars = 0;
+        // The range's length, in bars of the set's meter (issue #332) at
+        // the scenes' tempos (issue #339): the engine's own meter and tempo
+        // only take the set's on its first block (they wait in the queue),
+        // so they are not read here.
+        std::vector<ChainStep> steps = engine->chain().steps;
         if (scene_range) {
-            bars = range.bars != 0 ? range.bars : scene_bars(range.scene);
-            bars = std::max<std::uint64_t>(bars, 1);
-        } else {
-            const ChainContents& chain = engine->chain();
-            for (const ChainStep& step : chain.steps) {
-                const std::uint64_t step_bars = step.scene_length() ? scene_bars(step.scene) : step.length;
-                bars += step_bars * step.repeat;
-            }
-            if (bars == 0) {
-                return finish(failed("the range has no bars"));
-            }
+            const std::uint32_t bars =
+                range.bars != 0 ? range.bars : bars_holding(engine->scene_length_beats(range.scene), engine->set_meter());
+            steps = {{no_chain_step, range.scene, std::max(bars, 1u), 1}};
         }
+        SongTimeline timeline = engine->timeline_after(before, rate);
+        const TempoMap start_tempo = timeline.map_at(0.0);
+        engine->add_to_timeline(timeline, steps);
+        if (timeline.beats() == 0) {
+            return finish(failed("the range has no bars"));
+        }
+        if (start_tempo.from != s.transport.tempo_bpm) {
+            if (!engine->push_command(Command::make_set_tempo(start_tempo.from))) {
+                return finish(failed("the set did not fit the engine's queue"));
+            }
+            (void)engine->follow_tempo();
+        }
+        engine->set_start_ramp(start_tempo.to, start_tempo.beats);
 
         // Start it at 001.1 (the commands wait in the queue for the first
         // block; asking now also requests the clips' keys from the caches).
@@ -300,7 +301,7 @@ ExportResult ExportRender::run(ExportSink& sink)
 
         // ---- rendering ----------------------------------------------------------
         const std::int64_t latency = engine->output_latency();
-        const std::int64_t music = bar_frame(bars, meter, s.transport.tempo_bpm, rate);
+        const std::int64_t music = timeline.frames();
         const ExportTail& tail = settings_.tail;
         const std::int64_t tail_max = std::llround(ExportTail::max_seconds * rate);
         std::int64_t total = music; // the output's length so far as known

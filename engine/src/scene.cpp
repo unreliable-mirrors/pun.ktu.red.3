@@ -22,6 +22,10 @@ SceneContents normalize(SceneContents contents)
     if (static_cast<std::uint8_t>(contents.quantize) > static_cast<std::uint8_t>(LaunchQuantize::immediate)) {
         contents.quantize = LaunchQuantize::project;
     }
+    contents.tempo_bpm = contents.tempo_bpm > 0.0 ? std::clamp(contents.tempo_bpm, SceneContents::min_tempo_bpm,
+                                                              SceneContents::max_tempo_bpm)
+                                                  : SceneContents::no_tempo; // (NaN too)
+    contents.ramp_bars = std::min(contents.ramp_bars, SceneContents::max_ramp_bars);
     return contents;
 }
 

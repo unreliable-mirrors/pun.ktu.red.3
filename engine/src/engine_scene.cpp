@@ -69,7 +69,9 @@ bool Engine::repoint_slot(SceneId scene, std::size_t track, ClipId from, ClipId 
 
 SceneId Engine::create_scene(SceneContents contents, std::size_t at)
 {
-    return scene_store_.create(scene_contents_for_store(std::move(contents)), at);
+    const SceneId id = scene_store_.create(scene_contents_for_store(std::move(contents)), at);
+    plan_scene_tempos(); // issue #339
+    return id;
 }
 
 SceneId Engine::duplicate_scene(SceneId scene)
@@ -130,6 +132,7 @@ bool Engine::delete_scene(SceneId scene)
     if (!d.mod_values.empty()) {
         publish_mod_scene_values();
     }
+    plan_scene_tempos(); // issue #339
     deleted_scenes_.push_back(std::move(d));
     if (deleted_scenes_.size() > deleted_scenes_depth) {
         deleted_scenes_.erase(deleted_scenes_.begin());
@@ -154,6 +157,7 @@ SceneId Engine::undo_delete_scene()
         return no_scene;
     }
     scene_history_.put_back(id, std::move(d.steps));
+    plan_scene_tempos(); // issue #339
     // Its chain steps come back at their places (first first, so each
     // lands where it was; past the end if the chain has shrunk since).
     if (!d.chain_steps.empty()) {
@@ -202,6 +206,7 @@ SceneEditResult Engine::edit_scene(SceneId scene, SceneContents contents, bool c
     if (!scene_store_.update(scene, std::move(contents))) {
         return {};
     }
+    plan_scene_tempos(); // issue #339
     std::shared_ptr<const Scene> after = scene_store_.get(scene);
     const SceneEditResult r = scene_result(SceneEditStatus::done, after);
     if (continues_gesture) {
@@ -240,6 +245,7 @@ SceneEditResult Engine::undo_scene(SceneId scene)
         scene_history_.untake_undo(scene, std::move(*step));
         return {};
     }
+    plan_scene_tempos(); // issue #339
     return scene_result(SceneEditStatus::done, scene_store_.get(scene));
 }
 
@@ -257,6 +263,7 @@ SceneEditResult Engine::redo_scene(SceneId scene)
         scene_history_.untake_redo(scene, std::move(*step));
         return {};
     }
+    plan_scene_tempos(); // issue #339
     return scene_result(SceneEditStatus::done, scene_store_.get(scene));
 }
 

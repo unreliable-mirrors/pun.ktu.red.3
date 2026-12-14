@@ -325,6 +325,17 @@
 // events say where it is in its length (bar, bars), at most once per bar.
 // The SONG CHAIN (#145) counts its steps on the same bar lines (chain_bar_line).
 //
+// A tempo per scene (issue #339, ADR 0370; engine_tempo.cpp): on the frame a
+// scene launch lands (by hand or the SONG CHAIN's), a scene with a TEMPO
+// sets the song's: at once, or over RAMP bars, linear in beats. A ramp runs
+// on through scenes without a TEMPO; another TEMPO starts from where it is; a
+// set_tempo ends it; STOP holds the tempo where it got to. PLAY after STOP
+// lands the scene again, with its TEMPO unless set_tempo was used since. A
+// clock that follows an outside source refuses a scene's tempo. The set's own
+// tempo (set_tempo_bpm(), what capture_set saves) is only set_tempo's: a
+// launch is no change to the set. KEEP PITCH sounds are stretched ahead for
+// the scenes' tempos, and a note plays the copy nearest the tempo it starts at.
+//
 // MIDI FX (issue #54, ADR 0059; midi_fx.hpp): every track has a chain of up
 // to 4 MIDI effects between its notes (live, after SET ROOT and the
 // played-notes buffer, and its clip's) and its instrument. Each note goes
@@ -374,6 +385,7 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -475,6 +487,11 @@ struct EngineConfig {
     // behind it), with the shaper's background setting and these settings.
     std::size_t stretch_workers = 1;
     StretchSettings stretch;
+    // Issue #339: KEEP PITCH copies rendered ahead for the scenes' TEMPOs: at
+    // most this many tempos (in scene order, besides the set's own), and this
+    // much audio in all, the pitched keys included.
+    std::size_t tempo_copies = 8;
+    std::size_t tempo_copy_bytes = std::size_t{512} << 20;
 
     // Tracks (issue #13): how many (made at construction), and how much of
     // a live source each one's rolling buffer holds (ADR 0021: 30 s).
@@ -915,6 +932,32 @@ public:
     // copy. True if any sound changed. A sound published with KEEP PITCH
     // takes the tempo at once (publish).
     bool follow_tempo();
+
+    // A tempo per scene (issue #339; see the top of this file).
+    // Any thread. The set's tempo: the last set_tempo pushed, or the set
+    // opened. And the song's: that, or the TEMPO of the last scene to land
+    // since (in a ramp: where it is going; tempo_bpm() is where it is).
+    [[nodiscard]] double set_tempo_bpm() const noexcept { return set_tempo_bpm_.load(std::memory_order_relaxed); }
+    [[nodiscard]] double song_tempo_bpm() const noexcept;
+    // Control thread. Where the chain's bar lines fall in time, played once
+    // from step 1 at the set's tempo (as EXPORT renders it). Beats: the
+    // set's meter's bars (set_meter()). For a part of it: an empty timeline
+    // at the tempo those `before` it leave (the rest of a ramp included),
+    // then its own steps added.
+    [[nodiscard]] SongTimeline chain_timeline() const;
+    [[nodiscard]] SongTimeline timeline_after(std::span<const ChainStep> before,
+                                              double rate = SongTimeline::default_rate) const;
+    void add_to_timeline(SongTimeline& timeline, std::span<const ChainStep> steps) const;
+    // EXPORT, before the first block: a ramp already under way where the
+    // range starts (from the tempo set to `bpm`, `beats` beats on).
+    void set_start_ramp(double bpm, double beats) noexcept;
+    // Not the audio thread; only with SoundShaperSettings::background off:
+    // renders a KEEP PITCH copy (or one of its keys) for a scene's tempo;
+    // false if none is missing. render_shape_next() and
+    // render_stretch_next() without arguments go on to it.
+    bool render_tempo_copy_next();
+    // Control thread: no copy for the scenes' tempos is missing.
+    [[nodiscard]] bool tempo_copies_ready() const;
 
     // Key note (issue #12; see the top of this file).
     struct KeyStatus {
@@ -1956,6 +1999,15 @@ private:
         Command command;
     };
 
+    // A KEEP PITCH sound for one of the scenes' tempos (issue #339).
+    struct TempoCopyState {
+        std::shared_ptr<const Sample> source;
+        ShapeReadout shape;
+        std::shared_ptr<const Sample> sample;   // nullptr: not rendered yet
+        bool failed = false;                    // it can't be
+        std::vector<std::uint8_t> asked;        // the keys to have copies of
+        std::shared_ptr<PitchCache> keys;       // theirs (not background)
+    };
     // Shaping and key note state of one sound of one track; with
     // shape_mutex_ held. Per sound (issue #17), per track (issue #29).
     struct SoundState {
@@ -1969,6 +2021,8 @@ private:
         std::shared_ptr<const Sample> stretched_source;
         ShapeReadout stretched_shape;
         std::shared_ptr<const Sample> stretched;
+        std::vector<TempoCopyState> copies; // issue #339
+        std::size_t copy_bytes = 0;         // what they take, planned
         std::shared_ptr<const Sample> playing_source;   // what the voices were last given
         ShapeReadout playing_shape;
         std::shared_ptr<const Sample> playing;
@@ -2052,6 +2106,15 @@ private:
     // beat boundary, which is posted as a beat event at its frame.
     void advance_clock(std::uint32_t pos, std::uint32_t end) noexcept;
     void add_fx_beats(std::uint32_t frame, double beat, std::uint32_t past) noexcept; // issue #337
+    // Issue #339: `scene` lands at block frame `pos`, the clock there.
+    // `resumed`: again, with the transport, after STOP.
+    void land_scene_tempo(const Scene& scene, bool resumed, std::uint32_t pos, std::int64_t now) noexcept;
+    // What follows the grid inside a block reads the new tempo from `pos` on.
+    void tempo_moved(std::uint32_t pos, bool inside_beat) noexcept;
+    void hold_tempo_ramp(std::int64_t now) noexcept; // STOP
+    void take_start_ramp() noexcept;
+    // The tempo for a note on of the zone in `pool`.
+    void take_note_tempo(VoicePool& pool, const SamplerZone& zone) const noexcept;
 
     // Clips (issue #32). Audio thread. A clip note sounding on a track.
     struct ClipVoice {
@@ -2375,6 +2438,13 @@ private:
     // KEEP PITCH (issue #188): a BARS sound with it takes the song's tempo
     // (the tempo asked for); true if one changed.
     bool follow_tempo_locked(SamplerZone& zone) const noexcept;
+    // Issue #339 (engine_tempo.cpp). Control thread, without the lock: the
+    // scenes' tempos and their clips' keys changed, perhaps.
+    void plan_scene_tempos();
+    // The copies the sound needs now; true if they changed.
+    bool plan_tempo_copies_locked(Instrument& in, SoundSlot sound);
+    // The ones ready, for a snapshot (nullptr: none).
+    std::shared_ptr<const TempoCopies> tempo_copies_locked(Instrument& in, SoundSlot sound);
 
     // Key note; with shape_mutex_ held unless noted.
     struct Root {
@@ -2383,6 +2453,8 @@ private:
         RootOrigin origin;
     };
     [[nodiscard]] Root root_locked(const Instrument& in, SoundSlot sound) const noexcept;
+    // Of the sound rendered `semitones` off its source.
+    [[nodiscard]] Root root_at_locked(const Instrument& in, SoundSlot sound, double semitones) const noexcept;
     void reset_key_locked(Instrument& in, SoundSlot sound);
     bool set_root_locked(Instrument& in, SoundSlot sound, double pitch);
     void republish_root_locked(Instrument& in, SoundSlot sound);
@@ -2561,6 +2633,7 @@ private:
         std::uint32_t generation = 0; // the store's, when sent (24 bits)
         LaunchQuantize quantize = LaunchQuantize::project; // asked for; resolved: the point's
         SceneLaunchSource source = SceneLaunchSource::hand; // the SONG CHAIN (#145) adds chain
+        bool resumed = false; // the scene that played, again with the transport (issue #339)
     };
     ScenePending scene_pending_;
     SceneId scene_playing_ = no_scene; // audio thread
@@ -3019,6 +3092,26 @@ private:
     std::atomic<double> set_tempo_bpm_{120.0};
     std::atomic<std::uint32_t> set_beats_per_bar_{4}; // the meter asked for (ADR 0323), control side
     std::atomic<double> followed_tempo_bpm_{120.0};
+    // Issue #339. The TEMPO of the last scene to land since a set_tempo was
+    // taken (0: none), written by the audio thread; and how many set_tempo
+    // commands were sent and taken, so one on its way wins.
+    std::atomic<double> scene_tempo_bpm_{0.0};
+    std::atomic<std::uint32_t> tempos_sent_{0};
+    std::atomic<std::uint32_t> tempos_taken_{0};
+    // Audio thread: the tempo a scene's ramp is going to (0: none runs), and
+    // whether a set_tempo came after the last scene's.
+    double scene_ramp_to_ = 0.0;
+    bool tempo_by_hand_ = false;
+    double start_ramp_bpm_ = 0.0; // set_start_ramp()
+    double start_ramp_beats_ = 0.0;
+    // KEEP PITCH ahead: limits; with shape_mutex_: the scenes' tempos and,
+    // per track, their clips' keys. copy_plan_: + 1 when the copies change.
+    std::size_t tempo_copies_max_ = 8;
+    std::size_t tempo_copy_bytes_ = 0;
+    StretchSettings stretch_settings_;
+    std::vector<double> copy_tempos_;
+    std::vector<std::bitset<128>> copy_keys_;
+    std::atomic<std::uint64_t> copy_plan_{0};
     std::atomic<std::uint64_t> set_revision_{0};
     std::atomic<double> grid_beat_position_{0.0};
     std::atomic<double> transport_beat_position_{0.0};

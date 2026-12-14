@@ -18,6 +18,8 @@
 // must follow the real-time rules (ADR 0003): no allocation, locks, I/O or
 // waiting.
 
+#include <pun/engine/tempo_map.hpp>
+
 #include <cstdint>
 
 namespace pun::engine {
@@ -49,7 +51,7 @@ namespace clock_detail {
 struct TransportState {
     std::int64_t sample_position = 0; // frames played since the last start (held while stopped)
     double beat_position = 0.0;       // quarter-note beats since the last start (held while stopped)
-    double tempo_bpm = 120.0;         // the tempo asked for: grid and transport follow it from the next beat
+    double tempo_bpm = 120.0;         // the tempo asked for: grid and transport follow it from the next beat (in a ramp: the beat's)
     std::uint32_t beats_per_bar = 4;  // time signature numerator: the meter of the bar in progress (ADR 0323)
     bool playing = false;
     bool armed = false;               // PLAY pressed; starts on the grid's next bar line
@@ -158,6 +160,17 @@ public:
     virtual bool start() noexcept = 0;
     virtual bool stop() noexcept = 0;
     virtual bool set_tempo(double bpm) noexcept = 0;
+    // A scene's tempo (issue #339, ADR 0370): from the next frame on, also in
+    // the middle of a beat, to `bpm` over `beats` beats (0: at once), linear
+    // in beats and at exactly `bpm` at its end. A set_tempo ends a ramp. A
+    // clock that follows an outside source refuses it (the default): its
+    // tempo is not ours.
+    virtual bool ramp_tempo(double bpm, double beats) noexcept
+    {
+        (void)bpm;
+        (void)beats;
+        return false;
+    }
     // The meter (ADR 0323): from the grid's next bar line in the old meter. A
     // clock that follows an outside source may refuse it (the default).
     virtual bool set_beats_per_bar(std::uint32_t beats_per_bar) noexcept
@@ -174,7 +187,7 @@ public:
 // not reset by start, stop or prepare (a new rate keeps its bar, beat and
 // phase). Beat k falls on the frame nearest
 // anchor frame + (k - anchor beat) x 60 x rate / tempo, where the anchor is
-// the beat the current tempo started on, so frames do not drift and are the
+// the beat the current tempo started on (a ramp: TempoMap), so frames do not drift and are the
 // same for any block sizes.
 //
 // The transport follows the grid (issue #30, ADR 0061): it is the one source
@@ -212,6 +225,13 @@ public:
     // [min_tempo_bpm, max_tempo_bpm] (and NaN).
     bool set_tempo(double bpm) noexcept override;
 
+    // Issue #339: every beat boundary falls on the ramp (TempoMap), and the
+    // beat position moves linearly between two of them, as in any beat. In
+    // the middle of a beat the beat goes on from where it is (its phase never
+    // goes back) at the new tempo. Already at `bpm`: nothing moves. The range
+    // is set_tempo's.
+    bool ramp_tempo(double bpm, double beats) noexcept override;
+
     // ADR 0323: 3 or 4 (others refused). Takes effect at the grid's next bar
     // line in the old meter, playing or not: the bar in progress finishes in
     // the old meter, and bar numbers carry on. A request at a bar line's own
@@ -229,13 +249,13 @@ private:
 
     // The bar grid, in its own frames (every frame advanced, playing or not).
     std::int64_t grid_frame_ = 0;        // the next frame
-    std::int64_t grid_anchor_frame_ = 0; // the frame of the beat the grid tempo started on
-    std::int64_t grid_anchor_beat_ = 0;
+    TempoMap map_;                // the tempo, from the beat it was set on
+    std::int64_t map_frame_ = 0;  // that beat's frame
+    TempoMap next_map_;           // with has_next_: from the next beat on
+    bool has_next_ = false;
     std::int64_t grid_next_beat_ = 0;
     std::int64_t grid_next_beat_frame_ = 0;
     std::int64_t grid_last_beat_frame_ = 0; // frame of beat grid_next_beat_ - 1 (unused while next is 0)
-    double grid_tempo_bpm_ = 120.0;
-    double grid_pending_tempo_bpm_ = 120.0; // applies at the next beat
 
     double sample_rate_ = 48000.0;
     // The transport, on the grid.

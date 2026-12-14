@@ -1902,6 +1902,13 @@ std::int64_t MidiFxChain::next_due() const noexcept
     return due;
 }
 
+void MidiFxChain::retime() noexcept
+{
+    for (std::size_t i = 0; i < count_; ++i) {
+        run_[i]->effect->retime();
+    }
+}
+
 bool MidiFxChain::mod_wake() const noexcept
 {
     for (std::size_t i = 0; follows_mod_ && i < count_; ++i) {

@@ -121,6 +121,9 @@ Engine::Engine(const EngineConfig& config)
     // couple that wait on a full retire queue.
     const std::size_t held_capacity = pool_.voice_count() + pool_.fade_slot_count() + hear_pool_.voice_count() +
                                       hear_pool_.fade_slot_count() + 2; // HEAR's too (issue #327)
+    tempo_copies_max_ = config.tempo_copies; // issue #339
+    tempo_copy_bytes_ = config.tempo_copy_bytes;
+    stretch_settings_ = config.stretch;
     instruments_.reserve(track_count_);
     for (std::size_t t = 0; t < track_count_; ++t) {
         auto in = std::make_unique<Instrument>(t, held_capacity, config.snapshot_retire_capacity);
@@ -146,6 +149,9 @@ Engine::Engine(const EngineConfig& config)
         }
         instruments_.push_back(std::move(in));
     }
+    if (config.sound_shaper.background) { // issue #339: after the stretchers of what plays
+        stretch_workers_->add([this] { return render_tempo_copy_next(); });
+    }
     housekeeping_ = std::make_unique<HousekeepingThread>(
         [this] {
             listen_exchange_.collect(); // replaced ListenSets, and buffers no one holds
@@ -165,7 +171,9 @@ Engine::Engine(const EngineConfig& config)
                 in->caches[1]->collect();
             }
             (void)apply_pending_root(); // a note taken by SET ROOT
-            (void)follow_tempo();       // KEEP PITCH follows a new tempo (issue #188)
+            if (!export_.load(std::memory_order_relaxed)) { // an export plays its copies made ahead (issue #339)
+                (void)follow_tempo();   // KEEP PITCH follows a new tempo (issue #188)
+            }
             if (take_copier_background_) {
                 (void)copy_takes(); // marked takes whose range is written
             }
@@ -190,6 +198,13 @@ Engine::~Engine()
         in->caches[1]->stop();
     }
     for (const auto& in : instruments_) {
+        for (const SoundState& s : in->sounds) { // issue #339 (closing_: nothing changes them now)
+            for (const TempoCopyState& c : s.copies) {
+                if (c.keys != nullptr) {
+                    c.keys->stop();
+                }
+            }
+        }
         in->stretchers[0]->cancel(); // a stretch in progress stops within a chunk
         in->stretchers[1]->cancel();
     }
@@ -346,6 +361,8 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
             repoint_command(schedule_[i].command.payload.repoint_clip);
         } else if (schedule_[i].command.type == CommandType::analysis_tap) {
             analysis_tap_command(schedule_[i].command.payload.analysis_tap); // issue #223: likewise
+        } else if (schedule_[i].command.type == CommandType::set_tempo) {
+            tempos_taken_.fetch_add(1, std::memory_order_acq_rel); // dropped (issue #339)
         }
     }
     for (std::size_t t = 0; t < players_.size(); ++t) {
@@ -356,6 +373,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
         scene_pending_.resolved = true;
         scene_pending_.scene = scene_playing_;
         scene_pending_.quantize = LaunchQuantize::bar;
+        scene_pending_.resumed = true; // issue #339
         scene_pending_.source = scene_run_.source;
     }
     scene_playing_ = no_scene;
@@ -942,6 +960,7 @@ void Engine::publish_zone_locked(Instrument& in, const SamplerZone& zone)
     in.given_set = true;
     in.given_serial.fetch_add(1, std::memory_order_release);
     for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+        (void)plan_tempo_copies_locked(in, sound); // issue #339
         update_sound_locked(in, sound, old_sources[index(sound)]);
     }
     note_track_change_locked(in, before);
@@ -993,6 +1012,15 @@ void Engine::update_sound_locked(Instrument& in, SoundSlot sound, const std::sha
         set_playing_locked(in, sound, source, s.requested);
         return;
     }
+    if (s.requested.stretch && s.stretched == nullptr) { // issue #339: made ahead for a scene's tempo
+        for (const TempoCopyState& c : s.copies) {
+            if (c.sample != nullptr && c.source == source && c.shape.same_render(s.requested)) {
+                s.stretched_source = source;
+                s.stretched_shape = c.shape;
+                s.stretched = c.sample;
+            }
+        }
+    }
     if (s.requested.stretch) {
         if (s.stretched != nullptr) {
             shaper.cancel();
@@ -1001,6 +1029,7 @@ void Engine::update_sound_locked(Instrument& in, SoundSlot sound, const std::sha
             return;
         }
         stretcher.request(SoundStretcher::Job{source, s.requested});
+        copy_plan_.fetch_add(1, std::memory_order_acq_rel); // before any copy made ahead (issue #339)
     }
     // Varispeed, or tape-style until the stretched copy is ready.
     const ShapeReadout tape = s.requested.tape();
@@ -1051,6 +1080,7 @@ bool Engine::publish_current_locked(Instrument& in)
             shaped.fine_tune_cents = root.cents == 0.0 ? 0.0 : -root.cents;
             s.published_note = shaped.root_key;
             s.published_fine = shaped.fine_tune_cents;
+            shaped.tempo_copies = tempo_copies_locked(in, sound); // issue #339
             set_sound(snapshot->zone, sound, shaped);
         }
         if (shaped.keymap != nullptr) {
@@ -1070,6 +1100,11 @@ bool Engine::publish_current_locked(Instrument& in)
 
 Engine::Root Engine::root_locked(const Instrument& in, SoundSlot sound) const noexcept
 {
+    return root_at_locked(in, sound, in.sounds[index(sound)].playing_shape.semitones);
+}
+
+Engine::Root Engine::root_at_locked(const Instrument& in, SoundSlot sound, double semitones) const noexcept
+{
     const SoundState& s = in.sounds[index(sound)];
     // A pitch as a root: the nearest note, and the cents above it.
     const auto root_at = [](double pitch, RootOrigin origin) -> Root {
@@ -1078,16 +1113,20 @@ Engine::Root Engine::root_locked(const Instrument& in, SoundSlot sound) const no
     };
     if (s.by_hand) {
         // Varispeed moves the pitch by exactly its semitones.
-        return root_at(s.hand_pitch + (s.playing_shape.semitones - s.hand_semitones), RootOrigin::by_hand);
+        return root_at(s.hand_pitch + (semitones - s.hand_semitones), RootOrigin::by_hand);
     }
     if (s.detected) {
+        if (s.detection.known && semitones != s.playing_shape.semitones) { // issue #339: detected on another render
+            return root_at(s.detection.note + std::round(s.detection.cents) / 100.0 + semitones - s.playing_shape.semitones,
+                           RootOrigin::detected);
+        }
         if (s.detection.known) {
             // Whole cents: a perfectly tuned sound keeps its root playing as is.
             return {s.detection.note, std::round(s.detection.cents), RootOrigin::detected};
         }
         // The original recording is taken to sit on C3 (ADR 0150): C3 plays
         // it at its own pitch at any speed; at 1x the root is C3 +0, as is.
-        return root_at(60.0 + s.playing_shape.semitones, RootOrigin::unknown);
+        return root_at(60.0 + semitones, RootOrigin::unknown);
     }
     if (in.given_set) {
         const std::uint8_t note = sound == SoundSlot::b ? in.given.zone.b.root_key : in.given.zone.root_key;
@@ -1320,7 +1359,7 @@ void Engine::stretch_rendered(Instrument& in, SoundSlot sound, const SoundStretc
 
 bool Engine::follow_tempo_locked(SamplerZone& zone) const noexcept
 {
-    const double bpm = set_tempo_bpm_.load(std::memory_order_relaxed);
+    const double bpm = song_tempo_bpm();
     bool changed = false;
     for (SoundShape* shape : {&zone.shape, &zone.b.shape}) {
         if (shape->mode == TimeMode::bars && shape->keep_pitch && shape->tempo_bpm != bpm) {
@@ -1333,8 +1372,7 @@ bool Engine::follow_tempo_locked(SamplerZone& zone) const noexcept
 
 bool Engine::follow_tempo()
 {
-    if (closing_.load() ||
-        set_tempo_bpm_.load(std::memory_order_relaxed) == followed_tempo_bpm_.load(std::memory_order_relaxed)) {
+    if (closing_.load() || song_tempo_bpm() == followed_tempo_bpm_.load(std::memory_order_relaxed)) {
         return false;
     }
     bool any = false;
@@ -1342,7 +1380,7 @@ bool Engine::follow_tempo()
     if (closing_.load()) {
         return false; // the engine closed meanwhile (see ~Engine)
     }
-    followed_tempo_bpm_.store(set_tempo_bpm_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    followed_tempo_bpm_.store(song_tempo_bpm(), std::memory_order_relaxed);
     for (const auto& p : instruments_) {
         Instrument& in = *p;
         if (!in.given_set || !follow_tempo_locked(in.given.zone)) {
@@ -1351,6 +1389,7 @@ bool Engine::follow_tempo()
         any = true;
         in.given_serial.fetch_add(1, std::memory_order_release); // the UI copies the zone again
         for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+            (void)plan_tempo_copies_locked(in, sound); // issue #339
             update_sound_locked(in, sound, given_source(in, sound));
         }
         (void)publish_current_locked(in);
@@ -1420,7 +1459,7 @@ bool Engine::render_stretch_next()
             return true;
         }
     }
-    return false;
+    return render_tempo_copy_next(); // issue #339
 }
 
 bool Engine::render_stretch_next(std::size_t track, SoundSlot sound)
@@ -1762,6 +1801,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             --schedule_count_;
             apply(schedule_[schedule_count_].command, now);
         }
+        take_start_ramp(); // issue #339: an export's
         // Clip notes due at this frame, and where the next one falls (issue #32).
         std::uint32_t end = players_with_clip_ > 0 ? play_clips(pos, frames) : frames;
         // HEAR's notes due here, and its next one (issue #327).
@@ -2519,6 +2559,7 @@ void Engine::note_on(std::uint32_t track, std::uint8_t note, float velocity, std
     // others play from their caches (or a stale copy) only.
     const bool selected = track == block_selected_;
     const SamplerZone& zone = in.snapshot->zone;
+    take_note_tempo(pool_, zone); // issue #339
     const KeySource source = pool_.note_on(track, zone, selected && zone.may_play_uncached, in.snapshot,
                                            in.pitches[0], in.pitches[1], note, velocity, now, track_words_[track].words);
     const auto t = static_cast<std::uint8_t>(track);
@@ -2549,6 +2590,7 @@ void Engine::legato_on(std::uint32_t track, std::uint8_t from, std::uint8_t note
         return;
     }
     const SamplerZone& zone = in.snapshot->zone;
+    take_note_tempo(pool_, zone); // issue #339
     if (!pool_.legato(track, zone, in.snapshot, in.pitches[0], in.pitches[1], from, note, glide_frames, now)) {
         note_on(track, note, velocity, now); // nothing to glide from: a fresh note
         return;
@@ -2821,8 +2863,12 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
     }
     case CommandType::set_tempo:
         if (clock_->set_tempo(command.payload.set_tempo.bpm)) {
+            tempo_by_hand_ = true; // issue #339: it ends a scene's ramp
+            scene_ramp_to_ = 0.0;
+            scene_tempo_bpm_.store(0.0, std::memory_order_release);
             post_transport(now);
         }
+        tempos_taken_.fetch_add(1, std::memory_order_acq_rel);
         break;
     case CommandType::set_beats_per_bar:
         // ADR 0323: from the grid's next bar line; the readout and a
@@ -2965,7 +3011,11 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
         if (new_meter) {
             store_meter();
         }
-        if (started || new_meter) {
+        const bool ramping = scene_ramp_to_ > 0.0; // issue #339: its tempo on every beat
+        if (ramping && clock_->state().tempo_bpm == scene_ramp_to_) {
+            scene_ramp_to_ = 0.0; // there
+        }
+        if (started || new_meter || ramping) {
             post_transport(sample_time_ + at);
         }
         // CLICK (issue #78): on this beat while the transport plays from it,
@@ -3035,6 +3085,7 @@ bool Engine::launch_scene(SceneId scene, LaunchQuantize quantize)
     if (s == nullptr) {
         return false;
     }
+    plan_scene_tempos(); // issue #339: the clips' keys now
     for (std::size_t t = 0; t < s->slot_count() && t < players_.size(); ++t) {
         if (const std::vector<std::uint8_t> pitches = clip_pitches(clip_store_, s->slot(t)); !pitches.empty()) {
             request_pitch_keys(t, pitches);
@@ -3106,6 +3157,7 @@ void Engine::launch_scene_command(const LaunchSceneCommand& c, std::int64_t now)
     sp.generation = c.generation;
     sp.quantize = static_cast<LaunchQuantize>(c.quantize);
     sp.source = SceneLaunchSource::hand;
+    sp.resumed = false;
     resolve_scene_launch(now);
     if (sp.active && !sp.resolved) {
         // Its scene isn't in this block's snapshot yet: the tracks that
@@ -3189,6 +3241,7 @@ void Engine::resolve_scene_launch(std::int64_t now) noexcept
 
 void Engine::park_scene(std::int64_t now) noexcept
 {
+    hold_tempo_ramp(now); // issue #339
     set_mod_scene(no_scene, now); // issue #258: the transport stopped, SCENE modulators to DEFAULT
     if (scene_playing_ == no_scene) {
         return;
@@ -3203,6 +3256,7 @@ void Engine::park_scene(std::int64_t now) noexcept
         scene_pending_.resolved = true;
         scene_pending_.scene = was;
         scene_pending_.quantize = LaunchQuantize::bar;
+        scene_pending_.resumed = true; // issue #339
         scene_pending_.source = scene_run_.source;
         post_scene(was, SceneLaunchKind::pending, LaunchQuantize::bar, now, scene_run_.source);
     }
@@ -3566,8 +3620,8 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
     if (scene_pending_.active && !scene_pending_.resolved) {
         resolve_scene_launch(now); // its scene wasn't in the snapshot yet (issue #59)
     }
-    const GridState g = clock_->grid();
-    const TransportState s = clock_->state();
+    GridState g = clock_->grid();
+    TransportState s = clock_->state();
     const bool at_beat = g.frames_to_next_beat == 0; // this frame is a beat boundary
     // An armed transport starts on this frame if it is a bar line (in advance_clock).
     const bool rolling = s.playing || (s.armed && at_beat && g.next_beat_in_bar() == 0);
@@ -3584,6 +3638,17 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
             return pos + static_cast<std::uint32_t>(g.frames_to_next_beat);
         }
         return end;
+    }
+
+    // Issue #339: a scene landing inside a beat (launched at once) changes the
+    // beat's length here, before the ticks are placed in it.
+    const bool in_beat = !at_beat && scene_pending_.active && scene_pending_.resolved &&
+                         scene_pending_.quantize == LaunchQuantize::immediate;
+    if (const Scene* sc = in_beat && scenes_now_ != nullptr ? scenes_now_->find(scene_pending_.scene) : nullptr;
+        sc != nullptr) {
+        land_scene_tempo(*sc, scene_pending_.resumed, pos, now);
+        g = clock_->grid();
+        s = clock_->state();
     }
 
     // Where this frame is in song ticks (960 per transport beat). In a beat
@@ -3662,6 +3727,9 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                 mod_.scene_launch(block_frame(now)); // issue #109: LFOs set to SCENE restart here
                 post_scene(fired, SceneLaunchKind::started, LaunchQuantize::project, now, source);
                 if (const Scene* sc = scenes_now_ != nullptr ? scenes_now_->find(fired) : nullptr; sc != nullptr) {
+                    if (!in_beat) {
+                        land_scene_tempo(*sc, scene_pending_.resumed, pos, now); // issue #339: from this beat on
+                    }
                     post_scene_position(*sc, scene_bars(sc->contents(), clips_now_, clock_->grid().beats_per_bar), now);
                 }
             }

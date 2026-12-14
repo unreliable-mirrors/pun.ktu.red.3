@@ -156,6 +156,7 @@ void Engine::hear_note_on(std::uint8_t pitch, float velocity, const SpeechNote& 
 {
     Instrument& in = *instruments_[hear_.track];
     const SamplerZone& zone = in.snapshot->zone;
+    take_note_tempo(hear_pool_, zone); // issue #339
     const KeySource a = hear_pool_.note_on(0, zone, zone.may_play_uncached, in.snapshot, in.pitches[0],
                                            in.pitches[1], pitch, velocity, now, words);
     // No current copy: the cache renders it next (no events: these are not

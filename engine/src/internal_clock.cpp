@@ -29,7 +29,7 @@ void InternalClock::prepare(double sample_rate)
     // The grid keeps its bar, beat and phase: the same time in seconds. The
     // transport's beats come from the grid, so they are kept too.
     grid_frame_ = rescale(grid_frame_, ratio);
-    grid_anchor_frame_ = rescale(grid_anchor_frame_, ratio);
+    map_frame_ = rescale(map_frame_, ratio);
     grid_last_beat_frame_ = rescale(grid_last_beat_frame_, ratio);
     grid_next_beat_frame_ = std::max(grid_beat_frame(grid_next_beat_), grid_frame_);
     if (grid_next_beat_ > 0) {
@@ -43,7 +43,15 @@ TransportState InternalClock::state() const noexcept
     TransportState s;
     s.sample_position = position_;
     s.beat_position = playing_ ? grid().beat_position - static_cast<double>(start_beat_) : stopped_beat_;
-    s.tempo_bpm = grid_pending_tempo_bpm_;
+    // The tempo from the next beat on; in a ramp, the beat in progress's.
+    const auto next = static_cast<double>(grid_next_beat_);
+    if (has_next_) {
+        s.tempo_bpm = next_map_.mean_tempo(next, next + 1.0);
+    } else if (grid_next_beat_frame_ == grid_frame_) {
+        s.tempo_bpm = map_.mean_tempo(next, next + 1.0);
+    } else {
+        s.tempo_bpm = map_.mean_tempo(next - 1.0, next);
+    }
     s.beats_per_bar = beats_per_bar_;
     s.playing = playing_;
     s.armed = armed_;
@@ -62,8 +70,9 @@ TransportState InternalClock::state() const noexcept
 GridState InternalClock::grid() const noexcept
 {
     GridState g;
-    g.tempo_bpm = grid_tempo_bpm_;
-    g.next_tempo_bpm = grid_pending_tempo_bpm_;
+    const auto next = static_cast<double>(grid_next_beat_);
+    g.tempo_bpm = grid_next_beat_ > 0 ? map_.mean_tempo(next - 1.0, next) : map_.from;
+    g.next_tempo_bpm = (has_next_ ? next_map_ : map_).mean_tempo(next, next + 1.0);
     g.beats_per_bar = beats_per_bar_;
     g.next_beats_per_bar = pending_beats_per_bar_;
     g.meter_beat = meter_beat_;
@@ -98,10 +107,10 @@ void InternalClock::advance(std::uint32_t frames) noexcept
             begin_playing(grid_next_beat_);
             played_from = grid_next_beat_frame_;
         }
-        if (grid_pending_tempo_bpm_ != grid_tempo_bpm_) {
-            grid_tempo_bpm_ = grid_pending_tempo_bpm_;
-            grid_anchor_frame_ = grid_next_beat_frame_;
-            grid_anchor_beat_ = grid_next_beat_;
+        if (has_next_) {
+            has_next_ = false;
+            map_ = next_map_;
+            map_frame_ = grid_next_beat_frame_;
         }
         grid_last_beat_frame_ = grid_next_beat_frame_;
         ++grid_next_beat_;
@@ -147,7 +156,42 @@ bool InternalClock::set_tempo(double bpm) noexcept
     if (!(bpm >= min_tempo_bpm && bpm <= max_tempo_bpm)) {
         return false;
     }
-    grid_pending_tempo_bpm_ = bpm; // grid and transport follow from the grid's next beat
+    // Grid and transport follow from the grid's next beat; a ramp ends there.
+    next_map_ = map_.then(static_cast<double>(grid_next_beat_), bpm, 0.0);
+    has_next_ = !(next_map_ == map_);
+    return true;
+}
+
+bool InternalClock::ramp_tempo(double bpm, double beats) noexcept
+{
+    if (!(bpm >= min_tempo_bpm && bpm <= max_tempo_bpm) || !(beats >= 0.0)) {
+        return false;
+    }
+    if (grid_next_beat_frame_ == grid_frame_) { // the next frame is a beat: from it on
+        next_map_ = (has_next_ ? next_map_ : map_).then(static_cast<double>(grid_next_beat_), bpm, beats);
+        has_next_ = !(next_map_ == map_);
+        return true;
+    }
+    // Inside a beat: it goes on from where it is, its boundaries placed
+    // around this frame so that it still moves linearly between them.
+    const double phase = static_cast<double>(grid_frame_ - grid_last_beat_frame_) /
+                         static_cast<double>(grid_next_beat_frame_ - grid_last_beat_frame_);
+    const double at = static_cast<double>(grid_next_beat_ - 1) + phase;
+    TempoMap m = map_.then(at, bpm, beats);
+    if (has_next_) { // a tempo asked for in this beat: the ramp starts from it
+        m = {at, beats > 0.0 ? next_map_.from : bpm, bpm, beats};
+        has_next_ = false;
+    } else if (m == map_) {
+        return true;
+    }
+    map_ = m;
+    map_frame_ = grid_frame_;
+    const std::int64_t to_next =
+        std::max<std::int64_t>(1, std::llround(map_.frames(static_cast<double>(grid_next_beat_), sample_rate_)));
+    // Rounded up: the phase never goes back.
+    const double into = phase * static_cast<double>(to_next) / (1.0 - phase);
+    grid_last_beat_frame_ = grid_frame_ - std::max<std::int64_t>(1, static_cast<std::int64_t>(std::ceil(into - 1e-9)));
+    grid_next_beat_frame_ = grid_frame_ + to_next;
     return true;
 }
 
@@ -162,8 +206,7 @@ bool InternalClock::set_beats_per_bar(std::uint32_t beats_per_bar) noexcept
 
 std::int64_t InternalClock::grid_beat_frame(std::int64_t beat) const noexcept
 {
-    const double frames_per_beat = 60.0 * sample_rate_ / grid_tempo_bpm_;
-    return grid_anchor_frame_ + std::llround(static_cast<double>(beat - grid_anchor_beat_) * frames_per_beat);
+    return map_frame_ + std::llround(map_.frames(static_cast<double>(beat), sample_rate_));
 }
 
 bool InternalClock::is_bar_line(std::int64_t beat) const noexcept

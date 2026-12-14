@@ -10,6 +10,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace pun::ui {
 
@@ -255,44 +256,17 @@ ExportRangeOptions export_range_options(ExportRangeChoice chosen, bool chain_emp
     return o;
 }
 
-std::uint64_t export_range_bars(ExportRangeChoice effective, const ViewModel::ChainView& chain,
-                                std::optional<std::size_t> selected, std::uint32_t scene_bars) noexcept
+double export_range_seconds(ExportRangeChoice effective, const ViewModel& model, std::optional<std::size_t> selected,
+                            engine::SceneId scene, std::uint32_t scene_bars)
 {
-    const auto span = [&](std::size_t i) {
-        const auto& r = chain.steps[i];
-        return static_cast<std::uint64_t>(r.bars) * std::max<std::uint32_t>(1, r.step.repeat);
-    };
-    std::uint64_t bars = 0;
+    constexpr auto all = std::numeric_limits<std::size_t>::max();
     switch (effective) {
-    case ExportRangeChoice::song:
-        for (std::size_t i = 0; i < chain.steps.size(); ++i) {
-            bars += span(i);
-        }
-        break;
-    case ExportRangeChoice::from_sel:
-        if (selected) {
-            for (std::size_t i = *selected; i < chain.steps.size(); ++i) {
-                bars += span(i);
-            }
-        }
-        break;
-    case ExportRangeChoice::step:
-        if (selected && *selected < chain.steps.size()) {
-            bars = span(*selected);
-        }
-        break;
-    case ExportRangeChoice::scene: bars = scene_bars; break;
+    case ExportRangeChoice::song: return model.chain_timeline(0, all).seconds();
+    case ExportRangeChoice::from_sel: return selected ? model.chain_timeline(*selected, all).seconds() : 0.0;
+    case ExportRangeChoice::step: return selected ? model.chain_timeline(*selected, 1).seconds() : 0.0;
+    case ExportRangeChoice::scene: return model.scene_timeline(scene, scene_bars).seconds();
     }
-    return bars;
-}
-
-double export_bars_seconds(std::uint64_t bars, double tempo_bpm, std::uint32_t beats_per_bar) noexcept
-{
-    if (!(tempo_bpm > 0.0)) {
-        return 0.0;
-    }
-    return static_cast<double>(bars) * static_cast<double>(std::max<std::uint32_t>(1, beats_per_bar)) * 60.0 /
-           tempo_bpm;
+    return 0.0;
 }
 
 std::string export_length_text(double music_seconds, ExportTailChoice tail)

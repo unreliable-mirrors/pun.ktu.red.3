@@ -174,6 +174,9 @@ struct ShapeReadout {
     WarpMarkers warp;
     double beats = 0.0;
 
+    // The tempo the setting was resolved at (SoundShape::tempo_bpm).
+    double tempo_bpm = 120.0;
+
     // True if both describe the same rendered audio (trim, speed, stretch, warp).
     [[nodiscard]] bool same_render(const ShapeReadout& other) const noexcept
     {

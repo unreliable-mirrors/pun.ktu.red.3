@@ -219,6 +219,9 @@ public:
     virtual void advance(const MidiFxTime& /*time*/, MidiNoteOut& /*out*/) noexcept {}
     // The sample time of the earliest event held for later (midi_fx_never: none).
     [[nodiscard]] virtual std::int64_t next_due() const noexcept { return midi_fx_never; }
+    // The beat in progress changed its length (issue #339: a scene launched at
+    // once with a tempo): work out the next event again.
+    virtual void retime() noexcept {}
     // Follows a modulator (issue #303, ADR 0348: the ARP's rate MOD), read
     // from MidiFxTime::mod_high in advance(). Fixed by set_params().
     [[nodiscard]] virtual bool follows_mod() const noexcept { return false; }
@@ -323,6 +326,7 @@ public:
     void note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept override;
     void advance(const MidiFxTime& time, MidiNoteOut& out) noexcept override;
     [[nodiscard]] std::int64_t next_due() const noexcept override { return next_due_; }
+    void retime() noexcept override { next_due_ = 0; } // issue #339
     [[nodiscard]] bool stepping() const noexcept override { return running_; }
     [[nodiscard]] bool follows_mod() const noexcept override { return mod_; }
     [[nodiscard]] bool mod_wake() const noexcept override { return mod_ && set_count_ > 0; }
@@ -824,6 +828,7 @@ public:
     void advance(const MidiFxTime& time, MidiNoteSink& sink) noexcept;
     // The earliest pending event of the running chain (midi_fx_never: none).
     [[nodiscard]] std::int64_t next_due() const noexcept;
+    void retime() noexcept; // every effect's (issue #339)
     // Issue #303: a running effect follows a modulator (as of the last
     // sync()); one has notes to play with it (MidiEffect::mod_wake).
     [[nodiscard]] bool follows_mod() const noexcept { return follows_mod_; }

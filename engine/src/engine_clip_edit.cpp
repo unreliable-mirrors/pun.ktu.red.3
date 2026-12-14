@@ -236,6 +236,7 @@ ClipEditResult Engine::edit_clip_contents(ClipId clip, ClipContents contents, bo
     if (!clip_store_.update(clip, std::move(contents))) {
         return {};
     }
+    plan_scene_tempos(); // issue #339: its keys
     std::shared_ptr<const Clip> after = clip_store_.get(clip);
     const ClipEditResult r = result(ClipEditStatus::done, after);
     if (continues_gesture) {

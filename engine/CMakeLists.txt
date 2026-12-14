@@ -78,6 +78,7 @@ add_library(engine STATIC
     src/chain.cpp
     src/engine_chain.cpp
     src/engine_chain_play.cpp
+    src/engine_tempo.cpp
     src/engine_set.cpp
     src/engine_duplicate.cpp
     src/engine_fx_keys.cpp
