@@ -267,15 +267,15 @@ TEST_CASE("scene tempo: launched at once, it changes inside the beat, inside the
     const SceneId slowing = r.scene(60.0, 1);
     REQUIRE(r.engine.launch_scene(r.scene()));
     r.play();
-    r.run_to(29'952);
-    REQUIRE(r.engine.launch_scene(fast, LaunchQuantize::immediate));
-    r.run_to(70'000, BlockSizes::fixed(1000));
+    // The command launch_scene pushes, at frame 30000: inside a 1024 block.
+    r.run_to(70'000, BlockSizes::fixed(1024),
+             {{30'000, Command::make_launch_scene(fast, r.engine.scene_store().generation(), LaunchQuantize::immediate)}});
     REQUIRE(r.starts().size() == 2);
     const std::int64_t at = r.starts()[1];
-    CHECK(at == 29'952);
-    // A quarter of the beat had played (5952 of 24000 frames): the rest of it
+    CHECK(at == 30'000);
+    // A quarter of the beat had played (6000 of 24000 frames): the rest of it
     // at 240 BPM (12000 a beat), then whole beats.
-    const std::int64_t next = at + std::llround((1.0 - 5952.0 / 24'000.0) * 12'000.0);
+    const std::int64_t next = at + std::llround(0.75 * 12'000.0);
     const auto beats = r.beats(at);
     REQUIRE(beats.size() >= 3);
     CHECK(beats[0] == next);
