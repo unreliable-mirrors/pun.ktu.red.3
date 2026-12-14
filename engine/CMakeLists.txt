@@ -58,6 +58,7 @@ add_library(engine STATIC
     src/loop.cpp
     src/keymap.cpp
     src/pitch_detect.cpp
+    src/hum_to_clip.cpp
     src/key_analyzer.cpp
     src/input_mapping.cpp
     src/project_snapshot.cpp

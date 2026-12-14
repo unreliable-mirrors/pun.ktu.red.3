@@ -3,6 +3,8 @@
 
 #include <pun/engine/slice_detect.hpp>
 
+#include "fft.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -38,34 +40,6 @@ constexpr double threshold_at_sens_1 = 0.625;   // ... and at SENS 100 % (geomet
 constexpr double search_before_seconds = 0.008; // the placement search around a detection frame's centre
 constexpr double search_after_seconds = 0.012;
 constexpr double pre_roll_seconds = 0.001;      // a hit's slice starts this far before the fine peak
-
-// In-place iterative radix-2 FFT; `twiddles` holds exp(-2 pi i k / n) for
-// k < n / 2.
-void fft(std::vector<Complex>& a, const std::vector<Complex>& twiddles)
-{
-    const std::size_t n = a.size();
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        std::size_t bit = n >> 1;
-        for (; (j & bit) != 0; bit >>= 1) {
-            j ^= bit;
-        }
-        j ^= bit;
-        if (i < j) {
-            std::swap(a[i], a[j]);
-        }
-    }
-    for (std::size_t len = 2; len <= n; len <<= 1) {
-        const std::size_t step = n / len;
-        const std::size_t half = len / 2;
-        for (std::size_t i = 0; i < n; i += len) {
-            for (std::size_t k = 0; k < half; ++k) {
-                const Complex t = a[i + k + half] * twiddles[k * step];
-                a[i + k + half] = a[i + k] - t;
-                a[i + k] += t;
-            }
-        }
-    }
-}
 
 std::int64_t gap_frames(double sample_rate)
 {
@@ -156,7 +130,7 @@ public:
                 const auto f = a0 + static_cast<std::int64_t>(i);
                 z[i] = {mono.at(f) * window_[i], pair ? mono.at(f + s_hop) * window_[i] : 0.0};
             }
-            fft(z, twiddles_);
+            detail::fft(z, twiddles_, false);
             for (std::size_t k = 0; k <= n_ / 2; ++k) {
                 const Complex zk = z[k];
                 const Complex zn = std::conj(z[(n_ - k) & (n_ - 1)]);

@@ -3,6 +3,8 @@
 
 #include <pun/engine/pitch_detect.hpp>
 
+#include "fft.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -16,36 +18,6 @@ namespace pun::engine {
 namespace {
 
 using Complex = std::complex<double>;
-
-// In-place iterative radix-2 FFT; `twiddles` holds exp(-2 pi i k / n) for
-// k < n / 2. inverse: conjugate twiddles, no 1/n scaling.
-void fft(std::vector<Complex>& a, const std::vector<Complex>& twiddles, bool inverse)
-{
-    const std::size_t n = a.size();
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        std::size_t bit = n >> 1;
-        for (; (j & bit) != 0; bit >>= 1) {
-            j ^= bit;
-        }
-        j ^= bit;
-        if (i < j) {
-            std::swap(a[i], a[j]);
-        }
-    }
-    for (std::size_t len = 2; len <= n; len <<= 1) {
-        const std::size_t half = len / 2;
-        const std::size_t step = n / len;
-        for (std::size_t i = 0; i < n; i += len) {
-            for (std::size_t k = 0; k < half; ++k) {
-                const Complex w = inverse ? std::conj(twiddles[k * step]) : twiddles[k * step];
-                const Complex u = a[i + k];
-                const Complex v = a[i + k + half] * w;
-                a[i + k] = u + v;
-                a[i + k + half] = u - v;
-            }
-        }
-    }
-}
 
 struct FramePitch {
     double lag = 0.0;     // period in samples; 0: none found
@@ -213,7 +185,7 @@ PitchDetection detect_pitch(const Sample& sound, const PitchDetectSettings& sett
         for (std::size_t i = 0; i < window; ++i) {
             z[i] = Complex(x[i], y != nullptr ? (*y)[i] : 0.0f);
         }
-        fft(z, twiddles, false);
+        detail::fft(z, twiddles, false);
         // Split the two spectra, take their power, pack them back: the
         // inverse gives both autocorrelations (real and imaginary parts).
         for (std::size_t k = 0; k < fft_size; ++k) {
@@ -223,7 +195,7 @@ PitchDetection detect_pitch(const Sample& sound, const PitchDetectSettings& sett
             const Complex yk = Complex(0.0, -0.5) * (zk - zn);
             w[k] = Complex(std::norm(xk), std::norm(yk));
         }
-        fft(w, twiddles, true);
+        detail::fft(w, twiddles, true);
         frame_nsdf(x, false);
         pitches[p] = pick_pitch(nsdf, min_lag, settings.peak_threshold);
         if (pair) {
