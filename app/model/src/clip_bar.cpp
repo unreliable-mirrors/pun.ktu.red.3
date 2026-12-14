@@ -187,14 +187,15 @@ ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells,
     const int inner = h - 2 * pad;
 
     if (height == BottomHeight::folded) {
-        // 64: name, overview lane, REC, + ADD LAST, HEIGHT.
+        // 64: name, overview lane, HUM, REC, + ADD LAST, HEIGHT.
         const int name_w = std::clamp(static_cast<int>(std::lround(width * 0.12)), 136, 220);
         l.name = {pad, pad, name_w, inner};
         l.height_tile = {width - pad - 72, pad, 72, inner};
         l.add_last = {l.height_tile.x - tile_gap - 120, pad, 120, inner};
         l.rec = {l.add_last.x - tile_gap - 88, pad, 88, inner};
+        l.hum = {l.rec.x - tile_gap - 72, pad, 72, inner};
         const int ox = l.name.right() + gap;
-        l.overview = {ox, pad, std::max(0, l.rec.x - gap - ox), inner};
+        l.overview = {ox, pad, std::max(0, l.hum.x - gap - ox), inner};
         return l;
     }
 
@@ -212,12 +213,12 @@ ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells,
 
     // The clip panel.
     l.name = {x0, y0, left, 52};
-    const int half = (left - tile_gap) / 2;
     const int third = (left - 2 * tile_gap) / 3;
     const int row_b = y0 + inner - min_target_px;
     const int row_a = row_b - tile_gap - min_target_px;
-    l.share = {x0, row_a, half, min_target_px};
-    l.launch_q = {x0 + half + tile_gap, row_a, left - half - tile_gap, min_target_px};
+    l.share = {x0, row_a, third, min_target_px};
+    l.launch_q = {x0 + third + tile_gap, row_a, third, min_target_px};
+    l.hum = {x0 + 2 * (third + tile_gap), row_a, left - 2 * (third + tile_gap), min_target_px};
     l.new_clip = {x0, row_b, third, min_target_px};
     l.keep = {x0 + third + tile_gap, row_b, third, min_target_px};
     l.recent = {x0 + 2 * (third + tile_gap), row_b, left - 2 * (third + tile_gap), min_target_px};
@@ -927,7 +928,7 @@ constexpr std::array<std::string_view, clip_bar_action_count> action_names{
     "clip_follow",     "clip_step",       "clip_length",     "clip_double",      "clip_shift_left",
     "clip_shift_right", "clip_trans_down", "clip_trans_up",  "clip_clear_all",   "clip_mode",
     "clip_input_q",    "clip_height",     "clip_lane",       "clip_recent_prev", "clip_recent_next",
-    "clip_recent_load"};
+    "clip_recent_load", "clip_hum"};
 } // namespace
 
 std::string_view clip_bar_action_name(ClipBarAction action) noexcept

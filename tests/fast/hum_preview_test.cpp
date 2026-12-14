@@ -6,7 +6,8 @@
 // speeds; oscillators and keymaps refused in words); the analysis once on
 // its worker and the clip again for every choice; KEEP as one undo step
 // under a free name; AGAIN, no notes, closing while it runs; the layout, the
-// roll, the learn actions; TO CLIP's place in SHAPE. The melody is made up.
+// roll, the learn actions; the FROM row, with nothing to read too (issue
+// #360, ADR 0385), and SHAPE without its TO CLIP. The melody is made up.
 
 #include <pun/engine/engine.hpp>
 #include <pun/ui/frame_layout.hpp>
@@ -26,6 +27,8 @@
 #include <cstdint>
 #include <memory>
 #include <numbers>
+#include <string>
+#include <utility>
 #include <vector>
 
 using Catch::Approx;
@@ -272,6 +275,12 @@ TEST_CASE("hum preview: a sound that can't be converted says why", "[ui][hum]")
           "AN OSCILLATOR HAS NO RECORDING TO FIND NOTES IN");
     const auto keymap = pun::ui::demo_shape_zone(*pun::ui::parse_shape_demo("keymap"), rate);
     CHECK(reason(keymap) == "A KEYMAP IS MANY SAMPLES: LOAD ONE RECORDING");
+    SamplerZone speech;
+    pun::engine::SpeechSettings words;
+    words.on = true;
+    speech.speech = pun::engine::SpeechSound::make(words, {});
+    REQUIRE(speech.speech != nullptr);
+    CHECK(reason(speech) == "SPEECH IS MADE FROM ITS TEXT: IT HAS NO RECORDING TO FIND NOTES IN");
 }
 
 TEST_CASE("hum preview: KEEP is a new clip on the selected track, one undo step, under a free name", "[ui][hum]")
@@ -403,9 +412,9 @@ TEST_CASE("hum preview: the layout clears the transport and PANIC, its targets 4
                 const auto l = pun::ui::layout_hum_panel(b.w, b.h);
                 std::vector<Rect> targets(l.scales.begin(), l.scales.end());
                 targets.insert(targets.end(), l.roots.begin(), l.roots.end());
-                targets.insert(targets.end(), {l.oct_down, l.oct_up, l.strength, l.again, l.keep});
+                targets.insert(targets.end(), {l.oct_down, l.oct_up, l.strength, l.again, l.keep, l.track_sound});
                 std::vector<Rect> all = targets;
-                all.insert(all.end(), {l.title, l.status, l.keys, l.roll, l.oct_value});
+                all.insert(all.end(), {l.title, l.status, l.keys, l.roll, l.oct_value, l.from_label, l.from_note});
                 for (std::size_t i = 0; i < all.size(); ++i) {
                     INFO("part " << i);
                     CHECK(all[i].x >= 0);
@@ -476,7 +485,8 @@ TEST_CASE("hum preview: learn actions, their words, and what a CC sets", "[ui][h
         const auto name = pun::ui::hum_action_name(c);
         CHECK(pun::ui::parse_hum_action(name) == c);
         CHECK(pun::ui::app_action_words(name).known);
-        CHECK(pun::ui::is_hum_value_action(name) == (c != HumCtl::keep && c != HumCtl::again));
+        CHECK(pun::ui::is_hum_value_action(name) ==
+              (c != HumCtl::keep && c != HumCtl::again && c != HumCtl::track_sound));
     }
     CHECK_FALSE(pun::ui::parse_hum_action("hum"));
     CHECK(pun::ui::app_action_words("hum_strength").text == "HUM STRENGTH");
@@ -490,43 +500,130 @@ TEST_CASE("hum preview: learn actions, their words, and what a CC sets", "[ui][h
     const auto l = pun::ui::layout_hum_panel(960, 444);
     CHECK(pun::ui::hum_ctl_at(l, l.keep.x + 5, l.keep.y + 5) == HumCtl::keep);
     CHECK(pun::ui::hum_ctl_at(l, l.roots[7].x + 5, l.roots[7].y + 5) == HumCtl::root);
+    CHECK(pun::ui::hum_ctl_at(l, l.track_sound.x + 5, l.track_sound.y + 5) == HumCtl::track_sound);
     CHECK_FALSE(pun::ui::hum_ctl_at(l, l.roll.x + 5, l.roll.y + 5));
 }
 
-TEST_CASE("hum preview: TO CLIP in SHAPE for a sample in KEYS, where SLICES has its own", "[ui][hum][shape]")
+TEST_CASE("hum panel: SHAPE has no HUM TO CLIP; its TIME readouts are in their place, SLICES keeps its TO CLIP",
+          "[ui][hum][shape]")
 {
     const auto i = [](ShapeCtl c) { return static_cast<std::size_t>(c); };
     pun::ui::ShapeSoundView slices;
     slices.slices = true;
-    pun::ui::ShapeSoundView osc;
-    osc.osc = true;
-    pun::ui::ShapeSoundView keymap;
-    keymap.keymap = true;
     for (const auto& [w, h] : {std::pair{960, 372}, std::pair{1440, 652}}) {
         const auto area = pun::ui::layout_shape(w, h, false).controls;
         const auto keys = pun::ui::layout_shape_controls(area, 0);
         const auto sl = pun::ui::layout_shape_controls(area, 0, pun::ui::EnvView::amp, slices);
-        CHECK(keys.shown[i(ShapeCtl::hum_to_clip)]);
-        CHECK(keys.rects[i(ShapeCtl::hum_to_clip)].x == sl.rects[i(ShapeCtl::slice_to_clip)].x);
-        CHECK(keys.rects[i(ShapeCtl::hum_to_clip)].y == sl.rects[i(ShapeCtl::slice_to_clip)].y);
-        CHECK(keys.rects[i(ShapeCtl::hum_to_clip)].h == pun::ui::shape_ctl::label_h + 44);
-        CHECK_FALSE(sl.shown[i(ShapeCtl::hum_to_clip)]);
+        CHECK(keys.shown[i(ShapeCtl::time_readout)]);
+        CHECK_FALSE(keys.shown[i(ShapeCtl::slice_to_clip)]);
+        CHECK(sl.shown[i(ShapeCtl::slice_to_clip)]);
+        CHECK(sl.rects[i(ShapeCtl::slice_to_clip)].x == keys.rects[i(ShapeCtl::time_readout)].x);
     }
-    CHECK_FALSE(pun::ui::shape_ctl_in_view(ShapeCtl::hum_to_clip, pun::ui::EnvView::amp, osc));
-    CHECK_FALSE(pun::ui::shape_ctl_in_view(ShapeCtl::hum_to_clip, pun::ui::EnvView::amp, keymap));
-    const auto with = pun::ui::shape_ctl_states(zone_of(hum(1.0, melody)), {}, {});
-    CHECK(with[i(ShapeCtl::hum_to_clip)].text == "TO CLIP");
-    CHECK(with[i(ShapeCtl::hum_to_clip)].reason.empty());
-    CHECK(pun::ui::shape_ctl_states({}, {}, {})[i(ShapeCtl::hum_to_clip)].reason == "NO SOUND");
-    CHECK(pun::ui::shape_action_name(ShapeCtl::hum_to_clip) == "shape_hum_to_clip");
-    CHECK_FALSE(pun::ui::is_shape_value_action("shape_hum_to_clip"));
-    CHECK(pun::ui::app_action_words("shape_hum_to_clip").known);
-    // The readouts it took the place of, as one line.
-    CHECK(pun::ui::time_line_text("SPEED 1.000 X\n8.00 S  4.00 BARS\nPITCH +0.00 ST") ==
-          "SPEED 1.000 X  8.00 S  4.00 BARS  PITCH +0.00 ST");
-    CHECK(pun::ui::time_line_text("SPEED 1.000 X\n8.00 S  4.00 BARS\nPITCH +0.00 ST", true) ==
-          "SPEED 1.000 X  PITCH +0.00 ST");
-    CHECK(pun::ui::time_line_text("").empty());
+    for (std::size_t c = 0; c < pun::ui::shape_ctl_count; ++c) {
+        CHECK(pun::ui::shape_action_name(static_cast<ShapeCtl>(c)) != "shape_hum_to_clip");
+    }
+    CHECK_FALSE(pun::ui::parse_shape_action("shape_hum_to_clip"));
+
+    // A saved mapping loses its binding, and only that.
+    namespace e = pun::engine;
+    e::Mapping m;
+    m.bindings.push_back({"midi:ch1:note:36", e::app_action("shape_hum_to_clip")});
+    m.bindings.push_back({"midi:ch1:note:37", e::app_action("shape_slice_to_clip")});
+    m.bindings.push_back({"midi:ch1:note:38", e::app_action("clip_hum")});
+    REQUIRE(pun::ui::drop_hum_to_clip_actions(m) == 1);
+    REQUIRE(m.bindings.size() == 2);
+    CHECK(m.bindings[0].action.app == "shape_slice_to_clip");
+    CHECK(m.bindings[1].action.app == "clip_hum");
+    CHECK(pun::ui::drop_hum_to_clip_actions(m) == 0);
+    CHECK(pun::ui::app_action_words("clip_hum").text == "CLIP HUM");
+    CHECK(pun::ui::app_action_words("clip_hum").known);
+}
+
+TEST_CASE("hum panel: TRACK SOUND with nothing to read says why, and follows the track selected", "[ui][hum]")
+{
+    const auto track = [](std::size_t t, const SamplerZone& z) {
+        const std::string label = "T0" + std::to_string(t + 1);
+        return pun::ui::HumTrackSound{t, label, pun::ui::hum_source_of(z, SoundSlot::a, label + " TAKE")};
+    };
+    const auto sung = track(0, zone_of(hum(2.0, melody)));
+    const auto breath = track(1, zone_of(hum(2.0, {})));
+    const auto empty = track(2, SamplerZone{});
+    const auto osc = track(3, pun::ui::with_osc(SamplerZone{}, SoundSlot::a));
+
+    HumPreview p;
+    CHECK_FALSE(p.follows(sung)); // closed
+    CHECK(pun::ui::hum_from_note(p, sung).empty());
+    p.open_track(empty, 120.0, 4);
+    CHECK(p.phase() == HumPhase::nothing);
+    CHECK(p.is_open());
+    CHECK_FALSE(p.can_keep());
+    CHECK(pun::ui::hum_status_text(p) == "NOTHING TO READ");
+    CHECK(pun::ui::hum_hint(p)[0] == "THERE IS NO SOUND HERE YET");
+    CHECK_FALSE(pun::ui::hum_hint(p)[1].empty());
+    CHECK_FALSE(p.update(90.0, 3)); // the set's tempo and meter change nothing
+    (void)p.set_choices({HumScale::minor, 2, 1, 0.5});
+    CHECK(p.phase() == HumPhase::nothing);
+    CHECK_FALSE(p.follows(empty));
+    CHECK(p.follows(osc));
+    CHECK(p.follows(sung));
+    auto loaded = sung; // this track got a recording
+    loaded.track = empty.track;
+    CHECK(p.follows(loaded));
+    p.open_track(osc, 120.0, 4);
+    CHECK(p.reason() == "AN OSCILLATOR HAS NO RECORDING TO FIND NOTES IN");
+    (void)p.set_choices({});
+
+    // Notes found stay; the note beside TRACK SOUND names the other track.
+    p.open_track(sung, 120.0, 4);
+    CHECK(p.reason().empty());
+    CHECK_FALSE(p.follows(osc)); // finding
+    find(p);
+    REQUIRE(p.phase() == HumPhase::notes);
+    CHECK(p.read_track() == std::size_t{0});
+    CHECK(p.read_label() == "T01");
+    CHECK_FALSE(p.follows(osc));
+    CHECK_FALSE(p.follows(breath));
+    CHECK(pun::ui::hum_from_note(p, sung).empty());
+    CHECK(pun::ui::hum_from_note(p, breath) == "T02 IS SELECTED: TAP TRACK SOUND TO READ IT");
+    CHECK(pun::ui::hum_from_note(p, osc) == "T04 IS SELECTED: AN OSCILLATOR HAS NO RECORDING TO FIND NOTES IN");
+
+    // No notes found: nothing to lose, another track is read.
+    p.open_track(breath, 120.0, 4);
+    find(p);
+    REQUIRE(p.phase() == HumPhase::no_notes);
+    CHECK_FALSE(p.follows(breath));
+    CHECK(p.follows(sung));
+    // A recording not read from a track (SING, issue #357) never follows.
+    p.open(*breath.from.source, 120.0, 4);
+    find(p);
+    REQUIRE(p.phase() == HumPhase::no_notes);
+    CHECK_FALSE(p.follows(sung));
+    p.close();
+    CHECK_FALSE(p.read_track());
+}
+
+TEST_CASE("hum panel: the FROM row, as it is and with SING", "[ui][hum]")
+{
+    for (const int width : {960, 1440}) {
+        INFO(width);
+        const auto now = pun::ui::layout_hum_panel(width, 444);
+        CHECK(now.sing.empty());
+        CHECK(now.sing_bars[0].empty());
+        CHECK(now.track_sound.x == now.scales[0].x); // under nothing missing: in line with the rows below
+        const auto sing = pun::ui::layout_hum_panel(width, 444, true);
+        CHECK(sing.roll.y == now.roll.y);
+        std::vector<pun::ui::Rect> row{sing.sing};
+        row.insert(row.end(), sing.sing_bars.begin(), sing.sing_bars.end());
+        row.push_back(sing.track_sound);
+        for (std::size_t i = 0; i < row.size(); ++i) {
+            CHECK(row[i].w >= 44);
+            CHECK(row[i].h >= 44);
+            CHECK(row[i].y == sing.from_label.y);
+            CHECK(row[i].x >= (i == 0 ? sing.from_label.right() : row[i - 1].right()));
+        }
+        CHECK(sing.from_note.x >= sing.track_sound.right());
+        CHECK(sing.from_note.w >= 200);
+    }
 }
 
 TEST_CASE("hum preview: the demo states", "[ui][hum]")

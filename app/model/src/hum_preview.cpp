@@ -115,8 +115,12 @@ std::string hum_oct_text(int octaves)
 
 HumSourceOf hum_source_of(const engine::SamplerZone& zone, SoundSlot slot, std::string name)
 {
-    const ShapeSound s = shape_sound(zone, slot);
     HumSourceOf out;
+    if (engine::speech_of(zone, slot) != nullptr) { // issue #350: spoken from its text
+        out.reason = "SPEECH IS MADE FROM ITS TEXT: IT HAS NO RECORDING TO FIND NOTES IN";
+        return out;
+    }
+    const ShapeSound s = shape_sound(zone, slot);
     if (!s.present) {
         out.reason = "THERE IS NO SOUND HERE YET";
         return out;
@@ -280,12 +284,39 @@ bool HumFinder::wait(std::chrono::milliseconds timeout) const
 void HumPreview::open(HumSource source, double set_tempo_bpm, std::uint32_t beats_per_bar)
 {
     source_ = std::move(source);
+    reason_.clear();
+    read_track_.reset();
+    read_label_.clear();
     set_tempo_ = set_tempo_bpm;
     meter_ = beats_per_bar;
     take_ = {};
     clip_ = {};
     phase_ = HumPhase::finding;
     finder_.start(source_);
+}
+
+void HumPreview::open_track(HumTrackSound sound, double set_tempo_bpm, std::uint32_t beats_per_bar)
+{
+    if (sound.from.source) {
+        open(std::move(*sound.from.source), set_tempo_bpm, beats_per_bar);
+    } else {
+        close();
+        set_tempo_ = set_tempo_bpm;
+        meter_ = beats_per_bar;
+        reason_ = std::move(sound.from.reason);
+        phase_ = HumPhase::nothing;
+    }
+    read_track_ = sound.track;
+    read_label_ = std::move(sound.label);
+}
+
+bool HumPreview::follows(const HumTrackSound& selected) const
+{
+    if (phase_ == HumPhase::nothing) {
+        return selected.from.source || read_track_ != selected.track || reason_ != selected.from.reason ||
+               read_label_ != selected.label;
+    }
+    return phase_ == HumPhase::no_notes && read_track_ && *read_track_ != selected.track;
 }
 
 bool HumPreview::update(double set_tempo_bpm, std::uint32_t beats_per_bar)
@@ -303,7 +334,7 @@ bool HumPreview::update(double set_tempo_bpm, std::uint32_t beats_per_bar)
         make_clip();
         return true;
     }
-    if (song && phase_ != HumPhase::finding) {
+    if (song && (phase_ == HumPhase::notes || phase_ == HumPhase::no_notes)) {
         make_clip();
         return true;
     }
@@ -315,6 +346,9 @@ void HumPreview::close() noexcept
     phase_ = HumPhase::closed;
     finder_.cancel();
     source_ = {};
+    reason_.clear();
+    read_track_.reset();
+    read_label_.clear();
     take_ = {};
     clip_ = {};
 }
@@ -389,6 +423,7 @@ std::string hum_status_text(const HumPreview& p)
 {
     switch (p.phase()) {
     case HumPhase::closed: break;
+    case HumPhase::nothing: return "NOTHING TO READ";
     case HumPhase::finding: return "FINDING THE NOTES...";
     case HumPhase::notes: return notes_and_bars(p.clip(), p.settings().beats_per_bar);
     case HumPhase::no_notes: return "NO NOTES FOUND";
@@ -398,6 +433,9 @@ std::string hum_status_text(const HumPreview& p)
 
 std::array<std::string, 2> hum_hint(const HumPreview& p)
 {
+    if (p.phase() == HumPhase::nothing) {
+        return {p.reason(), "SELECT A TRACK WITH A RECORDING, OR LOAD ONE HERE."};
+    }
     if (p.phase() != HumPhase::no_notes) {
         return {};
     }
@@ -406,6 +444,17 @@ std::array<std::string, 2> hum_hint(const HumPreview& p)
     }
     return {"IT TAKES ONE VOICE, ONE NOTE AT A TIME: NO CHORDS, NO DRUMS.",
             "HUM OR SING CLOSE TO THE MICROPHONE AND HOLD EACH NOTE A LITTLE."};
+}
+
+std::string hum_from_note(const HumPreview& p, const HumTrackSound& selected)
+{
+    if (!p.is_open() || p.phase() == HumPhase::nothing || p.read_track() == selected.track) {
+        return {};
+    }
+    if (!selected.from.source) {
+        return selected.label + " IS SELECTED: " + selected.from.reason;
+    }
+    return p.read_track() ? selected.label + " IS SELECTED: TAP TRACK SOUND TO READ IT" : std::string{};
 }
 
 std::string hum_kept_text(const engine::ClipContents& clip, std::uint32_t beats_per_bar)
@@ -423,7 +472,7 @@ Rect hum_panel_bounds(const FrameLayout& f, int height) noexcept
     return {f.column.x, top, f.column.w, std::max(0, bottom - top)};
 }
 
-HumPanelLayout layout_hum_panel(int width, int height) noexcept
+HumPanelLayout layout_hum_panel(int width, int height, bool sing) noexcept
 {
     using namespace hum_panel;
     HumPanelLayout l;
@@ -431,6 +480,27 @@ HumPanelLayout layout_hum_panel(int width, int height) noexcept
     const int status_w = std::min(w / 2, 300);
     l.title = {pad, pad / 2, w - status_w, header_h};
     l.status = {pad + w - status_w, pad / 2, status_w, header_h};
+    // FROM, under the header.
+    const int from_y = l.title.bottom() + 2;
+    {
+        int x = pad + label_w;
+        const auto next = [&](int wide) {
+            const Rect r{x, from_y, wide, line_h};
+            x += wide + gap;
+            return r;
+        };
+        l.from_label = {pad, from_y, label_w, line_h};
+        if (sing) {
+            l.sing = next(sing_w);
+            for (auto& bars : l.sing_bars) {
+                bars = next(sing_bars_w);
+            }
+            x += 2 * gap;
+        }
+        l.track_sound = next(track_sound_w);
+        x += gap;
+        l.from_note = {x, from_y, std::max(0, pad + w - x), line_h};
+    }
     // From the bottom: the last row, ROOT, SCALE; the roll has the rest.
     int y = height - pad - last_h;
     {
@@ -463,7 +533,7 @@ HumPanelLayout layout_hum_panel(int width, int height) noexcept
     y -= gap + line_h;
     l.scale_label = {pad, y, label_w, line_h};
     spread(y, l.scales);
-    const int top = l.title.bottom() + 2;
+    const int top = from_y + line_h + gap;
     const int h = std::max(0, y - gap - top);
     l.keys = {pad, top, keys_w, h};
     l.roll = {pad + keys_w, top, std::max(0, w - keys_w), h};
@@ -546,7 +616,8 @@ HumRoll hum_roll(const HumPreview& p, const Rect& roll)
 namespace {
 
 constexpr std::array<std::string_view, hum_ctl_count> action_names{"hum_scale",    "hum_root", "hum_oct",
-                                                                   "hum_strength", "hum_keep", "hum_again"};
+                                                                   "hum_strength", "hum_keep", "hum_again",
+                                                                   "hum_track_sound"};
 
 Rect around(const Rect& a, const Rect& b) noexcept
 {
@@ -575,7 +646,7 @@ std::optional<HumCtl> parse_hum_action(std::string_view name) noexcept
 bool is_hum_value_action(std::string_view name) noexcept
 {
     const auto c = parse_hum_action(name);
-    return c && *c != HumCtl::keep && *c != HumCtl::again;
+    return c && *c != HumCtl::keep && *c != HumCtl::again && *c != HumCtl::track_sound;
 }
 
 HumChoices with_hum_value(HumChoices c, HumCtl ctl, float normal) noexcept
@@ -590,9 +661,17 @@ HumChoices with_hum_value(HumChoices c, HumCtl ctl, float normal) noexcept
     case HumCtl::strength: c.strength = std::round(v * 100.0) / 100.0; break;
     case HumCtl::keep:
     case HumCtl::again:
+    case HumCtl::track_sound:
     case HumCtl::count: break;
     }
     return c;
+}
+
+std::size_t drop_hum_to_clip_actions(engine::Mapping& mapping)
+{
+    return std::erase_if(mapping.bindings, [](const engine::Binding& b) {
+        return b.action.type == engine::ActionType::app && b.action.app == "shape_hum_to_clip";
+    });
 }
 
 Rect hum_ctl_rect(const HumPanelLayout& l, HumCtl ctl) noexcept
@@ -604,6 +683,7 @@ Rect hum_ctl_rect(const HumPanelLayout& l, HumCtl ctl) noexcept
     case HumCtl::strength: return l.strength;
     case HumCtl::keep: return l.keep;
     case HumCtl::again: return l.again;
+    case HumCtl::track_sound: return l.track_sound;
     case HumCtl::count: break;
     }
     return {};
@@ -638,6 +718,9 @@ std::optional<HumDemo> parse_hum_demo(std::string_view name) noexcept
     }
     if (name == "finding") {
         return HumDemo{S::finding};
+    }
+    if (name == "track") {
+        return HumDemo{S::track};
     }
     return std::nullopt;
 }

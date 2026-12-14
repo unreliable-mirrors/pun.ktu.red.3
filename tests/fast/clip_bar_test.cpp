@@ -93,13 +93,20 @@ TEST_CASE("clip bar: the layout keeps 44 px targets at 1280 and 1920 at every he
                 CHECK(t.h == pun::ui::min_target_px);
                 CHECK(inside(t, width, 220));
             }
-            for (const auto& r : {l.name, l.share, l.launch_q, l.new_clip, l.keep, l.recent, l.rec, l.add_last, l.mode,
+            for (const auto& r : {l.name, l.share, l.launch_q, l.hum, l.new_clip, l.keep, l.recent, l.rec, l.add_last, l.mode,
                                   l.input_q, l.undo, l.redo}) {
                 CHECK(inside(r, width, 220));
                 CHECK(r.w >= pun::ui::min_target_px);
                 CHECK(r.h >= pun::ui::min_target_px);
             }
             CHECK_FALSE(overlaps(l.share, l.new_clip));
+            // HUM (issue #360): over RECENT, beside LAUNCH Q.
+            CHECK(l.hum.x >= l.launch_q.right());
+            CHECK(l.launch_q.x >= l.share.right());
+            CHECK(l.hum.x == l.recent.x);
+            CHECK(l.hum.right() == l.name.right());
+            CHECK(l.hum.bottom() <= l.recent.y);
+            CHECK(l.info.bottom() <= l.hum.y);
             CHECK_FALSE(overlaps(l.rec, l.undo_line));
             CHECK_FALSE(overlaps(l.mode, l.undo));
             CHECK(l.cell(2, 0).bottom() <= 220 - pun::ui::clip_bar::pad);
@@ -121,6 +128,9 @@ TEST_CASE("clip bar: the layout keeps 44 px targets at 1280 and 1920 at every he
         REQUIRE_FALSE(grown.lane.empty());
         CHECK(grown.lane.bottom() <= 400 - pun::ui::clip_bar::pad);
         CHECK(grown.lane.y >= grown.cell(4, 0).bottom());
+        CHECK(inside(grown.hum, width, 400));
+        CHECK(grown.hum.w >= pun::ui::min_target_px);
+        CHECK(grown.hum.h >= pun::ui::min_target_px);
         CHECK(inside(grown.lane_toggle, width, 400));
         CHECK(grown.lane_toggle.h >= pun::ui::min_target_px);
         const auto six = pun::ui::layout_clip_bar(width, BottomHeight::grown, 16, false);
@@ -130,11 +140,13 @@ TEST_CASE("clip bar: the layout keeps 44 px targets at 1280 and 1920 at every he
         // 64: the name, the overview lane, REC, + ADD LAST and HEIGHT.
         const auto folded = pun::ui::layout_clip_bar(width, BottomHeight::folded);
         CHECK(folded.rows == 0);
-        for (const auto& r : {folded.name, folded.overview, folded.rec, folded.add_last, folded.height_tile}) {
+        for (const auto& r : {folded.name, folded.overview, folded.hum, folded.rec, folded.add_last, folded.height_tile}) {
             CHECK(inside(r, width, 64));
             CHECK(r.h >= pun::ui::min_target_px);
+            CHECK(r.w >= pun::ui::min_target_px);
         }
-        CHECK(folded.overview.right() <= folded.rec.x);
+        CHECK(folded.overview.right() <= folded.hum.x);
+        CHECK(folded.hum.right() <= folded.rec.x);
         CHECK(folded.rec.right() <= folded.add_last.x);
         CHECK(folded.add_last.right() <= folded.height_tile.x);
         CHECK(folded.overview.w > 400);
@@ -403,6 +415,7 @@ TEST_CASE("clip bar: text, pages, CLEAR ALL, the undo line and a copy's line", "
         names.insert(std::string(name));
     }
     CHECK(names.size() == pun::ui::clip_bar_action_count);
+    CHECK(pun::ui::clip_bar_action_name(pun::ui::ClipBarAction::hum) == "clip_hum");
     CHECK_FALSE(pun::ui::parse_clip_bar_action("clip_nothing"));
     CHECK(pun::ui::header_action(pun::ui::ClipHeaderTile::page) == pun::ui::ClipBarAction::follow);
 }

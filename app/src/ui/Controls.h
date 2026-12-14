@@ -298,6 +298,7 @@ public:
     void set_detail(const juce::String& detail);
     [[nodiscard]] const juce::String& detail() const noexcept { return detail_; }
     void set_selected(bool selected);
+    [[nodiscard]] bool selected() const noexcept { return selected_; }
     void set_dashed(bool dashed); // + ADD
     // The text's size (15 px; issue #259: 12 for the modulator type squares
     // at 44 px).

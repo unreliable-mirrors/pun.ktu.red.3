@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// HUM TO CLIP through a real window (issue #356, ADR 0375): TO CLIP in SHAPE
-// asks for the preview on the sound shown; SCALE, OCT and STRENGTH change
+// The HUM panel through a real window (issues #356, #360; ADR 0375, 0385):
+// HUM on the CLIP BAR, at every height, and a learned clip_hum open it on the
+// selected track's sound, or with the reason it can't be read; SCALE, OCT and STRENGTH change
 // the notes and are written to the settings file; AGAIN writes no clip (and
 // records again where it can); KEEP makes the CLIP BAR's clip; a learned
 // control and learn mode. Nothing takes the keyboard focus.
 
+#include "ClipBar.h"
 #include "HumPanel.h"
-#include "Shape.h"
-#include "ShapeControls.h"
 
 #include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 #include "support/temp_path.hpp"
 
 #include <pun/engine/engine.hpp>
+#include <pun/ui/shape_controls.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -28,11 +29,11 @@
 #include <string>
 #include <vector>
 
+using pun::app::ClipBarComponent;
+using pun::app::ClipPart;
 using pun::app::HumPanel;
-using pun::app::ShapeComponent;
-using pun::ui::ShapeCtl;
 
-TEST_CASE("hum panel ui: TO CLIP, the choices, AGAIN, KEEP, learn", "[ui][hum][desktop]")
+TEST_CASE("hum panel ui: HUM on the CLIP BAR, FROM, the choices, AGAIN, KEEP, learn", "[ui][hum][desktop]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::engine::Engine engine;
@@ -47,23 +48,32 @@ TEST_CASE("hum panel ui: TO CLIP, the choices, AGAIN, KEEP, learn", "[ui][hum][d
     const auto folder = pun::test::unique_temp_path("hum-ui");
     const auto settings = folder / "hum-settings.txt";
     juce::Component window;
-    ShapeComponent shape(model);
+    ClipBarComponent bar(model);
     HumPanel panel(model);
     panel.set_settings_file(settings);
     pun::ui::LearnSession learn;
     panel.set_learn(&learn);
-    window.setSize(960, 372 + 444);
-    shape.setBounds(0, 0, 960, 372);
-    panel.setBounds(0, 372, 960, 444);
-    window.addAndMakeVisible(shape);
+    // 1280's CLIP BAR under the panel.
+    window.setSize(1096, 444 + 220);
+    panel.setBounds(0, 0, 960, 444);
+    bar.setBounds(0, 444, 1096, 220);
+    window.addAndMakeVisible(bar);
     window.addChildComponent(panel);
     std::vector<juce::String> messages;
     panel.post_message = [&](const juce::String& text, pun::ui::MessageKind) { messages.push_back(text); };
-    panel.on_open_changed = [&](bool open) { panel.setVisible(open); };
-    std::optional<pun::ui::HumSourceOf> asked;
-    shape.on_hum_to_clip = [&](const pun::engine::SamplerZone& zone, pun::engine::SoundSlot slot) {
-        asked = pun::ui::hum_source_of(zone, slot, "T01 TAKE");
+    panel.on_open_changed = [&](bool open) {
+        panel.setVisible(open);
+        bar.set_hum_open(open);
     };
+    // As the frame does both.
+    panel.track_sound = [&] {
+        const auto& s = model.shape();
+        const std::string label = "T0" + std::to_string(s.track + 1);
+        return pun::ui::HumTrackSound{s.track, label,
+                                      pun::ui::hum_source_of(s.has_zone ? s.zone : pun::engine::SamplerZone{},
+                                                             pun::engine::SoundSlot::a, label + " TAKE")};
+    };
+    bar.on_hum = [&] { panel.is_open() ? panel.close() : panel.open_track_sound(); };
     pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
@@ -71,7 +81,7 @@ TEST_CASE("hum panel ui: TO CLIP, the choices, AGAIN, KEEP, learn", "[ui][hum][d
     double now = 0.0;
     const auto frame = [&] {
         now += 20.0;
-        shape.tick(model.update(now), now);
+        bar.tick(model.update(now), now);
         panel.tick();
     };
     frame();
@@ -100,14 +110,31 @@ TEST_CASE("hum panel ui: TO CLIP, the choices, AGAIN, KEEP, learn", "[ui][hum][d
             std::chrono::seconds(20)));
     };
 
-    auto* to_clip = shape.controls().control(ShapeCtl::hum_to_clip);
-    REQUIRE(to_clip != nullptr);
-    CHECK_FALSE(to_clip->unavailable());
-    click(*to_clip);
-    REQUIRE(asked);
-    REQUIRE(asked->source);
-    panel.open(*asked->source);
-    CHECK(panel.isVisible());
+    // The key at every height opens the panel on track 1's sound; again
+    // closes it.
+    auto* hum_key = bar.part(ClipPart::Kind::hum);
+    REQUIRE(hum_key != nullptr);
+    using pun::ui::BottomHeight;
+    for (const auto height : {BottomHeight::folded, BottomHeight::grown, BottomHeight::normal}) {
+        INFO(static_cast<int>(height));
+        const int h = static_cast<int>(height);
+        window.setSize(1096, 444 + h);
+        bar.setBounds(0, 444, 1096, h);
+        bar.set_height(height);
+        frame();
+        CHECK(hum_key->getWidth() >= 44);
+        CHECK(hum_key->getHeight() >= 44);
+        click(*hum_key);
+        CHECK(panel.isVisible());
+        CHECK(panel.preview().source().name == "T01 TAKE");
+        if (height != BottomHeight::normal) {
+            click(*hum_key);
+            CHECK_FALSE(panel.is_open());
+        }
+    }
+    CHECK(engine.clip_store().size() == 0);
+    CHECK(panel.track_sound_button().selected());
+    CHECK(panel.track_sound_button().detail() == "T01");
     CHECK(panel.again_button().detail() == "KEEPS NOTHING");
     found();
     REQUIRE(panel.preview().clip().notes.size() == 9);
@@ -124,7 +151,59 @@ TEST_CASE("hum panel ui: TO CLIP, the choices, AGAIN, KEEP, learn", "[ui][hum][d
     cc.value = 0.4f;
     panel.perform(pun::ui::HumCtl::strength, cc);
     CHECK(panel.preview().settings().strength == 0.4);
-    CHECK(panel.preview().analyses() == 1);
+    const auto analyses = panel.preview().analyses();
+
+    // Another track selected: the notes stay, FROM says what a tap does; a
+    // track without a recording can't take them away.
+    REQUIRE(model.publish_zone(1, z));
+    REQUIRE(model.publish_zone(2, pun::ui::with_osc(pun::engine::SamplerZone{}, pun::engine::SoundSlot::a)));
+    model.select_track(1);
+    frame();
+    frame();
+    CHECK(panel.preview().phase() == pun::ui::HumPhase::notes);
+    CHECK(panel.preview().read_track() == std::size_t{0});
+    CHECK(panel.from_note().startsWith("T02 IS SELECTED: TAP"));
+    model.select_track(2);
+    frame();
+    frame();
+    CHECK(panel.from_note().contains("OSCILLATOR"));
+    click(panel.track_sound_button());
+    CHECK(panel.preview().phase() == pun::ui::HumPhase::notes);
+    REQUIRE(messages.size() == 1);
+    CHECK(messages[0].contains("OSCILLATOR"));
+    messages.clear();
+    CHECK(panel.preview().analyses() == analyses);
+    model.select_track(1);
+    frame();
+    frame();
+    click(panel.track_sound_button());
+    CHECK(panel.preview().read_track() == std::size_t{1});
+    CHECK(panel.from_note().isEmpty());
+    found();
+
+    // Opened where there is nothing to read: the reason; it follows to a
+    // track that has a recording.
+    click(*hum_key);
+    CHECK_FALSE(panel.is_open());
+    model.select_track(2);
+    frame();
+    frame();
+    bar.perform(*pun::ui::parse_clip_bar_action("clip_hum"), true); // learned
+    frame();
+    CHECK(panel.isVisible());
+    CHECK(panel.preview().phase() == pun::ui::HumPhase::nothing);
+    CHECK(panel.preview().reason() == "AN OSCILLATOR HAS NO RECORDING TO FIND NOTES IN");
+    CHECK_FALSE(panel.track_sound_button().selected());
+    model.select_track(3); // nothing loaded
+    frame();
+    frame();
+    CHECK(panel.preview().phase() == pun::ui::HumPhase::nothing);
+    CHECK(panel.preview().reason() == "THERE IS NO SOUND HERE YET");
+    model.select_track(0);
+    frame();
+    frame();
+    CHECK(panel.preview().read_track() == std::size_t{0});
+    found();
 
     // AGAIN: no clip; the choices are in the file.
     click(panel.again_button());
@@ -140,19 +219,26 @@ TEST_CASE("hum panel ui: TO CLIP, the choices, AGAIN, KEEP, learn", "[ui][hum][d
     }
     // With something to record again (issue #357), AGAIN does.
     int again = 0;
-    panel.open(*asked->source, [&] { ++again; });
+    const auto take = *panel.track_sound().from.source;
+    panel.open(take, [&] { ++again; });
     CHECK(panel.again_button().detail() == "SING IT AGAIN");
     panel.again();
     CHECK(again == 1);
-    panel.open(*asked->source, [&] { ++again; });
+    panel.open(take, [&] { ++again; });
     panel.close(); // Esc: just closes
     CHECK(again == 1);
 
     // KEEP: the CLIP BAR's clip.
-    panel.open(*asked->source);
+    click(*hum_key);
     found();
     // Learn: a tap picks the part and doesn't act.
+    bar.set_learn(&learn);
     learn.start();
+    frame();
+    click(*hum_key);
+    CHECK(learn.marked() == "clip_hum");
+    click(panel.track_sound_button());
+    CHECK(learn.marked() == "hum_track_sound");
     frame();
     click(panel.keep_button());
     CHECK(learn.marked() == "hum_keep");
@@ -168,18 +254,6 @@ TEST_CASE("hum panel ui: TO CLIP, the choices, AGAIN, KEEP, learn", "[ui][hum][d
     CHECK(model.clip_bar().undo == 1);
     REQUIRE(messages.size() == 1);
     CHECK(messages[0].startsWith("HUM TO CLIP: "));
-
-    // A press where it can't run still asks, so the reason can be said.
-    asked.reset();
-    REQUIRE(model.publish_zone(0, pun::ui::with_osc(z, pun::engine::SoundSlot::a)));
-    frame();
-    frame();
-    pun::engine::AppAction press;
-    press.name = "shape_hum_to_clip";
-    press.pressed = true;
-    shape.perform(press);
-    REQUIRE(asked);
-    CHECK_FALSE(asked->source);
 
     CHECK_FALSE(window.hasKeyboardFocus(true));
     window.removeFromDesktop();

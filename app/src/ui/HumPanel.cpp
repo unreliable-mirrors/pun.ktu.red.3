@@ -72,6 +72,8 @@ HumPanel::HumPanel(ui::ViewModel& model)
         };
         add(*roots_[i], theme::green);
     }
+    track_button_.on_tap = [this] { open_track_sound(); };
+    add(track_button_, theme::lavender);
     const auto step = [this](int by) {
         auto c = preview_.choices();
         c.octaves += by;
@@ -155,6 +157,52 @@ void HumPanel::open(ui::HumSource source, std::function<void()> on_again)
     }
 }
 
+void HumPanel::open_track_sound()
+{
+    if (!track_sound) {
+        return;
+    }
+    auto sound = track_sound();
+    const auto phase = preview_.phase();
+    if (!sound.from.source && (phase == ui::HumPhase::finding || phase == ui::HumPhase::notes)) {
+        if (post_message) { // what was found stays
+            post_message("NO NOTES FROM " + str(sound.label) + ": " + str(sound.from.reason), ui::MessageKind::info);
+        }
+        return;
+    }
+    read(std::move(sound));
+}
+
+void HumPanel::read(ui::HumTrackSound sound)
+{
+    const auto& t = model_.state().transport;
+    const bool was_open = is_open();
+    on_again_ = {};
+    again_.set_detail("KEEPS NOTHING");
+    preview_.open_track(std::move(sound), t.tempo_bpm, t.set_beats_per_bar);
+    if (track_sound) {
+        show_from(track_sound());
+    }
+    refresh();
+    if (!was_open && on_open_changed) {
+        on_open_changed(true);
+    }
+}
+
+void HumPanel::show_from(const ui::HumTrackSound& selected)
+{
+    // Lit: what is shown came from it. Dim: the selected track has nothing to
+    // read. Under its name the track read, or the one a tap would read.
+    const bool read = preview_.phase() != ui::HumPhase::nothing && preview_.source().from == ui::HumFrom::track_sound;
+    track_button_.set_selected(read);
+    track_button_.set_dim(!selected.from.source && !read);
+    track_button_.set_detail(str(read && preview_.read_track() ? preview_.read_label() : selected.label));
+    if (const auto note = str(ui::hum_from_note(preview_, selected)); note != from_note_) {
+        from_note_ = note;
+        repaint(at(layout_.from_note));
+    }
+}
+
 void HumPanel::finish()
 {
     save_choices();
@@ -210,6 +258,14 @@ void HumPanel::tick()
     if (!is_open()) {
         return;
     }
+    if (track_sound) {
+        auto selected = track_sound();
+        if (preview_.follows(selected)) {
+            read(std::move(selected));
+        } else {
+            show_from(selected);
+        }
+    }
     juce::String key = "off";
     if (learning()) {
         key = "on|" + str(learn_->marked()) + "|" +
@@ -235,7 +291,12 @@ void HumPanel::perform(ui::HumCtl ctl, const engine::AppAction& action)
             set_choices(ui::with_hum_value(preview_.choices(), ctl, action.value));
         }
     } else if (action.pressed && !action.continuous) {
-        ctl == ui::HumCtl::keep ? keep() : again();
+        switch (ctl) {
+        case ui::HumCtl::keep: keep(); break;
+        case ui::HumCtl::again: again(); break;
+        case ui::HumCtl::track_sound: open_track_sound(); break;
+        default: break;
+        }
     }
 }
 
@@ -267,6 +328,7 @@ void HumPanel::resized()
     for (std::size_t i = 0; i < roots_.size(); ++i) {
         roots_[i]->setBounds(at(layout_.roots[i]));
     }
+    track_button_.setBounds(at(layout_.track_sound));
     oct_down_.setBounds(at(layout_.oct_down));
     oct_up_.setBounds(at(layout_.oct_up));
     strength_.setBounds(at(layout_.strength));
@@ -297,7 +359,9 @@ void HumPanel::paint(juce::Graphics& g)
             h.removeFromLeft(std::min(h.getWidth(), 16));
         };
         piece("HUM TO CLIP", theme::green, 18.0f);
-        piece(str(preview_.source().name), theme::lavender, 16.0f);
+        if (!preview_.source().name.empty()) {
+            piece(str(preview_.source().name), theme::lavender, 16.0f);
+        }
         g.setColour(colour_);
         g.fillRect(h.removeFromLeft(6).withSizeKeepingCentre(6, 18));
         h.removeFromLeft(6);
@@ -308,6 +372,12 @@ void HumPanel::paint(juce::Graphics& g)
              juce::Justification::centredRight);
     }
 
+    text(g, "From", at(layout_.from_label), theme::green, 14.0f);
+    if (from_note_.isNotEmpty()) {
+        g.setFont(theme::font(14.0f));
+        text_cache::draw_fitted(g, from_note_, at(layout_.from_note), juce::Justification::centredLeft, 2, 0.8f,
+                                theme::lavender);
+    }
     text(g, "Scale", at(layout_.scale_label), theme::green, 14.0f);
     text(g, "Root", at(layout_.root_label),
          preview_.choices().scale == engine::HumScale::off ? theme::dim(theme::green) : theme::green, 14.0f);
@@ -329,8 +399,9 @@ void HumPanel::paint(juce::Graphics& g)
                  juce::Justification::centred);
         } else {
             auto mid = area.reduced(16).withSizeKeepingCentre(area.getWidth() - 32, std::min(area.getHeight(), 100));
-            text(g, str(ui::hum_status_text(preview_)), mid.removeFromTop(40), theme::alarm, 24.0f,
-                 juce::Justification::centred);
+            const bool nothing = preview_.phase() == ui::HumPhase::nothing;
+            text(g, str(ui::hum_status_text(preview_)) + (nothing ? " ON " + str(preview_.read_label()) : juce::String()),
+                 mid.removeFromTop(40), nothing ? theme::lavender : theme::alarm, 24.0f, juce::Justification::centred);
             text(g, str(hint[0]), mid.removeFromTop(26), theme::lavender, 16.0f, juce::Justification::centred);
             text(g, str(hint[1]), mid.removeFromTop(26), theme::lavender, 16.0f, juce::Justification::centred);
         }

@@ -365,7 +365,7 @@ ClipBarComponent::ClipBarComponent(ui::ViewModel& model) : model_(model), colour
         addChildComponent(*parts_.back());
         return parts_.back().get();
     };
-    for (const Kind k : {Kind::name, Kind::info, Kind::share, Kind::launch_q, Kind::new_clip, Kind::keep, Kind::recent,
+    for (const Kind k : {Kind::name, Kind::info, Kind::share, Kind::launch_q, Kind::hum, Kind::new_clip, Kind::keep, Kind::recent,
                          Kind::ruler, Kind::rec, Kind::add_last, Kind::undo_line,
                          Kind::mode, Kind::input_q, Kind::undo, Kind::redo, Kind::lane_toggle, Kind::height,
                          Kind::overview}) {
@@ -414,6 +414,14 @@ void ClipBarComponent::set_height(ui::BottomHeight height)
     if (height != height_) {
         height_ = height;
         apply_layout();
+    }
+}
+
+void ClipBarComponent::set_hum_open(bool open)
+{
+    if (open != hum_open_) {
+        hum_open_ = open;
+        refresh(now_ms_);
     }
 }
 
@@ -480,6 +488,7 @@ void ClipBarComponent::apply_layout()
         case Kind::info: place(p.get(), layout_.info, !folded); break;
         case Kind::share: place(p.get(), layout_.share, !folded); break;
         case Kind::launch_q: place(p.get(), layout_.launch_q, !folded); break;
+        case Kind::hum: place(p.get(), layout_.hum, true); break;
         case Kind::new_clip: place(p.get(), layout_.new_clip, !folded); break;
         case Kind::keep: place(p.get(), layout_.keep, !folded); break;
         case Kind::recent: place(p.get(), layout_.recent, !folded); break;
@@ -798,6 +807,7 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
                (track_label ? track_label(s.selected) : juce::String());
     case Kind::share:
     case Kind::launch_q:
+    case Kind::hum:
     case Kind::new_clip:
     case Kind::keep:
     case Kind::recent:
@@ -813,6 +823,7 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
         switch (kind) {
         case Kind::share: f = {"Share", v.usage.linked ? "LINKED" : "COPY", v.usage.linked, none}; break;
         case Kind::launch_q: f = {"Launch Q", none ? "-" : str(ui::quantize_name(c->quantize)), false, none || v.locked}; break;
+        case Kind::hum: f = {"Melody", "HUM", hum_open_, false}; break;
         case Kind::new_clip: f = {"Clip", "NEW", false, false}; break;
         case Kind::keep: f = {"Clip", "KEEP", false, none || library_ == nullptr}; break;
         case Kind::recent: f = {"Library", "RECENT", recent_open_, false, false, recent_open_ ? 1 : 0}; break;
@@ -980,6 +991,7 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
     }
     case Kind::share:
     case Kind::launch_q:
+    case Kind::hum:
     case Kind::new_clip:
     case Kind::keep:
     case Kind::recent:
@@ -995,6 +1007,7 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         switch (kind) {
         case Kind::share: f = {"Share", v.usage.linked ? "LINKED" : "COPY", v.usage.linked, none}; break;
         case Kind::launch_q: f = {"Launch Q", none ? "-" : str(ui::quantize_name(c->quantize)), false, none || v.locked}; break;
+        case Kind::hum: f = {"Melody", "HUM", hum_open_, false}; break;
         case Kind::new_clip: f = {"Clip", "NEW", false, false}; break;
         case Kind::keep: f = {"Clip", "KEEP", false, none || library_ == nullptr}; break;
         case Kind::recent: f = {"Library", "RECENT", recent_open_, false, false, recent_open_ ? 1 : 0}; break;
@@ -1370,6 +1383,7 @@ std::optional<ClipBarAction> ClipBarComponent::action_of(const ClipPart& p) cons
     case Kind::name: return ClipBarAction::launch;
     case Kind::share: return ClipBarAction::share;
     case Kind::launch_q: return ClipBarAction::launch_q;
+    case Kind::hum: return ClipBarAction::hum;
     case Kind::new_clip: return ClipBarAction::new_clip;
     case Kind::keep: return ClipBarAction::keep;
     case Kind::recent: return ClipBarAction::recent;
@@ -1922,6 +1936,11 @@ void ClipBarComponent::act(ClipBarAction a)
     case A::height:
         if (on_height) {
             on_height();
+        }
+        break;
+    case A::hum:
+        if (on_hum) {
+            on_hum();
         }
         break;
     case A::lane: ui_.toggle_lane(); apply_layout(); break;

@@ -9,7 +9,8 @@
 // - The clip panel: the name (a tap launches the clip on the selected track
 //   at its quantize, or stops it there; a pending launch blinks), the info
 //   lines (who uses it, a copy's original, a clip kept from the track
-//   before), SHARE (COPY / LINKED), LAUNCH Q (GLOBAL, BAR, BEAT, NOW), NEW,
+//   before), SHARE (COPY / LINKED), LAUNCH Q (GLOBAL, BAR, BEAT, NOW), HUM
+//   (a melody sung or hummed as a new clip: the HUM panel, issue #360), NEW,
 //   KEEP and RECENT ▲ (RECENT CLIPS opens upward over the column).
 // - The grid (220, 400): a header of tools (ROWS, ▲ ▼, ◀ BARS 1.3–2.4 ▶ with
 //   FOLLOW (half a page a press, ADR 0190), STEP, LENGTH, ×2, SHIFT ◀ ▶, TRANS −1 +1, CLEAR ALL in two taps,
@@ -21,7 +22,7 @@
 //   recording), + ADD LAST (dashed, with what it would add), the undo line,
 //   ODUB / REPL, INPUT Q, UNDO, REDO, and at 400 the LANE switch.
 // - 64: the name, one overview lane of the whole clip (a tap unfolds to
-//   220), ● REC, + ADD LAST and HEIGHT.
+//   220), HUM, ● REC, + ADD LAST and HEIGHT.
 // - MIDI learn: every tile is an app action following the selected track
 //   (ui::ClipBarAction); while learning a tap picks one and the tags show.
 // No part takes keyboard focus (Control, 0102). The logic is in
@@ -52,7 +53,7 @@ class ClipBarComponent;
 class ClipPart final : public Control {
 public:
     enum class Kind {
-        name, info, share, launch_q, new_clip, keep, recent, header, ruler, rec, add_last, undo_line, mode, input_q,
+        name, info, share, launch_q, hum, new_clip, keep, recent, header, ruler, rec, add_last, undo_line, mode, input_q,
         undo, redo, lane_toggle, height, overview,
         grid, lane, // the rows and the lane: one part each, painting their elements
         label, cell, lane_label, lane_cell, hint // elements of grid and lane (not parts)
@@ -122,6 +123,10 @@ public:
     // The HEIGHT tile, and a tap on the folded lane (unfold to 220).
     std::function<void()> on_height;
     std::function<void()> on_unfold;
+    // HUM (issue #360, ADR 0385): the frame opens or closes the HUM panel,
+    // and tells the key whether it is open (lit).
+    std::function<void()> on_hum;
+    void set_hum_open(bool open);
     // The notes held at the input now (+ ROW takes the next one).
     void set_keys(std::vector<std::uint8_t> held);
     std::function<void(const juce::String&, ui::MessageKind)> post_message;
@@ -267,6 +272,7 @@ private:
     void element_up(const Element& el, const juce::MouseEvent& e, ui::PressGesture::Release release);
     RecentClipsOverlay recent_;
     bool recent_open_ = false;
+    bool hum_open_ = false;
     std::optional<ui::ClipBarDemo> demo_;
     juce::String learn_key_;
     std::size_t laid_cells_ = 0;

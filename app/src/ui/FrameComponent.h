@@ -155,7 +155,7 @@ public:
         // issue #160; implies --demo-chain=playing)
         std::string demo_export;
         // debug: the hum preview open on a made-up melody (--demo-hum=notes|
-        // minor|none|finding, issue #356)
+        // minor|none|finding, issue #356; track: on the selected track's sound)
         std::optional<ui::HumDemo> demo_hum;
         // debug, tests: exports go to this folder instead of the set's
         // exports folder (--export-folder=<path>)
@@ -213,8 +213,9 @@ public:
     // Issue #356 (ADR 0375): the hum preview's SCALE, ROOT, OCT and STRENGTH
     // kept in `settings_file` (empty: in memory only).
     void attach_hum(std::filesystem::path settings_file) { hum_panel_.set_settings_file(std::move(settings_file)); }
-    // Opens the preview on a recording (the live HUM, issue #357: `on_again`
-    // records once more). TO CLIP in SHAPE comes through open_hum_to_clip.
+    // Opens the panel on a recording (SING, issue #357: its HumSource with
+    // from = HumFrom::sing; `on_again` records once more). The CLIP BAR's HUM
+    // key comes through toggle_hum.
     void open_hum(ui::HumSource source, std::function<void()> on_again = {});
     [[nodiscard]] HumPanel& hum_panel() noexcept { return hum_panel_; }
     [[nodiscard]] bool export_open() const noexcept { return export_open_; }
@@ -334,9 +335,20 @@ private:
     void what_is_mapped(const engine::ControlEvent& e);
     void open_mappings();
     void open_licence(); // LICENCE... (issue #210)
-    void open_hum_to_clip(const engine::SamplerZone& zone, engine::SoundSlot slot); // issue #356
+    void toggle_hum(); // the CLIP BAR's HUM (issue #360): opens the panel, or closes it
+    [[nodiscard]] ui::HumTrackSound hum_track_sound();
     void raise_hum();
     [[nodiscard]] std::string take_clip_name(std::size_t engine_track) const;
+    // hum_track_sound's last answer, good until one of these changes.
+    struct HumSoundKey {
+        std::uint64_t serial = 0;
+        std::size_t track = 0;
+        engine::SoundSlot slot = engine::SoundSlot::a;
+        std::string label, name;
+        bool operator==(const HumSoundKey&) const = default;
+    };
+    std::optional<HumSoundKey> hum_sound_key_;
+    ui::HumSourceOf hum_sound_;
     std::string shown_control_; // WHAT'S MAPPED?'s control, while its line is fresh
     double shown_until_ms_ = 0.0;
     // An app action from the mapping (a learned control), to its block.

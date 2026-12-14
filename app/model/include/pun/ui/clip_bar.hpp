@@ -13,7 +13,7 @@
 // Heights (0056):
 //   64   one overview lane of every step of the whole clip (the loudest note
 //        per step, the playhead), the clip's name (a tap launches it), ● REC,
-//        + ADD LAST and the HEIGHT tile. A tap on the lane unfolds to 220.
+//        + ADD LAST, HUM and the HEIGHT tile. A tap on the lane unfolds to 220.
 //   220  the clip panel, the header of tools, a ruler, 3 rows of 16 steps
 //        (12 for triplets), and REC / + ADD LAST with the undo line.
 //   400  5 rows and a velocity lane (6 rows with the lane off). The bar
@@ -112,11 +112,14 @@ struct ClipBarLayout {
     BottomHeight height = BottomHeight::normal;
     // The clip panel: the name block (a tap launches or stops the clip on
     // the selected track), the info lines (usage, copy, launch), and its
-    // tiles: SHARE, LAUNCH Q / NEW, KEEP, RECENT ▲. At 64: the name only.
+    // tiles: SHARE, LAUNCH Q, HUM / NEW, KEEP, RECENT ▲. At 64: the name, and
+    // HUM beside REC. HUM (issue #360, ADR 0385) sits over RECENT, among the
+    // keys that make and keep clips, so none of them moved for it.
     Rect name;
     Rect info;
     Rect share;
     Rect launch_q;
+    Rect hum;
     Rect new_clip;
     Rect keep;
     Rect recent;
@@ -532,8 +535,9 @@ enum class ClipBarAction : std::uint8_t {
     rows, rows_up, rows_down, page_prev, page_next, follow, step, length,
     double_len, shift_left, shift_right, trans_down, trans_up, clear_all,
     mode, input_q, height, lane, recent_prev, recent_next, recent_load,
+    hum, // issue #360: opens and closes the HUM panel (ADR 0385)
 };
-inline constexpr std::size_t clip_bar_action_count = 31;
+inline constexpr std::size_t clip_bar_action_count = 32;
 [[nodiscard]] std::string_view clip_bar_action_name(ClipBarAction action) noexcept;
 [[nodiscard]] std::optional<ClipBarAction> parse_clip_bar_action(std::string_view name) noexcept;
 // The action of a header tile.

@@ -505,14 +505,16 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // SAVE SOUND (issue #194, ADR 0223): in SHAPE and the picker's header; the
     // box over the SOUND block asks for the name and the category.
     sound_in_.shape().on_save_sound = [this] { open_save_sound(); };
-    // HUM TO CLIP (issue #356, ADR 0375): TO CLIP in SHAPE opens the preview
-    // on that sound, under the TRACKS row.
-    sound_in_.shape().on_hum_to_clip = [this](const engine::SamplerZone& zone, engine::SoundSlot slot) {
-        open_hum_to_clip(zone, slot);
-    };
+    // HUM TO CLIP (issues #356, #360; ADR 0385): HUM on the CLIP BAR opens the
+    // panel under the TRACKS row, on the selected track's sound.
+    clip_bar_.on_hum = [this] { toggle_hum(); };
+    hum_panel_.track_sound = [this] { return hum_track_sound(); };
     hum_panel_.set_learn(&top_bar_.learn());
     hum_panel_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
-    hum_panel_.on_open_changed = [this](bool) { raise_hum(); };
+    hum_panel_.on_open_changed = [this](bool open) {
+        clip_bar_.set_hum_open(open);
+        raise_hum();
+    };
     // The keymap editor (issue #201, ADR 0233): EDIT KEYMAP in SHAPE opens it
     // over the SOUND block; open, the bottom row folds on a short window.
     sound_in_.shape().on_edit_keymap = [this](engine::SoundSlot slot) { open_keymap_editor(slot); };
@@ -1690,9 +1692,15 @@ void FrameComponent::tick()
         }
         if (options_.demo_hum && !demo_hum_opened_ && isShowing()) {
             demo_hum_opened_ = true;
-            hum_panel_.set_choices(ui::demo_hum_choices(*options_.demo_hum));
+            if (options_.demo_hum->state != ui::HumDemo::State::track) {
+                hum_panel_.set_choices(ui::demo_hum_choices(*options_.demo_hum));
+            }
             hum_panel_.hold_finding(options_.demo_hum->state == ui::HumDemo::State::finding);
-            open_hum(ui::demo_hum_source(*options_.demo_hum)); // debug: --demo-hum
+            if (options_.demo_hum->state == ui::HumDemo::State::track) {
+                hum_panel_.open_track_sound();
+            } else {
+                open_hum(ui::demo_hum_source(*options_.demo_hum)); // debug: --demo-hum
+            }
         }
         hum_panel_.tick();
         if (hum_panel_.isVisible()) { // a clip list opened meanwhile goes over it
@@ -2218,6 +2226,20 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
                                      + " binding(s) to MUTE MODE / SOLO MODE dropped (removed, ADR 0332)");
         }
     }
+    // Issue #360 (ADR 0385): HUM's TO CLIP is gone from SHAPE; a binding to it
+    // is dropped the same way (HUM is learned on the CLIP BAR: clip_hum).
+    {
+        engine::Mapping mapping = inputs.mapper().mapping();
+        if (const auto dropped = ui::drop_hum_to_clip_actions(mapping); dropped > 0) {
+            inputs.set_mapping(std::move(mapping));
+            if (mapping_file_ != juce::File()) {
+                (void)platform::save_mapping_file(inputs.mapper().mapping(), mapping_file_);
+            }
+            juce::Logger::writeToLog(juce::Time::getCurrentTime().toString(false, true, true, true) + "  input mapping: "
+                                     + juce::String(static_cast<int>(dropped))
+                                     + " binding(s) to SHAPE's HUM TO CLIP dropped (HUM is on the CLIP BAR, ADR 0385)");
+        }
+    }
     // Issue #128: a mapping saved before has no macro knobs; K1-K8 (CC 70-77)
     // are added, unless their CC patterns or actions are already bound.
     {
@@ -2726,14 +2748,30 @@ void FrameComponent::open_hum(ui::HumSource source, std::function<void()> on_aga
     hum_panel_.open(std::move(source), std::move(on_again));
 }
 
-void FrameComponent::open_hum_to_clip(const engine::SamplerZone& zone, engine::SoundSlot slot)
+void FrameComponent::toggle_hum()
 {
-    auto from = ui::hum_source_of(zone, slot, take_clip_name(model_.state().selected));
-    if (!from.source) {
-        post_message("NO TO CLIP: " + juce::String(from.reason), ui::MessageKind::info);
-        return;
+    if (hum_panel_.is_open()) {
+        hum_panel_.close(); // as Esc: nothing is written
+    } else {
+        hum_panel_.open_track_sound();
     }
-    open_hum(std::move(*from.source));
+}
+
+ui::HumTrackSound FrameComponent::hum_track_sound()
+{
+    // The selected track's sound, A or B as SHAPE's controls are on.
+    const auto& shape = model_.shape();
+    const auto target = sound_in_.shape().controls().target();
+    const auto slot = engine::has_sound(shape.zone, target) ? target : engine::SoundSlot::a;
+    const auto& custom = tracks_row_.track_list().custom_name(shape.track);
+    HumSoundKey key{shape.serial, shape.track, slot,
+                    track_label(shape.track).toStdString() + (custom.empty() ? "" : " " + custom),
+                    take_clip_name(shape.track)};
+    if (hum_sound_key_ != key) {
+        hum_sound_ = ui::hum_source_of(shape.has_zone ? shape.zone : engine::SamplerZone{}, slot, key.name);
+        hum_sound_key_ = std::move(key);
+    }
+    return {hum_sound_key_->track, hum_sound_key_->label, hum_sound_};
 }
 
 std::string FrameComponent::take_clip_name(std::size_t engine_track) const

@@ -3,12 +3,14 @@
 
 #pragma once
 
-// HUM TO CLIP's preview (issue #356; ADR 0375): the plain part, unit tested
-// without a window. The app's HumPanel draws it and passes the taps on.
+// HUM TO CLIP's preview (issues #356, #360; ADR 0375, 0385): the plain part,
+// unit tested without a window. The app's HumPanel draws it and passes the
+// taps on. The CLIP BAR's HUM key (clip_hum) opens it.
 //
 // - HumSource: the recording to turn into notes, and where its bars are.
-//   hum_source_of() makes one from a track's sound (TO CLIP in SHAPE); the
-//   live HUM (issue #357) fills one in for what it just recorded.
+//   hum_source_of() makes one from a track's sound (FROM: TRACK SOUND); the
+//   live HUM (SING, issue #357) fills one in for what it just recorded.
+// - HumTrackSound: what FROM's TRACK SOUND has to read on the selected track.
 // - HumPreview: the state. open() finds the notes once on a worker thread
 //   (engine::find_hum_notes); every change of SCALE, ROOT, OCT, STRENGTH,
 //   the tempo or the meter makes the clip again from them
@@ -22,6 +24,7 @@
 
 #include <pun/engine/clip.hpp>
 #include <pun/engine/hum_to_clip.hpp>
+#include <pun/engine/input_mapping.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
@@ -67,7 +70,14 @@ struct HumChoices {
 // ---------------------------------------------------------------------------
 // What is turned into notes
 
+// Where the melody comes from: the panel's FROM row (ADR 0385).
+enum class HumFrom : std::uint8_t {
+    sing,        // the input, recorded now (issue #357)
+    track_sound, // the recording in the selected track's sound
+};
+
 struct HumSource {
+    HumFrom from = HumFrom::track_sound;
     std::shared_ptr<const engine::Sample> sound;
     std::int64_t start = 0; // the frames looked at
     std::int64_t end = 0;
@@ -94,6 +104,13 @@ struct HumSourceOf {
     std::string reason;
 };
 [[nodiscard]] HumSourceOf hum_source_of(const engine::SamplerZone& zone, engine::SoundSlot slot, std::string name);
+
+// The selected track as TRACK SOUND finds it now.
+struct HumTrackSound {
+    std::size_t track = 0; // the engine's
+    std::string label;     // as the TRACKS row shows it: "T01 LEAD"
+    HumSourceOf from;
+};
 
 // The notes as the sound plays them (HumSource::heard): times through its
 // speed or stretch, pitches with a tape-style speed's shift.
@@ -139,6 +156,7 @@ private:
 
 enum class HumPhase : std::uint8_t {
     closed,
+    nothing,  // open with nothing to read: the track has no recording (reason())
     finding,  // the worker runs
     notes,    // a clip to keep
     no_notes, // nothing sung was found (or nothing inside the clip's bars)
@@ -148,6 +166,15 @@ class HumPreview {
 public:
     // Opens on `source` (replacing what is open) and starts the analysis.
     void open(HumSource source, double set_tempo_bpm, std::uint32_t beats_per_bar);
+    // TRACK SOUND: opens on the track's recording, or (it has none) with
+    // nothing to read and the reason.
+    void open_track(HumTrackSound sound, double set_tempo_bpm, std::uint32_t beats_per_bar);
+    // With `selected` the track selected now, whether the open preview should
+    // read it without being asked. What was found stays when another track is
+    // selected (that track is KEEP's destination); only with nothing to lose
+    // it follows: nothing to read (also when this track got a sound), or no
+    // notes found and another track selected.
+    [[nodiscard]] bool follows(const HumTrackSound& selected) const;
     // Once per frame: the analysis' result, the set's tempo and meter. True
     // when what shows changed.
     bool update(double set_tempo_bpm, std::uint32_t beats_per_bar);
@@ -158,6 +185,11 @@ public:
     [[nodiscard]] bool is_open() const noexcept { return phase_ != HumPhase::closed; }
     [[nodiscard]] bool can_keep() const noexcept { return phase_ == HumPhase::notes; }
     [[nodiscard]] const HumSource& source() const noexcept { return source_; }
+    // With nothing to read: why, in plain words.
+    [[nodiscard]] const std::string& reason() const noexcept { return reason_; }
+    // The track TRACK SOUND read (or found nothing on), and its label then.
+    [[nodiscard]] std::optional<std::size_t> read_track() const noexcept { return read_track_; }
+    [[nodiscard]] const std::string& read_label() const noexcept { return read_label_; }
     // As heard, unsnapped.
     [[nodiscard]] const engine::HumTake& take() const noexcept { return take_; }
     // What KEEP writes (its name the source's).
@@ -177,6 +209,9 @@ private:
     void make_clip();
     HumPhase phase_ = HumPhase::closed;
     HumSource source_;
+    std::string reason_;
+    std::optional<std::size_t> read_track_;
+    std::string read_label_;
     engine::HumTake take_;
     engine::ClipContents clip_;
     engine::HumClipSettings settings_;
@@ -195,10 +230,15 @@ engine::ClipId keep_hum_clip(ViewModel& model, HumPreview& preview);
 // ---------------------------------------------------------------------------
 // The words
 
-// "8 NOTES · 2 BARS" ("1 NOTE", "1 BAR"), "FINDING THE NOTES...", "NO NOTES FOUND".
+// "8 NOTES · 2 BARS" ("1 NOTE", "1 BAR"), "FINDING THE NOTES...", "NO NOTES
+// FOUND", "NOTHING TO READ".
 [[nodiscard]] std::string hum_status_text(const HumPreview& preview);
-// Under NO NOTES FOUND: what to try. Two lines (empty otherwise).
+// Under NO NOTES FOUND: what to try; under NOTHING TO READ: why, and what to
+// do. Two lines (empty otherwise).
 [[nodiscard]] std::array<std::string, 2> hum_hint(const HumPreview& preview);
+// Beside TRACK SOUND, while another track than the one read is selected:
+// "T02 BASS IS SELECTED: TAP TRACK SOUND TO READ IT", or why it can't be read.
+[[nodiscard]] std::string hum_from_note(const HumPreview& preview, const HumTrackSound& selected);
 // The message slot: "HUM TO CLIP: 8 NOTES · 2 BARS".
 [[nodiscard]] std::string hum_kept_text(const engine::ClipContents& clip, std::uint32_t beats_per_bar);
 
@@ -209,15 +249,18 @@ namespace hum_panel {
 inline constexpr int pad = 10;
 inline constexpr int header_h = 32;
 inline constexpr int gap = 6;
-inline constexpr int line_h = 44; // SCALE's and ROOT's rows
+inline constexpr int line_h = 44; // FROM's, SCALE's and ROOT's rows
 inline constexpr int last_h = 60; // OCT, STRENGTH, AGAIN, KEEP
-inline constexpr int label_w = 64; // "Scale", "Root", "Oct"
+inline constexpr int label_w = 64; // "From", "Scale", "Root", "Oct"
+inline constexpr int sing_w = 130;
+inline constexpr int sing_bars_w = 48; // 1, 2, 4, 8
+inline constexpr int track_sound_w = 220;
 inline constexpr int oct_button_w = 52;
 inline constexpr int oct_value_w = 56;
 inline constexpr int again_w = 150;
 inline constexpr int keep_w = 190;
 inline constexpr int keys_w = 40; // the roll's note names
-inline constexpr int min_h = 360; // what it takes at least, over the bottom row if need be
+inline constexpr int min_h = 410; // what it takes at least, over the bottom row if need be
 } // namespace hum_panel
 
 // In the frame: under the TRACKS row (the destination stays in view, as do
@@ -228,6 +271,13 @@ inline constexpr int min_h = 360; // what it takes at least, over the bottom row
 struct HumPanelLayout {
     Rect title;
     Rect status; // the number of notes and bars, at the right
+    // FROM (ADR 0385). SING and its bar count only with `sing`, else empty:
+    // TRACK SOUND starts the row then.
+    Rect from_label;
+    Rect sing;
+    std::array<Rect, 4> sing_bars{}; // 1, 2, 4, 8
+    Rect track_sound;
+    Rect from_note; // the rest of the row: hum_from_note
     Rect keys;   // the roll's note names
     Rect roll;
     Rect scale_label;
@@ -238,8 +288,9 @@ struct HumPanelLayout {
     Rect strength; // a horizontal slider, its label line inside
     Rect again, keep;
 };
-// In the panel's own coordinates.
-[[nodiscard]] HumPanelLayout layout_hum_panel(int width, int height) noexcept;
+// In the panel's own coordinates. `sing`: with SING in the FROM row (issue
+// #357 turns it on).
+[[nodiscard]] HumPanelLayout layout_hum_panel(int width, int height, bool sing = false) noexcept;
 
 // The roll over the clip's bars: a row per semitone, at least an octave.
 struct HumRoll {
@@ -267,15 +318,19 @@ struct HumRoll {
 
 // ---------------------------------------------------------------------------
 // MIDI learn: hum_scale, hum_root, hum_oct, hum_strength follow a CC
-// (value actions); hum_keep, hum_again are presses.
+// (value actions); hum_keep, hum_again, hum_track_sound are presses. The key
+// that opens the panel is the CLIP BAR's (clip_hum).
 
-enum class HumCtl : std::uint8_t { scale, root, oct, strength, keep, again, count };
+enum class HumCtl : std::uint8_t { scale, root, oct, strength, keep, again, track_sound, count };
 inline constexpr std::size_t hum_ctl_count = static_cast<std::size_t>(HumCtl::count);
 [[nodiscard]] std::string_view hum_action_name(HumCtl ctl) noexcept;
 [[nodiscard]] std::optional<HumCtl> parse_hum_action(std::string_view name) noexcept;
 [[nodiscard]] bool is_hum_value_action(std::string_view name) noexcept;
 // `choices` with the control at 0..1 of its range.
 [[nodiscard]] HumChoices with_hum_value(HumChoices choices, HumCtl ctl, float normal) noexcept;
+// ADR 0385: drops a mapping's bindings to TO CLIP's old place in SHAPE
+// ("shape_hum_to_clip", gone). Returns how many went.
+std::size_t drop_hum_to_clip_actions(engine::Mapping& mapping);
 // The part of the panel a learn tap at (x, y) picks.
 [[nodiscard]] std::optional<HumCtl> hum_ctl_at(const HumPanelLayout& layout, int x, int y) noexcept;
 // What a learned control's frame and tag go around.
@@ -283,9 +338,10 @@ inline constexpr std::size_t hum_ctl_count = static_cast<std::size_t>(HumCtl::co
 
 // ---------------------------------------------------------------------------
 // The demo (--demo-hum=notes|minor|none|finding): a made-up melody, "sung".
+// --demo-hum=track: the HUM key on the selected track's own sound.
 
 struct HumDemo {
-    enum class State : std::uint8_t { notes, minor, none, finding };
+    enum class State : std::uint8_t { notes, minor, none, finding, track };
     State state = State::notes;
 };
 [[nodiscard]] std::optional<HumDemo> parse_hum_demo(std::string_view name) noexcept;
