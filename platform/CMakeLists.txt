@@ -40,7 +40,7 @@ add_library(pun::platform ALIAS platform)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(platform PRIVATE src/instance_socket.cpp)
 elseif(WIN32)
-    target_sources(platform PRIVATE src/instance_pipe.cpp src/file_types.cpp) # issue #363: the .punk3 icon
+    target_sources(platform PRIVATE src/instance_pipe.cpp)
 endif()
 
 target_include_directories(platform PUBLIC
