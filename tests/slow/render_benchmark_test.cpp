@@ -73,9 +73,10 @@
 // into constant reduction. Every other row runs with both OFF. Gated.
 // Oscillator rows (issue #168; "osc"): cache with every voice a SAW
 // oscillator (ADR 0191) instead of the sample: no resampler, no cache. Gated.
-// SPEECH rows (issue #350, #351; "speech"), two per layout: "speech-tune",
-// MODE TUNE (grains, two octaves up: notes 52-83), and "speech-tape",
-// MODE ROBOT until it has its vocoder (plain reads). Both: cache with every voice a syllable of a
+// SPEECH rows (issue #350, #351, #352; "speech"), two per layout: "speech-tune",
+// MODE TUNE (grains, two octaves up: notes 52-83), and "speech-robot", MODE
+// ROBOT (a saw and the vocoder per voice, BLEND half, so that the plain
+// speech is read too). Both: cache with every voice a syllable of a
 // SPEECH sound (ADR 0374), its vowel held, instead of the sample: no cache,
 // moved reads, the hold's crossfades. Gated.
 // FM rows (issue #170; "fm"): cache with FM on every voice (ADR 0192: RATIO
@@ -325,7 +326,7 @@ struct Row {
             return "fm";
         }
         if (speech) {
-            return tune ? "speech-tune" : "speech-tape";
+            return tune ? "speech-tune" : "speech-robot";
         }
         if (osc) {
             return "osc";
@@ -613,6 +614,7 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
     }
     if (row.speech) { // issue #350: instead of the sample, no cache
         s->zone.speech = samples.speech(row.tune);
+        s->zone.speech_controls.blend = 0.5; // ROBOT (issue #352)
         s->zone.osc.oct = row.tune ? 2 : 0; // TUNE: notes 52-83, the range that is sung
     }
     if (row.fm) { // issue #170: FM on every voice, the default FM envelope (S 0.3)
@@ -1447,7 +1449,7 @@ std::vector<Row> benchmark_rows()
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().osc = true;
             // SPEECH (issue #350): 64 held syllables, every layout (the sample is
-            // ignored), read plain and in TUNE (issue #351). Gated.
+            // ignored), in ROBOT (issue #352) and in TUNE (issue #351). Gated.
             for (const bool tune : {false, true}) {
                 add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
                 rows.back().speech = true;
@@ -1737,8 +1739,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "pitch cache (issue #29)\n");
     std::printf("keys:     osc = cache with every voice a SAW oscillator instead of the sample (no cache, no "
                 "resampler; issue #168)\n");
-    std::printf("keys:     speech-tape, speech-tune = cache with every voice a held syllable of a SPEECH sound instead of "
-                "the sample (no cache): plain reads (ROBOT until its vocoder), MODE TUNE (issues #350, #351)\n");
+    std::printf("keys:     speech-robot, speech-tune = cache with every voice a held syllable of a SPEECH sound instead of "
+                "the sample (no cache): MODE ROBOT with BLEND half, MODE TUNE (issues #351, #352)\n");
     std::printf("keys:     fm = cache with FM on every voice: RATIO 2, AMOUNT 2, FEEDBACK 0.3, the default FM "
                 "envelope (issue #170)\n");
     std::printf("keys:     t16-fx = t16-c with 4 pass-through effects on every track's TRACK FX chain (issue #42)\n");

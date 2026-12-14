@@ -239,15 +239,16 @@ TEST_CASE("speech sound: the syllable wraps past the last, PHRASE says it all on
     CHECK_FALSE(q.sounding());
     CHECK(pun::test::all_zero(part(q.out, 48001, 60000)));
 
-    // ROBOT, until the vocoder (#352): an octave up is twice as fast. The key up cuts it.
+    // ROBOT (issue #352) says it at its own speed too, whatever the note. The key up cuts it.
     SamplerZone robot = speech_zone(SpeechWords::phrase);
     SpeechSettings settings = robot.speech->settings();
     settings.mode = SpeechMode::robot;
     robot.speech = SpeechSound::with_settings(robot.speech, settings);
     Pool r(robot);
     REQUIRE(r.on(72, 0) == KeySource::speech);
-    r.render(8000);
-    CHECK(tone_of(part(r.out, 1500, 4500)) == Approx(600.0).margin(10.0));
+    r.render(40000);
+    CHECK(r.sounding());
+    CHECK(pun::test::rms(part(r.out, 39000, 40000)) > 0.05); // the fourth syllable's vowel
     r.off(72);
     r.render(4000);
     CHECK_FALSE(r.sounding());

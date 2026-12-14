@@ -61,6 +61,8 @@ add_library(engine STATIC
     src/keymap.cpp
     src/speech_sound.cpp
     src/speech_pitch.cpp
+    src/speech_bands.cpp
+    src/vocoder.cpp
     src/engine_speech.cpp
     src/pitch_detect.cpp
     src/hum_to_clip.cpp

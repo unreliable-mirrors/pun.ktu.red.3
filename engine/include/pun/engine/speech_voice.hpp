@@ -19,9 +19,9 @@
 // depend on how a render is split.
 //
 // Time and pitch. next() reads the speech at `step` frames of speech per
-// frame: pitch, formants and speed move together, as a tape's. ROBOT (issue
-// #352) uses it as it is, at the speech's own speed, as the vocoder's
-// modulator (VoicePool::render_speech).
+// frame. ROBOT (issue #352, vocoder.hpp) uses it at the speech's own speed for
+// what is said as it is, or only moves on (pass()); places() tells the
+// vocoder where in the speech it is.
 //
 // TUNE (issue #351): next_tuned(). The same two heads, hold and fades are the
 // place in time, at the speech's own speed. Where the speech has no pitch
@@ -91,6 +91,7 @@ public:
         *this = SpeechReader{};
         const Sample& sample = speech.sample();
         pitch_ = &speech.pitch();
+        bands_ = &speech.bands();
         audio_ = sample.channel(0);
         audio_rate_ = sample.sample_rate();
         edge_ = audio_rate_ * edge_seconds;
@@ -152,6 +153,66 @@ public:
         return read_heads<false>(r, step, offset);
     }
 
+    // ROBOT: a frame on without reading it.
+    void pass(double step) noexcept
+    {
+        step_ = step;
+        advance(now_, step);
+        if (fade_left_ > 0) {
+            advance(old_, step);
+            --fade_left_;
+        }
+    }
+    // ROBOT: where in the speech it will be `frames` frames on: up to
+    // max_places places, their gains adding up to 1 (the beginning's and the
+    // end's fades left out: fade()). Round a vowel's hold it comes to rest:
+    // from the hold's start to its end it goes over to the mean of the hold,
+    // and stays there, so that a long note doesn't waver with every round.
+    struct Place {
+        double at = 0.0;
+        float gain = 0.0f;
+    };
+    static constexpr std::uint32_t rest_places = 8; // the hold, evenly
+    static constexpr std::uint32_t max_places = 2 * (rest_places + 1);
+    std::uint32_t places(std::uint32_t frames, double step, Place* out) const noexcept
+    {
+        std::uint32_t count = 0;
+        const auto add = [&](const Head& h, float gain) noexcept {
+            const double at = h.position + step * static_cast<double>(frames);
+            if (h.holds) {
+                const double into = h.went_round ? 1.0 : std::clamp((at - hold_.start) / hold_.length(), 0.0, 1.0);
+                const auto rest = static_cast<float>(into);
+                for (std::uint32_t i = 0; i < rest_places && rest > 0.0f; ++i) {
+                    out[count++] = {hold_.start + hold_.length() * (i + 0.5) / rest_places, gain * rest / rest_places};
+                }
+                gain *= 1.0f - rest;
+            }
+            if (gain > 0.0f) {
+                out[count++] = {std::min(at, end_), gain};
+            }
+        };
+        float old = 0.0f;
+        if (fade_left_ > frames) {
+            const double t = static_cast<double>(fade_left_ - frames) / static_cast<double>(fade_frames_);
+            old = static_cast<float>(t * t * (3.0 - 2.0 * t));
+            add(old_, old);
+        }
+        add(now_, 1.0f - old);
+        return count;
+    }
+    [[nodiscard]] const SpeechBands& bands() const noexcept { return *bands_; }
+    // The syllable's own fades now, of what isn't read plain.
+    [[nodiscard]] float fade() const noexcept
+    {
+        const double into = now_.position - start_;
+        const double left = now_.holds ? end_fade_ : end_ - now_.position;
+        float g = into < start_fade_ ? static_cast<float>(into / start_fade_) : 1.0f;
+        if (left < end_fade_) {
+            g *= static_cast<float>(std::max(left, 0.0) / end_fade_);
+        }
+        return g;
+    }
+
     // TUNE. Every SpeechGrains::control_frames frames from the note's start,
     // before its frame: the pitch from here on. `note`: the note sung, with
     // everything that moves it, in semitones (as a MIDI note), `ratio`: times
@@ -186,13 +247,8 @@ public:
             begin_grain(g, g.phase_ / g.increment_, step);
         }
         // Sung, they follow the syllable's own fades, as the plain read does.
-        const double into = now_.position - start_;
-        const double left = now_.holds ? end_fade_ : end_ - now_.position;
-        float fade = into < start_fade_ ? static_cast<float>(into / start_fade_) : 1.0f;
-        if (left < end_fade_) {
-            fade *= static_cast<float>(std::max(left, 0.0) / end_fade_);
-        }
-        const float sung = read_grains(g, step * pitch_->scale(), offset * pitch_->scale()) * fade;
+        const float faded = fade();
+        const float sung = read_grains(g, step * pitch_->scale(), offset * pitch_->scale()) * faded;
         return sung + read_heads<true>(r, step, offset);
     }
     // TUNE: the lowest and the highest pitch; a note beyond is sung at it.
@@ -520,6 +576,7 @@ private:
 
     const float* audio_ = nullptr;
     const SpeechPitch* pitch_ = nullptr;
+    const SpeechBands* bands_ = nullptr;
     // part_at()'s last answer, good in [part_from_, part_to_).
     mutable const SpeechPitch::Voiced* part_ = nullptr;
     mutable double part_from_ = 0.0;

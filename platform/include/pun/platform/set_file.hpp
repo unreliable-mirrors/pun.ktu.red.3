@@ -169,6 +169,7 @@
 //   or, for SPEECH (ADR 0374, issue #350):
 //   <sound> = { "speech": { "words": "syllables" | "phrase", "mode": "tune" | "robot",
 //     "correct_ms": 0..1000, "oct": -3..3, "cents": -100..100 (issue #351), "voice": "classic",
+//     "bands": 8..32, "shift": -12..12, "blend": 0..1 (ROBOT, issue #352),
 //     "language": "en-us", "words_per_minute": 80..450, "text": <the default>,
 //     "renders": [ { "text": <a text>, "audio": "0002.wav",
 //       "syllables": [ [ <word>, <start>, <end>, <vowel start>, <vowel end> ], ... ],

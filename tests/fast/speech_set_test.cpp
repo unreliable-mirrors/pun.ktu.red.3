@@ -52,6 +52,9 @@ SetState speech_set()
     s.tracks[1].b.speech = pun::test::speech_settings(spanish, SpeechWords::phrase);
     s.tracks[1].b.speech.language = "es";
     s.tracks[1].b.speech.mode = SpeechMode::robot;
+    s.tracks[1].b.speech_controls.bands = 11; // issue #352
+    s.tracks[1].b.speech_controls.shift = -4.5;
+    s.tracks[1].b.speech_controls.blend = 0.25;
     s.tracks[1].b.speech_renders = {{"sung", pun::test::sung_speech(120.0)}};
     ClipContents c;
     c.name = "SUNG";
@@ -89,6 +92,10 @@ TEST_CASE("speech set: sounds, texts, audio and marks round-trip through a file"
     CHECK(read.state->tracks[0].a.osc.cents == 12.5);
     CHECK(read.state->tracks[0].a.speech.mode == SpeechMode::tune);
     CHECK(read.state->tracks[1].b.speech.mode == SpeechMode::robot);
+    CHECK(read.state->tracks[1].b.speech_controls.bands == 11);
+    CHECK(read.state->tracks[1].b.speech_controls.shift == -4.5);
+    CHECK(read.state->tracks[1].b.speech_controls.blend == 0.25);
+    CHECK(read.state->tracks[0].a.speech_controls.bands == SpeechControls{}.bands);
     // The pitch isn't in the file: found again, the same.
     REQUIRE(read.state->tracks[1].b.speech_renders.size() == 1);
     const SpeechPitch& found = read.state->tracks[1].b.speech_renders[0].speech->pitch();
@@ -132,11 +139,20 @@ TEST_CASE("speech set: a set without SPEECH or TEXTs says nothing of them; a dam
     const auto correct = spoken.find("\"correct_ms\": 120");
     REQUIRE(correct != std::string::npos);
     spoken.replace(correct, 17, "\"correct_ms\": 1e9");
+    const auto bands = spoken.find("\"bands\": 11");
+    REQUIRE(bands != std::string::npos);
+    spoken.replace(bands, 11, "\"bands\": -9");
+    const auto blend = spoken.find("\"blend\": 0.25");
+    REQUIRE(blend != std::string::npos);
+    spoken.replace(blend, 13, "\"blend\": null");
     const auto damaged = SetFile::from_json(spoken);
     REQUIRE(damaged.state);
     CHECK(damaged.state->tracks[0].a.speech.words_per_minute == SpeechSettings::default_words_per_minute);
     CHECK(damaged.state->tracks[0].a.speech.mode == SpeechMode::tune);
     CHECK(damaged.state->tracks[0].a.speech_controls.correct_ms == SpeechControls::max_correct_ms);
+    CHECK(damaged.state->tracks[1].b.speech_controls.bands == SpeechControls::min_bands);
+    CHECK(damaged.state->tracks[1].b.speech_controls.shift == -4.5);
+    CHECK(damaged.state->tracks[1].b.speech_controls.blend == 0.0);
 }
 
 TEST_CASE("speech set: a saved sound and a kept clip carry it", "[speech][set]")

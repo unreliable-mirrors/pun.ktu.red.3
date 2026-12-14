@@ -49,6 +49,9 @@ void clamp_speech(SpeechSettings& s)
 void clamp_speech_controls(SpeechControls& c) noexcept
 {
     c.correct_ms = std::isfinite(c.correct_ms) ? std::clamp(c.correct_ms, 0.0, SpeechControls::max_correct_ms) : 0.0;
+    c.bands = std::clamp(c.bands, SpeechControls::min_bands, SpeechControls::max_bands); // issue #352
+    c.shift = std::isfinite(c.shift) ? std::clamp(c.shift, -SpeechControls::max_shift, SpeechControls::max_shift) : 0.0;
+    c.blend = std::isfinite(c.blend) ? std::clamp(c.blend, 0.0, 1.0) : 0.0;
 }
 
 SpeechRequest speech_request(const SpeechSettings& s, std::string text)
@@ -168,6 +171,7 @@ SpeechAudio::SpeechAudio(std::shared_ptr<const Sample> audio, std::vector<Speech
     if (pitch == Pitch::find) {
         pitch_ = SpeechPitch(*audio_, syllables_);
     }
+    bands_ = SpeechBands(*audio_, pitch_);
 }
 
 std::shared_ptr<const SpeechAudio> SpeechAudio::make(std::shared_ptr<const Sample> audio,

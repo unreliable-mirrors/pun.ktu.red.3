@@ -35,6 +35,7 @@ VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t liv
     filter_envs_ = std::make_unique<FilterEnvelope[]>(slots_);
     fm_ = std::make_unique<FmVoice[]>(slots_);
     speech_grains_ = std::make_unique<SpeechGrains[]>(slots_ * 2);
+    vocoders_ = std::make_unique<Vocoder[]>(slots_ * 2);
     for (std::vector<float>& f : fade_in_) {
         f.assign(declick_frames_, 0.0f);
     }
@@ -149,6 +150,7 @@ void VoicePool::prepare(double sample_rate)
     // The balance glide (issue #17): a one-pole with a 5 ms time constant.
     mix_coeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.005 * sample_rate)));
     fm_coeff_ = 1.0 - std::exp(-1.0 / (0.005 * sample_rate)); // issue #170: the same glide
+    bank_ = VocoderBank::make(sample_rate); // issue #352
     vari_window_ = static_cast<std::uint32_t>(
         std::clamp<long>(std::lround(sample_rate * 0.020 / vari_step), 1, static_cast<long>(Vari::max_window))); // issue #296
     steals_ = 0;
@@ -201,6 +203,7 @@ void VoicePool::free_slot(Voice& v) noexcept
     v.land_source = KeySource::none;
     v.land_sample = nullptr;
     v.land_owner = nullptr;
+    v.carrier = false; // issue #352
     v.xf_sample = nullptr;
     v.xf_owner = nullptr;
     if (v.live_pending) { // GLIDE: it won't move now
@@ -236,7 +239,6 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
             p.channels = SoundChannels::left; // one signal
             p.shift = static_cast<double>(note) - 60.0; // the root: C3
             p.tuned = sound.speech->settings().mode == SpeechMode::tune;
-            p.rate_scale = p.tuned ? 1.0 : std::exp2(p.shift / 12.0);
         }
         return p; // not rendered yet, or nothing to say: silent
     }
@@ -270,6 +272,21 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
         p.owner = nullptr;
     }
     return p;
+}
+
+void VoicePool::pair_up(Pick& a, Pick& b) noexcept
+{
+    for (Pick* p : {&a, &b}) {
+        Pick& other = p == &a ? b : a;
+        if (p->source != KeySource::speech || p->tuned || other.source == KeySource::speech) {
+            continue;
+        }
+        p->unbalanced = true;
+        if (sounds(other.source)) {
+            p->carried = true;
+            other.carrier = true;
+        }
+    }
 }
 
 VoicePool::Pick VoicePool::pick_slice(const SoundView& sound, const void* owner, std::uint8_t key) noexcept
@@ -411,6 +428,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
         z.tape_length = 0.0;
         key = KeyTape{};
     }
+    pair_up(a, b); // issue #352
     if (resume) {
         // The key's path is now this note's: a voice still held on it stops
         // recording (it plays on).
@@ -492,8 +510,9 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     filters_[slot].start(z.filter_targets, filter_level(slot));
     start_fm(slot, z.fm_targets, std::clamp(velocity, 0.0f, 1.0f)); // its FM (issue #170)
     // An oscillator is mono (issue #168).
-    filter_stereo_[slot] = (sounds(a.source) && a.sample != nullptr && reads_stereo(*a.sample, a.channels)) ||
-                           (sounds(b.source) && b.sample != nullptr && reads_stereo(*b.sample, b.channels));
+    filter_stereo_[slot] =
+        (sounds(a.source) && !a.carrier && a.sample != nullptr && reads_stereo(*a.sample, a.channels)) ||
+        (sounds(b.source) && !b.carrier && b.sample != nullptr && reads_stereo(*b.sample, b.channels));
     slots_array_[slot].fresh = true; // issue #114: a modulated zone starts it again at its sub-block's values
     if (slot_idle(slot)) { // e.g. attack 0, decay 0, sustain 0: nothing to play
         return a.source;
@@ -530,6 +549,13 @@ std::size_t VoicePool::take_slot() noexcept
                 Voice& fading = layers[fade];
                 free_slot(fading); // a fade slot that was cut gives back its shifter
                 fading = victim;   // takes the victim's shifter and its pending output with it
+                if (victim.source == KeySource::speech) { // and its grains or its vocoder (issues #351, #352)
+                    if (victim.tuned) {
+                        grains_of(fading) = grains_of(victim);
+                    } else {
+                        vocoder_of(fading) = vocoder_of(victim);
+                    }
+                }
                 victim.shifter = nullptr;
                 fading.live_pending = false; // GLIDE: it fades out as it is (the victim's free_slot counts it)
                 fading.tape_fade = 0; // it fades out anyway
@@ -682,7 +708,13 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
     }
     last_b_source_ = aggregate[1];
     last_b_note_ = static_cast<std::uint8_t>(std::clamp(notes[1], 0, 127));
-    const std::size_t count = std::max(counts[0], counts[1]);
+    std::size_t count = std::max(counts[0], counts[1]);
+    if (count > 0) { // issue #352: in ROBOT the keymap's first layer is the carrier
+        pair_up(picks[0][0], picks[1][0]);
+        if (picks[0][0].carried || picks[1][0].carried) {
+            count = 1;
+        }
+    }
     if (count == 0) {
         return aggregate[0];
     }
@@ -722,7 +754,8 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
             Voice& v = l == 0 ? slots_array_[slot] : b_array_[slot];
             (void)start_layer(v, p, zone, zi, l, note, velocity, now, -1, nullptr, nullptr, 0.0);
             // A panned or stereo layer: the slot's filter runs in stereo.
-            stereo = stereo || (p.sample != nullptr && reads_stereo(*p.sample, p.channels)) || p.out_l != p.out_r;
+            stereo = stereo || (!p.carrier && ((p.sample != nullptr && reads_stereo(*p.sample, p.channels)) ||
+                                               p.out_l != p.out_r));
         }
         const std::uint64_t serial = next_serial_++;
         slots_array_[slot].serial = serial;
@@ -746,6 +779,23 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
                             double tape_time) noexcept
 {
     const Zone& z = zones_[zi];
+    if (p.carrier) { // issue #352: as it would play alone, then at full level until its speech ends
+        Pick alone = p;
+        alone.carrier = false;
+        const bool started = start_layer(v, alone, zone, zi, layer, key, velocity, now, tape, path, at, tape_time);
+        if (started && !v.envelope.idle()) {
+            v.carrier = true;
+            v.unbalanced = true;
+            v.velocity = 1.0f;
+            v.envelope.start(AmpEnvelopeTimes{});
+            if (v.source == KeySource::osc && speech_slide_[layer] > 0) { // GLIDE, from legato()
+                start_glide(v, speech_from_[layer] - v.shift, speech_slide_[layer]);
+            }
+        }
+        return started;
+    }
+    v.unbalanced = false;
+    v.carried = false;
     if (p.source == KeySource::osc) {
         // Issue #168: an oscillator at the note's pitch. No direction, loop or
         // RESUME path; the tape, envelopes, balance and filter as a sample's.
@@ -792,22 +842,28 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         v.source = KeySource::speech;
         v.speech = p.speech;
         v.tuned = p.tuned;
-        if (v.tuned) {
-            grains_of(v) = SpeechGrains{};
-            if (speech_slide_[layer] > 0) { // issue #351: GLIDE, from legato()
-                start_glide(v, speech_from_[layer] - v.shift, speech_slide_[layer]);
-            }
+        v.carried = p.carried;
+        v.unbalanced = p.unbalanced;
+        if (speech_slide_[layer] > 0) { // issue #351: GLIDE, from legato()
+            start_glide(v, speech_from_[layer] - v.shift, speech_slide_[layer]);
         }
         v.position = v.speech.position();
-        v.mix = z.mix_target[layer];
+        v.mix = v.unbalanced ? 1.0f : z.mix_target[layer];
         v.velocity = std::min(velocity, 1.0f);
         v.note = key;
-        v.unit_rate = p.sample->sample_rate() / sample_rate_ * p.rate_scale;
+        v.unit_rate = p.sample->sample_rate() / sample_rate_; // its own speed, always
+        v.rate = v.unit_rate;
         v.vari = z.vari.now;
         start_pitch_env(v, z, now);
-        v.rate = v.unit_rate * v.vari;
-        // FM: a period of C3, the speech's root, in its frames.
-        v.fm_scale = p.sample->sample_rate() / (osc_frequency(60.0) * 2.0 * std::numbers::pi);
+        if (v.tuned) {
+            grains_of(v) = SpeechGrains{}; // fm_scale: with the note sung (render_tuned)
+        } else { // issue #352: its vocoder, and the saw
+            vocoder_of(v) = Vocoder{};
+            v.fm_scale = 1.0 / (2.0 * std::numbers::pi);
+            const double hz = osc_frequency(60.0 + v.shift + glide_offset(v, 0) + z.osc_semitones[layer]) * v.vari;
+            v.osc_step = std::min(hz / sample_rate_, osc_max_step);
+            v.osc.start(OscWave::saw, 0.0, 0, v.osc_step);
+        }
         v.start_time = now;
         v.envelope.start(z.envelope_times);
         if (v.envelope.idle()) {
@@ -1062,6 +1118,12 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
         bool released = false;
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& v = layers[i];
+            if (v.carrier) { // issue #352: it plays on as long as its speech
+                if (v.note == note && v.zone == zi) {
+                    v.path = nullptr;
+                }
+                continue;
+            }
             if (v.note == note && v.zone == zi && v.envelope.held() && !v.one_shot) { // ONE-SHOT plays on (issue #183)
                 if (v.source == KeySource::speech && v.speech.release()) {
                     continue; // issue #350: it says the syllable's end, then stops by itself
@@ -1078,6 +1140,7 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
             filter_envelope(i).release();
             fm_envelope(i).release();
         }
+        end_carrier(i);
         if (slot_idle(i)) {
             --active_;
         }
@@ -1098,14 +1161,16 @@ bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owne
         return false;
     }
     // Issue #350: in SPEECH each note says its own syllable: a fresh note.
-    // Issue #351: it slides from the pitch the old one sings now (TUNE).
+    // Issue #351: it slides from the pitch the old one sings now, and in ROBOT
+    // so does an oscillator that carries it (issue #352).
     if (speech_of(zone, SoundSlot::a) != nullptr || speech_of(zone, SoundSlot::b) != nullptr) {
         for (std::size_t l = 0; l < 2; ++l) {
             const Voice* layer = l == 0 ? slots_array_.get() : b_array_.get();
             const Voice* old = nullptr;
             for (std::size_t i = 0; i < voices_; ++i) {
                 const Voice& v = layer[i];
-                if (v.source == KeySource::speech && v.tuned && v.note == from && v.zone == zi && v.envelope.held() &&
+                const bool slides = v.source == KeySource::speech || (v.carrier && v.source == KeySource::osc);
+                if (slides && v.note == from && v.zone == zi && v.envelope.held() &&
                     (old == nullptr || v.start_time >= old->start_time)) {
                     old = &v;
                 }
@@ -1633,6 +1698,9 @@ void VoicePool::release_zones(std::size_t only, std::int64_t now, std::uint32_t 
             if (v.envelope.held()) {
                 v.path = nullptr; // RESUME: the key rewinds; its path stops here
             }
+            if (v.carrier) { // issue #352: it ends with its speech
+                continue;
+            }
             // Issue #74: held or already releasing / fading, it ends within
             // the cap (a shorter release runs on as it is).
             v.envelope.release_within(max_release_frames);
@@ -1640,6 +1708,7 @@ void VoicePool::release_zones(std::size_t only, std::int64_t now, std::uint32_t 
                 free_slot(v);
             }
         }
+        end_carrier(i);
         if (slot_idle(i)) {
             --active_;
         }
@@ -1687,6 +1756,8 @@ void VoicePool::set_speech(std::size_t zi, const SamplerZone& zone) noexcept
     Zone& z = zones_[zi];
     const double ms[2] = {zone.speech_controls.correct_ms, zone.b.speech_controls.correct_ms};
     for (std::size_t l = 0; l < 2; ++l) {
+        z.speech[l] = l == 0 ? zone.speech_controls : zone.b.speech_controls; // ROBOT's glide there (issue #352)
+        clamp_speech_controls(z.speech[l]);
         if (ms[l] == z.correct_ms[l]) {
             continue;
         }
@@ -1811,15 +1882,16 @@ void VoicePool::restart_fresh(std::size_t s, const Zone& z) noexcept
 {
     for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
         Voice& v = layers[s];
-        if (!v.envelope.held()) { // not started, or already let go at its first frame: as it is
+        if (!v.envelope.held() || v.carrier) { // not started, or already let go at its first frame: as it is
             continue;
         }
         v.envelope.start(z.envelope_times);
-        v.mix = z.mix_target[v.layer];
+        v.mix = v.unbalanced ? 1.0f : z.mix_target[v.layer];
         if (v.envelope.idle()) {
             free_slot(v);
         }
     }
+    end_carrier(s); // issue #352
     if (filter_envs_[s].envelope.stage() != AmpEnvelope::Stage::release) { // let go at its first frame: as it is
         start_filter_envelope(s, z.filter_targets, filter_envs_[s].velocity);
     }
@@ -2087,7 +2159,7 @@ float VoicePool::slot_level(std::size_t s) const noexcept
     float level = 0.0f;
     for (const Voice* layers : {slots_array_.get(), b_array_.get()}) {
         const Voice& v = layers[s];
-        if (!v.envelope.idle()) {
+        if (!v.envelope.idle() && !v.carrier) {
             level = std::max(level, v.envelope.level() * v.velocity);
         }
     }
@@ -2105,7 +2177,7 @@ std::size_t VoicePool::choose_victim() const noexcept
         const Voice& b = b_array_[i];
         const bool released = (a.envelope.stage() == AmpEnvelope::Stage::release ||
                                b.envelope.stage() == AmpEnvelope::Stage::release) &&
-                              !a.envelope.held() && !b.envelope.held();
+                              (!a.envelope.held() || a.carrier) && (!b.envelope.held() || b.carrier);
         if (!released) {
             continue;
         }
@@ -2198,6 +2270,7 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
         info.vowel_held = v.speech.holding();
         info.speech_leaving = v.speech.leaving();
     }
+    info.carrier = v.carrier; // issue #352
     info.keymap_zone = v.keymap_zone; // issue #196
     info.out_left = v.out_l;
     info.out_right = v.out_r;
@@ -2251,8 +2324,14 @@ void VoicePool::fm_run(std::size_t s, const Zone& z, std::uint32_t frames) noexc
     // The note's frequency: the key, plus A's OCT and cents when A is an
     // oscillator (read per render, as the oscillator's).
     const Voice& a = slots_array_[s];
-    const double note = static_cast<double>(a.note) +
-                        (a.source == KeySource::osc || (a.source == KeySource::speech && a.tuned) ? z.osc_semitones[0] : 0.0);
+    // An oscillator that carries A's speech: its own (issue #352).
+    const Voice& b = b_array_[s];
+    double note = static_cast<double>(a.note);
+    if (a.carried) {
+        note = b.carrier && b.source == KeySource::osc ? b.osc_note + z.osc_semitones[1] : note;
+    } else if (a.source == KeySource::osc || a.source == KeySource::speech) {
+        note += z.osc_semitones[0];
+    }
     const double unit_step = z.fm_targets.ratio * osc_frequency(note) / sample_rate_;
     // GLIDE (ADR 0205): the operator follows the note's slide frame by frame.
     const Voice& g = !a.envelope.idle() ? a : b_array_[s];
@@ -3202,30 +3281,31 @@ std::uint32_t VoicePool::render_source(Voice& v, float* left, float* right, std:
     return render_sample(v, left, right, frames);
 }
 
-// Issue #350, #351. The place of ROBOT (issue #352): the vocoder on the result,
-// per slot, with the other layer as its carrier.
 std::uint32_t VoicePool::render_speech(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
-    return v.tuned ? render_speech_mode<true>(v, left, right, frames) : render_speech_mode<false>(v, left, right, frames);
+    const std::uint32_t e = v.tuned ? render_tuned(v, left, right, frames) : render_robot(v, left, right, frames);
+    if (e != still_sounding) {
+        return e;
+    }
+    v.position = v.speech.position();
+    if (v.glide_len > 0 && v.frames_played >= v.glide_at + static_cast<std::int64_t>(v.glide_len)) {
+        v.glide_len = 0; // on its note now
+    }
+    return e;
 }
 
-template <bool Tuned>
-std::uint32_t VoicePool::render_speech_mode(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+// Issue #351. The speech's own speed; VARI and the pitch envelope move the note sung.
+std::uint32_t VoicePool::render_tuned(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
-    // TUNE: the speech's own speed; VARI and the pitch envelope move the note
-    // sung. ROBOT, for now: rate is the whole pitch, with them (apply_vari).
-    const double step = Tuned ? v.unit_rate : v.rate;
-    [[maybe_unused]] SpeechGrains& grains = grains_of(v);
+    SpeechGrains& grains = grains_of(v);
     const float* fm = fm_mod_ != nullptr ? fm_mod_ + (v.frames_played - fm_base_[v.layer]) : nullptr;
     for (std::uint32_t i = 0; i < frames; ++i) {
-        if constexpr (Tuned) {
-            // Counted from the note on, so it doesn't depend on the blocks.
-            if (const std::int64_t played = v.frames_played + i; played % SpeechGrains::control_frames == 0) {
-                const Zone& z = zones_[v.zone];
-                const double note = 60.0 + v.shift + glide_offset(v, played) + z.osc_semitones[v.layer];
-                v.speech.sing(grains, note, v.vari, z.correct[v.layer], sample_rate_);
-                v.fm_scale = v.sample->sample_rate() / (osc_frequency(note) * v.vari * 2.0 * std::numbers::pi);
-            }
+        // Counted from the note on, so it doesn't depend on the blocks.
+        if (const std::int64_t played = v.frames_played + i; played % SpeechGrains::control_frames == 0) {
+            const Zone& z = zones_[v.zone];
+            const double note = 60.0 + v.shift + glide_offset(v, played) + z.osc_semitones[v.layer];
+            v.speech.sing(grains, note, v.vari, z.correct[v.layer], sample_rate_);
+            v.fm_scale = v.sample->sample_rate() / (osc_frequency(note) * v.vari * 2.0 * std::numbers::pi);
         }
         const float env = v.speech.done() ? 0.0f : v.envelope.next();
         if (v.speech.done() || v.envelope.idle()) { // said, or released to 0: this frame is silent
@@ -3234,15 +3314,80 @@ std::uint32_t VoicePool::render_speech_mode(Voice& v, float* left, float* right,
             return i;
         }
         const double offset = fm != nullptr ? static_cast<double>(fm[i]) * v.fm_scale : 0.0;
-        const float raw = Tuned ? v.speech.next_tuned(sinc_, grains, step, offset) : v.speech.next(sinc_, step, offset);
-        const float s = raw * (env * v.velocity * next_mix(v));
+        const float s = v.speech.next_tuned(sinc_, grains, v.unit_rate, offset) * (env * v.velocity * next_mix(v));
         left[i] += s;
         right[i] += s;
     }
     v.frames_played += frames;
-    v.position = v.speech.position();
-    if (v.glide_len > 0 && v.frames_played >= v.glide_at + static_cast<std::int64_t>(v.glide_len)) {
-        v.glide_len = 0; // on its note now
+    return still_sounding;
+}
+
+// Issue #352. The same, in the carrier: the other layer's output, or a saw at the note.
+std::uint32_t VoicePool::render_robot(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+{
+    const Zone& z = zones_[v.zone];
+    Vocoder& vocoder = vocoder_of(v);
+    const float* carrier = v.carried ? carrier_[0] + (v.frames_played - carrier_from_) : nullptr;
+    const float* fm =
+        fm_mod_ != nullptr && carrier == nullptr ? fm_mod_ + (v.frames_played - fm_base_[v.layer]) : nullptr;
+    const float* table = osc_blep_table();
+    float in[Vocoder::control_frames];
+    float level[Vocoder::control_frames];
+    float fade[Vocoder::control_frames];
+    float plain[Vocoder::control_frames];
+    float out[Vocoder::control_frames];
+    std::uint32_t done = 0;
+    while (done < frames) {
+        // To the next control, counted from the note on, so it doesn't depend on the blocks.
+        const auto into = static_cast<std::uint32_t>(v.frames_played % Vocoder::control_frames);
+        if (into == 0) {
+            vocoder.control(bank_, v.speech, v.unit_rate, z.speech[v.layer]);
+        }
+        const bool wants_plain = vocoder.wants_plain();
+        const std::uint32_t n = std::min(frames - done, Vocoder::control_frames - into);
+        std::uint32_t got = 0;
+        for (; got < n; ++got) {
+            const float env = v.speech.done() ? 0.0f : v.envelope.next();
+            if (v.speech.done() || v.envelope.idle()) { // said, or released to 0: this frame is silent
+                break;
+            }
+            if (carrier != nullptr) {
+                in[got] = carrier[done + got];
+            } else {
+                if (const std::int64_t played = v.frames_played + got; played % SpeechGrains::control_frames == 0) {
+                    const double note = 60.0 + v.shift + glide_offset(v, played) + z.osc_semitones[v.layer];
+                    v.osc_step = std::min(osc_frequency(note) * v.vari / sample_rate_, osc_max_step);
+                }
+                if (fm != nullptr) {
+                    const float m = fm[done + got];
+                    const double d = static_cast<double>(m - v.fm_last) * v.fm_scale;
+                    in[got] = v.osc.next_pm<OscWave::saw>(table, v.osc_step, d);
+                    v.fm_last = m;
+                } else {
+                    in[got] = v.osc.next<OscWave::saw>(table, v.osc_step);
+                }
+            }
+            level[got] = env * v.velocity * next_mix(v);
+            fade[got] = v.speech.fade();
+            if (wants_plain) {
+                plain[got] = v.speech.next(sinc_, v.unit_rate);
+            } else {
+                plain[got] = 0.0f;
+                v.speech.pass(v.unit_rate);
+            }
+        }
+        vocoder.process(bank_, in, fade, plain, out, got);
+        for (std::uint32_t i = 0; i < got; ++i) {
+            const float s = out[i] * level[i];
+            left[done + i] += s;
+            right[done + i] += s;
+        }
+        v.frames_played += got;
+        done += got;
+        if (got < n) {
+            v.envelope.reset();
+            return done;
+        }
     }
     return still_sounding;
 }
@@ -3382,6 +3527,12 @@ std::uint32_t VoicePool::render_tape(Voice& v, float* left, float* right, std::u
 bool VoicePool::render_pair(std::size_t s, float* left, float* right, std::uint32_t frames, bool& tape_counted,
                             std::uint32_t& ended) noexcept
 {
+    if (slots_array_[s].carried && !slots_array_[s].envelope.idle()) { // issue #352
+        return render_carried(slots_array_[s], b_array_[s], left, right, frames, tape_counted, ended);
+    }
+    if (b_array_[s].carried && !b_array_[s].envelope.idle()) {
+        return render_carried(b_array_[s], slots_array_[s], left, right, frames, tape_counted, ended);
+    }
     bool sounding = false;
     for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
         Voice& v = layers[s];
@@ -3397,6 +3548,51 @@ bool VoicePool::render_pair(std::size_t s, float* left, float* right, std::uint3
         }
     }
     return sounding;
+}
+
+bool VoicePool::render_carried(Voice& speech, Voice& carrier, float* left, float* right, std::uint32_t frames,
+                               bool& tape_counted, std::uint32_t& ended) noexcept
+{
+    std::uint32_t done = 0;
+    while (done < frames) {
+        const std::uint32_t n = std::min(frames - done, carrier_chunk);
+        float* l = carrier_[0];
+        float* r = carrier_[1];
+        std::fill(l, l + n, 0.0f);
+        std::fill(r, r + n, 0.0f);
+        if (!carrier.envelope.idle()) {
+            if (render_layer(carrier, l, r, n, tape_counted) != still_sounding) {
+                free_slot(carrier); // its end, or its tape's: silence from here
+            }
+            for (std::uint32_t i = 0; i < n; ++i) {
+                l[i] = 0.5f * (l[i] + r[i]);
+            }
+        }
+        carrier_from_ = speech.frames_played;
+        const std::uint32_t e = render_layer(speech, left + done, right + done, n, tape_counted);
+        if (e != still_sounding) {
+            free_slot(speech);
+            if (!carrier.envelope.idle()) {
+                free_slot(carrier);
+            }
+            ended = done + e;
+            return false;
+        }
+        done += n;
+    }
+    return true;
+}
+
+void VoicePool::end_carrier(std::size_t slot) noexcept
+{
+    Voice& a = slots_array_[slot];
+    Voice& b = b_array_[slot];
+    if (a.carrier && b.envelope.idle()) {
+        free_slot(a);
+    }
+    if (b.carrier && a.envelope.idle()) {
+        free_slot(b);
+    }
 }
 
 void VoicePool::render_tail(std::size_t s, float* left, float* right, std::uint32_t frames) noexcept
@@ -3472,10 +3668,10 @@ bool VoicePool::render_slot(std::size_t s, const Zone& z, float* left, float* ri
 {
     Voice& a = slots_array_[s];
     Voice& b = b_array_[s];
-    if (!a.envelope.idle()) {
+    if (!a.envelope.idle() && !a.carrier) {
         a.envelope.retime(z.envelope_times);
     }
-    if (!b.envelope.idle()) {
+    if (!b.envelope.idle() && !b.carrier) {
         b.envelope.retime(z.envelope_times);
     }
     FilterEnvelope& fe = filter_envs_[s]; // ADR 0174: retimed as the layers are

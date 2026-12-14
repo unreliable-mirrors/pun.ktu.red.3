@@ -143,6 +143,128 @@ TEST_CASE("speech render: TUNE sings the library's voice on the note, from C2 to
     }
 }
 
+namespace {
+
+// How alike two sounds' bands rise and fall, over 0.4 s at a time, 0 to 1: 15
+// bands from about 130 Hz to 5 kHz, every 10 ms (as STOI measures how well
+// words are understood).
+double follows(std::span<const float> a, std::span<const float> b)
+{
+    constexpr std::size_t bands = 15;
+    constexpr std::size_t span = 40;
+    const std::size_t rows = a.size() / 480;
+    std::vector<double> levels[2];
+    for (std::size_t k = 0; k < 2; ++k) {
+        const SpeechBands found(*Sample::make_mono(48000.0, k == 0 ? a : b), {});
+        for (std::size_t r = 0; r < rows; ++r) {
+            float power[SpeechBands::count] = {};
+            float hiss = 0.0f;
+            found.add(static_cast<double>(r) * 480.0, 1.0f, power, hiss);
+            for (std::size_t i = 0; i < bands; ++i) {
+                double sum = 0.0;
+                for (std::size_t j = 0; j < 4; ++j) {
+                    sum += static_cast<double>(power[6 + 4 * i + j]);
+                }
+                levels[k].push_back(std::sqrt(sum));
+            }
+        }
+    }
+    double alike = 0.0;
+    int count = 0;
+    for (std::size_t r = 0; r + span <= rows; ++r) {
+        for (std::size_t i = 0; i < bands; ++i) {
+            double x = 0.0;
+            double y = 0.0;
+            double xx = 0.0;
+            double yy = 0.0;
+            double xy = 0.0;
+            for (std::size_t t = r; t < r + span; ++t) {
+                const double p = levels[0][t * bands + i];
+                const double q = levels[1][t * bands + i];
+                x += p;
+                y += q;
+                xx += p * p;
+                yy += q * q;
+                xy += p * q;
+            }
+            const double n = static_cast<double>(span);
+            const double e = (xx - x * x / n) * (yy - y * y / n);
+            alike += e > 0.0 ? (xy - x * y / n) / std::sqrt(e) : 0.0;
+            ++count;
+        }
+    }
+    return alike / count;
+}
+
+} // namespace
+
+TEST_CASE("speech render: ROBOT says the library's words on the note", "[speech][robot]")
+{
+    const auto r = pun::speech::render({"classic", "en-us", 175, "mirrors sing of silver and the quiet water"});
+    REQUIRE(r.ok());
+    const auto play = [&](SpeechWords words, int key, double blend, std::uint32_t syllable, std::size_t frames) {
+        SpeechSettings settings = pun::test::speech_settings("x", words);
+        settings.mode = SpeechMode::robot;
+        SamplerZone zone;
+        zone.speech = SpeechSound::make(settings, {{"x", r.speech}});
+        zone.speech_controls.blend = blend;
+        zone.amp = AmpEnvelopeSettings{0.0, 0.0, 1.0f, 0.0};
+        VoicePool pool{4, 4, 1};
+        pool.prepare(48000.0);
+        pool.set_balance(zone);
+        pool.set_envelope(zone);
+        REQUIRE(pool.note_on(0, zone, false, nullptr, nullptr, nullptr, static_cast<std::uint8_t>(key), 1.0f, 0,
+                             SpeechNote{0, syllable}) == KeySource::speech);
+        std::vector<float> out(frames);
+        std::vector<float> right(frames);
+        for (std::size_t at = 0; at < frames; at += 64) {
+            pool.render(out.data() + at, right.data() + at, static_cast<std::uint32_t>(std::min<std::size_t>(64, frames - at)),
+                        static_cast<std::int64_t>(at));
+        }
+        return out;
+    };
+    const Sample& said = r.speech->sample();
+    const auto frames = static_cast<std::size_t>(static_cast<double>(said.frames()) / said.sample_rate() * 48000.0);
+    const auto voice = play(SpeechWords::phrase, 60, 1.0, 0, frames);
+    for (const int key : {36, 48, 55, 60}) {
+        CAPTURE(key);
+        const auto out = play(SpeechWords::phrase, key, 0.0, 0, frames);
+        CHECK(follows(voice, out) > 0.87);
+        CHECK(pun::test::rms(out) > 0.7 * pun::test::rms(voice));
+        CHECK(pun::test::rms(out) < 1.1 * pun::test::rms(voice));
+        CHECK(pun::test::peak(out) < 0.8);
+    }
+    // Held: each syllable on the note, and about as loud from C2 to C5.
+    for (std::uint32_t s = 0; s < r.speech->syllables().size(); ++s) {
+        double least = 1.0;
+        double most = 0.0;
+        for (const int key : {48, 60, 72, 84}) {
+            CAPTURE(r.speech->syllables()[s].text, s, key);
+            const auto out = play(SpeechWords::syllables, key, 0.0, s, 52800);
+            const auto v = std::span<const float>(out).subspan(28800, 24000);
+            const double hz = osc_frequency(key);
+            int strongest = 1;
+            double on = 0.0;
+            double between = 0.0;
+            for (int h = 1; h * hz < 6000.0; ++h) {
+                const double m = pun::test::dft_magnitude(v, 48000.0, h * hz);
+                const double off = pun::test::dft_magnitude(v, 48000.0, (h - 0.5) * hz);
+                on += m * m;
+                between += off * off;
+                strongest = m > pun::test::dft_magnitude(v, 48000.0, strongest * hz) ? h : strongest;
+            }
+            const double heard = pun::test::peak_frequency(v, 48000.0, strongest * hz * 0.99, strongest * hz * 1.01);
+            CHECK(std::abs(pun::test::cents_between(heard, strongest * hz)) < 1.0);
+            CHECK(between < on * 0.001);
+            const double level = pun::test::rms(v);
+            least = std::min(least, level);
+            most = std::max(most, level);
+        }
+        CAPTURE(s, least, most);
+        CHECK(most < least * 2.24); // 7 dB
+    }
+}
+
 TEST_CASE("speech render: an engine's missing speech; what fails is reported, and stays missing", "[speech]")
 {
     EngineConfig config;

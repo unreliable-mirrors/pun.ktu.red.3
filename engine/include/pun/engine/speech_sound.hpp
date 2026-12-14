@@ -20,6 +20,8 @@
 
 #include <pun/engine/sample.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -38,7 +40,7 @@ enum class SpeechWords : std::uint8_t {
 // How the notes sing (ADR 0374). Taken at each note on.
 enum class SpeechMode : std::uint8_t {
     tune,  // issue #351: the voice pitched to the note, at its own speed, its formants kept
-    robot, // issue #352, the vocoder: until then it follows the note as a tape (pitch, formants and speed together)
+    robot, // issue #352: a vocoder: the words in the track's other sound, or in a saw at the note (vocoder.hpp)
 };
 
 // What a SPEECH sound is set to. Two sounds with the same voice, language and
@@ -75,6 +77,16 @@ struct SpeechControls {
     // autotune); at the maximum never: the voice's own intonation, moved so
     // that its middle (its vowel's, PHRASE: the text's) is on the note.
     double correct_ms = 0.0;
+
+    // ROBOT (issue #352). BANDS: into how many the speech's spectrum is
+    // split; few sound coarser. SHIFT: the formants up or down, in semitones;
+    // the pitch stays. BLEND: 0 the vocoder, 1 the voice as it is.
+    static constexpr int min_bands = 8;
+    static constexpr int max_bands = 32;
+    static constexpr double max_shift = 12.0;
+    int bands = 20;
+    double shift = 0.0;
+    double blend = 0.0;
 
     friend bool operator==(const SpeechControls&, const SpeechControls&) = default;
 };
@@ -174,6 +186,49 @@ private:
     int scale_ = 1;
 };
 
+// The shape of a speech's spectrum over time (issue #352), for ROBOT: found
+// when the SpeechAudio is made, like the pitch. Immutable.
+class SpeechBands {
+public:
+    static constexpr std::size_t count = 72;
+    static constexpr double hop_seconds = 0.005;
+    // The bands lie evenly on this scale (the ear's, in ERBs), 30 Hz to 12 kHz.
+    [[nodiscard]] static double scale_of(double hz) noexcept { return 21.4 * std::log10(1.0 + hz / 229.0); }
+    [[nodiscard]] static double hz_of(double scale) noexcept { return 229.0 * (std::pow(10.0, scale / 21.4) - 1.0); }
+    static constexpr double lowest = 1.145;
+    static constexpr double width = 0.4975;
+
+    SpeechBands() = default; // silent
+    SpeechBands(const Sample& audio, const SpeechPitch& pitch);
+
+    // Adds to `power` (count of them) `gain` times each band's mean square at
+    // the audio's frame `at`, and to `hiss` how much of it is one (s, t, f):
+    // 0 to 1.
+    void add(double at, float gain, float* power, float& hiss) const noexcept
+    {
+        if (rows_ == 0) {
+            return;
+        }
+        const double row = std::clamp(at / hop_, 0.0, static_cast<double>(rows_ - 1));
+        const auto i = std::min(static_cast<std::int64_t>(row), std::max<std::int64_t>(rows_ - 2, 0));
+        const auto to_next = static_cast<float>(row - static_cast<double>(i));
+        const float* a = values_.data() + static_cast<std::size_t>(i) * stride;
+        const float* b = rows_ > 1 ? a + stride : a;
+        const float ga = gain * (1.0f - to_next);
+        const float gb = gain * to_next;
+        for (std::size_t k = 0; k < count; ++k) {
+            power[k] += a[k] * ga + b[k] * gb;
+        }
+        hiss += a[count] * ga + b[count] * gb;
+    }
+
+private:
+    static constexpr std::size_t stride = count + 1; // the bands, the hiss
+    std::vector<float> values_;
+    std::int64_t rows_ = 0;
+    double hop_ = 1.0; // in frames of the audio
+};
+
 class SpeechAudio {
 public:
     // none: the audio isn't a voice with a pitch to find; TUNE plays it as it is.
@@ -181,7 +236,7 @@ public:
 
     // `audio` mono (a stereo sample's left is read), not nullptr
     // (std::invalid_argument). Marks out of range or order are pulled in.
-    // Finds each syllable's hold and the pitch: some milliseconds per second of speech.
+    // Finds each syllable's hold, the pitch and the bands: some milliseconds per second of speech.
     SpeechAudio(std::shared_ptr<const Sample> audio, std::vector<SpeechSyllable> syllables, Pitch pitch = Pitch::find);
     [[nodiscard]] static std::shared_ptr<const SpeechAudio> make(std::shared_ptr<const Sample> audio,
                                                                  std::vector<SpeechSyllable> syllables,
@@ -192,12 +247,14 @@ public:
     [[nodiscard]] std::span<const SpeechSyllable> syllables() const noexcept { return syllables_; }
     [[nodiscard]] const SpeechHold& hold(std::size_t syllable) const noexcept { return holds_[syllable]; }
     [[nodiscard]] const SpeechPitch& pitch() const noexcept { return pitch_; }
+    [[nodiscard]] const SpeechBands& bands() const noexcept { return bands_; }
 
 private:
     std::shared_ptr<const Sample> audio_;
     std::vector<SpeechSyllable> syllables_;
     std::vector<SpeechHold> holds_; // one per syllable
     SpeechPitch pitch_;
+    SpeechBands bands_;
 };
 
 // The same marks and the same audio, by content.

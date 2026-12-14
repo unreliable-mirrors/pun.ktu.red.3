@@ -438,6 +438,9 @@ juce::var speech_to_json(const engine::SetSound& s, const std::vector<NamedSampl
     o->setProperty("words", enum_name(s.speech.words, speech_words));
     o->setProperty("mode", enum_name(s.speech.mode, speech_modes)); // issue #351
     o->setProperty("correct_ms", s.speech_controls.correct_ms);
+    o->setProperty("bands", s.speech_controls.bands); // issue #352
+    o->setProperty("shift", s.speech_controls.shift);
+    o->setProperty("blend", s.speech_controls.blend);
     o->setProperty("oct", s.osc.oct);
     o->setProperty("cents", s.osc.cents);
     o->setProperty("voice", juce::String::fromUTF8(s.speech.voice.c_str()));
@@ -478,6 +481,10 @@ void speech_from_json(const juce::var& o, engine::SetSound& sound)
     s.words = enum_or(o, "words", speech_words, s.words);
     s.mode = enum_or(o, "mode", speech_modes, s.mode); // issue #351
     sound.speech_controls.correct_ms = number_or(o, "correct_ms", sound.speech_controls.correct_ms);
+    sound.speech_controls.bands =
+        static_cast<int>(std::clamp<std::int64_t>(int_or(o, "bands", sound.speech_controls.bands), 0, 1000)); // issue #352
+    sound.speech_controls.shift = number_or(o, "shift", sound.speech_controls.shift);
+    sound.speech_controls.blend = number_or(o, "blend", sound.speech_controls.blend);
     sound.osc.oct = static_cast<int>(std::clamp<std::int64_t>(int_or(o, "oct", sound.osc.oct), -100, 100));
     sound.osc.cents = number_or(o, "cents", sound.osc.cents);
     const auto string = [&o](const char* name, std::string& out) {

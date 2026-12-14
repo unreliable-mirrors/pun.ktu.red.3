@@ -278,22 +278,26 @@
 //
 // SPEECH (issue #350, ADR 0374, speech_voice.hpp): a layer whose sound is
 // SPEECH plays KeySource::speech: the render of the text its SpeechNote names
-// (none yet: nothing sounds), by a SpeechReader, at
-//   rate = speech's rate / engine rate x 2^((key - 60) / 12) x VARI x the
-//          pitch envelope,
-// through the sinc resampler, mono. The note off goes to the reader first: it
+// (none yet: nothing sounds), by a SpeechReader, at its own speed whatever the
+// note, mono. The note off goes to the reader first: it
 // may say the syllable's last consonants before the voice ends. The amp and
-// filter envelopes, the balance, FM (the read moved, as a root voice's) and
-// stealing are a sample layer's. No direction, loop or S/E; the tape is
-// ignored (as by a slice); a legato plays a fresh note. That is MODE ROBOT's
-// until the vocoder (issue #352), which goes into render_speech().
-// MODE TUNE (issue #351): the speech runs at its own speed whatever the note
-// (SpeechReader::next_tuned), and the pitch sung is
+// filter envelopes, the balance, FM and stealing are a sample layer's. No
+// direction, loop or S/E; the tape is ignored (as by a slice).
+// MODE TUNE (issue #351): SpeechReader::next_tuned(); the pitch sung is
 //   key + the zone's OCT and cents (set_osc) + the slide,  x VARI x the pitch
 //   envelope,
 // plus what CORRECT (set_speech) leaves of the voice's intonation. A legato is
 // a fresh note with its own syllable that slides from the pitch of the one it
 // follows (GLIDE). FM moves the grains' reads, one period of the note sung.
+// MODE ROBOT (issue #352, vocoder.hpp): the speech in a carrier. If the note's
+// other layer sounds and isn't SPEECH, it is the carrier: rendered first, mono,
+// with no amp envelope, velocity or balance of its own (the speech's layer has
+// them; the balance is off, as with one sound), held until the speech's layer
+// ends, and not heard itself. It plays as it would alone: its OCT and cents,
+// loop, direction, tape, FM, VARI and the pitch envelope; once it has ended,
+// only the hisses and BLEND are left. A keymap gives its first layer. Else the
+// carrier is a saw at TUNE's pitch, CORRECT apart, its phase moved by FM. An
+// oscillator and the saw slide with GLIDE, another carrier starts on its note.
 //
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
@@ -344,6 +348,7 @@
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/speech_voice.hpp>
+#include <pun/engine/vocoder.hpp>
 #include <pun/engine/voice_filter.hpp>
 
 #include <algorithm>
@@ -450,6 +455,8 @@ struct VoiceInfo {
     int syllable = -1;
     bool vowel_held = false;
     bool speech_leaving = false;
+    // MODE ROBOT (issue #352): the layer is the other's carrier, not heard itself.
+    bool carrier = false;
 };
 
 class VoicePool {
@@ -705,7 +712,7 @@ public:
             zn.osc_semitones[1] = zn.base_osc[1];
         }
     }
-    // Audio thread (issue #351). Sets the CORRECT (speech_controls of A and B)
+    // Audio thread (issue #351, #352). Sets the speech_controls of A and B that
     // the zone's SPEECH voices follow at once; a note on sets it to its
     // zone's too. The engine calls it once per block.
     void set_speech(const SamplerZone& zone) noexcept { set_speech(0, zone); }
@@ -1021,6 +1028,11 @@ private:
         std::uint32_t xf = 0;
         SpeechReader speech; // issue #350 (source speech)
         bool tuned = false;  // issue #351: MODE TUNE, its grains in speech_grains_
+        // MODE ROBOT (issue #352), its Vocoder in vocoders_: the other layer is
+        // its carrier (also once that has ended), and the balance doesn't apply.
+        bool carried = false;
+        bool unbalanced = false;
+        bool carrier = false; // the other layer's
     };
     using Landing = Voice::Landing;
     // The layer's slide at its frames_played `played`, in semitones.
@@ -1157,6 +1169,7 @@ private:
         // the voice's intonation every SpeechGrains::control_frames frames.
         double correct_ms[2] = {0.0, 0.0};
         double correct[2] = {1.0, 1.0};
+        SpeechControls speech[2]; // issue #352: the last set_speech(), in range: ROBOT's
         // Issue #170: the FM the voices read (fm_settings' targets, or the
         // sub-block's while modulated), and the last set_fm().
         FmSettings fm_settings;
@@ -1269,13 +1282,21 @@ private:
     std::uint32_t render_osc_waves(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // A SPEECH layer (issue #350): the frame it ended at, or still_sounding.
     std::uint32_t render_speech(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
-    template <bool Tuned>
-    std::uint32_t render_speech_mode(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
-    [[nodiscard]] SpeechGrains& grains_of(const Voice& v) const noexcept
+    std::uint32_t render_tuned(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    std::uint32_t render_robot(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // render_pair with one layer the other's carrier (ROBOT, issue #352).
+    bool render_carried(Voice& speech, Voice& carrier, float* left, float* right, std::uint32_t frames,
+                        bool& tape_counted, std::uint32_t& ended) noexcept;
+    // Ends a carrier whose speech has ended.
+    void end_carrier(std::size_t slot) noexcept;
+    // Where v's grains and its vocoder are.
+    [[nodiscard]] std::size_t speech_index(const Voice& v) const noexcept
     {
         const Voice* first = v.layer == 0 ? slots_array_.get() : b_array_.get();
-        return speech_grains_[static_cast<std::size_t>(&v - first) * 2 + v.layer];
+        return static_cast<std::size_t>(&v - first) * 2 + v.layer;
     }
+    [[nodiscard]] SpeechGrains& grains_of(const Voice& v) const noexcept { return speech_grains_[speech_index(v)]; }
+    [[nodiscard]] Vocoder& vocoder_of(const Voice& v) const noexcept { return vocoders_[speech_index(v)]; }
     // One layer for a block, with its tape and a resumed start's fade-in:
     // the frame it ended at, or still_sounding.
     std::uint32_t render_layer(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;
@@ -1384,6 +1405,9 @@ private:
     // The layer's balance gain for this frame (issue #17), gliding to its target.
     [[nodiscard]] float next_mix(Voice& v) noexcept
     {
+        if (v.unbalanced) { // issue #352
+            return 1.0f;
+        }
         const float target = zones_[v.zone].mix_target[v.layer];
         if (v.mix != target) {
             const float next = v.mix + (target - v.mix) * mix_coeff_;
@@ -1422,9 +1446,14 @@ private:
         SoundChannels channels = SoundChannels::stereo; // issue #294: the sound's CHANNELS
         SpeechReader speech; // issue #350 (source speech), at its start
         bool tuned = false;  // issue #351: MODE TUNE
+        bool carried = false; // issue #352, as Voice's
+        bool unbalanced = false;
+        bool carrier = false;
         // The tape doesn't hold it: a slice, or SPEECH.
         [[nodiscard]] bool off_tape() const noexcept { return slice || source == KeySource::speech; }
     };
+    // ROBOT (issue #352): what each of a note's two layers is to the other.
+    static void pair_up(Pick& a, Pick& b) noexcept;
     [[nodiscard]] Pick pick(const SoundView& sound, const void* owner, const PitchSet* pitches, std::uint8_t note,
                             bool may_play_uncached, std::size_t free_shifters) const noexcept;
     // Keymaps (issue #196): a note on a zone with a keymap sound (see the top
@@ -1572,6 +1601,12 @@ private:
     double fm_coeff_ = 1.0; // the AMOUNT and FEEDBACK glide per frame (~5 ms)
     SpeechNote words_; // the note being started (issue #350)
     std::unique_ptr<SpeechGrains[]> speech_grains_; // issue #351: per slot, A and B
+    std::unique_ptr<Vocoder[]> vocoders_;           // issue #352: the same
+    VocoderBank bank_;
+    // The carrier of the layer being rendered, from its frames_played carrier_from_ on.
+    static constexpr std::uint32_t carrier_chunk = 64;
+    float carrier_[2][carrier_chunk] = {};
+    std::int64_t carrier_from_ = 0;
     double speech_from_[2] = {0.0, 0.0};  // legato(): the shift A and B of the next note on slide from,
     std::uint32_t speech_slide_[2] = {0, 0}; // over this many frames (0: none)
     KeySource last_b_source_ = KeySource::none;
