@@ -193,6 +193,10 @@ struct ModAddress {
 {
     return {ModDomain::master, 0, static_cast<std::uint8_t>(slot), static_cast<std::uint8_t>(param)};
 }
+[[nodiscard]] constexpr bool is_master_level(const ModAddress& a) noexcept
+{
+    return a == master_address(master_level_slot, 0);
+}
 
 // A setting (0..26) of modulator `m` (0..15).
 [[nodiscard]] constexpr ModAddress modulator_setting_address(std::size_t m, std::size_t setting) noexcept
@@ -218,6 +222,20 @@ struct ModParamSpec {
 // its boost before it, ADR 0376).
 inline constexpr float master_level_max_db = 6.0f;
 inline constexpr ModParamSpec master_level_spec{-60.0f, master_level_max_db, ModCurve::db};
+// In a set from before ADR 0372 (ADR 0381) the assignments on the master
+// Level are shares of the 60 dB it had, and they never lift it above 0 dB,
+// nor above the player's own level when that is higher. At most 0 dB this is
+// -60..0 exactly, so such a set sounds bit-identical.
+[[nodiscard]] constexpr ModParamSpec old_master_level_spec(float level_db) noexcept
+{
+    const float top = level_db > 0.0f ? (level_db < master_level_max_db ? level_db : master_level_max_db) : 0.0f;
+    return {top - 60.0f, top, ModCurve::db};
+}
+// The spec the master Level is modulated by now.
+[[nodiscard]] constexpr ModParamSpec master_level_mod_spec(bool old_range, float level_db) noexcept
+{
+    return old_range ? old_master_level_spec(level_db) : master_level_spec;
+}
 
 // TRACK FX and MIDI FX addresses (issue #115): the registry's spec is this
 // placeholder (0..1, linear), as the range and curve belong to the type in

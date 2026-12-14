@@ -59,7 +59,8 @@ struct ModAssignmentReadout {
     std::uint8_t modulator = 0;
     // The type in the resolved target's slot, for mod_target_spec: the
     // EffectType (TRACK FX), MidiFxType (MIDI FX) or the target modulator's
-    // ModType (modulator settings); 0 for the other domains.
+    // ModType (modulator settings); master_level_mod_kind for the master
+    // Level; 0 for the other domains.
     std::uint8_t kind = 0;
     bool follow_selected = false;
     float from = 0.0f; // the range, as assigned (ADR 0188)
@@ -121,10 +122,16 @@ private:
     std::uint8_t front_ = 2; // reader
 };
 
+// The `kind` of the master Level (ADR 0381): 0 for its own range, else the
+// range a set from before ADR 0372 modulates it by (old_master_level_spec),
+// 1 + its top in tenths of a dB.
+[[nodiscard]] std::uint8_t master_level_mod_kind(bool old_range, float level_db) noexcept;
+
 // The range and curve of the parameter at `address` in its own units, with
 // `kind` the type in its slot (ModAssignmentReadout::kind: an EffectType for
 // TRACK FX, with fx_mix_spec for the Mix; a MidiFxType for MIDI FX; the
-// target modulator's ModType for modulator settings; ignored elsewhere);
+// target modulator's ModType for modulator settings; master_level_mod_kind
+// for the master Level; ignored elsewhere);
 // nullptr when the address is not a continuous parameter there.
 [[nodiscard]] const ModParamSpec* mod_target_spec(const ModAddress& address, std::uint8_t kind) noexcept;
 // A 0..1 value of `address` in the parameter's units (mod_from_unit of

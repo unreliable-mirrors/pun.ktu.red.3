@@ -392,6 +392,9 @@ void clamp_set_modulators(SetModulators& mods) noexcept
         }
     }
     list.resize(kept); // shrinking: no allocation
+    mods.old_master_range = mods.old_master_range && std::any_of(list.begin(), list.end(), [](const ModAssignment& a) {
+        return is_master_level(a.target);
+    });
 }
 
 
@@ -974,6 +977,7 @@ SetModulators Engine::modulators_set() const
     }
     const std::span<const ModAssignment> list = mod_bank_.assignments();
     s.assignments.assign(list.begin(), list.end());
+    s.old_master_range = mod_bank_.old_master_range(); // issue #359
     return s;
 }
 
@@ -1000,6 +1004,12 @@ bool Engine::restore_modulators(const SetModulators& want)
         ModRequest r;
         r.op = ModOp::truncate;
         r.count = static_cast<std::uint16_t>(same);
+        ok = push_mod(r) != ModResult::queue_full && ok;
+    }
+    if (mod_bank_.old_master_range() != want.old_master_range) { // issue #359: before its assignments
+        ModRequest r;
+        r.op = ModOp::master_range;
+        r.old_range = want.old_master_range;
         ok = push_mod(r) != ModResult::queue_full && ok;
     }
     for (std::size_t i = same; i < want.assignments.size(); ++i) {

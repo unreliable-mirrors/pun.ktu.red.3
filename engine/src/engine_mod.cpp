@@ -121,9 +121,10 @@ bool Engine::master_fader_modulated(float* left, float* right, std::uint32_t fra
 {
     const float level_db = master_fader_.level_db();
     const float pan = master_fader_.pan();
+    const ModParamSpec spec = master_level_mod_spec(mod_.bank().old_master_range(), level_db); // ADR 0381
     return run_per_sub_block<1>(mod_, mod_.index().master(master_level_slot, 0), frames,
                                 [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
-                                    const float db = mod_effective(master_level_spec, level_db, sums[0]);
+                                    const float db = mod_effective(spec, level_db, sums[0]);
                                     master_fader_.begin_block(std::min(db, 0.0f), pan); // the cut (ADR 0376)
                                     master_fader_.apply(left + offset, right + offset, n);
                                 });
@@ -134,10 +135,11 @@ bool Engine::master_fader_modulated(float* left, float* right, std::uint32_t fra
 bool Engine::master_boost_modulated(float* left, float* right, std::uint32_t frames) noexcept
 {
     const float level_db = master_fader_.level_db();
+    const ModParamSpec spec = master_level_mod_spec(mod_.bank().old_master_range(), level_db); // ADR 0381
     return run_per_sub_block<1>(mod_, mod_.index().master(master_level_slot, 0), frames,
                                 [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
                                     apply_master_boost(left + offset, right + offset, n,
-                                                       mod_effective(master_level_spec, level_db, sums[0]));
+                                                       mod_effective(spec, level_db, sums[0]));
                                 });
 }
 
@@ -419,6 +421,7 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
     kind = 0;
     const std::size_t t = a.track;
     const ModParamSpec* spec = nullptr;
+    ModParamSpec master_spec = master_level_spec;
     float value = 0.0f;
     switch (a.domain) {
     case ModDomain::channel:
@@ -522,8 +525,10 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
                 value = limiter_.param(static_cast<LimitParam>(a.param));
             }
         } else if (a.slot == master_level_slot && a.param == 0) {
-            spec = &master_level_spec;
             value = master_fader_.level_db();
+            master_spec = master_level_mod_spec(mod_.bank().old_master_range(), value); // ADR 0381
+            kind = master_level_mod_kind(mod_.bank().old_master_range(), value);
+            spec = &master_spec;
         }
         break;
     case ModDomain::modulator: {
@@ -632,6 +637,9 @@ std::uint8_t Engine::mod_target_kind(const ModAddress& a) const
                    : std::uint8_t{0};
     case ModDomain::modulator:
         return a.slot < modulator_count ? static_cast<std::uint8_t>(mod_bank_.modulator(a.slot).type) : std::uint8_t{0};
+    case ModDomain::master:
+        return is_master_level(a) ? master_level_mod_kind(mod_bank_.old_master_range(), master_fader_.level_db())
+                                  : std::uint8_t{0}; // ADR 0381
     default: return 0;
     }
 }

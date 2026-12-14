@@ -100,6 +100,9 @@ ModNormalMap mod_normal_map(const engine::ModAddress& address, std::uint8_t kind
     if (t == nullptr || !(spec.max > spec.min)) {
         return ModNormalMap::same;
     }
+    if (kind != 0 && engine::is_master_level(address)) {
+        return ModNormalMap::units; // an old set's range: part of the control's (ADR 0381)
+    }
     // The target's ends in units (unclamped) on the control's ends; a dB
     // curve's -inf is the control's bottom.
     const float tolerance = 0.01f * (spec.max - spec.min);

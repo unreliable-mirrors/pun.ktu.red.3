@@ -63,6 +63,10 @@
 //     A set written before ADR 0188 has "depth": -1..1, "polarity": "bi" |
 //     "uni" instead: BI d reads as FROM -d, TO d; UNI d as FROM 0, TO d.
 //     An assignment of 0 / 0 is dropped.
+//     With an assignment on "master/level_db", the modulators also have
+//     "master_level_top_db": 6, the top of the range its from / to are shares
+//     of (-60..+6 dB). 0, or absent (a set from before ADR 0372): -60..0 dB,
+//     and modulation doesn't lift the level above 0 (ADR 0381).
 //   <target> = what the parameter is, never its place in the registry:
 //     "sound/<track>/cutoff" | resonance | filter_env | attack | decay | sustain
 //       | release | balance | b_offset | filter_attack | filter_decay

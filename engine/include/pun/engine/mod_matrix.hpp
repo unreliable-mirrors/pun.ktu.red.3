@@ -503,7 +503,8 @@ enum class ModResult : std::uint8_t {
 };
 
 // truncate (issue #139, restoring a set): keeps the first `count` assignments.
-enum class ModOp : std::uint8_t { set_modulator, set_setting, assign, remove, clear, truncate };
+// master_range (issue #359, restoring a set): ModBank::old_master_range.
+enum class ModOp : std::uint8_t { set_modulator, set_setting, assign, remove, clear, truncate, master_range };
 
 // One change to the bank. Built by the Engine's modulation calls.
 struct ModRequest {
@@ -515,6 +516,7 @@ struct ModRequest {
     ModulatorSettings settings{};  // set_modulator
     ModAssignment assignment{};    // assign; remove (modulator, target, follow_selected)
     std::uint16_t count = 0;       // truncate
+    bool old_range = false;        // master_range
 };
 
 class ModBank {
@@ -533,12 +535,20 @@ public:
     // Issue #139: counts the requests that changed something (a setting,
     // an assignment); the same value again, or a refusal, doesn't count.
     [[nodiscard]] std::uint64_t changes() const noexcept { return changes_; }
+    // Issue #359 (ADR 0381): the assignments on the master Level are a
+    // set's from before ADR 0372 (old_master_level_spec). False again once
+    // none is left: the next one takes the whole range.
+    [[nodiscard]] bool old_master_range() const noexcept { return old_master_range_; }
 
 private:
+    // After assignments went.
+    void check_master_range() noexcept;
+
     std::array<ModulatorSettings, modulator_count> settings_{};
     std::array<ModAssignment, mod_assignment_capacity> assignments_{};
     std::size_t count_ = 0;
     std::uint64_t changes_ = 0;
+    bool old_master_range_ = false;
 };
 
 class ModMatrix {

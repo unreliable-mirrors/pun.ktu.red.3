@@ -464,6 +464,14 @@ std::size_t ModBank::targets_of(std::size_t m) const noexcept
     return n;
 }
 
+void ModBank::check_master_range() noexcept
+{
+    const std::span<const ModAssignment> list = assignments();
+    old_master_range_ = old_master_range_ && std::any_of(list.begin(), list.end(), [](const ModAssignment& a) {
+        return is_master_level(a.target);
+    });
+}
+
 ModResult ModBank::apply(const ModRequest& request, const ModParamIndex& index) noexcept
 {
     const std::size_t m = request.modulator;
@@ -513,6 +521,7 @@ ModResult ModBank::apply(const ModRequest& request, const ModParamIndex& index) 
                           assignments_.begin() + static_cast<std::ptrdiff_t>(at));
                 --count_;
                 ++changes_;
+                check_master_range();
             }
             return ModResult::ok;
         }
@@ -538,6 +547,7 @@ ModResult ModBank::apply(const ModRequest& request, const ModParamIndex& index) 
                   assignments_.begin() + static_cast<std::ptrdiff_t>(at));
         --count_;
         ++changes_;
+        check_master_range();
         return ModResult::ok;
     }
     case ModOp::clear: {
@@ -553,13 +563,19 @@ ModResult ModBank::apply(const ModRequest& request, const ModParamIndex& index) 
         changed = changed || w != count_;
         count_ = w;
         changes_ += changed ? 1u : 0u;
+        check_master_range();
         return ModResult::ok;
     }
     case ModOp::truncate:
         if (request.count < count_) {
             count_ = request.count;
             ++changes_;
+            check_master_range();
         }
+        return ModResult::ok;
+    case ModOp::master_range:
+        changes_ += old_master_range_ == request.old_range ? 0u : 1u;
+        old_master_range_ = request.old_range;
         return ModResult::ok;
     }
     return ModResult::invalid;
@@ -1493,6 +1509,7 @@ void ModMatrix::apply(const ModRequest& request) noexcept
     case ModOp::assign:
     case ModOp::remove:
     case ModOp::truncate: dirty_ = true; break;
+    case ModOp::master_range: break; // the engine reads it from the bank
     }
 }
 

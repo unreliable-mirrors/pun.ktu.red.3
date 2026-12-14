@@ -1818,6 +1818,16 @@ bool assignment_from_json(const juce::var& v, engine::ModAssignment& a)
     return true;
 }
 
+// Issue #359 (ADR 0381): the top of the master level's range, in dB, that
+// the assignments on it are shares of.
+constexpr const char* master_top_key = "master_level_top_db";
+
+bool targets_master_level(const engine::SetModulators& m)
+{
+    return std::any_of(m.assignments.begin(), m.assignments.end(),
+                       [](const engine::ModAssignment& a) { return engine::is_master_level(a.target); });
+}
+
 juce::var modulators_to_json(const engine::SetModulators& m)
 {
     auto* o = object();
@@ -1846,6 +1856,9 @@ juce::var modulators_to_json(const engine::SetModulators& m)
         list.add(assignment_to_json(a));
     }
     o->setProperty("assignments", list);
+    if (targets_master_level(m)) { // issue #359 (ADR 0381): the range FROM / TO are shares of
+        o->setProperty(master_top_key, m.old_master_range ? 0 : static_cast<int>(engine::master_level_max_db));
+    }
     return keep;
 }
 
@@ -1884,6 +1897,8 @@ void modulators_from_json(const juce::var& o, engine::SetModulators& m)
             }
         }
     }
+    // Without the mark: a set from before ADR 0372, whose range ended at 0 dB.
+    m.old_master_range = targets_master_level(m) && !(float_or(o, master_top_key, 0.0f) > 0.0f);
 }
 
 // ---- set.json's text -------------------------------------------------------------

@@ -21,6 +21,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -2295,20 +2296,13 @@ std::uint64_t fnv1a(const std::vector<float>& v)
 
 } // namespace
 
-TEST_CASE("a set with depths and polarities (before ADR 0188) converts and plays bit-identically", "[sets][file]")
+namespace {
+
+// Three notes through the rich bank with `modulators`' assignments.
+std::vector<float> render_rich_bank(const pun::engine::SetModulators& modulators)
 {
     using pun::engine::Command;
     using pun::engine::Engine;
-    const auto read = SetFile::from_json(depth_polarity_json);
-    REQUIRE(read.state.has_value());
-    REQUIRE(read.state->modulators.assignments.size() == 19);
-    // BI d as -d..+d, UNI d as 0..d (a negative d: a TO below 0).
-    CHECK(read.state->modulators.assignments == pun::test::rich_assignments());
-    CHECK(read.state->modulators.assignments[1].from == 0.5f); // BI -0.5
-    CHECK(read.state->modulators.assignments[1].to == -0.5f);
-    CHECK(read.state->modulators.assignments[4].from == 0.0f); // UNI -0.6
-    CHECK(read.state->modulators.assignments[4].to == -0.6f);
-
     Engine engine(manual_config());
     engine.prepare(48000.0, 64);
     auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
@@ -2323,13 +2317,8 @@ TEST_CASE("a set with depths and polarities (before ADR 0188) converts and plays
     SetState s = engine.capture_set();
     const auto mods = pun::test::rich_modulators();
     std::copy(mods.begin(), mods.end(), s.modulators.slots.begin());
-    s.modulators.assignments = read.state->modulators.assignments;
-    // The master level's range grew to +6 dB (ADR 0372), so its depth is a
-    // share of 66 dB, not 60, and it swings above 0 dB: an old set that
-    // modulates it plays differently. Every other target plays as before.
-    REQUIRE(std::erase_if(s.modulators.assignments, [](const pun::engine::ModAssignment& a) {
-                return a.target == pun::engine::master_address(pun::engine::master_level_slot, 0);
-            }) == 1);
+    s.modulators.assignments = modulators.assignments;
+    s.modulators.old_master_range = modulators.old_master_range;
     REQUIRE(engine.restore_set(s));
     settle(engine);
 
@@ -2345,15 +2334,182 @@ TEST_CASE("a set with depths and polarities (before ADR 0188) converts and plays
         }
         REQUIRE(engine.push_command(Command::make_note_off(static_cast<std::uint8_t>(57 + n), 0, 0)));
     }
-    // Recorded with the old range (0 dB at most), where the full bank still
-    // rendered the hash of d22a009, before ADR 0188 (depth and polarity
-    // summed as depth x (2v - 1) / depth x v). macOS has none yet: it prints
-    // its hash, to be recorded from CI's log.
-#if defined(__APPLE__)
-    WARN("macOS hash to record: " << std::hex << fnv1a(out));
-#else
-    CHECK(fnv1a(out) == pun::test::platform_hash(0xaa1467177e1ed067ull, 0xaa1467177e1ed067ull, 0));
-#endif
+    return out;
+}
+
+// render_rich_bank of the old set below, recorded at d22a009: before ADR 0188
+// (depth and polarity summed as depth x (2v - 1) / depth x v) and before the
+// master level went above 0 dB (ADR 0372).
+std::uint64_t old_set_hash()
+{
+    return pun::test::platform_hash(0x30a62426d51a9545ull, 0x30a62426d51a9545ull, 0x0b4e909164764286ull);
+}
+
+} // namespace
+
+TEST_CASE("a set with depths and polarities (before ADR 0188) converts and plays bit-identically", "[sets][file]")
+{
+    const auto read = SetFile::from_json(depth_polarity_json);
+    REQUIRE(read.state.has_value());
+    REQUIRE(read.state->modulators.assignments.size() == 19);
+    // BI d as -d..+d, UNI d as 0..d (a negative d: a TO below 0).
+    CHECK(read.state->modulators.assignments == pun::test::rich_assignments());
+    CHECK(read.state->modulators.assignments[1].from == 0.5f); // BI -0.5
+    CHECK(read.state->modulators.assignments[1].to == -0.5f);
+    CHECK(read.state->modulators.assignments[4].from == 0.0f); // UNI -0.6
+    CHECK(read.state->modulators.assignments[4].to == -0.6f);
+
+    CHECK(read.state->modulators.old_master_range); // no mark: from before ADR 0372
+    CHECK(fnv1a(render_rich_bank(read.state->modulators)) == old_set_hash());
+}
+
+// ---- the master level's old range (issue #359, ADR 0381) ---------------------------
+
+TEST_CASE("an old set's modulated master level plays as it did, saved again too", "[sets][file]")
+{
+    const auto old = SetFile::from_json(depth_polarity_json);
+    REQUIRE(old.state.has_value());
+
+    // Saved again: FROM / TO as they are, marked as shares of -60..0 dB.
+    const std::string saved = SetFile::to_json(*old.state);
+    const std::string mark = "\"master_level_top_db\": 0";
+    const auto at = saved.find(mark);
+    REQUIRE(at != std::string::npos);
+    const auto again = SetFile::from_json(saved);
+    REQUIRE(again.state.has_value());
+    CHECK(again.state->modulators == old.state->modulators);
+    CHECK(fnv1a(render_rich_bank(again.state->modulators)) == old_set_hash());
+
+    // The FROM / TO form as 3.0.2 wrote it: no mark.
+    std::string unmarked = saved;
+    unmarked.replace(at, mark.size(), "\"unknown\": 0");
+    const auto from_to = SetFile::from_json(unmarked);
+    REQUIRE(from_to.state.has_value());
+    CHECK(from_to.state->modulators == old.state->modulators);
+
+    // The same numbers in a new set: shares of 66 dB, another sound.
+    std::string fresh = saved;
+    fresh.replace(at, mark.size(), "\"master_level_top_db\": 6");
+    const auto now = SetFile::from_json(fresh);
+    REQUIRE(now.state.has_value());
+    CHECK_FALSE(now.state->modulators.old_master_range);
+    CHECK(now.state->modulators.assignments == old.state->modulators.assignments);
+    CHECK(fnv1a(render_rich_bank(now.state->modulators)) != old_set_hash());
+}
+
+namespace {
+
+pun::engine::SetModulators macro_on_master(float value, float from, float to, bool old_range)
+{
+    pun::engine::SetModulators m;
+    m.slots[0] = pun::engine::default_modulator_settings(pun::engine::ModType::macro);
+    m.slots[0].values[static_cast<std::size_t>(pun::engine::MacroSetting::value)] = value;
+    pun::engine::ModAssignment a;
+    a.target = pun::engine::master_address(pun::engine::master_level_slot, 0);
+    a.from = from;
+    a.to = to;
+    m.assignments = {a};
+    m.old_master_range = old_range;
+    return m;
+}
+
+// MAIN's level against the master at 0 dB without modulation, in dB, with
+// the player's level at `level_db`; the LIMIT off.
+float main_db(const pun::engine::SetModulators& modulators, float level_db)
+{
+    const auto rms = [](const pun::engine::SetModulators& mods, float level) {
+        pun::engine::Engine engine(manual_config());
+        engine.prepare(48000.0, 64);
+        auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
+        snapshot->zone.sample = pun::test::sine_sample(220.0, 48000.0, 1.0, 0.1);
+        snapshot->zone.root_key = 57;
+        snapshot->zone.amp = pun::test::instant_envelope();
+        engine.publish(0, std::move(snapshot));
+        SetState s = engine.capture_set();
+        s.master.limit_on = false;
+        s.master.level_db = level;
+        s.modulators = mods;
+        REQUIRE(engine.restore_set(s));
+        settle(engine);
+        REQUIRE(engine.push_command(pun::engine::Command::make_note_on(57, 1.0f, 0, 0)));
+        std::vector<float> l(64), r(64);
+        float* outputs[] = {l.data(), r.data()};
+        double sum = 0.0;
+        for (int i = 0; i < 300; ++i) {
+            engine.render(outputs, 2, 64);
+            for (std::size_t k = 0; i >= 100 && k < l.size(); ++k) {
+                sum += static_cast<double>(l[k]) * static_cast<double>(l[k]);
+            }
+        }
+        REQUIRE(sum > 0.0);
+        return std::sqrt(sum);
+    };
+    return static_cast<float>(20.0 * std::log10(rms(modulators, level_db) / rms({}, 0.0f)));
+}
+
+} // namespace
+
+TEST_CASE("an old set's modulation swings the master level over 60 dB and never lifts it above 0 dB", "[sets][file]")
+{
+    using Catch::Approx;
+    const auto close = [](double db) { return Approx(db).margin(0.02); };
+    // Down and up below 0 dB: shares of 60 dB, not 66.
+    CHECK(main_db(macro_on_master(1.0f, 0.0f, -0.5f, true), 0.0f) == close(-30.0));
+    CHECK(main_db(macro_on_master(1.0f, 0.0f, 0.1f, true), -12.0f) == close(-6.0));
+    CHECK(main_db(macro_on_master(1.0f, 0.0f, 0.1f, false), -12.0f) == close(-5.4));
+    // Up from 0 dB: it stops there; a new set's goes to +6.
+    CHECK(main_db(macro_on_master(1.0f, 0.0f, 0.5f, true), 0.0f) == close(0.0));
+    CHECK(main_db(macro_on_master(1.0f, -0.5f, 0.5f, true), -6.0f) == close(0.0));
+    CHECK(main_db(macro_on_master(1.0f, 0.0f, 0.5f, false), 0.0f) == close(6.0));
+    // The player's level above 0 dB: modulation swings down from it, no higher.
+    CHECK(main_db(macro_on_master(0.5f, -0.1f, 0.1f, true), 3.0f) == close(3.0));
+    CHECK(main_db(macro_on_master(1.0f, 0.0f, 0.5f, true), 3.0f) == close(3.0));
+    CHECK(main_db(macro_on_master(1.0f, 0.0f, -0.1f, true), 3.0f) == close(-3.0));
+}
+
+TEST_CASE("the master level's range mark: new sets round-trip, none without an assignment on it", "[sets][file]")
+{
+    using pun::engine::ModResult;
+    SetState s;
+    s.modulators = macro_on_master(1.0f, -0.25f, 0.5f, false);
+    const std::string text = SetFile::to_json(s);
+    CHECK(text.find("\"master_level_top_db\": 6") != std::string::npos);
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->modulators == s.modulators);
+
+    // Not on the master level: no mark, and none is missed.
+    s.modulators.assignments[0].target = pun::engine::channel_address(0, pun::engine::ChannelParam::level);
+    const std::string plain = SetFile::to_json(s);
+    CHECK(plain.find("master_level_top_db") == std::string::npos);
+    const auto untouched = SetFile::from_json(plain);
+    REQUIRE(untouched.state.has_value());
+    CHECK(untouched.state->modulators == s.modulators);
+
+    // In the engine: an edit keeps the old range, the last assignment going
+    // ends it, and a new set opened over an old one brings its own.
+    pun::engine::Engine engine(manual_config());
+    engine.prepare(48000.0, 64);
+    const auto old = macro_on_master(1.0f, 0.0f, 0.5f, true);
+    REQUIRE(engine.restore_modulator_bank(old));
+    CHECK(engine.capture_modulators() == old);
+    auto a = old.assignments[0];
+    a.to = 1.0f;
+    const auto revision = engine.set_revision();
+    REQUIRE(engine.assign_modulation(a) == ModResult::ok);
+    CHECK(engine.set_revision() != revision);
+    CHECK(engine.capture_modulators().old_master_range);
+    REQUIRE(engine.remove_modulation(0, a.target, false) == ModResult::ok);
+    CHECK_FALSE(engine.capture_modulators().old_master_range);
+    REQUIRE(engine.assign_modulation(a) == ModResult::ok);
+    CHECK_FALSE(engine.capture_modulators().old_master_range);
+    REQUIRE(engine.restore_modulator_bank(old));
+    REQUIRE(engine.clear_modulator(0) == ModResult::ok);
+    CHECK_FALSE(engine.capture_modulators().old_master_range);
+    REQUIRE(engine.restore_modulator_bank(old));
+    const auto fresh = macro_on_master(1.0f, 0.0f, 0.5f, false); // the same but for the range
+    REQUIRE(engine.restore_modulator_bank(fresh));
+    CHECK(engine.capture_modulators() == fresh);
 }
 
 TEST_CASE("FROM / TO round-trip through set.json: lopsided, inverted, a TO below 0; 0 / 0 dropped", "[sets][file]")

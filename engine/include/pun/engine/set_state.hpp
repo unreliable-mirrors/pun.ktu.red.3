@@ -342,6 +342,10 @@ struct SetModulators {
     // ones only, by scene id; empty for the other types. A set without them
     // has every scene unset.
     std::array<std::vector<ModSceneValue>, modulator_count> scene_values{};
+    // Issue #359 (ADR 0381): the assignments on the master Level are from
+    // before its range grew to +6 dB (old_master_level_spec): a set keeps
+    // this until the last of them goes. False when there is none.
+    bool old_master_range = false;
 
     bool operator==(const SetModulators&) const = default;
 };

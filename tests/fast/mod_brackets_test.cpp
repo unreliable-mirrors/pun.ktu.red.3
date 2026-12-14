@@ -19,6 +19,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -164,6 +165,48 @@ TEST_CASE("mod brackets: a control's brackets from the readout", "[ui][mod-brack
     const u::ValueSpec odd{0.0f, 7.0f, 0.0f, 0, u::Curve::linear, ""};
     CHECK(u::mod_normal_map(level, 0, odd) == u::ModNormalMap::same);
     CHECK(u::mod_control_normal(level, 0, odd, u::ModNormalMap::same, 0.3f) == Approx(0.3f));
+}
+
+TEST_CASE("mod brackets: an old set's master level, on the fader's scale to +6 dB", "[ui][mod-brackets]")
+{
+    // Issue #359 (ADR 0381): its range is -60..0 dB, or up to the player's
+    // level above 0; the fader shows -60..+6.
+    const auto address = e::master_address(e::master_level_slot, 0);
+    const u::ValueSpec fader{-60.0f, 6.0f, 0.0f, 1, u::Curve::linear, "dB"};
+    e::ModulatorSettings macro = e::default_modulator_settings(e::ModType::macro);
+    macro.values[static_cast<std::size_t>(e::MacroSetting::value)] = 1.0f;
+    for (const float level : {0.0f, -12.0f, 4.5f}) {
+        e::Engine engine;
+        engine.prepare(48000.0, 64);
+        REQUIRE(engine.set_master_level_db(level));
+        e::SetModulators bank;
+        bank.slots[0] = macro;
+        bank.assignments = {e::ModAssignment{}};
+        bank.assignments[0].target = address;
+        bank.assignments[0].from = -0.5f;
+        bank.assignments[0].to = 0.5f;
+        bank.old_master_range = true;
+        REQUIRE(engine.restore_modulator_bank(bank));
+        std::vector<float> l(64), r(64);
+        float* outputs[] = {l.data(), r.data()};
+        for (int i = 0; i < 100; ++i) {
+            engine.render(outputs, 2, 64);
+        }
+        const e::ModReadout& readout = engine.mod_readout();
+        REQUIRE(readout.count == 1);
+        u::ViewModel::ModulatorsView view;
+        view.sounding[0] = true;
+        view.readouts.assign(readout.list().begin(), readout.list().end());
+        CHECK(view.readouts[0].kind == engine.mod_target_kind(address));
+        const auto b = u::mod_brackets_of(view, address, fader);
+        REQUIRE(b.shown.size() == 1);
+        const float top = std::max(level, 0.0f);
+        CHECK(b.shown[0].span.lo == Approx((level - 30.0f + 60.0f) / 66.0f).margin(0.002));
+        CHECK(b.shown[0].span.hi == Approx((top + 60.0f) / 66.0f).margin(0.002));
+        CHECK(b.max_mark);
+        REQUIRE(b.value);
+        CHECK(*b.value == Approx((top + 60.0f) / 66.0f).margin(0.002));
+    }
 }
 
 TEST_CASE("mod brackets: geometry on a tile and a horizontal slider", "[ui][mod-brackets]")

@@ -8,6 +8,9 @@
 #include <pun/engine/effect.hpp>
 #include <pun/engine/midi_fx.hpp>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <limits>
 
 namespace pun::engine {
@@ -29,6 +32,30 @@ const ModReadout& ModReadoutBuffer::read() noexcept
         front_ = static_cast<std::uint8_t>(previous & 3u);
     }
     return (*buffers_)[front_];
+}
+
+namespace {
+
+// ADR 0381: old_master_level_spec by its top, in tenths of a dB.
+constexpr std::size_t old_master_tops = 61; // 0..+6 dB
+static_assert(master_level_max_db == 6.0f);
+constexpr auto old_master_specs = [] {
+    std::array<ModParamSpec, old_master_tops> specs{};
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        specs[i] = old_master_level_spec(static_cast<float>(i) / 10.0f);
+    }
+    return specs;
+}();
+
+} // namespace
+
+std::uint8_t master_level_mod_kind(bool old_range, float level_db) noexcept
+{
+    if (!old_range) {
+        return 0;
+    }
+    const float top = old_master_level_spec(level_db).max;
+    return static_cast<std::uint8_t>(1 + std::lround(top * 10.0f));
 }
 
 const ModParamSpec* mod_target_spec(const ModAddress& address, std::uint8_t kind) noexcept
@@ -53,6 +80,11 @@ const ModParamSpec* mod_target_spec(const ModAddress& address, std::uint8_t kind
             return nullptr;
         }
         return modulator_setting_mod_spec(static_cast<ModType>(kind), address.param);
+    case ModDomain::master:
+        if (address.slot == master_level_slot && address.param == 0 && kind > 0) {
+            return &old_master_specs[std::min<std::size_t>(kind, old_master_tops) - 1];
+        }
+        return mod_param_spec(address);
     default: return mod_param_spec(address);
     }
 }
