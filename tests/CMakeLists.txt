@@ -186,6 +186,8 @@ pun_add_test_suite(tests_fast fast
     fast/slices_test.cpp
     fast/keymap_test.cpp
     fast/keymap_varispeed_test.cpp
+    fast/speech_sound_test.cpp
+    fast/speech_engine_test.cpp
     fast/snapshot_exchange_test.cpp
     fast/sound_shape_test.cpp
     fast/spsc_queue_test.cpp
@@ -283,6 +285,7 @@ if(TARGET platform)
         fast/sound_file_test.cpp
         fast/set_file_test.cpp
         fast/keymap_set_test.cpp
+        fast/speech_set_test.cpp
         fast/pack_file_test.cpp
         fast/dspreset_import_test.cpp
         fast/set_fuzz_test.cpp
@@ -308,10 +311,11 @@ endif()
 if(TARGET speech)
     add_executable(tests_speech_fast
         fast/speech_test.cpp
-        fast/speech_syllables_test.cpp)
-    target_link_libraries(tests_speech_fast PRIVATE speech Catch2::Catch2WithMain)
+        fast/speech_syllables_test.cpp
+        fast/speech_render_test.cpp) # issue #350: with the engine
+    target_link_libraries(tests_speech_fast PRIVATE speech speech_render Catch2::Catch2WithMain)
     # syllables.hpp, the split without the voice.
-    target_include_directories(tests_speech_fast PRIVATE "${PROJECT_SOURCE_DIR}/speech/src")
+    target_include_directories(tests_speech_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/speech/src")
     pun_target_defaults(tests_speech_fast)
     pun_precompile_tests(tests_speech_fast)
     catch_discover_tests(tests_speech_fast

@@ -3,6 +3,8 @@
 
 #include <pun/engine/clip.hpp>
 
+#include <pun/engine/speech_sound.hpp>
+
 #include <algorithm>
 #include <functional>
 #include <utility>
@@ -18,6 +20,7 @@ ClipContents normalize(ClipContents contents)
     std::erase_if(contents.rows, [](std::uint8_t pitch) { return pitch > 127; });
     std::sort(contents.rows.begin(), contents.rows.end(), std::greater<>());
     contents.rows.erase(std::unique(contents.rows.begin(), contents.rows.end()), contents.rows.end());
+    cut_text(contents.text, SpeechSettings::max_text_bytes); // issue #350
     const ClipTick clip_end = contents.length_ticks();
 
     std::vector<ClipNote>& notes = contents.notes;
@@ -53,8 +56,27 @@ ClipContents normalize(ClipContents contents)
 }
 
 Clip::Clip(ClipId id, std::uint64_t version, ClipContents contents)
-    : id_(id), version_(version), contents_(normalize(std::move(contents)))
+    : id_(id), version_(version), contents_(normalize(std::move(contents))), text_id_(speech_text_id(contents_.text)),
+      syllables_(note_syllables(contents_.notes))
 {
+}
+
+std::vector<std::uint32_t> note_syllables(std::span<const ClipNote> notes)
+{
+    std::vector<std::uint32_t> out;
+    out.reserve(notes.size());
+    std::uint32_t syllable = 0;
+    ClipTick first = 0; // the chord's first note
+    for (const ClipNote& n : notes) {
+        if (out.empty()) {
+            first = n.start;
+        } else if (n.start - first >= syllable_chord_ticks) {
+            ++syllable;
+            first = n.start;
+        }
+        out.push_back(syllable);
+    }
+    return out;
 }
 
 std::size_t Clip::first_note_at_or_after(ClipTick tick) const noexcept

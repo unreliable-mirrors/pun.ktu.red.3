@@ -148,7 +148,7 @@ std::optional<FactorySound> saved_sound_of(std::string name, const engine::SetSt
     }
     const engine::SetTrack& t = state.tracks[0];
     // Issue #245: a keymap (an instruments pack's, an import saved) is a sound too.
-    const auto sounds = [](const engine::SetSound& s) { return s.osc.on() || s.audio != nullptr || !s.keymap.empty(); };
+    const auto sounds = [](const engine::SetSound& s) { return s.osc.on() || s.audio != nullptr || !s.keymap.empty() || s.speech.on; };
     if (!sounds(t.a) && !sounds(t.b)) {
         return std::nullopt; // no sound
     }

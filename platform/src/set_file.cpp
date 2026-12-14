@@ -164,6 +164,11 @@ std::vector<NamedSample> name_samples(const engine::SetState& state)
             for (const engine::KeymapZone& zone : sound->keymap) { // issue #196: a keymap's zones, in order
                 add(zone.sample);
             }
+            for (const engine::SpeechRender& r : sound->speech_renders) { // issue #350: SPEECH's renders, by text
+                if (r.speech != nullptr) {
+                    add(r.speech->audio());
+                }
+            }
         }
     }
     return out;
@@ -201,6 +206,10 @@ struct SampleRef {
     bool b = false;
     juce::String name;
     int zone = -1; // issue #196: a keymap zone's sample (-1: the sound's audio)
+    // Issue #350: a SPEECH render's, with the rest of it.
+    bool speech = false;
+    std::string text = {};
+    std::vector<engine::SpeechSyllable> syllables = {};
 };
 
 // What set.json says of a sample (its "samples" entry), if anything.
@@ -340,7 +349,9 @@ std::string read_samples(juce::ZipFile& zip, const juce::var& samples, const std
         }
         if (ref.track < state.tracks.size()) {
             engine::SetSound& sound = ref.b ? state.tracks[ref.track].b : state.tracks[ref.track].a;
-            if (ref.zone < 0) {
+            if (ref.speech) {
+                sound.speech_renders.push_back({ref.text, engine::SpeechAudio::make(sample, ref.syllables)});
+            } else if (ref.zone < 0) {
                 sound.audio = sample;
             } else if (static_cast<std::size_t>(ref.zone) < sound.keymap.size()) {
                 sound.keymap[static_cast<std::size_t>(ref.zone)].sample = sample;
@@ -412,6 +423,107 @@ static_assert(static_cast<int>(engine::TimeMode::seconds) == 2 && static_cast<in
 
 juce::DynamicObject* object() { return new juce::DynamicObject(); }
 
+// ---- SPEECH (issue #350, ADR 0374) -------------------------------------------
+
+constexpr std::array<const char*, 2> speech_words{"syllables", "phrase"};
+static_assert(static_cast<int>(engine::SpeechWords::phrase) == 1);
+
+juce::var speech_to_json(const engine::SetSound& s, const std::vector<NamedSample>& names)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    o->setProperty("words", enum_name(s.speech.words, speech_words));
+    o->setProperty("voice", juce::String::fromUTF8(s.speech.voice.c_str()));
+    o->setProperty("language", juce::String::fromUTF8(s.speech.language.c_str()));
+    o->setProperty("words_per_minute", s.speech.words_per_minute);
+    o->setProperty("text", juce::String::fromUTF8(s.speech.text.c_str()));
+    juce::Array<juce::var> renders;
+    for (const engine::SpeechRender& r : s.speech_renders) {
+        if (r.speech == nullptr) {
+            continue;
+        }
+        auto* render = object();
+        render->setProperty("text", juce::String::fromUTF8(r.text.c_str()));
+        render->setProperty("audio", name_of(names, r.speech->audio()));
+        juce::Array<juce::var> marks;
+        juce::Array<juce::var> spelling;
+        for (const engine::SpeechSyllable& y : r.speech->syllables()) {
+            juce::Array<juce::var> mark;
+            mark.add(static_cast<juce::int64>(y.word));
+            for (const std::int64_t at : {y.start, y.end, y.vowel_start, y.vowel_end}) {
+                mark.add(static_cast<juce::int64>(at));
+            }
+            marks.add(mark);
+            spelling.add(juce::String::fromUTF8(y.text.c_str()));
+        }
+        render->setProperty("syllables", marks);
+        render->setProperty("spelling", spelling);
+        renders.add(juce::var(render));
+    }
+    o->setProperty("renders", renders);
+    return keep;
+}
+
+void speech_from_json(const juce::var& o, engine::SpeechSettings& s)
+{
+    s.on = true;
+    s.words = enum_or(o, "words", speech_words, s.words);
+    const auto string = [&o](const char* name, std::string& out) {
+        if (o[name].isString()) {
+            out = o[name].toString().toStdString();
+        }
+    };
+    string("voice", s.voice);
+    string("language", s.language);
+    s.words_per_minute =
+        static_cast<int>(std::clamp<std::int64_t>(int_or(o, "words_per_minute", s.words_per_minute), 0, 100000));
+    string("text", s.text);
+}
+
+// A sound's renders, to be read from the zip: each needs its audio.
+void speech_refs(const juce::var& speech, std::size_t track, bool b, std::vector<SampleRef>& refs)
+{
+    const auto* renders = speech.isObject() ? speech["renders"].getArray() : nullptr;
+    if (renders == nullptr) {
+        return;
+    }
+    for (const juce::var& r : *renders) {
+        if (!r.isObject() || !r["audio"].isString() || !r["text"].isString()) {
+            continue;
+        }
+        SampleRef ref;
+        ref.track = track;
+        ref.b = b;
+        ref.name = r["audio"].toString();
+        ref.speech = true;
+        ref.text = r["text"].toString().toStdString();
+        const auto* spelling = r["spelling"].getArray();
+        if (const auto* marks = r["syllables"].getArray()) {
+            for (int i = 0; i < marks->size(); ++i) {
+                const auto* m = (*marks)[i].getArray();
+                if (m == nullptr || m->size() < 5 || !std::all_of(m->begin(), m->end(), is_number)) {
+                    continue;
+                }
+                const auto whole = [m](int k) {
+                    const double d = static_cast<double>((*m)[k]);
+                    return std::isfinite(d) ? static_cast<std::int64_t>(std::clamp(d, 0.0, 9.0e15)) : std::int64_t{0};
+                };
+                engine::SpeechSyllable y;
+                y.word = static_cast<std::uint32_t>(std::min<std::int64_t>(whole(0), 0x7fffffff));
+                y.start = whole(1);
+                y.end = whole(2);
+                y.vowel_start = whole(3);
+                y.vowel_end = whole(4);
+                if (spelling != nullptr && i < spelling->size()) {
+                    y.text = (*spelling)[i].toString().toStdString();
+                }
+                ref.syllables.push_back(std::move(y));
+            }
+        }
+        refs.push_back(std::move(ref));
+    }
+}
+
 juce::var sound_to_json(const engine::SetSound& s, const std::vector<NamedSample>& names)
 {
     auto* o = object();
@@ -423,6 +535,10 @@ juce::var sound_to_json(const engine::SetSound& s, const std::vector<NamedSample
         osc->setProperty("cents", s.osc.cents);
         osc->setProperty("free", s.osc.free);
         o->setProperty("osc", juce::var(osc));
+        return keep;
+    }
+    if (s.speech.on) { // issue #350: SPEECH holds only its settings and renders
+        o->setProperty("speech", speech_to_json(s, names));
         return keep;
     }
     if (!s.keymap.empty()) { // issue #196: a keymap holds only its zones
@@ -526,6 +642,9 @@ void sound_from_json(const juce::var& o, engine::SetSound& s)
         s.osc.oct = static_cast<int>(std::clamp<std::int64_t>(int_or(osc, "oct", s.osc.oct), -1000, 1000));
         s.osc.cents = number_or(osc, "cents", s.osc.cents);
         s.osc.free = bool_or(osc, "free", s.osc.free);
+    }
+    if (const juce::var& speech = o["speech"]; speech.isObject()) { // issue #350: the renders come from the refs
+        speech_from_json(speech, s.speech);
     }
     if (const auto* zones = o["keymap"].getArray()) { // issue #196: the samples come from the refs
         s.keymap.clear();
@@ -700,6 +819,9 @@ void track_from_json(const juce::var& o, std::size_t index, engine::SetTrack& t,
         sound_from_json(sound, b ? t.b : t.a);
         if (refs != nullptr && sound.isObject() && sound["audio"].isString()) {
             refs->push_back({index, b, sound["audio"].toString()});
+        }
+        if (refs != nullptr && sound.isObject()) {
+            speech_refs(sound["speech"], index, b, *refs); // issue #350
         }
         if (const auto* zones = refs != nullptr && sound.isObject() ? sound["keymap"].getArray() : nullptr) {
             for (int z = 0; z < zones->size() && static_cast<std::size_t>(z) < engine::Keymap::max_zones; ++z) {
@@ -1309,6 +1431,9 @@ juce::var clip_to_json(const engine::SetClip& c)
     o->setProperty("step", step_name(k.step));
     o->setProperty("quantize", quantize_name(k.quantize));
     o->setProperty("linked", c.linked);
+    if (!k.text.empty()) { // issue #350: absent = none, so older sets read and write the same
+        o->setProperty("text", juce::String::fromUTF8(k.text.c_str()));
+    }
     juce::Array<juce::var> rows;
     for (const std::uint8_t r : k.rows) {
         rows.add(static_cast<int>(r));
@@ -1342,6 +1467,9 @@ void clip_from_json(const juce::var& o, engine::SetClip& c)
     k.step = step_or(o, "step", k.step);
     k.quantize = quantize_or(o, "quantize", k.quantize);
     c.linked = bool_or(o, "linked", c.linked);
+    if (o["text"].isString()) {
+        k.text = o["text"].toString().toStdString();
+    }
     if (const auto* rows = o["rows"].getArray()) {
         for (const auto& r : *rows) {
             if (is_number(r)) {

@@ -223,6 +223,19 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
         p.shift = static_cast<double>(note) - 60.0;
         return p;
     }
+    if (sound.speech != nullptr) { // issue #350
+        const SpeechAudio* speech = sound.speech->find(words_.text);
+        if (speech != nullptr &&
+            p.speech.start(*speech, sound.speech->settings().words, words_.syllable, sample_rate_)) {
+            p.source = KeySource::speech;
+            p.owner = owner;
+            p.sample = &speech->sample();
+            p.channels = SoundChannels::left; // one signal
+            p.shift = static_cast<double>(note) - 60.0; // the root: C3
+            p.rate_scale = std::exp2(p.shift / 12.0);
+        }
+        return p; // not rendered yet, or nothing to say: silent
+    }
     if (sound.sample == nullptr) {
         return p;
     }
@@ -317,8 +330,9 @@ void VoicePool::choke(std::size_t zi, std::uint8_t layer) noexcept
 
 KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_play_uncached, const void* owner,
                              const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note, float velocity,
-                             std::int64_t now) noexcept
+                             std::int64_t now, const SpeechNote& words) noexcept
 {
+    words_ = words;
     last_b_source_ = KeySource::none;
     if (note > 127 || zi >= zone_count_) {
         return KeySource::none;
@@ -342,7 +356,8 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
                                        : std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset,
                                                     SamplerZone::max_b_offset);
     // Issue #183: B in SLICES maps from the key itself.
-    const bool b_slices = !sound_b.osc.on() && sound_b.slices != nullptr && sound_b.slices->slicing();
+    const bool b_slices =
+        !sound_b.osc.on() && sound_b.speech == nullptr && sound_b.slices != nullptr && sound_b.slices->slicing();
     const int b_note = b_slices ? static_cast<int>(note) : static_cast<int>(note) + offset;
     if (has_sound(sound_b) && b_note >= 0 && b_note <= 127) {
         b = pick(sound_b, owner, pitches_b, static_cast<std::uint8_t>(b_note), may_play_uncached,
@@ -353,9 +368,9 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     if (!sounds(a.source) && !sounds(b.source)) {
         return a.source;
     }
-    // Slices ignore the tape (issue #183): only the other layers need it.
-    const bool a_keys = sounds(a.source) && !a.slice;
-    const bool b_keys = sounds(b.source) && !b.slice;
+    // Slices and SPEECH ignore the tape (issues #183, #350): only the other layers need it.
+    const bool a_keys = sounds(a.source) && !a.off_tape();
+    const bool b_keys = sounds(b.source) && !b.off_tape();
 
     // Tape length (issue #23): the key goes down with the tape it has left.
     std::int64_t tape = -1;
@@ -377,7 +392,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
         tape = static_cast<std::int64_t>(std::floor(z.tape_length - used));
         tape_time = used;
         if (tape <= 0 && (a_keys || b_keys)) {
-            if (!a.slice && !b.slice) {
+            if (!a.off_tape() && !b.off_tape()) {
                 return a.source; // no tape left: not sounded
             }
             // Issue #183: the slices play; the layers on the tape don't.
@@ -436,7 +451,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     if (resume) {
         for (std::size_t l = 0; l < 2; ++l) {
             KeyPath& path = *key_path(zi, note, l);
-            if (z.loop_sounds[l] == nullptr || (l == 0 ? a.slice : b.slice)) { // a slice has no path (issue #183)
+            if (z.loop_sounds[l] == nullptr || (l == 0 ? a.off_tape() : b.off_tape())) { // a slice has no path (issue #183)
                 path.count = 0;
                 continue;
             }
@@ -455,11 +470,11 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     }
     const std::uint64_t serial = next_serial_++;
     if (sounds(a.source)) { // a slice: no tape (issue #183)
-        start_layer(slots_array_[slot], a, zone, zi, 0, note, velocity, now, a.slice ? -1 : tape, paths[0],
+        start_layer(slots_array_[slot], a, zone, zi, 0, note, velocity, now, a.off_tape() ? -1 : tape, paths[0],
                     resumed[0] ? &at[0] : nullptr, tape_time);
     }
     if (sounds(b.source)) {
-        start_layer(b_array_[slot], b, zone, zi, 1, note, velocity, now, b.slice ? -1 : tape, paths[1],
+        start_layer(b_array_[slot], b, zone, zi, 1, note, velocity, now, b.off_tape() ? -1 : tape, paths[1],
                     resumed[1] ? &at[1] : nullptr, tape_time);
     }
     slots_array_[slot].serial = serial;
@@ -631,7 +646,7 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
                                        : std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset,
                                                     SamplerZone::max_b_offset);
     // As note_on: B in SLICES maps from the key itself, else at key + offset.
-    const bool b_slices = views[1].keymap == nullptr && !views[1].osc.on() && views[1].slices != nullptr &&
+    const bool b_slices = views[1].keymap == nullptr && !views[1].osc.on() && views[1].speech == nullptr && views[1].slices != nullptr &&
                           views[1].slices->slicing();
     const int notes[2] = {static_cast<int>(note), b_slices ? static_cast<int>(note) : static_cast<int>(note) + offset};
     const std::uint8_t vel = keymap_velocity(velocity);
@@ -752,6 +767,35 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         v.start_time = now;
         v.tape_end = tape;
         v.tape_fade = tape < 0 ? 0u : static_cast<std::uint32_t>(std::min<std::int64_t>(tape, declick_frames_));
+        v.envelope.start(z.envelope_times);
+        if (v.envelope.idle()) {
+            free_slot(v);
+        }
+        return true;
+    }
+    if (p.source == KeySource::speech) {
+        // Issue #350: the speech at the note's speed. No direction, loop,
+        // RESUME path or tape; the rest as a sample's.
+        v = Voice{};
+        v.layer = layer;
+        v.zone = static_cast<std::uint8_t>(zi);
+        v.owner = p.owner;
+        v.sample = p.sample;
+        v.channels = p.channels;
+        v.shift = p.shift;
+        v.source = KeySource::speech;
+        v.speech = p.speech;
+        v.position = v.speech.position();
+        v.mix = z.mix_target[layer];
+        v.velocity = std::min(velocity, 1.0f);
+        v.note = key;
+        v.unit_rate = p.sample->sample_rate() / sample_rate_ * p.rate_scale;
+        v.vari = z.vari.now;
+        start_pitch_env(v, z, now);
+        v.rate = v.unit_rate * v.vari;
+        // FM: a period of C3, the speech's root, in its frames.
+        v.fm_scale = p.sample->sample_rate() / (osc_frequency(60.0) * 2.0 * std::numbers::pi);
+        v.start_time = now;
         v.envelope.start(z.envelope_times);
         if (v.envelope.idle()) {
             free_slot(v);
@@ -1006,6 +1050,9 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& v = layers[i];
             if (v.note == note && v.zone == zi && v.envelope.held() && !v.one_shot) { // ONE-SHOT plays on (issue #183)
+                if (v.source == KeySource::speech && v.speech.release()) {
+                    continue; // issue #350: it says the syllable's end, then stops by itself
+                }
                 v.envelope.release();
                 released = true;
                 v.path = nullptr; // RESUME: the key rewinds; its path stops here
@@ -1034,6 +1081,10 @@ bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owne
     }
     // Issue #183: in SLICES each key is its own slice: a fresh note.
     if ((!zone.osc.on() && zone.slices.slicing()) || (!zone.b.osc.on() && zone.b.slices.slicing())) {
+        return false;
+    }
+    // Issue #350: in SPEECH each note says its own syllable: a fresh note.
+    if (speech_of(zone, SoundSlot::a) != nullptr || speech_of(zone, SoundSlot::b) != nullptr) {
         return false;
     }
     // Issue #196: a keymap's note may be several zones, each its own slot: a
@@ -2095,6 +2146,11 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
         info.slice_from = v.read_lo + 1.0;
         info.slice_to = v.read_end;
     }
+    if (v.source == KeySource::speech) { // issue #350
+        info.syllable = v.speech.syllable();
+        info.vowel_held = v.speech.holding();
+        info.speech_leaving = v.speech.leaving();
+    }
     info.keymap_zone = v.keymap_zone; // issue #196
     info.out_left = v.out_l;
     info.out_right = v.out_r;
@@ -3089,10 +3145,39 @@ std::uint32_t VoicePool::render_source(Voice& v, float* left, float* right, std:
     if (v.source == KeySource::osc) {
         return render_osc(v, left, right, frames);
     }
+    if (v.source == KeySource::speech) {
+        return render_speech(v, left, right, frames); // issue #350
+    }
     if (v.varispeed && v.glide_len > 0) {
         return render_varispeed_glide(v, left, right, frames); // issue #261
     }
     return render_sample(v, left, right, frames);
+}
+
+// Issue #350. The place of TUNE (issue #351: the reader's pitch from v.note and
+// its glide, its time from the speech's own rate) and, on the result, of ROBOT
+// (issue #352: the vocoder, per slot, with the other layer as its carrier).
+std::uint32_t VoicePool::render_speech(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+{
+    // unit_rate is the whole pitch until TUNE: VARI and the pitch envelope
+    // come with it (apply_vari).
+    const double step = v.rate;
+    const float* fm = fm_mod_ != nullptr ? fm_mod_ + (v.frames_played - fm_base_[v.layer]) : nullptr;
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        const float env = v.speech.done() ? 0.0f : v.envelope.next();
+        if (v.speech.done() || v.envelope.idle()) { // said, or released to 0: this frame is silent
+            v.envelope.reset();
+            v.frames_played += i;
+            return i;
+        }
+        const double offset = fm != nullptr ? static_cast<double>(fm[i]) * v.fm_scale : 0.0;
+        const float s = v.speech.next(sinc_, step, offset) * (env * v.velocity * next_mix(v));
+        left[i] += s;
+        right[i] += s;
+    }
+    v.frames_played += frames;
+    v.position = v.speech.position();
+    return still_sounding;
 }
 
 std::uint32_t VoicePool::render_varispeed_glide(Voice& v, float* left, float* right, std::uint32_t frames) noexcept

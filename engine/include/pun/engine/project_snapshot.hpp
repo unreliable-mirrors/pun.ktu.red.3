@@ -29,6 +29,7 @@
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
+#include <pun/engine/speech_sound.hpp>
 #include <pun/engine/voice_filter.hpp>
 
 #include <algorithm>
@@ -156,6 +157,9 @@ struct SamplerSound {
     // the sample fields above are ignored (no shaping, key detection or
     // single-sound cache).
     std::shared_ptr<const Keymap> keymap;
+    // Issue #350 (speech_sound.hpp): set (and the oscillator off), B is SPEECH:
+    // the sample fields and the keymap are ignored.
+    std::shared_ptr<const SpeechSound> speech;
 };
 
 // A read-only view of one of a zone's sounds, for the audio thread (no
@@ -171,12 +175,13 @@ struct SoundView {
     const SoundSlices* slices = nullptr; // issue #183; nullptr: KEYS
     const Keymap* keymap = nullptr;      // issue #196: a KEYMAP (sample nullptr); the oscillator wins
     SoundChannels channels = SoundChannels::stereo; // issue #294: its CHANNELS (the shape's)
+    const SpeechSound* speech = nullptr; // issue #350: SPEECH (sample and keymap nullptr); the oscillator wins
 };
 
-// True if the sound plays: an oscillator, a keymap or a sample.
+// True if the sound plays: an oscillator, SPEECH (rendered yet or not), a keymap or a sample.
 [[nodiscard]] inline bool has_sound(const SoundView& s) noexcept
 {
-    return s.osc.on() || s.keymap != nullptr || s.sample != nullptr;
+    return s.osc.on() || s.speech != nullptr || s.keymap != nullptr || s.sample != nullptr;
 }
 
 // One sample mapped to every key (ADR 0006, 0024, 0027). The root key (with
@@ -271,16 +276,31 @@ struct SamplerZone {
     // is b.keymap. With either sound a keymap the zone plays with the tape
     // off, and GLIDE plays fresh notes.
     std::shared_ptr<const Keymap> keymap;
+    // SPEECH (issue #350, ADR 0374, speech_sound.hpp): set (and the oscillator
+    // off), sound A says words and A's sample fields and keymap are ignored.
+    // B's is b.speech. C3 plays the speech as rendered; the direction, the
+    // tape, the loop and S/E don't apply, GLIDE plays fresh notes.
+    std::shared_ptr<const SpeechSound> speech;
 };
 
-// The keymap the zone's sound in `slot` plays, or nullptr (none, or the
+// The SPEECH the zone's sound in `slot` says, or nullptr (none, or the
 // oscillator on).
+[[nodiscard]] inline const SpeechSound* speech_of(const SamplerZone& zone, SoundSlot slot) noexcept
+{
+    if (slot == SoundSlot::a) {
+        return zone.osc.on() ? nullptr : zone.speech.get();
+    }
+    return zone.b.osc.on() ? nullptr : zone.b.speech.get();
+}
+
+// The keymap the zone's sound in `slot` plays, or nullptr (none, or the
+// oscillator or SPEECH on).
 [[nodiscard]] inline const Keymap* keymap_of(const SamplerZone& zone, SoundSlot slot) noexcept
 {
     if (slot == SoundSlot::a) {
-        return zone.osc.on() ? nullptr : zone.keymap.get();
+        return zone.osc.on() || zone.speech != nullptr ? nullptr : zone.keymap.get();
     }
-    return zone.b.osc.on() ? nullptr : zone.b.keymap.get();
+    return zone.b.osc.on() || zone.b.speech != nullptr ? nullptr : zone.b.keymap.get();
 }
 [[nodiscard]] inline bool has_keymap(const SamplerZone& zone) noexcept
 {
@@ -302,17 +322,17 @@ struct SamplerZone {
 {
     if (slot == SoundSlot::a) {
         return {zone.sample.get(), zone.source.get(), &zone.shape_readout, &zone.loop, zone.root_key,
-                zone.fine_tune_cents, zone.osc, &zone.slices, keymap_of(zone, slot), zone.shape.channels};
+                zone.fine_tune_cents, zone.osc, &zone.slices, keymap_of(zone, slot), zone.shape.channels, speech_of(zone, slot)};
     }
     const SamplerSound& b = zone.b;
     return {b.sample.get(), b.source.get(), &b.shape_readout, &b.loop, b.root_key, b.fine_tune_cents, b.osc, &b.slices,
-            keymap_of(zone, slot), b.shape.channels};
+            keymap_of(zone, slot), b.shape.channels, speech_of(zone, slot)};
 }
 
-// True if the zone's sound in `slot` plays (an oscillator, a keymap or a sample).
+// True if the zone's sound in `slot` plays (an oscillator, SPEECH, a keymap or a sample).
 [[nodiscard]] inline bool has_sound(const SamplerZone& zone, SoundSlot slot) noexcept
 {
-    return keymap_of(zone, slot) != nullptr ||
+    return keymap_of(zone, slot) != nullptr || speech_of(zone, slot) != nullptr ||
            (slot == SoundSlot::a ? zone.osc.on() || zone.sample != nullptr : zone.b.osc.on() || zone.b.sample != nullptr);
 }
 

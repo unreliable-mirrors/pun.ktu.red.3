@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// SPEECH in files (issue #350, ADR 0374): a set with SPEECH sounds, clip TEXTs
+// and the rendered speech with its marks round-trips through a .punk3 file;
+// what is not there stays out of set.json; a damaged one is read as far as it
+// goes; saved sounds and kept clips carry it. Platform test.
+
+#include "support/temp_path.hpp"
+#include "support/test_speech.hpp"
+
+#include <pun/engine/engine.hpp>
+#include <pun/engine/set_state.hpp>
+#include <pun/platform/clip_library.hpp>
+#include <pun/platform/set_file.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+using namespace pun::engine;
+using pun::platform::SetFile;
+
+namespace {
+
+struct TempDir {
+    fs::path dir = pun::test::unique_temp_path("speech-set");
+    TempDir() { fs::create_directories(dir); }
+    ~TempDir()
+    {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+};
+
+const std::string spanish = "canci\xC3\xB3n \"uno\"\nl\xC3\xADnea dos";
+
+SetState speech_set()
+{
+    SetState s;
+    s.tracks.resize(2);
+    s.tracks[0].a.speech = pun::test::speech_settings("the default");
+    s.tracks[0].a.speech.words_per_minute = 140;
+    s.tracks[0].a.speech_renders = {{"the default", pun::test::tone_speech(3)}, {spanish, pun::test::tone_speech(2, 700.0)}};
+    s.tracks[0].b.osc.wave = OscWave::saw;
+    s.tracks[1].b.speech = pun::test::speech_settings(spanish, SpeechWords::phrase);
+    s.tracks[1].b.speech.language = "es";
+    ClipContents c;
+    c.name = "SUNG";
+    c.text = spanish;
+    ClipNote n;
+    n.length = 480;
+    c.notes.push_back(n);
+    s.clips.push_back({3, c, false});
+    c.text.clear();
+    s.clips.push_back({4, c, false});
+    SceneContents scene;
+    scene.slots = {3, 4};
+    s.scenes.push_back({1, scene});
+    clamp_set_state(s);
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("speech set: sounds, texts, audio and marks round-trip through a file", "[speech][set]")
+{
+    const TempDir tmp;
+    const SetState s = speech_set();
+    REQUIRE(s.tracks[0].a.speech_renders.size() == 2);
+    const fs::path path = tmp.dir / "speech.punk3";
+    REQUIRE(SetFile::write(path, s).ok);
+    const auto read = SetFile::read(path);
+    REQUIRE(read.state);
+    // A WAV keeps the audio exactly, and the marks come back with it.
+    CHECK((*read.state == s));
+    CHECK(read.state->tracks[0].a.speech_renders == s.tracks[0].a.speech_renders);
+    CHECK(read.state->tracks[0].a.speech_renders[0].speech->syllables().size() > 0);
+    CHECK(read.state->clips[0].contents.text == spanish);
+    CHECK(SetFile::to_json(*read.state) == SetFile::to_json(s));
+    // It plays without the speech library: nothing it has is asked for again.
+    const auto missing = missing_speech(*read.state);
+    REQUIRE(missing.size() == 1); // track 2's default was never rendered
+    CHECK(missing[0] == SpeechRequest{"classic", "es", 175, spanish});
+}
+
+TEST_CASE("speech set: a set without SPEECH or TEXTs says nothing of them; a damaged one is read as far as it goes",
+          "[speech][set]")
+{
+    SetState plain = speech_set();
+    plain.tracks[0] = {};
+    plain.tracks[1] = {};
+    plain.clips.erase(plain.clips.begin());
+    const std::string json = SetFile::to_json(plain);
+    CHECK(json.find("speech") == std::string::npos);
+    CHECK(json.find("\"text\"") == std::string::npos);
+
+    // Set.json alone has no audio: the settings, and everything asked for again.
+    std::string spoken = SetFile::to_json(speech_set());
+    const auto bare = SetFile::from_json(spoken);
+    REQUIRE(bare.state);
+    CHECK(bare.state->tracks[0].a.speech == speech_set().tracks[0].a.speech);
+    CHECK(missing_speech(*bare.state).size() == 3);
+    const auto at = spoken.find("\"words_per_minute\": 140");
+    REQUIRE(at != std::string::npos);
+    spoken.replace(at, 23, "\"words_per_minute\": \"x\"");
+    const auto damaged = SetFile::from_json(spoken);
+    REQUIRE(damaged.state);
+    CHECK(damaged.state->tracks[0].a.speech.words_per_minute == SpeechSettings::default_words_per_minute);
+}
+
+TEST_CASE("speech set: a saved sound and a kept clip carry it", "[speech][set]")
+{
+    const TempDir tmp;
+    SetState sound;
+    sound.tracks.push_back(speech_set().tracks[0]);
+    const fs::path path = tmp.dir / "voice.punk3sound";
+    REQUIRE(SetFile::write_sound(path, sound).ok);
+    const auto read = SetFile::read_sound(path);
+    REQUIRE(read.state);
+    REQUIRE(read.state->tracks.size() == 1);
+    CHECK((read.state->tracks[0] == sound.tracks[0]));
+
+    const ClipContents clip = speech_set().clips[0].contents;
+    const auto kept = pun::platform::clip_from_json(pun::platform::clip_json(clip, "2026-12-14T00:00:00Z", 1));
+    REQUIRE(kept);
+    CHECK(kept->contents.text == clip.text);
+    CHECK((kept->contents == normalize(clip)));
+    ClipContents other = clip;
+    other.text = "x";
+    CHECK(pun::platform::clip_contents_hash(other) != pun::platform::clip_contents_hash(clip));
+}

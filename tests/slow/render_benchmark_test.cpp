@@ -70,6 +70,9 @@
 // into constant reduction. Every other row runs with both OFF. Gated.
 // Oscillator rows (issue #168; "osc"): cache with every voice a SAW
 // oscillator (ADR 0191) instead of the sample: no resampler, no cache. Gated.
+// SPEECH rows (issue #350; "speech"): cache with every voice a syllable of a
+// SPEECH sound (ADR 0374), its vowel held, instead of the sample: no cache,
+// moved reads, the hold's crossfades. Gated.
 // FM rows (issue #170; "fm"): cache with FM on every voice (ADR 0192: RATIO
 // 2, AMOUNT 2, FEEDBACK 0.3, the default FM envelope): the operator per voice
 // and the moved reads. Gated.
@@ -128,7 +131,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi, t16-pan, t16-delay, t16-reverb, t16-eq,
-// t16-compfx, t16-gate, t16-comp, t16-x8, master, osc, fm, glide, stretch, keymap, keymap-vs, vari, spectrum, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-compfx, t16-gate, t16-comp, t16-x8, master, osc, speech, fm, glide, stretch, keymap, keymap-vs, vari, spectrum, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -275,6 +278,7 @@ struct Row {
     bool master = false;      // issue #51: the master COMP (reducing, AUTO makeup) driving the LIMIT (TP); else both OFF
     bool mod = false;         // issue #119: t16-fx with 16 LFOs x 16 targets over the 16 tracks ("mod16")
     bool osc = false;         // issue #168: every voice a SAW oscillator, no sample ("osc")
+    bool speech = false;      // issue #350: every voice a held syllable of a SPEECH sound ("speech")
     bool fm = false;          // issue #170: cache with FM on every voice ("fm")
     bool glide = false;       // issue #179: c+8 with the live voices GLIDE's, on tracks 1-8 ("glide")
     bool stretch = false;     // issue #188: cache on a BARS sound with KEEP PITCH, its stretched copy playing ("stretch")
@@ -311,6 +315,9 @@ struct Row {
         }
         if (fm) {
             return "fm";
+        }
+        if (speech) {
+            return "speech";
         }
         if (osc) {
             return "osc";
@@ -441,6 +448,22 @@ struct Samples {
                                      pun::test::sine_wave(444.4, rate, frames, 0.02));
         stereo_alt = Sample::make_stereo(rate, pun::test::sine_wave(330.0, rate, frames, 0.02),
                                          pun::test::sine_wave(333.3, rate, frames, 0.02));
+    }
+
+    // Four syllables of 0.5 s, mostly vowel, at the speech library's rate (issue #350).
+    [[nodiscard]] std::shared_ptr<const pun::engine::SpeechSound> speech() const
+    {
+        constexpr double rate = 22050.0;
+        constexpr std::int64_t syllable = 11025;
+        std::vector<pun::engine::SpeechSyllable> marks;
+        for (std::int64_t i = 0; i < 4; ++i) {
+            marks.push_back({"", 0, i * syllable, (i + 1) * syllable, i * syllable + 1000, (i + 1) * syllable - 1000});
+        }
+        pun::engine::SpeechSettings settings;
+        settings.on = true;
+        settings.text = "speech";
+        return pun::engine::SpeechSound::make(
+            settings, {{settings.text, pun::engine::SpeechAudio::make(pun::test::sine_sample(220.0, rate, 2.0, 0.02), marks)}});
     }
 };
 
@@ -575,6 +598,9 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
     if (row.osc) { // issue #168: a SAW instead of the sample (ignored), no cache
         s->zone.osc.wave = pun::engine::OscWave::saw;
     }
+    if (row.speech) { // issue #350: instead of the sample, no cache
+        s->zone.speech = samples.speech();
+    }
     if (row.fm) { // issue #170: FM on every voice, the default FM envelope (S 0.3)
         s->zone.fm.ratio = 2.0;
         s->zone.fm.amount = 2.0;
@@ -608,6 +634,7 @@ struct Engines {
     std::unique_ptr<Engine> tracks[2][2];
     // Oscillators (issue #168): one engine per layout, nothing to cache.
     std::unique_ptr<Engine> osc[2];
+    std::unique_ptr<Engine> speech[2]; // issue #350: the same
     // GLIDE (issue #179): as `pool`, with GLIDE on tracks 1-8.
     std::unique_ptr<Engine> glide[2];
     // KEEP PITCH (issue #188): the stretched copy rendered first, then cached.
@@ -666,8 +693,8 @@ struct Engines {
             }
             return *slot;
         }
-        if (row.osc) {
-            auto& slot = osc[s];
+        if (row.osc || row.speech) {
+            auto& slot = row.speech ? speech[s] : osc[s];
             if (!slot) {
                 EngineConfig config = pun::test::manual_pitch_cache({}, 0);
                 config.command_capacity = 4096;
@@ -1391,6 +1418,10 @@ std::vector<Row> benchmark_rows()
             // ignored). Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().osc = true;
+            // SPEECH (issue #350): 64 held syllables, every layout (the sample is
+            // ignored). Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().speech = true;
             // FM (issue #170): cache with FM on every voice, every layout. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().fm = true;
@@ -1532,7 +1563,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.pan || r.row.fx_delay || r.row.rvb || r.row.eq || r.row.compfx || r.row.gate || r.row.comp || r.row.x8 || r.row.osc || r.row.fm || r.row.stretch || r.row.keymap || r.row.spectrum || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.pan || r.row.fx_delay || r.row.rvb || r.row.eq || r.row.compfx || r.row.gate || r.row.comp || r.row.x8 || r.row.osc || r.row.speech || r.row.fm || r.row.stretch || r.row.keymap || r.row.spectrum || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
@@ -1675,6 +1706,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "pitch cache (issue #29)\n");
     std::printf("keys:     osc = cache with every voice a SAW oscillator instead of the sample (no cache, no "
                 "resampler; issue #168)\n");
+    std::printf("keys:     speech = cache with every voice a held syllable of a SPEECH sound instead of the sample (no "
+                "cache; issue #350)\n");
     std::printf("keys:     fm = cache with FM on every voice: RATIO 2, AMOUNT 2, FEEDBACK 0.3, the default FM "
                 "envelope (issue #170)\n");
     std::printf("keys:     t16-fx = t16-c with 4 pass-through effects on every track's TRACK FX chain (issue #42)\n");

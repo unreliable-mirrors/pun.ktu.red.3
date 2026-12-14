@@ -582,7 +582,7 @@ bool ViewModel::publish_sound(std::size_t track, std::unique_ptr<const engine::P
     const auto osc = snapshot->zone.osc.wave; // issue #169
     const bool keymap = engine::keymap_of(snapshot->zone, engine::SoundSlot::a) != nullptr; // issue #199
     const bool sound = snapshot->zone.sample != nullptr || snapshot->zone.source != nullptr ||
-                       snapshot->zone.osc.on() || keymap;
+                       snapshot->zone.osc.on() || keymap || snapshot->zone.speech != nullptr; // issue #350
     engine_.publish(track, std::move(snapshot));
     state_.tracks[track].has_sound = sound;
     state_.tracks[track].osc_wave = osc;
@@ -626,7 +626,8 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
         pending_dirty_ |= given_root();
     }
     const bool keymap = engine::keymap_of(zone, engine::SoundSlot::a) != nullptr; // issue #199
-    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on() || keymap;
+    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on() || keymap ||
+                                     zone.speech != nullptr; // issue #350
     state_.tracks[track].osc_wave = zone.osc.wave; // issue #169
     state_.tracks[track].keymap = keymap;
     pending_dirty_ |= dirty_tracks;
@@ -678,7 +679,8 @@ bool ViewModel::apply_track_sound(std::size_t track, const TrackSound& sound)
     // Shown at once (the polls confirm it).
     const auto zone = engine_.track_zone(track).value_or(engine::SamplerZone{});
     const bool keymap = engine::keymap_of(zone, engine::SoundSlot::a) != nullptr; // issue #199
-    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on() || keymap;
+    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on() || keymap ||
+                                     zone.speech != nullptr; // issue #350
     state_.tracks[track].osc_wave = zone.osc.wave;
     state_.tracks[track].keymap = keymap;
     if (track == shape_.track) {

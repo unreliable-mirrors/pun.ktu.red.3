@@ -62,6 +62,27 @@ std::string quoted(const std::string& s)
     return out + "\"";
 }
 
+// A TEXT (issue #350), exactly: its lines too (a space for a line break would
+// make it another text, with no speech rendered).
+std::string quoted_text(const std::string& s)
+{
+    std::string out = "\"";
+    for (const char c : s) {
+        const auto u = static_cast<unsigned char>(c);
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += c;
+        } else if (u < 0x20) {
+            char buf[8];
+            std::snprintf(buf, sizeof buf, "\\u%04x", static_cast<unsigned>(u));
+            out += buf;
+        } else {
+            out += c;
+        }
+    }
+    return out + "\"";
+}
+
 std::string hex64(std::uint64_t v)
 {
     char buf[20];
@@ -163,6 +184,9 @@ std::string contents_lines(const engine::ClipContents& c)
     out += "\"beats\": " + std::to_string(c.beats) + ",\n";
     out += "\"step\": " + quoted(step_name(c.step)) + ",\n";
     out += "\"quantize\": " + quoted(quantize_name(c.quantize)) + ",\n";
+    if (!c.text.empty()) { // issue #350: absent = none, so older kept clips keep their hash
+        out += "\"text\": " + quoted_text(c.text) + ",\n";
+    }
     out += "\"rows\": [";
     for (std::size_t i = 0; i < c.rows.size(); ++i) {
         out += (i > 0 ? ", " : "") + std::to_string(c.rows[i]);
@@ -413,6 +437,9 @@ std::optional<ClipFile> clip_from_json(const std::string& text)
     c.beats = static_cast<std::uint32_t>(version == 1 ? *beats * bar : *beats);
     c.step = *step;
     c.quantize = *quantize;
+    if (v["text"].isString()) { // issue #350
+        c.text = v["text"].toString().toStdString();
+    }
     if (const juce::Array<juce::var>* rows = v["rows"].getArray()) {
         for (const juce::var& r : *rows) {
             const auto pitch = integer(r, 0, 127);

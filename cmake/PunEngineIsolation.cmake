@@ -12,7 +12,7 @@
 # (#error if a JUCE, platform or speech header is reachable).
 
 function(pun_check_engine_isolation root)
-    set(forbidden_targets platform app juce_modules speech pun::speech espeak_ng espeak_ng_files)
+    set(forbidden_targets platform app juce_modules speech pun::speech speech_render pun::speech_render espeak_ng espeak_ng_files)
     set(forbidden_dirs
         "${PROJECT_SOURCE_DIR}/platform"
         "${PROJECT_SOURCE_DIR}/app"

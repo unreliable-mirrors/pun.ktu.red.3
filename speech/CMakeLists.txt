@@ -135,3 +135,13 @@ target_include_directories(speech
 target_link_libraries(speech PRIVATE espeak_ng)
 pun_target_defaults(speech)
 pun_precompile_std(speech)
+
+# The library and the engine put together (issue #350): renders a set's missing
+# speech. The one target here that sees the engine; the engine sees neither.
+add_library(speech_render STATIC
+    render/src/render_set.cpp)
+add_library(pun::speech_render ALIAS speech_render)
+target_include_directories(speech_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/render/include")
+target_link_libraries(speech_render PUBLIC engine speech)
+pun_target_defaults(speech_render)
+pun_precompile_std(speech_render)

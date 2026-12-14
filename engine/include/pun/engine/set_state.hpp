@@ -37,6 +37,7 @@
 #include <pun/engine/effect.hpp>
 #include <pun/engine/fx_chain.hpp>
 #include <pun/engine/loop.hpp>
+#include <pun/engine/speech_sound.hpp>
 #include <pun/engine/master_limiter.hpp>
 #include <pun/engine/midi_fx.hpp>
 #include <pun/engine/mod_matrix.hpp>
@@ -132,6 +133,13 @@ struct SetSound {
     // keymap, held instead of the audio (clamp_set_state empties the sample
     // fields; a zone without a sample is dropped, past 256 the rest).
     std::vector<KeymapZone> keymap;
+    // SPEECH (issue #350, ADR 0374, speech_sound.hpp): with speech.on (and the
+    // oscillator off) the sound says words, held instead of the audio and the
+    // keymap (clamp_set_state empties them). `speech_renders`: the rendered
+    // speech of its texts (its default, the clips'), by text: kept in the set,
+    // so it sounds the same without the speech library.
+    SpeechSettings speech;
+    std::vector<SpeechRender> speech_renders;
 
     // The audio compares by content (same_audio), the rest by value.
     friend bool operator==(const SetSound& x, const SetSound& y) noexcept
@@ -140,7 +148,7 @@ struct SetSound {
                x.root_key == y.root_key && x.fine_tune_cents == y.fine_tune_cents &&
                x.root_by_hand == y.root_by_hand && x.hand_pitch == y.hand_pitch &&
                x.hand_semitones == y.hand_semitones && x.osc == y.osc && x.slices == y.slices &&
-               same_keymap(x.keymap, y.keymap);
+               same_keymap(x.keymap, y.keymap) && x.speech == y.speech && x.speech_renders == y.speech_renders;
     }
 
 private:
@@ -470,6 +478,13 @@ private:
 // repeating an earlier one is dropped; past 4 the rest are dropped.
 // (Allocates: not noexcept.)
 void clamp_set_state(SetState& state);
+
+// SPEECH in a set (issue #350), for a program that makes or changes one: the
+// texts its SPEECH sounds may say with no render yet, each once (a sound's
+// default, and the TEXT of every clip in its track's scene slots); and the
+// speech for one, given to every sound that may say it. Returns how many took it.
+[[nodiscard]] std::vector<SpeechRequest> missing_speech(const SetState& state);
+std::size_t add_speech(SetState& state, const SpeechRequest& request, std::shared_ptr<const SpeechAudio> speech);
 void clamp_set_track(SetTrack& track) noexcept;
 void clamp_set_channel(SetChannel& channel) noexcept;
 void clamp_set_modulators(SetModulators& modulators) noexcept;

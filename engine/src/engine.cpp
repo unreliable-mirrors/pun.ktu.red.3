@@ -71,6 +71,7 @@ Engine::Engine(const EngineConfig& config)
       clip_store_(config.snapshot_retire_capacity),
       scene_store_(config.snapshot_retire_capacity),
       players_(track_count_),
+      track_words_(track_count_),
       key_events_(64)
 {
     voice_position_hz_ = config.voice_position_hz;
@@ -296,6 +297,10 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     hold_asked_ = false;
     hush_gain_.jump(1.0f);
     panic_holding_.store(false, std::memory_order_relaxed);
+    for (TrackWords& w : track_words_) { // issue #350
+        w = TrackWords{};
+    }
+    chord_frames_ = std::llround(live_chord_seconds * sample_rate);
     meter_interval_ = meter_hz_ > 0.0 ? std::max<std::int64_t>(1, std::llround(sample_rate / meter_hz_)) : 0;
     meter_next_ = meter_interval_;
     clock_->prepare(sample_rate);
@@ -891,6 +896,7 @@ void Engine::publish_zone_locked(Instrument& in, const SamplerZone& zone)
     const SetTrack before = track_set_locked(in); // issue #136: the unsaved dot
     const std::shared_ptr<const Sample> old_sources[2] = {in.given_set ? in.given.zone.source : nullptr,
                                                           in.given_set ? in.given.zone.b.source : nullptr};
+    const std::shared_ptr<const SpeechSound> old_speech[2] = {in.given.zone.speech, in.given.zone.b.speech}; // issue #350
     in.given.zone = zone;
     (void)follow_tempo_locked(in.given.zone); // KEEP PITCH plays at the song's tempo (issue #188)
     // Issue #168: an oscillator sound has no sample, so nothing is shaped,
@@ -917,6 +923,21 @@ void Engine::publish_zone_locked(Instrument& in, const SamplerZone& zone)
         in.given.zone.b.sample = nullptr;
         in.given.zone.b.source = nullptr;
     }
+    if (zone.osc.on()) {
+        in.given.zone.speech = nullptr;
+    } else if (zone.speech != nullptr) { // issue #350: nor has SPEECH, which wins over a keymap
+        in.given.zone.sample = nullptr;
+        in.given.zone.source = nullptr;
+        in.given.zone.keymap = nullptr;
+    }
+    if (zone.b.osc.on()) {
+        in.given.zone.b.speech = nullptr;
+    } else if (zone.b.speech != nullptr) {
+        in.given.zone.b.sample = nullptr;
+        in.given.zone.b.source = nullptr;
+        in.given.zone.b.keymap = nullptr;
+    }
+    share_speech_locked(in, old_speech);
     in.given_set = true;
     in.given_serial.fetch_add(1, std::memory_order_release);
     for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
@@ -2211,6 +2232,7 @@ void Engine::panic_now(bool hold, std::int64_t now) noexcept
     // the cut.
     pool_.release_all(now, hold ? UINT32_MAX : panic_release_frames_);
     midi_fx_panic(now);
+    restart_live_words(); // issue #350
     // The audition (issue #105) fades out over its 5 ms from here.
     audition_render(static_cast<std::uint32_t>(now - sample_time_));
     audition_fade();
@@ -2490,7 +2512,7 @@ void Engine::note_on(std::uint32_t track, std::uint8_t note, float velocity, std
     const bool selected = track == block_selected_;
     const SamplerZone& zone = in.snapshot->zone;
     const KeySource source = pool_.note_on(track, zone, selected && zone.may_play_uncached, in.snapshot,
-                                           in.pitches[0], in.pitches[1], note, velocity, now);
+                                           in.pitches[0], in.pitches[1], note, velocity, now, track_words_[track].words);
     const auto t = static_cast<std::uint8_t>(track);
     if (source == KeySource::live || source == KeySource::stale || source == KeySource::not_cached) {
         in.caches[0]->note_played(note); // no current copy: render it next
@@ -2724,6 +2746,7 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
                 note_track_[note] = static_cast<std::uint8_t>(track);
             }
             record_played(track, note, command.payload.note_on.velocity, true, now); // issue #34: before MIDI FX
+            live_words(track, now); // issue #350
             track_note(static_cast<std::uint32_t>(track), note, command.payload.note_on.velocity, true, now);
             break;
         }
@@ -2768,6 +2791,7 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
             // Issue #196: PLAY (armed or at once) starts every keymap's round
             // robin from its first zones, so a performance or export repeats.
             pool_.reset_round_robin();
+            restart_live_words(); // issue #350: live notes from the first syllable
         }
         if (changed && command.payload.transport.action == TransportAction::stop) {
             stop_chain(now); // STOP stops the SONG CHAIN (issue #145)
@@ -3644,6 +3668,7 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                 p.scene = from_scene ? fired : p.pending_cell; // a cell launch: its scene (issue #75)
                 p.pending_cell = no_scene;
                 if (p.clip != no_clip) {
+                    track_words_[t].live = false; // issue #350: live notes from its first syllable
                     p.origin = p.pending_phase ? 0 : tick_first;
                     post_launch(t, p.clip, ClipLaunchKind::started, LaunchQuantize::project, now);
                     if (from_scene) {
@@ -3724,6 +3749,7 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                         break;
                     }
                 }
+                track_words_[t].words = {clip->text_id(), clip->note_syllable(j)}; // issue #350
                 track_note(static_cast<std::uint32_t>(t), n.pitch, static_cast<float>(n.velocity) / 127.0f, true,
                            now); // through MIDI FX (issue #54)
                 p.sounding[p.sounding_count++] =

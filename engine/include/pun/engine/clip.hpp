@@ -122,6 +122,9 @@ struct ClipContents {
     // them, until the row is cleared. High to low. A pitch with notes is a
     // row anyway (used_pitches()); clip_edit.hpp's row_pitches() gives both.
     std::vector<std::uint8_t> rows;
+    // The TEXT its notes say on a SPEECH sound (issue #350, ADR 0374). Empty:
+    // the sound's default text. Cut to SpeechSettings::max_text_bytes.
+    std::string text;
 
     [[nodiscard]] ClipTick length_ticks() const noexcept { return beats * ticks_per_beat; }
     friend bool operator==(const ClipContents&, const ClipContents&) = default;
@@ -173,11 +176,27 @@ public:
     // `tick` (notes().size() if none). A binary search, no allocation.
     [[nodiscard]] std::size_t first_note_at_or_after(ClipTick tick) const noexcept;
 
+    // SPEECH (issue #350). Audio-thread safe: the TEXT's speech_text_id (0:
+    // none), and which syllable note `i` (of notes()) sings.
+    [[nodiscard]] std::uint64_t text_id() const noexcept { return text_id_; }
+    [[nodiscard]] std::uint32_t note_syllable(std::size_t i) const noexcept { return syllables_[i]; }
+
 private:
     ClipId id_;
     std::uint64_t version_;
     ClipContents contents_;
+    std::uint64_t text_id_ = 0;
+    std::vector<std::uint32_t> syllables_; // one per note
 };
+
+// The syllable each note sings (issue #350, ADR 0374), one per note: the
+// first note's 0, the next one's 1, and so on from the clip's start; the voice
+// wraps them by the text's length. Notes starting within syllable_chord_ticks
+// of a chord's first one sing together. `notes` sorted by start. So it depends
+// on the note alone: every pass of a looping clip, every launch and a clip
+// joined part-way sing the same words.
+inline constexpr ClipTick syllable_chord_ticks = 40; // ~20 ms at 120 BPM; half a 1/32T step
+[[nodiscard]] std::vector<std::uint32_t> note_syllables(std::span<const ClipNote> notes);
 
 // ---------------------------------------------------------------------------
 // The step view (ADR 0056). Pure functions on ClipContents, control thread.

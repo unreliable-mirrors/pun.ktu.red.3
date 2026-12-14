@@ -90,7 +90,8 @@
 // and
 //   <clip> = { "id": 1, "name": "CLIP_001", "beats": 8,      1..256
 //     "step": "1/16" | "1/8" | "1/32" | "1/8T" | "1/16T" | "1/32T" | "1/4" | "1/2" | "1 BAR",
-//     "quantize": <quantize>, "linked": false, "rows": [ <pitch>, ... ],
+//     "quantize": <quantize>, "linked": false,
+//     "text": <what its notes say on a SPEECH sound> (absent: none; issue #350), "rows": [ <pitch>, ... ],
 //     "notes": [ [ <pitch>, <start tick>, <length ticks>, <velocity>, <accent> ], ... ] }
 //     (the clip's STEP view is "step"; ticks are 960 per beat, clip.hpp)
 //   <scene> = { "id": 1, "name": "SCENE_001",
@@ -165,6 +166,15 @@
 //   or, for an oscillator (ADR 0191), instead of all of that:
 //   <sound> = { "osc": { "wave": "sine" | "triangle" | "saw" | "square" | "noise",
 //     "oct": -3..3, "cents": -100..100, "free": false } }
+//   or, for SPEECH (ADR 0374, issue #350):
+//   <sound> = { "speech": { "words": "syllables" | "phrase", "voice": "classic",
+//     "language": "en-us", "words_per_minute": 80..450, "text": <the default>,
+//     "renders": [ { "text": <a text>, "audio": "0002.wav",
+//       "syllables": [ [ <word>, <start>, <end>, <vowel start>, <vowel end> ], ... ],
+//       "spelling": [ <each syllable's text>, ... ] }, ... ] } }
+//     The speech is in samples/ like any sound, its marks in frames: a set
+//     says the same without the speech library. A text without a render (the
+//     default, a clip's) is silent until it is rendered again.
 // A missing section or field keeps its default; unknown ones are ignored;
 // values out of range are clamped (engine::clamp_set_state). A sound naming
 // a sample the zip doesn't hold, or one that can't be decoded, fails the

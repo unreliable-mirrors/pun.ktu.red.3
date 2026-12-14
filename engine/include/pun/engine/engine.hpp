@@ -714,6 +714,26 @@ public:
                chain_store_.changes();
     }
 
+    // SPEECH (issue #350, ADR 0374; speech_sound.hpp). Control thread. A
+    // track's SPEECH sounds hold the rendered speech of their texts; the
+    // engine can't make it.
+    //   missing_speech: what still needs rendering, each once: every SPEECH
+    //     sound's default text and the TEXT of every clip it may play (in its
+    //     track's scene slots, playing, waiting to, or on HEAR). Such a text
+    //     is silent until its speech is added. Cheap enough for a timer.
+    //   add_speech: the speech for one, taken by every sound of that voice
+    //     whose text it is or that a clip of the set has (so a clip can move).
+    //     New notes say it from the next block; not a change of the set
+    //     (set_revision). Returns how many sounds took it (0: nothing asks
+    //     for it any more).
+    // Which syllable a note says: a clip's note by its place in the clip
+    // (note_syllables); a live note the next one, notes within 30 ms together,
+    // from the first again after PLAY, a launch on the track, PANIC or another
+    // text, in the TEXT of the clip playing on the track. MIDI FX don't count:
+    // the notes they make say what the last note that went in does.
+    [[nodiscard]] std::vector<SpeechRequest> missing_speech() const;
+    std::size_t add_speech(const SpeechRequest& request, const std::shared_ptr<const SpeechAudio>& speech);
+
     // PANIC (issue #53, ADR 0066; command.hpp): a panic command, as soon as
     // possible. False if the queue is full. Never stops the transport.
     //   PANIC: every voice on every track gets its note off and goes into
@@ -2489,6 +2509,29 @@ private:
     std::vector<RepointControl> repoint_controls_;
     std::vector<ClipId> dropping_; // copies an undo let go of, removed once unused
     std::vector<ClipPlayer> players_; // one per track, made at construction (audio thread)
+    // SPEECH (issue #350; audio thread): what the last note that went into the
+    // track's MIDI FX says. The notes they make of it say it too.
+    struct TrackWords {
+        SpeechNote words;
+        // Live notes: counting since the clip started, PLAY, PANIC or another text.
+        bool live = false;
+        std::uint64_t live_text = 0;
+        std::uint32_t live_syllable = 0;
+        std::int64_t live_at = 0; // the last syllable's first note
+    };
+    std::vector<TrackWords> track_words_;
+    // Live notes this close after a chord's first one sing with it.
+    static constexpr double live_chord_seconds = 0.03;
+    std::int64_t chord_frames_ = 1440;
+    void live_words(std::size_t track, std::int64_t now) noexcept;
+    void restart_live_words() noexcept;
+    // Control side, with shape_mutex_: the zone just given takes the renders
+    // its SPEECH sounds lack from those it replaces and the other tracks'.
+    void share_speech_locked(Instrument& in, const std::shared_ptr<const SpeechSound> (&old)[2]);
+    // True if the track holds what the set does (it may hold more renders).
+    [[nodiscard]] bool holds_track_locked(const Instrument& in, const SetTrack& want) const;
+    // The renders no text of the sound or of a clip asks for, out.
+    void drop_unused_speech(std::vector<SetTrack>& tracks) const;
     std::unique_ptr<SharedTrackClip[]> track_clips_; // one per track (issue #35)
     const ClipSet* clips_now_ = nullptr; // this block's
     std::uint32_t players_with_clip_ = 0; // tracks with a clip playing or a launch pending (issue #33)
@@ -2759,7 +2802,7 @@ private:
     [[nodiscard]] std::uint32_t hear_play(std::uint32_t pos, std::uint32_t end) noexcept;
     void hear_render(std::uint32_t pos, std::uint32_t end, std::int64_t now) noexcept;
     void hear_end_block(std::uint32_t frames) noexcept;
-    void hear_note_on(std::uint8_t pitch, float velocity, std::int64_t now) noexcept;
+    void hear_note_on(std::uint8_t pitch, float velocity, const SpeechNote& words, std::int64_t now) noexcept;
     void hear_notes_off(std::int64_t now) noexcept;
     // Stops it: its notes released within panic_release_ms from `now`.
     void hear_stop(std::int64_t now) noexcept;

@@ -45,6 +45,15 @@ void clamp_sound(SetSound& s) noexcept
         s.osc = osc;
         return;
     }
+    // Issue #350: SPEECH holds only its settings and renders, as the engine does.
+    if (const auto speech = SpeechSound::make(s.speech, std::move(s.speech_renders)); speech != nullptr) {
+        s = defaults;
+        s.speech = speech->settings();
+        s.speech_renders.assign(speech->renders().begin(), speech->renders().end());
+        return;
+    }
+    s.speech = defaults.speech;
+    s.speech_renders.clear();
     // Issue #196: a keymap holds only its zones, each clamped; zones without
     // a sample are dropped, past Keymap::max_zones the rest. SPEED 1, no
     // SLICES or warp: none of the sample fields apply.
@@ -595,6 +604,8 @@ SamplerZone zone_of(const SetTrack& t)
     z.b.slices = t.b.slices;
     z.keymap = t.a.keymap.empty() ? nullptr : Keymap::make(t.a.keymap); // issue #196
     z.b.keymap = t.b.keymap.empty() ? nullptr : Keymap::make(t.b.keymap);
+    z.speech = SpeechSound::make(t.a.speech, t.a.speech_renders); // issue #350
+    z.b.speech = SpeechSound::make(t.b.speech, t.b.speech_renders);
     z.amp = t.amp;
     z.filter = t.filter;
     z.fm = t.fm; // issue #170
@@ -622,6 +633,12 @@ SetTrack set_track_of(const SamplerZone& z)
             SetSound& s = slot == SoundSlot::a ? t.a : t.b;
             s = SetSound{};
             s.keymap.assign(km->zones().begin(), km->zones().end());
+        }
+        if (const SpeechSound* speech = speech_of(z, slot); speech != nullptr) { // issue #350
+            SetSound& s = slot == SoundSlot::a ? t.a : t.b;
+            s = SetSound{};
+            s.speech = speech->settings();
+            s.speech_renders.assign(speech->renders().begin(), speech->renders().end());
         }
     }
     t.amp = z.amp;
@@ -1158,6 +1175,7 @@ SetState Engine::capture_set() const
             state.tracks.push_back(track_set_locked(instrument(i)));
         }
     }
+    drop_unused_speech(state.tracks);
     while (!state.tracks.empty() && state.tracks.back().empty()) {
         state.tracks.pop_back();
     }
@@ -1182,8 +1200,13 @@ SetTrack Engine::capture_track(std::size_t t) const
     if (t >= track_count_) {
         return SetTrack{};
     }
-    std::lock_guard lock(shape_mutex_);
-    return track_set_locked(instrument(t));
+    std::vector<SetTrack> track(1);
+    {
+        std::lock_guard lock(shape_mutex_);
+        track[0] = track_set_locked(instrument(t));
+    }
+    drop_unused_speech(track);
+    return std::move(track[0]);
 }
 
 bool Engine::restore_track(std::size_t t, const SetTrack& track)
@@ -1195,7 +1218,7 @@ bool Engine::restore_track(std::size_t t, const SetTrack& track)
     clamp_set_track(want);
     std::lock_guard lock(shape_mutex_);
     Instrument& in = instrument(t);
-    if (!(track_set_locked(in) == want)) {
+    if (!holds_track_locked(in, want)) {
         restore_track_locked(in, want);
     }
     return true;
@@ -1250,7 +1273,7 @@ bool Engine::restore_set(const SetState& state)
         for (std::size_t i = 0; i < track_count_; ++i) {
             const SetTrack& want = i < s.tracks.size() ? s.tracks[i] : empty_track;
             Instrument& in = instrument(i);
-            if (track_set_locked(in) == want) {
+            if (holds_track_locked(in, want)) {
                 continue;
             }
             restore_track_locked(in, want);

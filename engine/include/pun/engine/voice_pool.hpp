@@ -276,6 +276,18 @@
 // the envelope is over and the voice plays at VARI alone; with AMOUNT 0 at the
 // note on it never starts, and the voice renders bit for bit as without it.
 //
+// SPEECH (issue #350, ADR 0374, speech_voice.hpp): a layer whose sound is
+// SPEECH plays KeySource::speech: the render of the text its SpeechNote names
+// (none yet: nothing sounds), by a SpeechReader, at
+//   rate = speech's rate / engine rate x 2^((key - 60) / 12) x VARI x the
+//          pitch envelope,
+// through the sinc resampler, mono. The note off goes to the reader first: it
+// may say the syllable's last consonants before the voice ends. The amp and
+// filter envelopes, the balance, FM (the read moved, as a root voice's) and
+// stealing are a sample layer's. No direction, loop or S/E; the tape is
+// ignored (as by a slice); a legato plays a fresh note. TUNE and ROBOT (issues
+// #351, #352) go into render_speech() and SpeechReader (see speech_voice.hpp).
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -324,6 +336,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
+#include <pun/engine/speech_voice.hpp>
 #include <pun/engine/voice_filter.hpp>
 
 #include <algorithm>
@@ -362,12 +375,13 @@ enum class KeySource : std::uint8_t {
     live,       // a live shifter
     not_cached, // no copy and no live shifter: not sounded
     osc,        // issue #168: an oscillator (no sample, no cache)
+    speech,     // issue #350: SPEECH (no cache)
 };
 
 [[nodiscard]] constexpr bool sounds(KeySource s) noexcept
 {
     return s == KeySource::root || s == KeySource::cached || s == KeySource::stale || s == KeySource::live ||
-           s == KeySource::osc;
+           s == KeySource::osc || s == KeySource::speech;
 }
 
 // A read-only view of one voice slot, for tests and diagnostics.
@@ -424,6 +438,11 @@ struct VoiceInfo {
     // CHANNELS (issue #294): what the layer reads of a stereo sample, taken
     // at its note on (a keymap zone's or an oscillator's: STEREO).
     SoundChannels channels = SoundChannels::stereo;
+    // SPEECH (issue #350): the syllable said (-1: the whole text, or not
+    // SPEECH), its vowel held now, and its end being said after the note off.
+    int syllable = -1;
+    bool vowel_held = false;
+    bool speech_leaving = false;
 };
 
 class VoicePool {
@@ -493,7 +512,14 @@ public:
     // `may_play_uncached` (the selected track, ADR 0027).
     KeySource note_on(std::size_t z, const SamplerZone& zone, bool may_play_uncached, const void* owner,
                       const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note, float velocity,
-                      std::int64_t now) noexcept;
+                      std::int64_t now) noexcept
+    {
+        return note_on(z, zone, may_play_uncached, owner, pitches, pitches_b, note, velocity, now, SpeechNote{});
+    }
+    // Issue #350: `words`: what the note says on a SPEECH sound (the others ignore it).
+    KeySource note_on(std::size_t z, const SamplerZone& zone, bool may_play_uncached, const void* owner,
+                      const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note, float velocity,
+                      std::int64_t now, const SpeechNote& words) noexcept;
     // Where the last note on's B came from (none: no B, or B's note is off
     // the keyboard), and the note B played (key + offset).
     [[nodiscard]] KeySource last_b_source() const noexcept { return last_b_source_; }
@@ -981,6 +1007,7 @@ private:
         const void* xf_owner = nullptr;
         double xf_fm_scale = 0.0;
         std::uint32_t xf = 0;
+        SpeechReader speech; // issue #350 (source speech)
     };
     using Landing = Voice::Landing;
     // The layer's slide at its frames_played `played`, in semitones.
@@ -1223,6 +1250,8 @@ private:
     std::uint32_t render_osc_any(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     template <bool Glide>
     std::uint32_t render_osc_waves(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // A SPEECH layer (issue #350): the frame it ended at, or still_sounding.
+    std::uint32_t render_speech(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // One layer for a block, with its tape and a resumed start's fade-in:
     // the frame it ended at, or still_sounding.
     std::uint32_t render_layer(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;
@@ -1367,6 +1396,9 @@ private:
         bool varispeed = false;
         double rate_scale = 1.0;
         SoundChannels channels = SoundChannels::stereo; // issue #294: the sound's CHANNELS
+        SpeechReader speech; // issue #350 (source speech), at its start
+        // The tape doesn't hold it: a slice, or SPEECH.
+        [[nodiscard]] bool off_tape() const noexcept { return slice || source == KeySource::speech; }
     };
     [[nodiscard]] Pick pick(const SoundView& sound, const void* owner, const PitchSet* pitches, std::uint8_t note,
                             bool may_play_uncached, std::size_t free_shifters) const noexcept;
@@ -1513,6 +1545,7 @@ private:
     const float* fm_mod_ = nullptr;
     std::int64_t fm_base_[2] = {0, 0};
     double fm_coeff_ = 1.0; // the AMOUNT and FEEDBACK glide per frame (~5 ms)
+    SpeechNote words_; // the note being started (issue #350)
     KeySource last_b_source_ = KeySource::none;
     std::uint8_t last_b_note_ = 0;
     std::uint32_t active_ = 0;

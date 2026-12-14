@@ -151,12 +151,12 @@ void Engine::hear_begin_block(std::uint32_t frames) noexcept
     hear_used_ = true;
 }
 
-void Engine::hear_note_on(std::uint8_t pitch, float velocity, std::int64_t now) noexcept
+void Engine::hear_note_on(std::uint8_t pitch, float velocity, const SpeechNote& words, std::int64_t now) noexcept
 {
     Instrument& in = *instruments_[hear_.track];
     const SamplerZone& zone = in.snapshot->zone;
     const KeySource a = hear_pool_.note_on(0, zone, zone.may_play_uncached, in.snapshot, in.pitches[0],
-                                           in.pitches[1], pitch, velocity, now);
+                                           in.pitches[1], pitch, velocity, now, words);
     // No current copy: the cache renders it next (no events: these are not
     // the track's notes).
     if (a == KeySource::live || a == KeySource::stale || a == KeySource::not_cached) {
@@ -294,7 +294,8 @@ std::uint32_t Engine::hear_play(std::uint32_t pos, std::uint32_t end) noexcept
                     break;
                 }
             }
-            hear_note_on(n.pitch, static_cast<float>(n.velocity) / 127.0f, now);
+            hear_note_on(n.pitch, static_cast<float>(n.velocity) / 127.0f,
+                         SpeechNote{clip->text_id(), clip->note_syllable(j)}, now); // issue #350
             hear_.sounding[hear_.sounding_count++] =
                 HearNote{base + static_cast<std::int64_t>(n.end()), base, n.start, n.pitch};
         }

@@ -58,6 +58,8 @@ add_library(engine STATIC
     src/warp.cpp
     src/loop.cpp
     src/keymap.cpp
+    src/speech_sound.cpp
+    src/engine_speech.cpp
     src/pitch_detect.cpp
     src/hum_to_clip.cpp
     src/key_analyzer.cpp
