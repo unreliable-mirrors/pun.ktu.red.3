@@ -216,15 +216,22 @@ ExportResult ExportRender::run(ExportSink& sink)
             return finish(failed("the set did not fit the engine's queue"));
         }
 
-        // The range's length, in bars.
+        // The range's length, in bars of the set's meter (issue #332): the
+        // engine's own meter and tempo only take the set's on its first
+        // block (they wait in the queue), so they are not read here.
+        const std::uint32_t meter = engine->set_meter();
+        const auto scene_bars = [&](SceneId scene) -> std::uint64_t { // as Engine::scene_length_bars
+            return engine->scene_length_bars(scene) == 0 ? 0 : bars_holding(engine->scene_length_beats(scene), meter);
+        };
         std::uint64_t bars = 0;
         if (scene_range) {
-            bars = range.bars != 0 ? range.bars : engine->scene_length_bars(range.scene);
+            bars = range.bars != 0 ? range.bars : scene_bars(range.scene);
             bars = std::max<std::uint64_t>(bars, 1);
         } else {
             const ChainContents& chain = engine->chain();
-            for (std::size_t i = 0; i < chain.steps.size(); ++i) {
-                bars += static_cast<std::uint64_t>(engine->chain_step_bars(i)) * chain.steps[i].repeat;
+            for (const ChainStep& step : chain.steps) {
+                const std::uint64_t step_bars = step.scene_length() ? scene_bars(step.scene) : step.length;
+                bars += step_bars * step.repeat;
             }
             if (bars == 0) {
                 return finish(failed("the range has no bars"));
@@ -293,7 +300,7 @@ ExportResult ExportRender::run(ExportSink& sink)
 
         // ---- rendering ----------------------------------------------------------
         const std::int64_t latency = engine->output_latency();
-        const std::int64_t music = bar_frame(bars, engine->beats_per_bar(), s.transport.tempo_bpm, rate);
+        const std::int64_t music = bar_frame(bars, meter, s.transport.tempo_bpm, rate);
         const ExportTail& tail = settings_.tail;
         const std::int64_t tail_max = std::llround(ExportTail::max_seconds * rate);
         std::int64_t total = music; // the output's length so far as known

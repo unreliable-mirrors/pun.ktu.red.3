@@ -328,6 +328,80 @@ TEST_CASE("export: each range ends on its last bar line", "[export]")
     }
 }
 
+// Issue #332: the range's bars are of the set's meter, not the fresh
+// engine's (4/4 until its first block). Track 0 holds a DC note for a
+// 3-beat clip; scene A is AUTO (the clip: 1 bar of 3/4, 1 bar of 4/4),
+// scene B 6 beats of its own (2 bars of 3/4, 2 of 4/4: a part bar rounded
+// up). Chain: A x2, B, A for 2 bars (a length of its own).
+TEST_CASE("export: the range's bars are of the set's meter", "[export][meter]")
+{
+    Engine engine(manual_config());
+    engine.prepare(rate, 256);
+    engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 480000), 60,
+                                                  pun::test::instant_envelope()));
+    ClipContents held;
+    held.beats = 3;
+    held.notes.push_back(note(60, 0, 3 * 960));
+    const ClipId dc = engine.clip_store().create(held);
+    SceneContents own = scene_of({dc});
+    own.beats = 6;
+    const SceneId a = engine.create_scene(scene_of({dc}));
+    const SceneId b = engine.create_scene(own);
+    REQUIRE(engine.append_chain_step(a, 0, 2));
+    REQUIRE(engine.append_chain_step(b, 0, 1));
+    REQUIRE(engine.append_chain_step(a, 2, 1));
+    SetState set = engine.capture_set();
+    set.transport.tempo_bpm = tempo; // a beat is 12000 frames
+    constexpr std::int64_t beat = bar / 4;
+
+    SECTION("3/4: SONG, each step in bars of 3 beats")
+    {
+        set.transport.beats_per_bar = 3;
+        const Rendered r = render(set, settings(ExportRange::song()));
+        REQUIRE(r.result.status == ExportStatus::done);
+        const std::int64_t music = (2 * 1 + 2 + 2) * 3 * beat; // 6 bars of 3/4
+        CHECK(r.result.music_frames == music);
+        CHECK(r.result.frames == music);
+        CHECK(r.sink.start.music_frames == music);
+        CHECK(r.sink.left.size() == static_cast<std::size_t>(music));
+        // The DC note is held to the last frame: no silent bars at the end.
+        CHECK(std::abs(r.sink.left[static_cast<std::size_t>(music - 1)]) > 0.05f);
+        CHECK(peak(r.sink.left, static_cast<std::size_t>(music - beat), static_cast<std::size_t>(music)) > 0.05f);
+    }
+    SECTION("3/4: a scene for its own length, and for N bars")
+    {
+        set.transport.beats_per_bar = 3;
+        const Rendered own_length = render(set, settings(ExportRange::scene_bars(b)));
+        REQUIRE(own_length.result.status == ExportStatus::done);
+        CHECK(own_length.result.frames == 2 * 3 * beat);
+        const Rendered auto_length = render(set, settings(ExportRange::scene_bars(a)));
+        REQUIRE(auto_length.result.status == ExportStatus::done);
+        CHECK(auto_length.result.frames == 3 * beat);
+        const Rendered n = render(set, settings(ExportRange::scene_bars(a, 3)));
+        REQUIRE(n.result.status == ExportStatus::done);
+        CHECK(n.result.frames == 3 * 3 * beat);
+    }
+    SECTION("3/4 at another tempo and rate")
+    {
+        set.transport.beats_per_bar = 3;
+        set.transport.tempo_bpm = 90.0;
+        ExportSettings s = settings(ExportRange::song());
+        s.sample_rate = 44100.0;
+        const Rendered r = render(set, s);
+        REQUIRE(r.result.status == ExportStatus::done);
+        CHECK(r.result.frames == ExportRender::bar_frame(6, 3, 90.0, 44100.0));
+        CHECK(r.result.frames == std::llround(18 * 60.0 * 44100.0 / 90.0));
+    }
+    SECTION("4/4: as before")
+    {
+        set.transport.beats_per_bar = 4;
+        const Rendered r = render(set, settings(ExportRange::song()));
+        REQUIRE(r.result.status == ExportStatus::done);
+        CHECK(r.result.frames == (2 * 1 + 2 + 2) * bar); // 6 bars of 4/4
+        CHECK(render(set, settings(ExportRange::scene_bars(b))).result.frames == 2 * bar);
+    }
+}
+
 TEST_CASE("export: the tail rules", "[export]")
 {
     const TestSet t = make_set();
