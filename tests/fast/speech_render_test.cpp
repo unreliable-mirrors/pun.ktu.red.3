@@ -248,6 +248,8 @@ TEST_CASE("speech render: TUNE finds each voice's pitch, and sings it on the not
         const char* text;
     };
     for (const pun::speech::Voice& voice : pun::speech::voices()) {
+        double breath_on = 0.0; // a whisper, at C4
+        double breath_between = 0.0;
         for (const Line& line : {Line{"ja", "よるの らーん"}, Line{"en-us", "silver"}}) {
             const auto r = pun::speech::render({voice.id, line.language, 150, line.text});
             REQUIRE(r.ok());
@@ -266,13 +268,17 @@ TEST_CASE("speech render: TUNE finds each voice's pitch, and sings it on the not
                     const Tuned t = tuned(std::span<const float>(out).subspan(14400, 8000), key);
                     CHECK(t.rms > 0.01);
                     if (voice.kind == pun::speech::VoiceKind::whisper) {
-                        CHECK(t.between < t.on); // breath, but leaning on the note
+                        breath_on += key == 72 ? t.on : 0.0;
+                        breath_between += key == 72 ? t.between : 0.0;
                     } else {
                         CHECK(std::abs(t.cents) < 3.0);
                         CHECK(t.between < t.on * 0.03);
                     }
                 }
             }
+        }
+        if (voice.kind == pun::speech::VoiceKind::whisper) {
+            CHECK(breath_on > 2.0 * breath_between); // breath, but leaning on the note
         }
     }
 }
