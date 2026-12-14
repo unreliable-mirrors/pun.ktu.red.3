@@ -153,8 +153,6 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // (ADR 0378): in Attack's and Decay's places.
     {ShapeCtl::pitch_env, CtlKind::tile, CtlSection::env, 56, "Pitch", "pitch_env"},
     {ShapeCtl::pitch_decay, CtlKind::tile, CtlSection::env, 56, "P.Decay", "pitch_decay"},
-    // Issue #356: TO CLIP for a sample in KEYS, in the readouts' place.
-    {ShapeCtl::hum_to_clip, CtlKind::tap, CtlSection::time, 134, "Hum", "hum_to_clip"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -308,7 +306,6 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::pitch_decay: return ShapeCtl::decay;
     // Issue #185: SLICES' controls (the layout splits and joins the places
     // of the readouts and of ROOT's - and +).
-    case ShapeCtl::hum_to_clip: // issue #356
     case ShapeCtl::slice_to_clip:
     case ShapeCtl::slice_undo: return ShapeCtl::time_readout;
     case ShapeCtl::slice_mode: return ShapeCtl::root_down;
@@ -371,7 +368,6 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
         case ShapeCtl::warp_auto:
         case ShapeCtl::warp_clear:
         case ShapeCtl::warp_undo:
-        case ShapeCtl::hum_to_clip:
         case ShapeCtl::slice_to_clip:
         case ShapeCtl::slice_undo:
         case ShapeCtl::slice_mode:
@@ -395,8 +391,7 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     const bool slices = sound.slices && !sound.osc;
     switch (ctl) {
     case ShapeCtl::play: return !sound.osc;
-    case ShapeCtl::time_readout: return false; // issue #356: on the wave's line, TO CLIP in its place
-    case ShapeCtl::hum_to_clip:
+    case ShapeCtl::time_readout:
     case ShapeCtl::root_down:
     case ShapeCtl::root_up:
     case ShapeCtl::root_fine:
@@ -848,20 +843,6 @@ std::optional<double> heard_region_seconds(const engine::SamplerZone& zone, Soun
     return static_cast<double>(to - from) / (s.rate * speed);
 }
 
-std::string time_line_text(std::string_view readout, bool brief)
-{
-    std::string out;
-    for (int line = 0; !readout.empty(); ++line) {
-        const auto nl = readout.find('\n');
-        if (!(brief && line == 1)) {
-            out += out.empty() ? "" : "  ";
-            out += readout.substr(0, nl);
-        }
-        readout = nl == std::string_view::npos ? std::string_view{} : readout.substr(nl + 1);
-    }
-    return out;
-}
-
 std::size_t guess_tempo_count(double seconds, std::uint32_t beats_per_bar) noexcept
 {
     std::optional<std::size_t> in_range;
@@ -1022,10 +1003,6 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         const auto lines = time_readouts(sound, context.stretching, context.stretch_progress);
         auto& t = set(ShapeCtl::time_readout).text;
         t = sound.shapeable ? lines[0] + "\n" + lines[1] + "\n" + lines[2] : std::string(no_source);
-    }
-    set(ShapeCtl::hum_to_clip).text = "TO CLIP"; // issue #356
-    if (!sound.has_wave() || sound.end <= sound.start) {
-        set(ShapeCtl::hum_to_clip).reason = "NO SOUND";
     }
     // KEEP PITCH (issue #189, ADR 0209, 0216): lit while on; only BARS reads it.
     {

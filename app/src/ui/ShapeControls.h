@@ -51,9 +51,6 @@ public:
     std::function<void()> on_sounds;
     // SAVE SOUND (issue #194): the frame asks for the name and category.
     std::function<void()> on_save_sound;
-    // TO CLIP in KEYS (issue #356, ADR 0375): the frame opens the hum preview
-    // on that sound (or says why it can't: an oscillator, a keymap).
-    std::function<void(const engine::SamplerZone& zone, engine::SoundSlot slot)> on_hum_to_clip;
     // Issue #186: a message for the top bar (SLICE TO CLIP's).
     std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
 
