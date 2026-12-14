@@ -2969,9 +2969,11 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
             post_transport(sample_time_ + at);
         }
         // CLICK (issue #78): on this beat while the transport plays from it,
-        // or while counting in. The count-in's last beat arms the clock, so
-        // the transport starts on the next bar line as after PLAY.
-        if (count_in_ != CountIn::none || before.playing || started) {
+        // or while counting in, or in set_click_bars' bars (issue #357). The
+        // count-in's last beat arms the clock, so the transport starts on the
+        // next bar line as after PLAY.
+        if (count_in_ != CountIn::none || before.playing || started ||
+            click_bars_.load(std::memory_order_relaxed) != 0) {
             click_beat(g, at, before.playing || started);
             if (count_in_ == CountIn::counting && count_in_beats_ == 0) {
                 count_in_ = CountIn::none;

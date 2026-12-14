@@ -155,7 +155,8 @@ public:
         // issue #160; implies --demo-chain=playing)
         std::string demo_export;
         // debug: the hum preview open on a made-up melody (--demo-hum=notes|
-        // minor|none|finding, issue #356; track: on the selected track's sound)
+        // minor|none|finding, issue #356; track: on the selected track's sound;
+        // sing|ready|waiting|recording, issue #357)
         std::optional<ui::HumDemo> demo_hum;
         // debug, tests: exports go to this folder instead of the set's
         // exports folder (--export-folder=<path>)

@@ -351,6 +351,15 @@ TEST_CASE("sound in: RECENT SOUNDS rows, OPEN FILE... last, whole-row scrolling 
     CHECK_FALSE(l.header.empty());
     CHECK(pun::ui::layout_recent(1736, 64).visible == 1);
     CHECK(pun::ui::layout_recent(1736, 400).visible == 8);
+    // Issue #357: HUM beside the arrows, at every height.
+    for (const int height : {64, 220, 400}) {
+        INFO(height);
+        const auto h = pun::ui::layout_recent(960, height);
+        CHECK(h.hum.w >= 44);
+        CHECK(h.hum.h >= 44);
+        CHECK(h.hum.x >= h.down.right());
+        CHECK(h.hum.right() <= 960);
+    }
 
     CHECK(list.scroll(10, 4));
     CHECK(list.offset() == 3); // the last page: rows 3-5 and OPEN FILE...

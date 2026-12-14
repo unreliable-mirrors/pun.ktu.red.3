@@ -285,6 +285,7 @@ inline constexpr int row_h = 44;
 inline constexpr int header_h = 22;
 inline constexpr int pad = 6;
 inline constexpr int arrows_w = 52;   // ▲ / ▼ (a page), stacked or side by side
+inline constexpr int hum_w = 92;      // HUM, right of them (issue #357)
 } // namespace recent
 
 struct RecentLayout {
@@ -293,6 +294,7 @@ struct RecentLayout {
     int visible = 1;   // whole rows that fit
     Rect up;           // ▲
     Rect down;         // ▼
+    Rect hum;          // HUM: this track has no CLIP BAR yet
     // The columns, in the rows' x: name, bars, root, when.
     int col_bars = 0;
     int col_root = 0;

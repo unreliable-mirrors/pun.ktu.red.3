@@ -114,7 +114,9 @@
 //                        (issue #160)
 //   --demo-hum=<s>       debug: HUM TO CLIP's preview open on a made-up melody (notes; minor: A MINOR, OCT +1,
 //                        STRENGTH 60%; none: breath only, no notes found; finding: always looking; issue #356;
-//                        track: HUM pressed on the selected track's own sound, issue #360)
+//                        track: HUM pressed on the selected track's own sound, issue #360;
+//                        sing: HUM open on SING, with the input there is; ready, waiting, recording: SING
+//                        as it looks then, issue #357)
 //   --export-folder=<p>  debug, tests: exports go to this folder instead of the set's exports folder
 //   --demo-visuals=<s>   debug: music in the view state, KEYS held and the VISUALS in a state (playing, idle,
 //                        sixteen (16 tracks), in, out, calm, crt, block, mono, palette, strip, picker, nogif, slowed, frozen,

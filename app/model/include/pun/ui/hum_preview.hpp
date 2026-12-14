@@ -50,17 +50,26 @@ class ViewModel;
 
 inline constexpr int hum_oct_max = 3; // OCT -3..+3
 
+// Where the melody comes from: the panel's FROM row (ADR 0385).
+enum class HumFrom : std::uint8_t {
+    sing,        // the input, recorded now (issue #357, hum_sing.hpp)
+    track_sound, // the recording in the selected track's sound
+};
+
 struct HumChoices {
     engine::HumScale scale = engine::HumScale::off;
     std::uint32_t root = 0; // 0 = C .. 11 = B
     int octaves = 0;
     double strength = 1.0; // 0..1
+    // Issue #357: the FROM used last (the panel opens on it), SING's bars.
+    HumFrom from = HumFrom::sing;
+    std::uint32_t bars = 4; // 1, 2, 4 or 8
     friend bool operator==(const HumChoices&, const HumChoices&) = default;
 };
 // Within their ranges (a strength that isn't a number: 1).
 [[nodiscard]] HumChoices tidy_hum_choices(HumChoices choices) noexcept;
-// The settings file: "scale=minor\nroot=9\noct=1\nstrength=80\n". What is
-// missing or unknown keeps its default.
+// The settings file: "scale=minor\nroot=9\noct=1\nstrength=80\nfrom=sing\nbars=4\n".
+// What is missing or unknown keeps its default.
 [[nodiscard]] std::string hum_choices_text(const HumChoices& choices);
 [[nodiscard]] HumChoices parse_hum_choices(std::string_view text);
 // "C", "C#" .. "B"; "0", "+1", "-2".
@@ -69,12 +78,6 @@ struct HumChoices {
 
 // ---------------------------------------------------------------------------
 // What is turned into notes
-
-// Where the melody comes from: the panel's FROM row (ADR 0385).
-enum class HumFrom : std::uint8_t {
-    sing,        // the input, recorded now (issue #357)
-    track_sound, // the recording in the selected track's sound
-};
 
 struct HumSource {
     HumFrom from = HumFrom::track_sound;
@@ -156,6 +159,7 @@ private:
 
 enum class HumPhase : std::uint8_t {
     closed,
+    sing,     // open on SING: nothing recorded yet, or recording (the caller's HumSinger)
     nothing,  // open with nothing to read: the track has no recording (reason())
     finding,  // the worker runs
     notes,    // a clip to keep
@@ -169,6 +173,8 @@ public:
     // TRACK SOUND: opens on the track's recording, or (it has none) with
     // nothing to read and the reason.
     void open_track(HumTrackSound sound, double set_tempo_bpm, std::uint32_t beats_per_bar);
+    // SING (issue #357): opens without notes; open() follows with the recording.
+    void open_sing(double set_tempo_bpm, std::uint32_t beats_per_bar);
     // With `selected` the track selected now, whether the open preview should
     // read it without being asked. What was found stays when another track is
     // selected (that track is KEEP's destination); only with nothing to lose
@@ -255,6 +261,7 @@ inline constexpr int label_w = 64; // "From", "Scale", "Root", "Oct"
 inline constexpr int sing_w = 130;
 inline constexpr int sing_bars_w = 48; // 1, 2, 4, 8
 inline constexpr int track_sound_w = 220;
+inline constexpr int settings_w = 220;
 inline constexpr int oct_button_w = 52;
 inline constexpr int oct_value_w = 56;
 inline constexpr int again_w = 150;
@@ -280,6 +287,7 @@ struct HumPanelLayout {
     Rect from_note; // the rest of the row: hum_from_note
     Rect keys;   // the roll's note names
     Rect roll;
+    Rect settings; // AUDIO SETTINGS, at the roll's bottom, while SING has no input
     Rect scale_label;
     std::array<Rect, engine::hum_scale_count> scales{};
     Rect root_label;
@@ -288,8 +296,8 @@ struct HumPanelLayout {
     Rect strength; // a horizontal slider, its label line inside
     Rect again, keep;
 };
-// In the panel's own coordinates. `sing`: with SING in the FROM row (issue
-// #357 turns it on).
+// In the panel's own coordinates. `sing`: with SING in the FROM row (the
+// panel has it).
 [[nodiscard]] HumPanelLayout layout_hum_panel(int width, int height, bool sing = false) noexcept;
 
 // The roll over the clip's bars: a row per semitone, at least an octave.
@@ -318,11 +326,28 @@ struct HumRoll {
 
 // ---------------------------------------------------------------------------
 // MIDI learn: hum_scale, hum_root, hum_oct, hum_strength follow a CC
-// (value actions); hum_keep, hum_again, hum_track_sound are presses. The key
-// that opens the panel is the CLIP BAR's (clip_hum).
+// (value actions); hum_keep, hum_again, hum_track_sound, hum_sing and
+// hum_bars_1 / 2 / 4 / 8 are presses. The key that opens the panel is the CLIP
+// BAR's (clip_hum); hum_sing opens it too.
 
-enum class HumCtl : std::uint8_t { scale, root, oct, strength, keep, again, track_sound, count };
+enum class HumCtl : std::uint8_t {
+    scale,
+    root,
+    oct,
+    strength,
+    keep,
+    again,
+    track_sound,
+    sing,
+    bars_1,
+    bars_2,
+    bars_4,
+    bars_8,
+    count
+};
 inline constexpr std::size_t hum_ctl_count = static_cast<std::size_t>(HumCtl::count);
+// SING's bar count behind a control (0: not one).
+[[nodiscard]] std::uint32_t hum_ctl_bars(HumCtl ctl) noexcept;
 [[nodiscard]] std::string_view hum_action_name(HumCtl ctl) noexcept;
 [[nodiscard]] std::optional<HumCtl> parse_hum_action(std::string_view name) noexcept;
 [[nodiscard]] bool is_hum_value_action(std::string_view name) noexcept;
@@ -338,10 +363,11 @@ std::size_t drop_hum_to_clip_actions(engine::Mapping& mapping);
 
 // ---------------------------------------------------------------------------
 // The demo (--demo-hum=notes|minor|none|finding): a made-up melody, "sung".
-// --demo-hum=track: the HUM key on the selected track's own sound.
+// --demo-hum=track: the HUM key on the selected track's own sound. SING (issue
+// #357): sing (on the input there is), ready, waiting, recording.
 
 struct HumDemo {
-    enum class State : std::uint8_t { notes, minor, none, finding, track };
+    enum class State : std::uint8_t { notes, minor, none, finding, track, sing, ready, waiting, recording };
     State state = State::notes;
 };
 [[nodiscard]] std::optional<HumDemo> parse_hum_demo(std::string_view name) noexcept;

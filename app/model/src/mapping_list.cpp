@@ -144,6 +144,7 @@ constexpr Word parts[] = {
     {"list", "LIST"}, {"close", "CLOSE"}, {"turn", "TURN"}, {"tracks", "TRACKS"}, // issue #328: a cell's clip list
     {"hear", "HEAR"}, // issue #330: HEAR in the clip list
     {"hum", "HUM"}, {"scale", "SCALE"}, {"strength", "STRENGTH"}, {"again", "AGAIN"}, // issue #356: HUM TO CLIP
+    {"sing", "SING"}, // issue #357: HUM's SING
     {"move", "MOVE"}, // issue #230: TRACK FX MOVE LEFT / RIGHT / UNDO
     {"duplicate", "DUPLICATE"}, // issue #233: TRACK DUPLICATE
     {"copy", "COPY"}, {"paste", "PASTE"}, // issue #231: TRACK FX COPY / PASTE

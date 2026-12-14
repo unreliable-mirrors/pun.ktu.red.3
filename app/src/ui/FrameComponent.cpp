@@ -506,13 +506,20 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // box over the SOUND block asks for the name and the category.
     sound_in_.shape().on_save_sound = [this] { open_save_sound(); };
     // HUM TO CLIP (issues #356, #360; ADR 0385): HUM on the CLIP BAR opens the
-    // panel under the TRACKS row, on the selected track's sound.
+    // panel under the TRACKS row, on the FROM used last (issue #357).
     clip_bar_.on_hum = [this] { toggle_hum(); };
     hum_panel_.track_sound = [this] { return hum_track_sound(); };
+    hum_panel_.on_open_settings = [this] {
+        if (on_open_settings) {
+            on_open_settings();
+        }
+    };
+    recent_.on_hum = [this] { toggle_hum(); }; // issue #357: a track without a sound has no CLIP BAR
     hum_panel_.set_learn(&top_bar_.learn());
     hum_panel_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     hum_panel_.on_open_changed = [this](bool open) {
         clip_bar_.set_hum_open(open);
+        recent_.set_hum_open(open);
         raise_hum();
     };
     // The keymap editor (issue #201, ADR 0233): EDIT KEYMAP in SHAPE opens it
@@ -1698,6 +1705,10 @@ void FrameComponent::tick()
             hum_panel_.hold_finding(options_.demo_hum->state == ui::HumDemo::State::finding);
             if (options_.demo_hum->state == ui::HumDemo::State::track) {
                 hum_panel_.open_track_sound();
+            } else if (options_.demo_hum->state == ui::HumDemo::State::sing) {
+                hum_panel_.open_sing();
+            } else if (const auto phase = ui::hum_demo_phase(*options_.demo_hum)) {
+                hum_panel_.demo_sing(ui::demo_sing_view(*phase));
             } else {
                 open_hum(ui::demo_hum_source(*options_.demo_hum)); // debug: --demo-hum
             }
@@ -2753,7 +2764,7 @@ void FrameComponent::toggle_hum()
     if (hum_panel_.is_open()) {
         hum_panel_.close(); // as Esc: nothing is written
     } else {
-        hum_panel_.open_track_sound();
+        hum_panel_.open_last();
     }
 }
 

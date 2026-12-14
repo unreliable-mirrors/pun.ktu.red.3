@@ -127,6 +127,11 @@ void Engine::click_beat(const GridState& g, std::uint32_t at, bool started) noex
         count = true;
         --count_in_beats_;
     }
+    if (!started) { // HUM's SING (issue #357)
+        const std::uint64_t range = click_bars_.load(std::memory_order_relaxed);
+        const auto bar = static_cast<std::uint32_t>(g.next_bar());
+        count = count || (bar >= static_cast<std::uint32_t>(range >> 32) && bar < static_cast<std::uint32_t>(range));
+    }
     const bool exporting = export_.load(std::memory_order_relaxed);
     if (!exporting && (count || (started && click_on_.load(std::memory_order_relaxed)))) {
         click_start(at, bar_line);

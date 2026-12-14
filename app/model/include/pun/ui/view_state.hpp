@@ -166,6 +166,14 @@ struct TrackView {
     std::uint32_t peak_bar = 0;
 };
 
+// Issue #357: one of the grid's bar lines, at its engine sample time (-1:
+// none), and the beats of the bar from it.
+struct GridBarLine {
+    std::uint32_t bar = 0;
+    std::uint32_t beats = 4;
+    std::int64_t at = -1;
+};
+
 struct TransportView {
     bool playing = false;
     bool armed = false;               // PLAY pressed, waiting for the bar line
@@ -186,6 +194,13 @@ struct TransportView {
     double song_meter_beat = 0.0;
     std::uint32_t song_meter_bar = 0;
     std::uint32_t song_beats_per_bar = 4;
+    // Issue #357: the last bar lines (beat events), by bar number.
+    std::array<GridBarLine, 16> bar_lines{};
+    [[nodiscard]] const GridBarLine* bar_line(std::uint32_t grid_bar) const noexcept
+    {
+        const auto& l = bar_lines[grid_bar % bar_lines.size()];
+        return l.at >= 0 && l.bar == grid_bar ? &l : nullptr;
+    }
 
     // 0061, 0070: a new tempo shows at once and goes solid on the grid's next
     // beat ("ON NEXT BEAT" until then).

@@ -128,12 +128,19 @@ void open_melody(HumPreview& p)
 TEST_CASE("hum preview: the choices in their ranges, and as the settings file has them", "[ui][hum]")
 {
     const HumChoices c{HumScale::dorian, 9, -2, 0.35};
-    CHECK(pun::ui::hum_choices_text(c) == "scale=dorian\nroot=9\noct=-2\nstrength=35\n");
+    CHECK(pun::ui::hum_choices_text(c) == "scale=dorian\nroot=9\noct=-2\nstrength=35\nfrom=sing\nbars=4\n");
     CHECK(pun::ui::parse_hum_choices(pun::ui::hum_choices_text(c)) == c);
     for (std::size_t i = 0; i < pun::engine::hum_scale_count; ++i) {
         const HumChoices s{static_cast<HumScale>(i), 0, 0, 1.0};
         CHECK(pun::ui::parse_hum_choices(pun::ui::hum_choices_text(s)) == s);
     }
+    // Issue #357: the FROM used last and SING's bars.
+    HumChoices track = c;
+    track.from = pun::ui::HumFrom::track_sound;
+    track.bars = 8;
+    CHECK(pun::ui::parse_hum_choices(pun::ui::hum_choices_text(track)) == track);
+    CHECK(pun::ui::parse_hum_choices("from=piano\nbars=3").from == pun::ui::HumFrom::sing);
+    CHECK(pun::ui::parse_hum_choices("from=piano\nbars=3").bars == 4);
     CHECK(pun::ui::parse_hum_choices("") == HumChoices{});
     CHECK(pun::ui::parse_hum_choices("scale=lydian\r\nroot=12\r\nstrength=x\r\nnoise\r\noct=9") ==
           HumChoices{HumScale::off, 0, 3, 1.0});
@@ -486,7 +493,7 @@ TEST_CASE("hum preview: learn actions, their words, and what a CC sets", "[ui][h
         CHECK(pun::ui::parse_hum_action(name) == c);
         CHECK(pun::ui::app_action_words(name).known);
         CHECK(pun::ui::is_hum_value_action(name) ==
-              (c != HumCtl::keep && c != HumCtl::again && c != HumCtl::track_sound));
+              (c == HumCtl::scale || c == HumCtl::root || c == HumCtl::oct || c == HumCtl::strength));
     }
     CHECK_FALSE(pun::ui::parse_hum_action("hum"));
     CHECK(pun::ui::app_action_words("hum_strength").text == "HUM STRENGTH");
@@ -497,6 +504,13 @@ TEST_CASE("hum preview: learn actions, their words, and what a CC sets", "[ui][h
     CHECK(pun::ui::with_hum_value(c, HumCtl::oct, 0.5f).octaves == 0);
     CHECK(pun::ui::with_hum_value(c, HumCtl::oct, 1.0f).octaves == 3);
     CHECK(pun::ui::with_hum_value(c, HumCtl::strength, 0.25f).strength == Approx(0.25));
+    CHECK(pun::ui::app_action_words("hum_sing").text == "HUM SING");
+    CHECK(pun::ui::app_action_words("hum_bars_8").text == "HUM BARS 8");
+    CHECK(pun::ui::hum_ctl_bars(HumCtl::bars_2) == 2);
+    CHECK(pun::ui::hum_ctl_bars(HumCtl::sing) == 0);
+    const auto with = pun::ui::layout_hum_panel(960, 444, true);
+    CHECK(pun::ui::hum_ctl_at(with, with.sing.x + 5, with.sing.y + 5) == HumCtl::sing);
+    CHECK(pun::ui::hum_ctl_at(with, with.sing_bars[3].x + 5, with.sing_bars[3].y + 5) == HumCtl::bars_8);
     const auto l = pun::ui::layout_hum_panel(960, 444);
     CHECK(pun::ui::hum_ctl_at(l, l.keep.x + 5, l.keep.y + 5) == HumCtl::keep);
     CHECK(pun::ui::hum_ctl_at(l, l.roots[7].x + 5, l.roots[7].y + 5) == HumCtl::root);

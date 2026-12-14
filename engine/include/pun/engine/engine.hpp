@@ -1214,6 +1214,15 @@ public:
     {
         return count_in_left_.load(std::memory_order_relaxed);
     }
+    // Clicks while the transport is stopped (HUM's SING, issue #357): on every
+    // beat of the grid's bars [from_bar, to_bar) (BeatEvent::bar), as the
+    // count-in's, CLICK on or off; a beat the transport plays from is CLICK's
+    // alone. Nothing is started. An empty range: none (the default). The
+    // audio thread picks a change up at its next beat.
+    void set_click_bars(std::uint32_t from_bar, std::uint32_t to_bar) noexcept
+    {
+        click_bars_.store(from_bar < to_bar ? (std::uint64_t{from_bar} << 32) | to_bar : 0, std::memory_order_relaxed);
+    }
     // AUDITION (issue #105, ADR 0130, 0133; audition.hpp): one audition voice
     // that loops a region of a track's sound while a SHAPE marker is held.
     // Control thread (the calls push commands; false when a queue is full).
@@ -2683,6 +2692,7 @@ private:
     std::atomic<bool> click_on_cue_{false};
     std::atomic<std::uint32_t> count_in_bars_{0};
     std::atomic<std::uint32_t> count_in_left_{0};
+    std::atomic<std::uint64_t> click_bars_{0}; // set_click_bars: from (high 32 bits), to (0: none)
     std::atomic<bool> export_{false};
     StemTap stem_tap_{}; // EXPORT stems (issue #158); set before rendering
     // SPECTRUM taps (issue #223). Control side: each slot's tap (id 0: free)

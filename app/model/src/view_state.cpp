@@ -197,6 +197,10 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         if (b.beat == 0) {
             song_meter_lands(state.transport, b.beats_per_bar); // its bar line's event comes first
         }
+        if (b.beat == 0) { // issue #357
+            auto& lines = state.transport.bar_lines;
+            lines[b.bar % lines.size()] = {b.bar, std::max<std::uint32_t>(1, b.beats_per_bar), e.sample_time};
+        }
         state.transport.bar = b.bar;
         state.transport.beat = b.beat;
         state.transport.beats_per_bar = b.beats_per_bar;

@@ -853,6 +853,17 @@ RecentSoundsComponent::RecentSoundsComponent()
     down_ = std::make_unique<OwnedTile>(down, 0, [this](juce::Graphics& g, const OwnedTile& tile) {
         paint_arrow(g, tile.getLocalBounds(), false);
     });
+    hum_ = std::make_unique<OwnedTile>(hum, 0, [this](juce::Graphics& g, const OwnedTile& tile) {
+        paint_hum(g, tile.getLocalBounds());
+    });
+    hum_->on_press = [this](const OwnedTile&, const juce::MouseEvent&) {
+        if (learning()) {
+            learn_->select("clip_hum");
+            refresh();
+        } else if (on_hum) {
+            on_hum();
+        }
+    };
     rows_->on_press = [this](const OwnedTile&, const juce::MouseEvent&) {
         drag_offset_ = list_.offset();
         dragged_ = false;
@@ -894,7 +905,7 @@ RecentSoundsComponent::RecentSoundsComponent()
             refresh();
         };
     }
-    for (auto* c : {rows_.get(), up_.get(), down_.get()}) {
+    for (auto* c : {rows_.get(), up_.get(), down_.get(), hum_.get()}) {
         addAndMakeVisible(*c);
     }
 }
@@ -903,7 +914,7 @@ RecentSoundsComponent::~RecentSoundsComponent() = default;
 
 OwnedTile& RecentSoundsComponent::part(Part p) noexcept
 {
-    return p == rows ? *rows_ : p == up ? *up_ : *down_;
+    return p == rows ? *rows_ : p == up ? *up_ : p == down ? *down_ : *hum_;
 }
 
 void RecentSoundsComponent::set_mapping(const engine::Mapping* mapping)
@@ -949,6 +960,7 @@ void RecentSoundsComponent::apply_layout()
     rows_->setBounds(to_juce(layout_.rows).withHeight(layout_.visible * ui::recent::row_h));
     up_->setBounds(to_juce(layout_.up));
     down_->setBounds(to_juce(layout_.down));
+    hum_->setBounds(to_juce(layout_.hum));
     list_.set_offset(list_.offset(), layout_.visible);
     refresh();
     repaint();
@@ -973,9 +985,18 @@ void RecentSoundsComponent::refresh()
     juce::String rk = base;
     rk << static_cast<juce::int64>(list_.serial()) << "|" << learn_tag("recent_load") << learn_tag("recent_open_file");
     rows_->set_look(rk);
+    hum_->set_look(base + learn_tag("clip_hum") + b(hum_open_));
     up_->set_look(base + learn_tag("recent_prev") + b(list_.offset() > 0));
     down_->set_look(base + learn_tag("recent_next") +
                     b(list_.offset() + static_cast<std::size_t>(layout_.visible) < list_.count()));
+}
+
+void RecentSoundsComponent::set_hum_open(bool open)
+{
+    if (open != hum_open_) {
+        hum_open_ = open;
+        refresh();
+    }
 }
 
 void RecentSoundsComponent::pick(std::size_t item)
@@ -1085,6 +1106,21 @@ void RecentSoundsComponent::paint_rows(juce::Graphics& g, juce::Rectangle<int> a
     if (learning() && list_.count() > 1) {
         const juce::Rectangle<int> first(0, 0, area.getWidth(), rh - 4);
         learn_box(g, first, learn_tag("recent_load"), learn_ != nullptr && learn_->marked() == "recent_load");
+    }
+}
+
+void RecentSoundsComponent::paint_hum(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    g.setColour(hum_open_ ? theme::green : theme::background);
+    g.fillRect(r);
+    g.setColour(theme::green);
+    g.drawRect(r, 1);
+    const auto ink = hum_open_ ? theme::background : theme::green;
+    auto in = r.withSizeKeepingCentre(r.getWidth() - 8, 34);
+    text(g, "Melody", in.removeFromTop(14), ink, 11.0f, juce::Justification::centred);
+    text(g, "HUM", in, ink, 17.0f, juce::Justification::centred);
+    if (learning()) {
+        learn_box(g, r, learn_tag("clip_hum"), learn_ != nullptr && learn_->marked() == "clip_hum");
     }
 }
 

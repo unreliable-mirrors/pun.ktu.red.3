@@ -390,6 +390,32 @@ TEST_CASE("click: export renders have no click and no count-in", "[click][engine
     CHECK(diff(more.ch[0], std::vector<float>(more.ch[0].size(), 0.0f)) > 0.5f);
 }
 
+TEST_CASE("click: in the bars asked for while stopped, for HUM's SING; the transport isn't started", "[click][engine]")
+{
+    auto engine = make_engine();
+    engine->set_click_bars(1, 3);
+    Out out;
+    render(*engine, out, 4 * bar, 2, 0);
+    std::vector<std::int64_t> at;
+    for (std::int64_t b = 4; b < 12; ++b) {
+        at.push_back(b * beat);
+    }
+    const float gain = std::pow(10.0f, -6.0f / 20.0f);
+    CHECK(diff(out.ch[0], expected(*engine, out.ch[0].size(), at, gain)) < 1e-5f);
+    CHECK(engine->transport_mode() == Engine::transport_stopped);
+    // Playing, CLICK decides alone.
+    engine->set_click_bars(0, 1000);
+    REQUIRE(engine->push_command(Command::make_transport(TransportAction::start)));
+    Out more;
+    render(*engine, more, bar);
+    CHECK(diff(more.ch[0], std::vector<float>(more.ch[0].size(), 0.0f)) == 0.0f);
+    engine->set_click_bars(3, 3);
+    REQUIRE(engine->push_command(Command::make_transport(TransportAction::stop)));
+    Out none;
+    render(*engine, none, bar);
+    CHECK(diff(none.ch[0], std::vector<float>(none.ch[0].size(), 0.0f)) == 0.0f);
+}
+
 TEST_CASE("click: no allocation or lock on the audio thread while its settings move",
           "[click][engine][realtime][rt-guard]")
 {
@@ -408,6 +434,7 @@ TEST_CASE("click: no allocation or lock on the audio thread while its settings m
             engine.set_click_route(round % 2 == 0 ? ClickRoute::cue : ClickRoute::main);
             REQUIRE(engine.set_count_in_bars(static_cast<std::uint32_t>(round % 3)));
             engine.set_export(round % 7 == 6);
+            engine.set_click_bars(0, round % 2 == 0 ? 1000u : 0u); // issue #357
             REQUIRE(engine.push_command(
                 Command::make_transport(round % 4 == 3 ? TransportAction::stop : TransportAction::start)));
             render(engine, out, beat + 333, round % 5 == 0 ? 2 : 4, 512);

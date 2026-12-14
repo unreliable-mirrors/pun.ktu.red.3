@@ -296,6 +296,12 @@ public:
     // Issue #215: the grid's beat now (an atomic the audio thread writes each
     // block), for AUTOPAN's live dot; it runs while stopped too.
     [[nodiscard]] double grid_beat_position() const noexcept;
+    // Issue #357 (HUM's SING): what a track listens to (its buffer read from
+    // this thread), the input latency its takes are shifted by, and clicks
+    // in the grid's bars [from, to) while stopped (Engine::set_click_bars).
+    [[nodiscard]] engine::Engine::TrackStatus track_listens(std::size_t track) const { return engine_.track_status(track); }
+    [[nodiscard]] std::int64_t input_latency() const noexcept { return engine_.input_latency(); }
+    void set_click_bars(std::uint32_t from_bar, std::uint32_t to_bar) noexcept { engine_.set_click_bars(from_bar, to_bar); }
     // Any track's (a mapping pinned to a track).
     [[nodiscard]] TrackFxView track_fx_of(std::size_t track) const;
     bool set_track_fx(std::size_t track, std::size_t slot, engine::EffectType type); // add or replace
