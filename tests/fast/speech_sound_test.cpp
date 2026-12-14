@@ -207,7 +207,8 @@ TEST_CASE("speech sound: a clip note's syllable goes by its place; notes togethe
     const Clip clip(1, 1, c);
     CHECK(clip.text_id() == speech_text_id("hi"));
     CHECK(clip.note_syllable(1) == 1);
-    c.text = std::string(SpeechSettings::max_text_bytes - 1, 'a') + "\xC3\xA9"; // cut before the 2-byte letter
+    c.text.assign(SpeechSettings::max_text_bytes - 1, 'a');
+    c.text.append("\xC3\xA9"); // cut before the 2-byte letter
     CHECK(normalize(c).text.size() == SpeechSettings::max_text_bytes - 1);
 }
 
