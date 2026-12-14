@@ -383,7 +383,13 @@ TEST_CASE("concurrent MIDI and keyboard input: one producer, nothing lost or reo
 
     Recorder rec;
     rec.engine = &engine;
-    InputManager manager(rec.sink());
+    // Room for every MIDI message (6000), as the engine's queue above: the
+    // sender keeps to the clock, so on a busy machine, with this thread off
+    // the CPU for 200 ms, the default 4096 fill up and the manager drops the
+    // rest, as it should (the test above covers that).
+    InputManager::Options options;
+    options.device_queue_capacity = 1 << 13;
+    InputManager manager(rec.sink(), pun::engine::default_mapping(), options);
 
     auto midi_state = std::make_shared<pun::test::FakeMidiState>();
     midi_state->available.add(juce::MidiDeviceInfo("Fake Keys", "fake-keys"));
@@ -418,6 +424,7 @@ TEST_CASE("concurrent MIDI and keyboard input: one producer, nothing lost or reo
 
     constexpr int midi_pairs = 3000;
     constexpr int key_pairs = 600;
+    static_assert(2 * midi_pairs <= 1 << 13);
     // The MIDI thread sends at 20,000 messages a second (over six times a
     // DIN port's maximum) while the message thread plays keys and handles
     // the hand-off between them, as the app's message loop would.
@@ -448,11 +455,15 @@ TEST_CASE("concurrent MIDI and keyboard input: one producer, nothing lost or reo
             (void)pun::test::pump_messages_until([] { return false; }, std::chrono::microseconds(500));
         }
     }
+    // The rest of the MIDI, handed over while it arrives. The waits are long:
+    // they end as soon as everything is there.
+    CHECK(pun::test::pump_messages_until([&] { return midi_done.load(std::memory_order_acquire); },
+                                         std::chrono::seconds(60)));
     midi_thread.join();
     const auto all_seen = [&] {
         return rec.commands.size() == static_cast<std::size_t>(2 * midi_pairs + 2 * key_pairs);
     };
-    CHECK(pun::test::pump_messages_until(all_seen, std::chrono::seconds(10)));
+    CHECK(pun::test::pump_messages_until(all_seen, std::chrono::seconds(60)));
     // Let the engine take everything off the queue, then stop it.
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     stop_audio.store(true, std::memory_order_release);
