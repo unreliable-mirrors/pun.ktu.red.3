@@ -895,6 +895,7 @@ bool Engine::fx_process_modulated(std::size_t t, std::uint32_t frames, const Eff
         }
         EffectTime piece = time;
         piece.beat_position = time.beat_position + time.beats_per_frame * offset;
+        piece.offset = offset; // issue #337
         FxKeys keys = fx_keys_; // issue #256: the keys at this sub-block
         keys.offset = offset;
         const FxRateSources sources{mod_.outputs() + k, mod_.outputs_stride()}; // issue #302: from this sub-block on

@@ -3,6 +3,7 @@
 
 #include <pun/engine/effect.hpp>
 
+#include <pun/engine/chop_effect.hpp> // issue #337
 #include <pun/engine/comp_effect.hpp> // issue #255
 #include <pun/engine/delay_effect.hpp> // issue #217
 #include <pun/engine/gate_effect.hpp> // issue #335
@@ -18,7 +19,8 @@ bool valid_effect_type(EffectType type) noexcept
     return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion
            || type == EffectType::bitcrusher || type == EffectType::filter || type == EffectType::lofi
            || type == EffectType::autopan || type == EffectType::delay || type == EffectType::reverb
-           || type == EffectType::eq || type == EffectType::comp || type == EffectType::gate;
+           || type == EffectType::eq || type == EffectType::comp || type == EffectType::gate
+           || type == EffectType::chop;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -37,6 +39,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::reverb: return "REVERB";
     case EffectType::comp: return "COMP";
     case EffectType::gate: return "GATE";
+    case EffectType::chop: return "CHOP";
     }
     return "?";
 }
@@ -116,6 +119,12 @@ EffectParams default_effect_params(EffectType type) noexcept
         p.values[GateEffect::range] = GateEffect::default_range_db;
         p.values[GateEffect::key] = static_cast<float>(fx_key_dry);
         p.values[GateEffect::key_hpf] = KeyHighPass::off_hz;
+    } else if (type == EffectType::chop) { // issue #337: the first preset at 1/16, all the way down
+        p.values[ChopEffect::rate] = static_cast<float>(ChopEffect::default_rate);
+        p.values[ChopEffect::pattern] = static_cast<float>(ChopEffect::default_pattern);
+        p.values[ChopEffect::steps] = static_cast<float>(ChopEffect::preset_steps(ChopEffect::default_pattern));
+        p.values[ChopEffect::depth] = ChopEffect::default_depth;
+        p.values[ChopEffect::smooth] = ChopEffect::default_smooth_ms;
     }
     // LO-FI (issue #192): every parameter 0 (neutral, the band open).
     return p;
@@ -166,6 +175,11 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
     static constexpr ModParamSpec gate_attack{GateEffect::min_attack_ms, GateEffect::max_attack_ms, ModCurve::log};
     static constexpr ModParamSpec gate_hold{0.0f, GateEffect::max_hold_ms, ModCurve::linear};
     static constexpr ModParamSpec gate_release{GateEffect::min_release_ms, GateEffect::max_release_ms, ModCurve::log};
+    static constexpr ModParamSpec chop_rate{0.0f, static_cast<float>(ChopEffect::rate_count - 1), ModCurve::linear};
+    static constexpr ModParamSpec chop_pattern{0.0f, static_cast<float>(ChopEffect::pattern_count - 1), ModCurve::linear};
+    static constexpr ModParamSpec chop_depth{0.0f, 1.0f, ModCurve::linear};
+    static constexpr ModParamSpec chop_smooth{ChopEffect::min_smooth_ms, ChopEffect::max_smooth_ms, ModCurve::log};
+    static constexpr ModParamSpec chop_swing{0.0f, ChopEffect::max_swing, ModCurve::linear};
     switch (type) {
     case EffectType::pass_through: // the test effect (no tile): gain and offset
         return index == PassThroughEffect::gain     ? &pass_gain
@@ -235,6 +249,15 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
         case GateEffect::key_hpf: return &comp_hpf;
         default: return nullptr;
         }
+    case EffectType::chop: // issue #337, ADR 0369: all, RATE and PATTERN as choices; not USER's steps
+        switch (index) {
+        case ChopEffect::rate: return &chop_rate;
+        case ChopEffect::pattern: return &chop_pattern;
+        case ChopEffect::depth: return &chop_depth;
+        case ChopEffect::smooth: return &chop_smooth;
+        case ChopEffect::swing: return &chop_swing;
+        default: return nullptr;
+        }
     default: return nullptr;
     }
 }
@@ -275,6 +298,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     case EffectType::reverb: return std::make_unique<ReverbEffect>();
     case EffectType::comp: return std::make_unique<CompEffect>();
     case EffectType::gate: return std::make_unique<GateEffect>();
+    case EffectType::chop: return std::make_unique<ChopEffect>();
     case EffectType::none: break;
     }
     return nullptr;

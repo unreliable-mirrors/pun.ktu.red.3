@@ -3,6 +3,7 @@
 
 #include <pun/ui/mod_targets.hpp>
 
+#include <pun/engine/chop_effect.hpp>
 #include <pun/engine/comp_effect.hpp>
 #include <pun/engine/gate_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
@@ -104,6 +105,8 @@ constexpr std::array<std::string_view, 8> slot_comp_names{"THRESH", "RATIO",  "A
                                                           "MAKEUP", "KNEE",   "KEY",    "KEY HPF"};
 // GATE in a slot (issue #335, GateEffect's indices; 5 is unused).
 constexpr std::array<std::string_view, 8> gate_names{"THRESH", "ATTACK", "HOLD", "RELEASE", "RANGE", "", "KEY", "KEY HPF"};
+// CHOP in a slot (issue #337, ChopEffect's indices).
+constexpr std::array<std::string_view, 6> chop_names{"RATE", "PATTERN", "STEPS", "DEPTH", "SMOOTH", "SWING"};
 // MIDI FX by type (midi_fx.hpp).
 constexpr std::array<std::string_view, 8> arp_names{"MODE", "DIVISION", "FEEL",  "OCTAVES",
                                                     "GATE", "SWING",    "LATCH", "VELOCITY"}; // issue #304
@@ -137,6 +140,7 @@ std::string track_fx_param_name(engine::EffectType type, std::size_t param)
     case EffectType::eq: n = pick(eq_names, param); break; // issue #228
     case EffectType::comp: n = pick(slot_comp_names, param); break; // issue #257
     case EffectType::gate: n = pick(gate_names, param); break; // issue #335
+    case EffectType::chop: n = pick(chop_names, param); break; // issue #337
     case EffectType::none: break;
     }
     return n.empty() ? param_number(param) : std::string(n);
@@ -200,9 +204,10 @@ std::string modulator_setting_name(ModType type, std::size_t setting)
 // eq_cut: EQ's low cut in Hz, "OFF" at its bottom; q: "Q 0.70" (issue #228).
 // comp_hpf: a slot COMP's KEY HPF in Hz, "OFF" at its bottom (issue #257).
 // vari: "1.00X", as its SHAPE tile (issue #297).
+// chop_rate, chop_pattern: CHOP's choices by name, "1/16" and "TRANCE" (issue #337).
 enum class Fmt : std::uint8_t {
     plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp, delay_hp, delay_lp,
-    eq_cut, q, comp_hpf, vari, gate_db
+    eq_cut, q, comp_hpf, vari, gate_db, chop_rate, chop_pattern
 };
 
 Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
@@ -298,6 +303,16 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
             default: return Fmt::ms;
             }
         }
+        case EffectType::chop: { // issue #337: the choices by name, DEPTH and SWING %, SMOOTH ms
+            using C = engine::ChopEffect;
+            switch (a.param) {
+            case C::rate: return Fmt::chop_rate;
+            case C::pattern: return Fmt::chop_pattern;
+            case C::smooth: return Fmt::ms;
+            case C::steps: return Fmt::plain;
+            default: return Fmt::pct;
+            }
+        }
         default: return Fmt::plain;
         }
     }
@@ -363,6 +378,8 @@ std::string format(Fmt f, float v)
         std::snprintf(b, sizeof b, v > 0.05f ? "+%.1f DB" : "%.1f DB", d);
         break;
     case Fmt::gate_db: std::snprintf(b, sizeof b, "%.1f DB", d); break; // -80 is a value, not -INF
+    case Fmt::chop_rate: return engine::ChopEffect::rate_name(static_cast<int>(std::lround(d)));
+    case Fmt::chop_pattern: return engine::ChopEffect::pattern_name(static_cast<int>(std::lround(d)));
     case Fmt::hz:
         if (v >= 10000.0f) {
             std::snprintf(b, sizeof b, "%.1fK HZ", d / 1000.0);
@@ -625,6 +642,8 @@ std::string signed_delta(Fmt f, float d)
     case Fmt::tilt: std::snprintf(b, sizeof b, "%+.2f", dd); break;
     case Fmt::plain: std::snprintf(b, sizeof b, m >= 10.0f ? "%+.0f" : "%+.2f", dd); break;
     case Fmt::q: std::snprintf(b, sizeof b, "%+.2f Q", dd); break;
+    case Fmt::chop_rate:
+    case Fmt::chop_pattern: std::snprintf(b, sizeof b, "%+d", static_cast<int>(std::lround(dd))); break; // not reached
     }
     return b;
 }
@@ -668,6 +687,9 @@ std::string mod_offset_unit_text(const ModAddress& address, std::uint8_t kind, s
         }
         v0 = lofi_hz(f, v0);
         v1 = lofi_hz(f, v1);
+    }
+    if (f == Fmt::chop_rate || f == Fmt::chop_pattern) {
+        return format(f, v1); // a choice: the one it reaches (issue #337)
     }
     if (f == Fmt::comp_hpf && !engine::CompEffect::hpf_on(v1)) {
         return "OFF"; // KEY HPF back at its bottom (issue #257)

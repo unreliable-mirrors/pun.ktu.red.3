@@ -12,6 +12,7 @@
 #include "support/temp_path.hpp"
 #include "support/test_samples.hpp"
 
+#include <pun/engine/chop_effect.hpp>
 #include <pun/engine/comp_effect.hpp>
 #include <pun/engine/gate_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
@@ -1669,6 +1670,63 @@ TEST_CASE("a GATE effect round-trips through set.json as type gate, its KEY as D
     const auto bare = SetFile::from_json(R"({ "format": 1, "channels": [ { "fx": { "slots": [ { "type": "gate" } ] } } ] })");
     REQUIRE(bare.state.has_value());
     CHECK(bare.state->channels[0].fx.slots[0].params == pun::engine::default_effect_params(EffectType::gate).values);
+}
+
+TEST_CASE("a CHOP effect round-trips through set.json as type chop, its steps as x and -", "[sets][file][chop]")
+{
+    using pun::engine::ChopEffect;
+    SetState s = rich_mixer();
+    auto& slot = s.channels[2].fx.slots[3]; // issue #337
+    slot.type = EffectType::chop;
+    slot.on = false;
+    slot.mix = 0.5f;
+    slot.params = pun::engine::default_effect_params(EffectType::chop).values;
+    slot.params[ChopEffect::rate] = 3.0f;
+    slot.params[ChopEffect::pattern] = 0.0f;
+    slot.params[ChopEffect::steps] = static_cast<float>(0x8105); // steps 1, 3, 9 and 16
+    slot.params[ChopEffect::depth] = 0.75f;
+    slot.params[ChopEffect::smooth] = 12.5f;
+    slot.params[ChopEffect::swing] = 0.25f;
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    const juce::var a = json["channels"][2]["fx"]["slots"][3];
+    CHECK(a["type"].toString() == "chop");
+    CHECK(a["steps"].toString() == "x-x-----x------x");
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(*read.state == s);
+
+    // "steps" wins over params[2]; anything but 16 x and - leaves it as it is.
+    const auto with_steps = [&](const juce::var& steps) {
+        juce::var edited = juce::JSON::parse(juce::String(text));
+        edited["channels"][2]["fx"]["slots"][3].getDynamicObject()->setProperty("steps", steps);
+        const auto r = SetFile::from_json(juce::JSON::toString(edited).toStdString());
+        REQUIRE(r.state.has_value());
+        return r.state->channels[2].fx.slots[3].params[ChopEffect::steps];
+    };
+    CHECK(with_steps("XXXXXXXXXXXXXXXX") == 65535.0f);
+    CHECK(with_steps("-x--------------") == 2.0f);
+    CHECK(with_steps("x-x") == 33029.0f);
+    CHECK(with_steps("x-x-----x------o") == 33029.0f);
+    CHECK(with_steps(7) == 33029.0f);
+
+    // A pattern past 16 steps saves as the 16 it plays.
+    SetState over = s;
+    over.channels[2].fx.slots[3].params[ChopEffect::steps] = 1e6f;
+    const auto clamped = SetFile::from_json(SetFile::to_json(over));
+    REQUIRE(clamped.state.has_value());
+    CHECK(clamped.state->channels[2].fx.slots[3].params[ChopEffect::steps] == 65535.0f);
+
+    // Without params: the defaults. Only a CHOP's slot has "steps": the other
+    // types' are saved as they were.
+    const auto bare = SetFile::from_json(R"({ "format": 1, "channels": [ { "fx": { "slots": [ { "type": "chop" } ] } } ] })");
+    REQUIRE(bare.state.has_value());
+    CHECK(bare.state->channels[0].fx.slots[0].params == pun::engine::default_effect_params(EffectType::chop).values);
+    for (int t = 0; t < 4; ++t) {
+        for (int i = 0; i < 8; ++i) {
+            CHECK(json["channels"][t]["fx"]["slots"][i].hasProperty("steps") == (t == 2 && i == 3));
+        }
+    }
 }
 
 TEST_CASE("VARI and its modulation round-trip through set.json; a set without it opens at x1", "[sets][file][vari]")

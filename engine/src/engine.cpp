@@ -231,6 +231,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     // TRACK FX (issue #42): every effect prepared for the rate; the chains
     // start the next block settled.
     fx_scratch_.prepare(max_block_size);
+    fx_beats_.assign(max_block_size / 256 + 4, BeatSegment{}); // issue #337: more beats than a block can have
     // COMP's KEY (issue #256, ADR 0300): a key buffer per keyable track and
     // a silent block, made here so turning a KEY on allocates nothing.
     {
@@ -1727,6 +1728,8 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
                                                           : 0u,
                          std::memory_order_relaxed);
     const double block_beat = clock_->grid().beat_position; // the grid at the block's first frame
+    fx_beat_count_ = 0;
+    add_fx_beats(0, block_beat, 0); // issue #337
     grid_beat_position_.store(block_beat, std::memory_order_relaxed);
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
     post_input_levels(inputs, in_channels, out_offset, frames);
@@ -1836,7 +1839,11 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     const GridState fx_grid = clock_->grid(); // ADR 0323: the meter, for rates in bars
     const EffectTime fx_time{block_beat, frames > 0 ? (fx_grid.beat_position - block_beat) / frames : 0.0,
                              clock_->state().playing, fx_grid.beats_per_bar,
-                             static_cast<double>(fx_grid.meter_beat)};
+                             static_cast<double>(fx_grid.meter_beat),
+                             fx_play_beat_, // issue #337: the rest, for CHOP
+                             fx_beats_.data(),
+                             static_cast<std::uint32_t>(fx_beat_count_),
+                             0};
     // COMP's KEY (issue #256, ADR 0300): key tracks run first, and leave
     // their bus after the chain in their key buffer (engine_fx_keys.cpp).
     const FxRateSources rate_sources{mod_.outputs(), mod_.outputs_stride()}; // Rate MOD (issue #302)
@@ -2901,6 +2908,27 @@ void Engine::store_meter() noexcept
     meter_beat_.store(g.meter_beat, std::memory_order_relaxed);
 }
 
+// Issue #337: the beats from block frame `frame` (at grid beat `beat`) on, for
+// CHOP (EffectTime::segments). The clock is `past` frames past that frame.
+void Engine::add_fx_beats(std::uint32_t frame, double beat, std::uint32_t past) noexcept
+{
+    const GridState g = clock_->grid();
+    const TransportState t = clock_->state();
+    if (t.playing) {
+        fx_play_beat_ = g.beat_position - t.beat_position;
+    }
+    const std::int64_t to_next = g.frames_to_next_beat > 0 ? g.frames_to_next_beat + past : 0;
+    const double slope = to_next > 0 ? (static_cast<double>(g.next_beat) - beat) / static_cast<double>(to_next)
+                                     : g.next_tempo_bpm / (60.0 * sample_rate_);
+    if (fx_beat_count_ > 0 && fx_beats_[fx_beat_count_ - 1].frame == frame) {
+        --fx_beat_count_; // a beat on the block's first frame
+    }
+    if (fx_beat_count_ < fx_beats_.size()) {
+        fx_beats_[fx_beat_count_++] = {frame, beat, slope, g.beats_per_bar,
+                                       std::max(static_cast<double>(g.meter_beat), fx_play_beat_)};
+    }
+}
+
 void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
 {
     // Each pass advances at least one frame, so a clock whose grid misbehaves
@@ -2930,6 +2958,7 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
         const bool armed = g.next_beat_in_bar() == 0 && before.armed;
         clock_->advance(at + 1 - pos); // past the boundary's frame
         const bool started = armed && clock_->state().playing;
+        add_fx_beats(at, static_cast<double>(g.next_beat), 1); // issue #337
         // ADR 0323: a new meter landed on this bar line.
         const bool new_meter = clock_->grid().beats_per_bar != g.beats_per_bar;
         if (new_meter) {

@@ -52,10 +52,16 @@ float match_target(const FxUnit& u, float wet) noexcept
     return u.matched_dry && wet > 0.0f ? 1.0f : 0.0f;
 }
 
-// Runs on a silent bus too, while the chain sleeps (issue #335).
 bool listens(const FxUnit& u) noexcept
 {
     return u.running && u.type == EffectType::gate;
+}
+
+// Runs on a silent bus too, while the chain sleeps: a GATE follows its key
+// (issue #335), a CHOP the grid (issue #337).
+bool sleepless(const FxUnit& u) noexcept
+{
+    return listens(u) || (u.running && u.type == EffectType::chop);
 }
 
 void start_running(FxUnit& u) noexcept
@@ -700,6 +706,33 @@ std::size_t FxChain::take_gr_meters(std::array<FxSlotMeter, fx_slot_count>& out)
     return n;
 }
 
+FxPlayingStep FxChain::playing_step(std::size_t slot) const noexcept
+{
+    const std::uint32_t v = slot < fx_slot_count ? playing_steps_[slot].load(std::memory_order_relaxed) : 0u;
+    return {static_cast<std::int8_t>(static_cast<int>(v & 0xFFu) - 1), static_cast<std::uint16_t>(v >> 8)};
+}
+
+// The CHOPs' read-outs at the end of a process() call (issue #337).
+void FxChain::post_steps() noexcept
+{
+    const auto plays = [](const FxUnit* u) noexcept { return u->running && u->type == EffectType::chop; };
+    const bool any = std::any_of(run_.begin(), run_.begin() + static_cast<std::ptrdiff_t>(run_count_), plays);
+    if (!any && !steps_posted_) {
+        return;
+    }
+    steps_posted_ = any;
+    const FxChainSnapshot* const now = exchange_.current();
+    for (std::size_t s = 0; s < fx_slot_count; ++s) {
+        const FxUnit* const u = now != nullptr ? now->slots[s].get() : nullptr;
+        std::uint32_t v = 0;
+        if (u != nullptr && plays(u)) {
+            const FxPlayingStep p = u->instance[crossfading_ && u->spare_in_new ? 1 - u->live : u->live]->playing_step();
+            v = static_cast<std::uint32_t>(p.step + 1) | static_cast<std::uint32_t>(p.steps) << 8;
+        }
+        playing_steps_[s].store(v, std::memory_order_relaxed);
+    }
+}
+
 void FxChain::reset_effects() noexcept
 {
     const auto reset = [](FxUnit& u) noexcept {
@@ -782,6 +815,7 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
         bypass_ramp_.jump(bypass_target);
         settle_next_ = false;
         restarts_seen_ = restart_requests_.load(std::memory_order_relaxed); // nothing to restart
+        post_steps();
         return has_input;
     }
 
@@ -863,17 +897,19 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
     }
     if (!awake) {
         quiet_ = std::min(quiet_ + frames, asleep);
-        // GATEs go on following their keys (issue #335). Their output is the
-        // silent input's: silence; KEY DRY is that input too (no dry_left_).
+        // GATEs go on following their keys (issue #335), CHOPs the grid (issue
+        // #337). Their output is the silent input's: silence; KEY DRY is that
+        // input too (no dry_left_).
         keys_ = keys;
         for (std::size_t i = 0; i < run_count_; ++i) {
-            if (listens(*run_[i])) {
+            if (sleepless(*run_[i])) {
                 Effect& e = *run_[i]->instance[run_[i]->live];
                 give_key(e, run_[i]->type);
                 e.process(left, right, frames);
             }
         }
         keys_ = nullptr;
+        post_steps();
         if (held_ != nullptr && exchange_.retire(held_)) {
             held_ = nullptr;
         }
@@ -913,6 +949,7 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
     dry_right_ = nullptr;
     sources_ = nullptr;
     end_block(frames);
+    post_steps();
     if (held_ != nullptr && !changing() && exchange_.retire(held_)) {
         held_ = nullptr;
     }

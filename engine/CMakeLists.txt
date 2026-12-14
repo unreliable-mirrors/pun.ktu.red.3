@@ -21,6 +21,7 @@ add_library(engine STATIC
     src/eq_effect.cpp
     src/comp_effect.cpp
     src/gate_effect.cpp
+    src/chop_effect.cpp
     src/reverb_effect.cpp
     src/fx_chain.cpp
     src/midi_fx.cpp

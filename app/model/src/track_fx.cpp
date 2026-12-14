@@ -682,6 +682,7 @@ std::string track_fx_name(EffectType type)
     case EffectType::eq: return "EQ"; // issue #228
     case EffectType::comp: return "COMP"; // issue #257
     case EffectType::gate: return "GATE"; // issue #335
+    case EffectType::chop: return "CHOP"; // issue #337
     case EffectType::pass_through: return "TEST";
     case EffectType::none: break;
     }
@@ -702,6 +703,7 @@ std::string track_fx_code(EffectType type)
     case EffectType::eq: return "EQ";
     case EffectType::comp: return "CMP";
     case EffectType::gate: return "GTE";
+    case EffectType::chop: return "CHP";
     case EffectType::pass_through: return "TST";
     case EffectType::none: break;
     }

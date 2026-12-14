@@ -51,6 +51,20 @@ enum class EffectType : std::uint8_t {
     eq = 10,           // issue #227 (EqEffect below)
     comp = 11,         // issue #255 (CompEffect, comp_effect.hpp)
     gate = 12,         // issue #335 (GateEffect, gate_effect.hpp)
+    chop = 13,         // issue #337 (ChopEffect, chop_effect.hpp)
+};
+
+// The grid inside an engine block (issue #337): from `frame` (of the block)
+// to the next segment's, the beats run in a straight line. A segment starts at
+// the block's first frame and at each beat in it, where the tempo, the meter
+// and the transport may change. `origin`: the grid beat (a bar line) patterns
+// count from, the later of EffectTime's meter_beat and play_beat there.
+struct BeatSegment {
+    std::uint32_t frame = 0;
+    double beat = 0.0;            // the grid beat at `frame`
+    double beats_per_frame = 0.0;
+    std::uint32_t beats_per_bar = 4;
+    double origin = 0.0;
 };
 
 // The bar grid's time over one block (issue #43, ADR 0061: the grid is the
@@ -66,6 +80,21 @@ struct EffectTime {
     // beat (a bar line) where it started, so bar-long cycles meet its bar lines.
     std::uint32_t beats_per_bar = 4;
     double meter_beat = 0.0;
+    // Issue #337: the grid beat (a bar line) the transport last started on; it
+    // stays when the transport stops. 0 before the first start.
+    double play_beat = 0.0;
+    // Issue #337 (CHOP): the same time exactly, beat by beat, over the engine's
+    // block; the call's first frame is `offset` in it. Not owned, valid for
+    // the calls of this block. None: the line above.
+    const BeatSegment* segments = nullptr;
+    std::uint32_t segment_count = 0;
+    std::uint32_t offset = 0;
+};
+
+// The read-out of an effect that plays steps (issue #337: CHOP).
+struct FxPlayingStep {
+    std::int8_t step = -1;   // 0..15, or -1: none (another type, an empty slot, OFF)
+    std::uint16_t steps = 0; // the pattern it plays, bit k = step k + 1, set = on (with modulation)
 };
 
 [[nodiscard]] bool valid_effect_type(EffectType type) noexcept;
@@ -220,6 +249,9 @@ public:
     // Audio thread (issue #335): a GATE that is open now (attacking, open or
     // holding). False for the others.
     [[nodiscard]] virtual bool gate_open() const noexcept { return false; }
+    // Audio thread (issue #337): the step a CHOP played at the last frame
+    // processed. None for the others.
+    [[nodiscard]] virtual FxPlayingStep playing_step() const noexcept { return {}; }
 };
 
 // Off the audio thread: a new, unprepared effect of `type` (nullptr for

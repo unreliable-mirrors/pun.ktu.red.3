@@ -1051,6 +1051,13 @@ public:
     bool restart_track_fx(std::size_t track);
     // Any thread but the audio thread. Empty for a track out of range.
     [[nodiscard]] FxChainStatus track_fx(std::size_t track) const;
+    // Any thread, as of the last block (issue #337): the step the CHOP in a slot
+    // plays (0..15) and the pattern it is in; step -1 for any other slot, a
+    // CHOP that is OFF, and out of range.
+    [[nodiscard]] FxPlayingStep track_fx_step(std::size_t track, std::size_t slot) const noexcept
+    {
+        return track < fx_.size() && fx_[track] ? fx_[track]->playing_step(slot) : FxPlayingStep{};
+    }
     // The track's chain (tests; nullptr out of range).
     [[nodiscard]] FxChain* track_fx_chain(std::size_t track) noexcept
     {
@@ -2035,6 +2042,7 @@ private:
     // Advances the clock over [pos, end) of the block, split at each grid
     // beat boundary, which is posted as a beat event at its frame.
     void advance_clock(std::uint32_t pos, std::uint32_t end) noexcept;
+    void add_fx_beats(std::uint32_t frame, double beat, std::uint32_t past) noexcept; // issue #337
 
     // Clips (issue #32). Audio thread. A clip note sounding on a track.
     struct ClipVoice {
@@ -2947,6 +2955,11 @@ private:
     std::atomic<std::uint32_t> beats_per_bar_{4};
     std::atomic<std::uint32_t> next_beats_per_bar_{4};
     std::atomic<std::int64_t> meter_beat_{0};
+    // Issue #337 (audio thread): this block's beats for the TRACK FX, and the
+    // grid beat the transport last started on.
+    std::vector<BeatSegment> fx_beats_;
+    std::size_t fx_beat_count_ = 0;
+    double fx_play_beat_ = 0.0;
     void store_meter() noexcept; // audio thread: the three readouts above, from the clock's grid
     // SETS (issue #135): the set as asked for on the control thread, and its
     // revision (read from any thread).

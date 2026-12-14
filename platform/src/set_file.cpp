@@ -8,6 +8,7 @@
 #include <pun/platform/sound_file.hpp>
 
 #include <pun/engine/chain.hpp>
+#include <pun/engine/chop_effect.hpp>
 #include <pun/engine/comp_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
@@ -1012,6 +1013,7 @@ const char* effect_key(engine::EffectType t)
     case T::reverb: return "reverb";   // issue #218
     case T::comp: return "comp"; // issue #255
     case T::gate: return "gate"; // issue #335
+    case T::chop: return "chop"; // issue #337
     case T::none: break;
     }
     return "none";
@@ -1021,7 +1023,7 @@ engine::EffectType effect_of_key(const juce::String& key)
 {
     using T = engine::EffectType;
     for (const T t : {T::pass_through, T::tremolo, T::distortion, T::bitcrusher, T::filter, T::lofi, T::autopan,
-                      T::delay, T::reverb, T::eq, T::comp, T::gate}) {
+                      T::delay, T::reverb, T::eq, T::comp, T::gate, T::chop}) {
         if (key == effect_key(t)) {
             return t;
         }
@@ -1076,6 +1078,33 @@ void comp_from_json(const juce::var& o, engine::SetCompressor& c)
 
 // A chain: { "bypass", "slots": [ <slot> | null, ... ] }, slot 1 first; an
 // empty slot is null.
+// CHOP's USER steps as text (issue #337), step 1 first: "x-x-x-x-x-x-x-x-".
+juce::String chop_steps_text(const std::array<float, engine::effect_param_count>& params)
+{
+    engine::EffectParams p;
+    p.values = params;
+    const unsigned steps = engine::ChopEffect::user_steps_of(p);
+    juce::String text;
+    for (int k = 0; k < engine::ChopEffect::step_count; ++k) {
+        text << ((steps >> k) & 1u ? "x" : "-");
+    }
+    return text;
+}
+
+// The same read back; anything but 16 x and - leaves `params` as they are.
+void chop_steps_from_text(const juce::var& value, std::array<float, engine::effect_param_count>& params)
+{
+    const juce::String text = value.isString() ? value.toString().toLowerCase() : juce::String();
+    if (text.length() != engine::ChopEffect::step_count || !text.containsOnly("x-")) {
+        return;
+    }
+    unsigned steps = 0;
+    for (int k = 0; k < engine::ChopEffect::step_count; ++k) {
+        steps |= text[k] == 'x' ? 1u << k : 0u;
+    }
+    params[engine::ChopEffect::steps] = static_cast<float>(steps);
+}
+
 juce::var fx_to_json(const engine::SetFxChain& c)
 {
     auto* o = object();
@@ -1097,6 +1126,9 @@ juce::var fx_to_json(const engine::SetFxChain& c)
             slot->setProperty("key", key == engine::fx_key_self  ? juce::var("SELF")
                                      : key == engine::fx_key_dry ? juce::var("DRY")
                                                                  : juce::var(key));
+        }
+        if (s.type == engine::EffectType::chop) { // issue #337: USER's steps, readable
+            slot->setProperty("steps", chop_steps_text(s.params));
         }
         if (engine::effect_has_rate_source(s.type)) { // issue #302: Rate MOD's modulator, 1..16
             slot->setProperty("rate_source", static_cast<int>(s.rate_source) + 1);
@@ -1134,6 +1166,9 @@ void fx_from_json(const juce::var& o, engine::SetFxChain& c)
                     if (m >= 1 && m <= static_cast<std::int64_t>(engine::rate_source_count)) {
                         s.rate_source = static_cast<std::uint8_t>(m - 1);
                     }
+                }
+                if (s.type == engine::EffectType::chop) { // issue #337: "steps" wins over params[2]
+                    chop_steps_from_text(v["steps"], s.params);
                 }
                 if (engine::effect_has_key(s.type) && v.hasProperty("key")) { // issues #255, #335: it wins over params[6]
                     const juce::var& key = v["key"];

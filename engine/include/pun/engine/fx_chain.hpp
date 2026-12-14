@@ -86,7 +86,8 @@
 // GATE (issue #335, ADR 0368, 0383) has COMP's KEY, and DRY: the chain keeps
 // a copy of its input while a GATE listens to it. A GATE is also run on a
 // silent bus, where the rest of the chain sleeps: it follows its key and
-// closes, so it is in the right state when sound comes back.
+// closes, so it is in the right state when sound comes back. So is a CHOP
+// (issue #337, ADR 0369), which follows the grid; playing_step() is its step.
 //
 // Rate MOD (issue #302, ADR 0348): the engine hands process() the outputs
 // of every modulator (FxRateSources). Before each call of a TREMOLO or an
@@ -327,6 +328,11 @@ public:
     // Mix of a slot that is OFF (a Mix sum is not heard then).
     bool mod_base(std::size_t slot, std::size_t param, EffectType& type, float& value) const noexcept;
 
+    // Any thread (issue #337), as of the last block: the step the CHOP in
+    // `slot` plays, and the pattern it is in. None (-1) for any other slot,
+    // and for a CHOP that is OFF.
+    [[nodiscard]] FxPlayingStep playing_step(std::size_t slot) const noexcept;
+
     // Audio thread (tests): effects in the running order, with those
     // fading out; a move crossfade in progress.
     [[nodiscard]] std::size_t run_count() const noexcept { return run_count_; }
@@ -341,6 +347,7 @@ private:
     void settle() noexcept;
     void end_block(std::uint32_t frames) noexcept;
     [[nodiscard]] bool wants_dry() const noexcept;
+    void post_steps() noexcept;
     void give_key(Effect& e, EffectType type) const noexcept;
     void run_chain(float* left, float* right, std::uint32_t frames, FxScratch& scratch, bool metered) noexcept;
     void run_unit(FxUnit& u, bool newer, float* left, float* right, std::uint32_t frames, FxScratch& scratch) noexcept;
@@ -359,7 +366,12 @@ private:
     std::atomic<bool> bypass_{false};
     std::atomic<std::uint32_t> restart_requests_{0};
 
+    // playing_step(), written by the audio thread: step + 1 (0: none) and the
+    // pattern above it, in one word.
+    std::array<std::atomic<std::uint32_t>, fx_slot_count> playing_steps_{};
+
     // Audio thread.
+    bool steps_posted_ = false; // a slot of playing_steps_ is not none
     const FxChainSnapshot* held_ = nullptr; // the snapshot before the current one, while a change fades
     Units run_{};                            // the running order (new order during a move)
     std::size_t run_count_ = 0;

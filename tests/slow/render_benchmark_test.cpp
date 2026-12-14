@@ -56,6 +56,9 @@
 // every track, KEY T1 (on track 1 itself SELF) with its KEY HPF at 100 Hz: the
 // odd tracks' closed and attenuating (THRESHOLD 0 dB, RANGE -20 dB), the even
 // tracks' held open (THRESHOLD -60 dB, HOLD 500 ms). Gated.
+// CHOP rows (issue #337, ADR 0369; "t16-chop"): t16-c with a CHOP TRACK FX on
+// every track at 1/32T, SWING 30 %, SMOOTH 50 ms (longer than a step, so every
+// frame is on an edge: the worst case). Gated.
 // Track compressor rows (issue #47; "t16-comp"): t16-c with every track's
 // compressor ON, threshold -40 dB, ratio 4, knee 6 dB, attack 1 ms (always
 // reducing: the gain computer, the smoother and a gain per frame on all 16
@@ -131,7 +134,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi, t16-pan, t16-delay, t16-reverb, t16-eq,
-// t16-compfx, t16-gate, t16-comp, t16-x8, master, osc, speech, fm, glide, stretch, keymap, keymap-vs, vari, spectrum, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-compfx, t16-gate, t16-chop, t16-comp, t16-x8, master, osc, speech, fm, glide, stretch, keymap, keymap-vs, vari, spectrum, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -146,6 +149,7 @@
 #include "support/test_samples.hpp"
 
 #include <pun/engine/command.hpp>
+#include <pun/engine/chop_effect.hpp>
 #include <pun/engine/comp_effect.hpp>
 #include <pun/engine/gate_effect.hpp>
 #include <pun/engine/control_event.hpp>
@@ -273,6 +277,7 @@ struct Row {
     bool rvb = false;         // issue #218: a REVERB (defaults) in the first slot of every track ("t16-reverb")
     bool compfx = false;      // issues #255, #256: a COMP (TRACK FX, KEY T1, reducing, KEY HPF on) in the first slot of every track ("t16-compfx")
     bool gate = false;        // issue #335: a GATE (TRACK FX, KEY T1, KEY HPF on) in the first slot of every track, half of them closed ("t16-gate")
+    bool chop = false;        // issue #337: a CHOP (TRACK FX, 1/32T, always on an edge) in the first slot of every track ("t16-chop")
     bool comp = false;        // issue #47: every track's compressor ON, always reducing
     bool x8 = false;          // issue #221: all 8 slots of every track full: 2 DELAY, 2 REVERB and 4 others ("t16-x8")
     bool master = false;      // issue #51: the master COMP (reducing, AUTO makeup) driving the LIMIT (TP); else both OFF
@@ -360,6 +365,9 @@ struct Row {
         }
         if (gate) {
             return "t" + std::to_string(tracks) + "-gate";
+        }
+        if (chop) {
+            return "t" + std::to_string(tracks) + "-chop";
         }
         if (comp) {
             return "t" + std::to_string(tracks) + "-comp";
@@ -1004,6 +1012,16 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             REQUIRE(engine.set_track_fx_param(t, 0, GateEffect::key, 1.0f)); // T1 (SELF on track 1)
         }
     }
+    // CHOP rows (issue #337): a CHOP TRACK FX per track, always on an edge.
+    if (row.chop) {
+        using pun::engine::ChopEffect;
+        for (std::uint32_t t = 0; t < row.tracks; ++t) {
+            REQUIRE(engine.set_track_fx(t, 0, pun::engine::EffectType::chop));
+            REQUIRE(engine.set_track_fx_param(t, 0, ChopEffect::rate, static_cast<float>(ChopEffect::rate_count - 1)));
+            REQUIRE(engine.set_track_fx_param(t, 0, ChopEffect::smooth, ChopEffect::max_smooth_ms));
+            REQUIRE(engine.set_track_fx_param(t, 0, ChopEffect::swing, 0.3f));
+        }
+    }
     // Track compressor rows (issue #47): ON on every track (settled from the
     // warm-up run's prepare), reducing all the time.
     // MASTER rows (issue #51): the master COMP ON and always reducing
@@ -1265,7 +1283,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         }
     }
     r.publishes_per_run = static_cast<double>(publishes) / plan.runs;
-    if (row.dist || row.lofi || row.pan || row.fx_delay || row.rvb || row.eq || row.compfx || row.gate) {
+    if (row.dist || row.lofi || row.pan || row.fx_delay || row.rvb || row.eq || row.compfx || row.gate || row.chop) {
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
             (void)engine.remove_track_fx(t, 0);
         }
@@ -1406,6 +1424,10 @@ std::vector<Row> benchmark_rows()
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().tracks = 16;
             rows.back().gate = true;
+            // CHOP (issue #337): t16-c with a CHOP TRACK FX (always on an edge) on every track. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().tracks = 16;
+            rows.back().chop = true;
             // Track compressor (issue #47): t16-c with every compressor ON. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().tracks = 16;
@@ -1563,7 +1585,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.pan || r.row.fx_delay || r.row.rvb || r.row.eq || r.row.compfx || r.row.gate || r.row.comp || r.row.x8 || r.row.osc || r.row.speech || r.row.fm || r.row.stretch || r.row.keymap || r.row.spectrum || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.pan || r.row.fx_delay || r.row.rvb || r.row.eq || r.row.compfx || r.row.gate || r.row.chop || r.row.comp || r.row.x8 || r.row.osc || r.row.speech || r.row.fm || r.row.stretch || r.row.keymap || r.row.spectrum || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
@@ -1730,6 +1752,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "knee 6 dB, attack 1 ms: always reducing; KEY HPF 100 Hz) (issues #255, #256)\n");
     std::printf("keys:     t16-gate = t16-c with a GATE TRACK FX on every track (KEY T1, KEY HPF 100 Hz; half of them "
                 "closed at RANGE -20 dB, half held open) (issue #335)\n");
+    std::printf("keys:     t16-chop = t16-c with a CHOP TRACK FX on every track (PULSE at 1/32T, SWING 30%%, SMOOTH 50 ms: "
+                "always on an edge) (issue #337)\n");
     std::printf("keys:     t16-comp = t16-c with every track's compressor ON (threshold -40 dB, ratio 4, knee 6 dB, "
                 "attack 1 ms: always reducing) (issue #47)\n");
     std::printf("keys:     t16-x8 = t16-c with all 8 TRACK FX slots of every track full: FILTER, DISTORTION, DELAY, "
