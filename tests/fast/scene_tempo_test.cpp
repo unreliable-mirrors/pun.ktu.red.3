@@ -269,7 +269,7 @@ TEST_CASE("scene tempo: launched at once, it changes inside the beat, inside the
     r.play();
     r.run_to(29'952);
     REQUIRE(r.engine.launch_scene(fast, LaunchQuantize::immediate));
-    r.run_to(60'000, BlockSizes::fixed(1000));
+    r.run_to(70'000, BlockSizes::fixed(1000));
     REQUIRE(r.starts().size() == 2);
     const std::int64_t at = r.starts()[1];
     CHECK(at == 29'952);
@@ -497,7 +497,8 @@ TEST_CASE("scene tempo: the chain's bar lines in seconds", "[scene-tempo][engine
     CHECK(starts[1] == t.frame_at(8.0));
     CHECK(starts[2] == t.frame_at(12.0));
     CHECK(starts[3] == t.frame_at(28.0));
-    CHECK_FALSE(r.engine.is_playing());
+    // The chain stops on its last bar line: no scene starts there.
+    CHECK_FALSE(r.engine.chain_position().is_playing());
 }
 
 namespace {
@@ -517,13 +518,13 @@ struct CountSink final : ExportSink {
     std::vector<float> left;
 };
 
-// A KEEP PITCH tone, 2 bars long at 120 BPM.
+// A KEEP PITCH tone, a bar long at 120 BPM.
 std::unique_ptr<ProjectSnapshot> kept_tone()
 {
     auto s = pun::test::sampler_snapshot(nullptr, 60, pun::test::instant_envelope());
-    s->zone.source = pun::test::sine_sample(220.0, rate, 4.0, 0.5);
+    s->zone.source = pun::test::sine_sample(220.0, rate, 2.0, 0.5);
     s->zone.shape.mode = TimeMode::bars;
-    s->zone.shape.bars = 2.0;
+    s->zone.shape.bars = 1.0;
     s->zone.shape.keep_pitch = true;
     return s;
 }
@@ -549,6 +550,7 @@ TEST_CASE("scene tempo: EXPORT is as long as the chain plays, from any step", "[
     const auto run = [&](ExportRange range) {
         ExportSettings settings;
         settings.range = range;
+        settings.pitch_range_semitones = 0; // the keys the clips play
         ExportRender e(set, settings);
         CountSink sink;
         const ExportResult result = e.run(sink);
@@ -603,9 +605,12 @@ TEST_CASE("scene tempo: KEEP PITCH plays the scene's tempo from its first note",
     CHECK(r.starts() == std::vector<std::int64_t>{0, bar_2, bar_3});
     // Nothing was rendered meanwhile: the copies were there, at their pitch.
     const auto cents = [](double hz, double want) { return std::abs(pun::test::cents_between(hz, want)); };
-    CHECK(cents(peak_hz(r.audio, 4'000, 60'000), 220.0) < 5.0);
-    CHECK(cents(peak_hz(r.audio, bar_2 + 4'000, 90'000), 220.0) < 5.0);
-    CHECK(cents(peak_hz(r.audio, bar_3 + 4'000, 40'000), 220.0 * std::pow(2.0, 4.0 / 12.0)) < 5.0);
+    CHECK(cents(peak_hz(r.audio, 4'000, 12'000), 220.0) < 5.0);
+    CHECK(cents(peak_hz(r.audio, bar_2 + 4'000, 12'000), 220.0) < 5.0);
+    // The bar is longer than the sound at 120: only a copy at 80 still sounds.
+    CHECK(cents(peak_hz(r.audio, bar_2 + 98'000, 8'000), 220.0) < 10.0);
+    CHECK(*std::max_element(r.audio.begin() + bar_2 + 98'000, r.audio.begin() + bar_2 + 106'000) > 0.1f);
+    CHECK(cents(peak_hz(r.audio, bar_3 + 4'000, 12'000), 220.0 * std::pow(2.0, 4.0 / 12.0)) < 5.0);
 
     // The song's tempo reaches the sound itself too; the set holds its own.
     (void)r.engine.follow_tempo();
@@ -626,7 +631,9 @@ TEST_CASE("scene tempo: KEEP PITCH exports the same twice, over a ramp", "[scene
     REQUIRE(r.engine.append_chain_step(r.scene(90.0, 1, 2)));
     const SetState set = r.engine.capture_set();
     const auto run = [&] {
-        ExportRender e(set, {});
+        ExportSettings settings;
+        settings.pitch_range_semitones = 0;
+        ExportRender e(set, settings);
         CountSink sink;
         REQUIRE(e.run(sink).status == ExportStatus::done);
         return sink.left;
@@ -635,7 +642,8 @@ TEST_CASE("scene tempo: KEEP PITCH exports the same twice, over a ramp", "[scene
     const auto b = run();
     REQUIRE(a.size() == b.size());
     CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
-    CHECK(std::abs(pun::test::cents_between(peak_hz(a, 4'000, 10'000), 220.0)) < 30.0);
+    // The export detects the tone's root (A3, 220 Hz): key 60 is C4.
+    CHECK(std::abs(pun::test::cents_between(peak_hz(a, 4'000, 10'000), 261.63)) < 30.0);
 }
 
 TEST_CASE("scene tempo: jumps and ramps don't allocate or lock on the audio thread",

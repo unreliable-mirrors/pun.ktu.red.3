@@ -266,6 +266,10 @@ std::shared_ptr<const TempoCopies> Engine::tempo_copies_locked(Instrument& in, S
     }
     auto out = std::make_shared<TempoCopies>();
     for (TempoCopyState& c : s.copies) {
+        if (c.sample == nullptr && s.stretched != nullptr && s.stretched_source == c.source &&
+            s.stretched_shape.same_render(c.shape)) {
+            c.sample = s.stretched; // the sound itself got there first
+        }
         if (c.sample == nullptr) {
             continue;
         }
