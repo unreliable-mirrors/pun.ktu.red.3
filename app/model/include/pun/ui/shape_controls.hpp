@@ -182,6 +182,11 @@ enum class ShapeCtl : std::uint8_t {
     // before WARP; shown only for a stereo sample (an oscillator, a keymap
     // and a mono sample have none).
     channels,
+    // Issue #334 (ADR 0367, 0377): the pitch envelope of the track's sound
+    // (A and B together), a section and a panel group of its own after A/B;
+    // shown in every envelope view and for every kind of sound.
+    pitch_env,    // tile: PITCH -48..+48 semitones, whole; 0 reads OFF
+    pitch_decay,  // tile: P.DECAY 1 ms..2 s, "100 MS", "1.20 S"
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -201,7 +206,12 @@ enum class CtlKind : std::uint8_t { choice, tile, slider, on, tap, display };
 // Issue #295: channels, CHANNELS alone (64 px), before WARP: at 1280 it
 // starts the third row (the tape's controls narrower: 878 px of 878), at
 // 1920 it follows the new A (the second row 1318 px of 1420).
-enum class CtlSection : std::uint8_t { time, root, play, tempo, env, new_a, channels, warp, tape, filter, fm, ab, count };
+// Issue #334 (ADR 0377): pitch_env, PITCH and P.DECAY (118 px), last: at
+// 1920 it ends the third row (after A/B, 1014 px of 1420); at 1280 every row
+// was full, so it is a fifth row (a third page; nothing else moves).
+enum class CtlSection : std::uint8_t {
+    time, root, play, tempo, env, new_a, channels, warp, tape, filter, fm, ab, pitch_env, count
+};
 
 struct ShapeCtlSpec {
     ShapeCtl id = ShapeCtl::sound;
@@ -220,6 +230,8 @@ struct ShapeCtlSpec {
 // RATIO "×3.5" ("×3.47" off a step; padded to one width), AMOUNT 0 "OFF".
 // None for the others.
 // Issue #292 (ADR 0335): TIME in BARS (`mode`), shape_bars_text's.
+// Issue #334: PITCH "+24 ST" ("   OFF" at 0), P.DECAY "2.5 MS", " 80 MS",
+// "100 MS", "1.20 S" (one width).
 [[nodiscard]] std::optional<std::string> shape_ctl_value_text(ShapeCtl ctl, float value,
                                                               engine::TimeMode mode = engine::TimeMode::speed);
 // Issue #292 (ADR 0335): BARS' stops, 1/16, 1/8, 1/4, 1/2 BAR, then 1, 2,
@@ -534,12 +546,13 @@ struct TempoStripLayout {
 // its strip's Sens, TAPE (Tape, Length, Rewind, Mode), FILTER (its type,
 // Cutoff, Reso, Env), FM (Ratio, Fine, Amount, Feedback), A/B (Balance,
 // B Offset). TEMPO and the new A have only buttons (no group). Issue #295:
-// CHANNELS joins LOOP (how the sound plays), after X-Fade.
-enum class ShapeGroup : std::uint8_t { pitch, loop, env, warp, tape, filter, fm, ab, count };
+// CHANNELS joins LOOP (how the sound plays), after X-Fade. Issue #334: the
+// pitch envelope (Pitch, P.Decay) is a group of its own, PITCH ENV.
+enum class ShapeGroup : std::uint8_t { pitch, loop, env, warp, tape, filter, fm, ab, pitch_env, count };
 inline constexpr std::size_t shape_group_count = static_cast<std::size_t>(ShapeGroup::count);
 [[nodiscard]] std::optional<ShapeGroup> shape_section_group(CtlSection section) noexcept;
 // The panel's id: "shape_pitch", "shape_loop", "shape_env", "shape_warp",
-// "shape_tape", "shape_filter", "shape_fm", "shape_ab".
+// "shape_tape", "shape_filter", "shape_fm", "shape_ab", "shape_pitch_envelope".
 [[nodiscard]] std::string_view shape_group_id(ShapeGroup group) noexcept;
 // Issue #241 (ADR 0279): a control's kind on the panel knobs: a tile or a
 // slider continuous, a choice a choice of its options, an ON square a

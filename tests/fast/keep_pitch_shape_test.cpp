@@ -123,9 +123,10 @@ TEST_CASE("keep pitch: shown in BARS in TEMPO's place, hidden in SPEED and S and
             }
         }
     }
-    // 1280 keeps two pages (TEMPO's row is 878 px of 878).
+    // 1280 keeps its pages (TEMPO's row is 878 px of 878; the third is the
+    // pitch envelope's, issue #334).
     const auto area = pun::ui::layout_shape(960, 372, false).controls;
-    CHECK(pun::ui::layout_shape_controls(area, 0, EnvView::amp, bars).pages == 2);
+    CHECK(pun::ui::layout_shape_controls(area, 0, EnvView::amp, bars).pages == 3);
     CHECK(pun::ui::shape_ctl_spec(ShapeCtl::keep_pitch).width == pun::ui::shape_ctl_spec(ShapeCtl::tempo).width);
 }
 

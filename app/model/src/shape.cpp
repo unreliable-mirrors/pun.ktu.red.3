@@ -1289,6 +1289,14 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.playheads = true;
         return d;
     }
+    // Issue #334: the FILTER envelope chosen, and a pitch envelope.
+    if (name == "pitchenv") {
+        d.filter = true;
+        d.filter_env = true;
+        d.pitch_env = true;
+        d.playheads = true;
+        return d;
+    }
     // Issue #171: FM on, the FM envelope chosen, the other two ghosted.
     if (name == "fm") {
         d.filter = true;
@@ -1432,6 +1440,11 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
         z.filter.envelope = {0.01, 1.4, 0.25f, 0.5};
         z.filter.env_velocity = 0.5f;
         z.filter.env_octaves = 4.0;
+    }
+    if (demo.pitch_env) {
+        // Issue #334: a kick's drop, two octaves over 80 ms.
+        z.pitch_env.semitones = 24.0;
+        z.pitch_env.decay_seconds = 0.08;
     }
     if (demo.fm) {
         // Issue #171: a bell-like index that falls to a low hold.

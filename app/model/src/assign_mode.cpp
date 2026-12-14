@@ -59,6 +59,9 @@ std::optional<SoundParam> sound_param_of(ShapeCtl ctl) noexcept
     case ShapeCtl::fm_sustain: return SoundParam::fm_sustain;
     case ShapeCtl::fm_release: return SoundParam::fm_release;
     case ShapeCtl::fm_vel: return SoundParam::fm_vel;
+    // Issue #334 (ADR 0367): the pitch envelope.
+    case ShapeCtl::pitch_env: return SoundParam::pitch_env;
+    case ShapeCtl::pitch_decay: return SoundParam::pitch_decay;
     default: break;
     }
     return std::nullopt;

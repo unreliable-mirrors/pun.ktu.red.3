@@ -552,6 +552,9 @@ struct ShapeDemo {
     bool channels = false;
     // Issue #297 ("-vari" after any state): the track's VARI at x1.50.
     bool vari = false;
+    // Issue #334 ("pitchenv"): "fenv" with a pitch envelope, PITCH +24 ST
+    // falling over P.DECAY 80 ms (a kick's drop).
+    bool pitch_env = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);
@@ -560,7 +563,8 @@ struct ShapeDemo {
 // issue #152: fenv (the FILTER envelope chosen, the amp's ghosted); issue
 // #171: fm (FM on, the FM envelope chosen); issue #189: stretch (BARS with
 // KEEP PITCH, always stretching); issue #191: warp (32 warp markers, the WARP
-// view on); issue #295: channels (a silent left side, CHANNELS R). A suffix
+// view on); issue #295: channels (a silent left side, CHANNELS R); issue
+// #334: pitchenv (fenv with PITCH +24 ST, P.DECAY 80 ms). A suffix
 // "-p<n>" shows the controls' page n (from 1): "ab-p3".
 // Issue #97: a view suffix before it: "-zoom", "-whole", "-zooming" ("-fit" is
 // the default): "ab-zoom", "drag-zoom-p2".

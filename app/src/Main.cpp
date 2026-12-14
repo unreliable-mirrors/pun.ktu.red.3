@@ -63,7 +63,8 @@
 //                        to and fro (issue #202)
 //   --demo-shape=<s>     debug: a generated sound published to the selected track in a SHAPE state (a, ab,
 //                        loop, pingpong, reverse, playheads, drag, tape, struck, take, cut, cutdrag, fenv; osc,
-//                        oscab: oscillators, issue #169; fm: FM on, the FM
+//                        oscab: oscillators, issue #169; pitchenv: fenv with PITCH +24 ST, P.DECAY
+//                        80 ms, issue #334; fm: FM on, the FM
 //                        envelope chosen, issue #171; tempo: the loop on and
 //                        the TEMPO strip open, issue #174; slices: A in SLICES,
 //                        EQUAL 32, two slices playing, issue #185; stretch: BARS

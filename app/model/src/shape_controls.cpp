@@ -149,6 +149,10 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::save_sound, CtlKind::tap, CtlSection::new_a, 44, "Save", "save_sound"},
     // Issue #295 (ADR 0337): CHANNELS, 64 px ("STEREO" as TIME's "SPEED").
     {ShapeCtl::channels, CtlKind::choice, CtlSection::channels, 64, "Channels", "channels"},
+    // Issue #334 (ADR 0367, 0377): the pitch envelope, 56 px each (Release's:
+    // "100 MS" as "0.300S").
+    {ShapeCtl::pitch_env, CtlKind::tile, CtlSection::pitch_env, 56, "Pitch", "pitch_env"},
+    {ShapeCtl::pitch_decay, CtlKind::tile, CtlSection::pitch_env, 56, "P.Decay", "pitch_decay"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -657,6 +661,15 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     case ShapeCtl::b_offset:
         return {-static_cast<float>(engine::SamplerZone::max_b_offset),
                 static_cast<float>(engine::SamplerZone::max_b_offset), 0.0f, 0, Curve::linear, "ST", true};
+    // Issue #334 (ADR 0367): AMOUNT from the middle (0 off), DECAY as the
+    // envelopes' times (exponential); their readouts are shape_ctl_value_text's.
+    case ShapeCtl::pitch_env:
+        return {-static_cast<float>(engine::PitchEnvSettings::max_semitones),
+                static_cast<float>(engine::PitchEnvSettings::max_semitones), 0.0f, 0, Curve::linear, " ST", true};
+    case ShapeCtl::pitch_decay:
+        return {static_cast<float>(engine::PitchEnvSettings::min_decay_seconds),
+                static_cast<float>(engine::PitchEnvSettings::max_decay_seconds),
+                static_cast<float>(engine::PitchEnvSettings::default_decay_seconds), 3, Curve::exponential, "S"};
     default: break;
     }
     return {};
@@ -732,6 +745,30 @@ std::optional<std::string> shape_ctl_value_text(ShapeCtl ctl, float value, engin
             return std::string(" OFF");
         }
         return std::nullopt;
+    // Issue #334: PITCH in whole semitones, "+24 ST", 0 "OFF"; P.DECAY in
+    // ms below a second (" 80 MS", "2.5 MS" under 10), else "1.20 S". Six
+    // characters either way.
+    case ShapeCtl::pitch_env: {
+        const auto spec = shape_ctl_value_spec(ctl);
+        const float v = std::isfinite(value) ? std::clamp(value, spec.min, spec.max) : 0.0f;
+        const long st = std::lround(v);
+        if (st == 0) {
+            return pad_left("OFF", 6);
+        }
+        return pad_left(fmt("%+.0f ST", static_cast<double>(st)), 6);
+    }
+    case ShapeCtl::pitch_decay: {
+        const auto spec = shape_ctl_value_spec(ctl);
+        const double s = static_cast<double>(std::isfinite(value) ? std::clamp(value, spec.min, spec.max) : spec.def);
+        const double ms = s * 1000.0;
+        if (ms < 9.95) {
+            return pad_left(fmt("%.1f MS", ms), 6);
+        }
+        if (ms < 999.5) {
+            return pad_left(fmt("%.0f MS", ms), 6);
+        }
+        return pad_left(fmt("%.2f S", s), 6);
+    }
     default: return std::nullopt;
     }
 }
@@ -1082,6 +1119,12 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         }
     }
 
+    // The pitch envelope (issue #334, ADR 0367): the zone's, A and B
+    // together; P.DECAY dims while PITCH is OFF, as FM's row with AMOUNT 0.
+    set(ShapeCtl::pitch_env).value = static_cast<float>(zone.pitch_env.semitones);
+    set(ShapeCtl::pitch_decay).value = static_cast<float>(zone.pitch_env.decay_seconds);
+    set(ShapeCtl::pitch_decay).dim = !zone.pitch_env.on();
+
     // A/B (0028, 0029, 0049).
     set(ShapeCtl::balance).value = zone.balance;
     set(ShapeCtl::b_offset).value = static_cast<float>(zone.b_offset_semitones);
@@ -1356,6 +1399,21 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
                                           engine::FilterSettings::max_env_octaves);
         return z;
     case ShapeCtl::balance: z.balance = std::clamp(value, 0.0f, 1.0f); return z;
+    // Issue #334: PITCH in whole semitones (as B Offset), DECAY continuous.
+    case ShapeCtl::pitch_env:
+        if (std::isfinite(value)) {
+            z.pitch_env.semitones = std::clamp(static_cast<double>(std::lround(value)),
+                                               -engine::PitchEnvSettings::max_semitones,
+                                               engine::PitchEnvSettings::max_semitones);
+        }
+        return z;
+    case ShapeCtl::pitch_decay:
+        if (std::isfinite(value)) {
+            z.pitch_env.decay_seconds = std::clamp(static_cast<double>(value),
+                                                   engine::PitchEnvSettings::min_decay_seconds,
+                                                   engine::PitchEnvSettings::max_decay_seconds);
+        }
+        return z;
     case ShapeCtl::b_offset:
         z.b_offset_semitones = std::clamp(static_cast<int>(std::lround(value)), -engine::SamplerZone::max_b_offset,
                                           engine::SamplerZone::max_b_offset);
@@ -1720,6 +1778,7 @@ std::optional<ShapeGroup> shape_section_group(CtlSection section) noexcept
     case CtlSection::filter: return ShapeGroup::filter;
     case CtlSection::fm: return ShapeGroup::fm;
     case CtlSection::ab: return ShapeGroup::ab;
+    case CtlSection::pitch_env: return ShapeGroup::pitch_env; // issue #334
     case CtlSection::tempo:
     case CtlSection::new_a:
     case CtlSection::count: break;
@@ -1738,6 +1797,7 @@ std::string_view shape_group_id(ShapeGroup group) noexcept
     case ShapeGroup::filter: return "shape_filter";
     case ShapeGroup::fm: return "shape_fm";
     case ShapeGroup::ab: return "shape_ab";
+    case ShapeGroup::pitch_env: return "shape_pitch_envelope"; // issue #334 (shape_pitch_env is the knob)
     case ShapeGroup::count: break;
     }
     return {};
@@ -1768,7 +1828,7 @@ std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeS
     for (const auto section : {CtlSection::time, CtlSection::root, CtlSection::play, CtlSection::tempo,
                                CtlSection::env, CtlSection::new_a, CtlSection::channels, CtlSection::warp,
                                CtlSection::tape,
-                               CtlSection::filter, CtlSection::fm, CtlSection::ab}) {
+                               CtlSection::filter, CtlSection::fm, CtlSection::ab, CtlSection::pitch_env}) {
         if (shape_section_group(section) != group) {
             continue;
         }

@@ -132,12 +132,12 @@ TEST_CASE("fm shape: the FM row beside A/B, at 1280 on the second page; both pag
 {
     // 1280, A alone: two pages of two rows. Page 1: TIME, ROOT and the play
     // row; the envelope and the new A. Page 2: the tape and the filter; FM
-    // and A/B, 878 px of 878.
+    // and A/B, 878 px of 878. Issue #334: a third page, the pitch envelope.
     {
         const auto area = pun::ui::layout_shape(960, 372, false).controls;
         const auto p1 = pun::ui::layout_shape_controls(area, 0);
         const auto p2 = pun::ui::layout_shape_controls(area, 1);
-        CHECK(p1.pages == 2);
+        CHECK(p1.pages == 3);
         CHECK(p1.rows == 2);
         CHECK(p2.rows == 2);
         for (const auto r : fm_row) {

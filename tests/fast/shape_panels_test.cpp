@@ -174,7 +174,7 @@ TEST_CASE("shape panels: an area per row round each group, none overlapping; tag
         for (int page = 0; page < 2; ++page) {
             const auto l = pun::ui::layout_shape_controls(shape.controls, page, EnvView::fm);
             const auto panels = pun::ui::shape_knob_panels(l, visible_of(l), EnvView::fm, {});
-            REQUIRE(panels.size() == 7); // pitch, loop, env, tape, filter, fm, A/B (no WARP strip)
+            REQUIRE(panels.size() == 8); // pitch, loop, env, tape, filter, fm, A/B, the pitch envelope (no WARP strip)
             for (const auto& p : panels) {
                 INFO(p.id);
                 CHECK(p.follows_track);

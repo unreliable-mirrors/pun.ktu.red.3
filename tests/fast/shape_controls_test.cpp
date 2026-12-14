@@ -147,9 +147,10 @@ TEST_CASE("shape controls: 44 px targets at 1280 and 1920, A alone and A/B; page
     CHECK(big.rows == 3);
     CHECK(big.page_button.empty());
     // 1280 A alone: two rows a page; with A/B one row a page (the waves at 34 px).
+    // Issue #334 (ADR 0377): the pitch envelope's fifth row, a third page.
     const auto a = pun::ui::layout_shape_controls(pun::ui::layout_shape(960, 372, false).controls, 0);
     CHECK(a.rows == 2);
-    CHECK(a.pages == 2);
+    CHECK(a.pages == 3);
     CHECK_FALSE(a.page_button.empty());
     const auto ab = pun::ui::layout_shape_controls(pun::ui::layout_shape(960, 372, true).controls, 0);
     CHECK(ab.rows == 1);
@@ -769,7 +770,7 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
         CHECK(r(ShapeCtl::keep_into_a_1).x > r(ShapeCtl::rec_into_a).x);
         CHECK(r(ShapeCtl::load_into_a).x > r(ShapeCtl::keep_into_a_4).x);
         if (w == 960) {
-            CHECK(l0.pages == 2);
+            CHECK(l0.pages == 3); // issue #334: the pitch envelope's page
             CHECK(page == 0);
             CHECK(r(ShapeCtl::rec_into_a).y == r(ShapeCtl::attack).y); // the second row of page 1, after the envelope
             CHECK(r(ShapeCtl::rec_into_a).x > r(ShapeCtl::attack).x);

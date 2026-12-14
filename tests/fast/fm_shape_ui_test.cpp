@@ -118,8 +118,8 @@ TEST_CASE("fm shape ui: FM chosen, AMOUNT dragged up from OFF, RATIO set in step
     CHECK(control(ShapeCtl::fm_attack).dim());
     CHECK(zone().fm == pun::engine::FmSettings{});
 
-    // 1280: the FM row is on page 2.
-    CHECK(controls.pages() == 2);
+    // 1280: the FM row is on page 2 (of 3: the pitch envelope's, issue #334).
+    CHECK(controls.pages() == 3);
     CHECK_FALSE(control(ShapeCtl::fm_amount).isShowing());
     click(controls.page_button());
     CHECK(controls.page() == 1);

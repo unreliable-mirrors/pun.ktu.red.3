@@ -139,7 +139,7 @@ TEST_CASE("warp shape ui: BARS with KEEP PITCH, WARP, AUTO WARP, a marker dragge
     };
 
     // WARP: the second page, at the start of the tape's row; available.
-    REQUIRE(controls.pages() == 2);
+    REQUIRE(controls.pages() == 3); // issue #334: the pitch envelope's page;
     controls.set_page(1);
     frame();
     REQUIRE(control(ShapeCtl::warp).isShowing());

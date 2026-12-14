@@ -167,17 +167,17 @@ TEST_CASE("slices shape: PLAY after Sound, SLICES' controls in the places of the
             }
         }
     }
-    // 1280: the first row is full (878 of 878) and 1280 keeps two pages of
-    // two rows.
+    // 1280: the first row is full (878 of 878) and 1280 keeps two rows a
+    // page (three pages: the third the pitch envelope's, issue #334).
     {
         const auto area = pun::ui::layout_shape(960, 372, false).controls;
         const auto l = pun::ui::layout_shape_controls(area, 0);
-        CHECK(l.pages == 2);
+        CHECK(l.pages == 3);
         CHECK(l.rows == 2);
         const int edge = area.right() - pun::ui::shape_ctl::page_w - pun::ui::shape_ctl::item_gap;
         CHECK(l.rects[i(ShapeCtl::crossfade)].right() == edge);
         CHECK(l.rects[i(ShapeCtl::crossfade)].y == l.rects[i(ShapeCtl::sound)].y);
-        CHECK(pun::ui::shape_control_rows(edge - area.x) == 4);
+        CHECK(pun::ui::shape_control_rows(edge - area.x) == 5); // issue #334: the pitch envelope's
     }
 }
 

@@ -158,7 +158,7 @@ TEST_CASE("vari shape: beside Speed at 1280 and 1920, every target 44 px, the ro
         for (const auto& view : {sample, slices, osc, keymap}) {
             INFO("width " << w << " slices " << view.slices << " osc " << view.osc << " keymap " << view.keymap);
             const auto l = layout_shape_controls(area, 0, EnvView::amp, view);
-            CHECK(l.pages == (w == 960 ? 2 : 1));
+            CHECK(l.pages == (w == 960 ? 3 : 1)); // issue #334: the pitch envelope's page
             CHECK(l.rows == (w == 960 ? 2 : 3));
             REQUIRE(l.shown[idx(ShapeCtl::vari)]); // the first page
             const auto r = l.rects[idx(ShapeCtl::vari)];

@@ -376,6 +376,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/own_sounds_ui_test.cpp
         fast/pack_tabs_test.cpp
         fast/pack_tabs_ui_test.cpp
+        fast/pitch_env_shape_test.cpp
+        fast/pitch_env_shape_ui_test.cpp
         fast/panel_knobs_master_mod_test.cpp
         fast/panel_knobs_master_mod_ui_test.cpp
         fast/panel_knobs_test.cpp
