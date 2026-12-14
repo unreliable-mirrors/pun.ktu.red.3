@@ -201,6 +201,9 @@ std::string factory_sound_tags(const FactorySound& sound)
         waves += waves.empty() ? "" : "+";
         waves += wave_word(t.b.osc.wave);
     }
+    if (t.a.speech.on || t.b.speech.on) { // issue #353
+        waves += waves.empty() ? "SPEECH" : "+SPEECH";
+    }
     add(waves);
     using F = engine::FilterType;
     add(t.filter.type == F::low_pass    ? "LP"

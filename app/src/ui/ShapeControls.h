@@ -23,6 +23,7 @@
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/shape_controls.hpp>
 #include <pun/ui/slice_edit.hpp>
+#include <pun/ui/speech_panel.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
 #include <pun/ui/warp_edit.hpp>
@@ -42,6 +43,11 @@ class ShapeControls final : public juce::Component {
 public:
     explicit ShapeControls(ui::ViewModel& model);
     ~ShapeControls() override;
+
+    // The learn tag at a control's bottom right, and the 3 px frame of the one
+    // waiting for a MIDI control (as SOUND IN's and the row's, 0052). SHAPE's
+    // SpeechPanel draws it too (issue #353).
+    static void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& tag, bool target);
 
     // An edited zone, to publish.
     std::function<void(const engine::SamplerZone& zone)> on_edit;
@@ -89,6 +95,16 @@ public:
     [[nodiscard]] int page() const noexcept { return layout_.page; }
     [[nodiscard]] int pages() const noexcept { return layout_.pages; }
     void set_page(int page);
+    // Issue #353: what OSC A / OSC B offers while open, over the tile's row.
+    void open_osc_strip(engine::SoundSlot slot);
+    void close_osc_strip();
+    void open_osc_strip_when_ready() noexcept { osc_strip_next_ = true; } // debug: OSC A's
+    [[nodiscard]] bool osc_strip_open() const noexcept { return osc_strip_for_.has_value(); }
+    [[nodiscard]] TapButton& osc_strip_osc() noexcept { return osc_strip_osc_; }
+    [[nodiscard]] TapButton& osc_strip_speech() noexcept { return osc_strip_speech_; }
+    [[nodiscard]] TapButton& osc_strip_cancel() noexcept { return osc_strip_cancel_; }
+    // SPEECH chosen there (a tap): SHAPE makes the sound and opens its TEXT.
+    std::function<void(engine::SoundSlot slot)> on_speech;
     [[nodiscard]] const ui::ShapeControlsLayout& controls_layout() const noexcept { return layout_; }
     [[nodiscard]] const ui::ShapeCtlStates& states() const noexcept { return states_; }
     [[nodiscard]] Control* control(ui::ShapeCtl ctl) const noexcept;
@@ -217,6 +233,23 @@ private:
     TapButton tempo_set_{"SET"};
     TapButton tempo_cancel_{"CANCEL"};
     bool tempo_wanted_ = false;
+
+    // Issue #353: the strip of OSC A / OSC B, and RATE, published after a
+    // pause (a new one needs the words made again).
+    void make_osc(engine::SoundSlot slot);
+    void publish_rate();
+    std::optional<engine::SoundSlot> osc_strip_for_;
+    ui::OscStripLayout osc_strip_layout_;
+    bool osc_strip_next_ = false;
+    TapButton osc_strip_osc_{"OSC"};
+    TapButton osc_strip_speech_{"SPEECH"};
+    TapButton osc_strip_cancel_{"CANCEL"};
+    struct Rate {
+        std::size_t track = 0;
+        engine::SoundSlot slot = engine::SoundSlot::a;
+        int words_per_minute = 0;
+    };
+    ui::Pause<Rate> rate_{ui::rate_pause_ms};
 
     // Issue #185: SLICES.
     void poll_slice();

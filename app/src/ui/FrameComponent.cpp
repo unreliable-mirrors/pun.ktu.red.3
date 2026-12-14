@@ -496,6 +496,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // block; a loaded sound names the track.
     sound_in_.on_sounds = [this] { open_sounds(); };
     sound_in_.shape().on_sounds = [this] { open_sounds(); };
+    // SPEECH (issue #353): its voices, languages and renders.
+    sound_in_.shape().speech().return_focus = [this] { grabKeyboardFocus(); };
+    sound_in_.shape().speech().set_speech(&speech_work_, speech_kit_.voices, speech_kit_.languages);
     // Issue #186: SLICE TO CLIP's message.
     sound_in_.shape().post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     sound_picker_.set_library(&factory_sounds());
@@ -934,6 +937,12 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         if (options_.demo_shape->tempo) {
             sound_in_.shape().controls().open_tempo_when_ready(); // "tempo" (issue #174)
         }
+        if (options_.demo_shape->osc_strip) {
+            sound_in_.shape().controls().open_osc_strip_when_ready(); // "oscstrip" (issue #353)
+        }
+        if (options_.demo_shape->speech_list) {
+            sound_in_.shape().speech().languages_when_ready(); // "speechlist" (issue #353)
+        }
         if (options_.demo_shape->warp) {
             sound_in_.shape().controls().warp_edit_when_ready(); // "warp" (issue #191)
         }
@@ -984,7 +993,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
                 if (keymap_demo) {
                     ui::demo_keymap_state(state, *demo_zone, state.selected, now); // issue #201
                 } else {
-                    ui::demo_shape_state(state, *shape, *demo_zone, state.selected, now);
+                    // Issue #353: SPEECH's renders are in the engine's zone.
+                    const bool now_zone = shape->speech && model->shape().has_zone;
+                    ui::demo_shape_state(state, *shape, now_zone ? model->shape().zone : *demo_zone, state.selected, now);
                 }
             }
         });
@@ -1686,6 +1697,11 @@ void FrameComponent::tick()
         if (options_.demo_export == "render" && !export_panel_.running()) {
             (void)export_panel_.render(); // again when one ends: a render runs throughout
         }
+    }
+    if (!(options_.demo_shape && options_.demo_shape->speech_making)) { // the demo shows them being made
+        speech_work_.update(
+            start, [this] { return model_.missing_speech(); },
+            [this](const engine::SpeechRequest& q, const std::shared_ptr<const engine::SpeechAudio>& s) { model_.add_speech(q, s); });
     }
     sound_in_.tick(dirty, start);
     // HUM TO CLIP's preview (issue #356): KEEP's track is the selected one.
@@ -2863,6 +2879,8 @@ void FrameComponent::set_opened(ui::TrackList row)
     chain_.set_opened(); // issue #147: no selection
     export_panel_.set_opened(); // issue #160
     hum_panel_.close();         // issue #356: nothing is written into the new set
+    sound_in_.shape().speech().set_opened(); // issue #353: nor are words typed into the old one
+    speech_work_.forget();
     undo_focus_.reset();
     tracks_row_.set_row(std::move(row));
     update_blocks(~0u, now_ms());

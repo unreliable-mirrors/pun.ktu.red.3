@@ -350,6 +350,12 @@ ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot)
         out.osc = s.osc;
         return out;
     }
+    if (s.speech != nullptr) {
+        // Issue #353: SPEECH (its sample fields are ignored).
+        out.present = true;
+        out.speech = s.speech;
+        return out;
+    }
     if (s.keymap != nullptr) {
         // Issue #199: a keymap (its sample fields are ignored).
         out.present = true;
@@ -979,7 +985,8 @@ HandleHit hit_handles(const ShapeLayout& layout, const std::array<ShapeSound, 2>
                      slot);
         }
     }
-    if (best.handle != Handle::none || !sounds[0].present || sounds[0].is_osc() || sounds[0].is_keymap()) {
+    if (best.handle != Handle::none || !sounds[0].present || sounds[0].is_osc() || sounds[0].is_keymap() ||
+        sounds[0].is_speech()) {
         return best; // issue #169: an oscillator's display has no envelope handles
     }
     // The envelope, on A's wave.
@@ -1218,6 +1225,17 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
         }
         return out;
     }
+    if (a.is_speech()) {
+        // Issue #353: its RATE (its panel says the rest); B's after it.
+        const auto line = [](const engine::SpeechSettings& s) {
+            return "SPEECH  " + std::to_string(s.words_per_minute) + " WORDS A MINUTE";
+        };
+        std::string out = line(a.speech->settings());
+        if (sounds[1].is_speech()) {
+            out = "A " + out + "  \xc2\xb7  B " + line(sounds[1].speech->settings());
+        }
+        return out;
+    }
     if (a.is_keymap()) {
         // Issue #199 (ADR 0223): a keymap has no S, E or loop of its own
         // (each zone has its own): its zones and key span, B's after it;
@@ -1370,6 +1388,19 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.playheads = true;
         return d;
     }
+    // Issue #353: SPEECH.
+    if (name == "speech" || name == "speechab" || name == "robot" || name == "speechlist" || name == "speechmaking" ||
+        name == "speechja") {
+        d.speech = true;
+        d.robot = name == "robot";
+        d.b = d.robot || name == "speechab";
+        d.speech_list = name == "speechlist";
+        d.speech_ja = name == "speechja";
+        d.speech_making = name == "speechmaking";
+        d.filter = true;
+        d.playheads = true;
+        return d;
+    }
     // Issue #169: oscillators (A; A and B).
     if (name == "osc" || name == "oscab") {
         d.osc = true;
@@ -1402,6 +1433,10 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         return d;
     }
     // Issue #174: the loop on, the tempo strip open.
+    if (name == "oscstrip") { // issue #353
+        d.osc_strip = true;
+        return d;
+    }
     if (name == "tempo") {
         d.loop = true;
         d.tempo = true;
@@ -1587,6 +1622,28 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
         }
         z.loop.on = false;
     }
+    if (demo.speech) {
+        // Issue #353.
+        z = with_speech(z, engine::SoundSlot::a);
+        auto s = z.speech->settings();
+        s.text = "Hello world, this is the machine singing tonight";
+        if (demo.speech_ja) { // kana, and kanji, which asks for kana
+            s.language = "ja";
+            s.text = "\xe3\x81\x93\xe3\x82\x93\xe3\x81\xab\xe3\x81\xa1\xe3\x81\xaf \xe3\x82\xbb\xe3\x82\xab\xe3\x82\xa4 \xe4\xb8\x96\xe7\x95\x8c";
+        }
+        s.mode = demo.robot ? engine::SpeechMode::robot : engine::SpeechMode::tune;
+        z.speech = engine::SpeechSound::make(s);
+        if (demo.robot) {
+            z = with_osc(z, engine::SoundSlot::b);
+            z.b.osc.wave = engine::OscWave::saw;
+        } else if (demo.b) {
+            z = with_speech(z, engine::SoundSlot::b);
+            s.text = "And one more time";
+            s.voice = "classic/slate";
+            z.b.speech = engine::SpeechSound::make(s);
+        }
+        z.loop.on = false;
+    }
     if (demo.keymap) {
         // Issue #199: 30 ranges of 3 keys from A-1 (21), 4 velocity layers:
         // 120 zones, each a short tone of its own pitch.
@@ -1641,6 +1698,18 @@ void demo_shape_state(ViewState& state, const ShapeDemo& demo, const engine::Sam
         return;
     }
     const ShapeSound a = shape_sound(zone, engine::SoundSlot::a);
+    if (a.is_speech()) {
+        // Issue #353: a note in the third syllable of A, once it is rendered.
+        const auto* r = a.speech->render_of(a.speech->settings().text);
+        if (r != nullptr && r->speech->syllables().size() > 2) {
+            p.count = 1;
+            p.shown[0] = {};
+            p.shown[0].position = static_cast<double>(r->speech->syllables()[2].vowel_start);
+            p.shown[0].track = static_cast<std::uint8_t>(track);
+            p.shown[0].note = 60;
+        }
+        return;
+    }
     if (!a.present || a.readout.frames <= 0) {
         return;
     }

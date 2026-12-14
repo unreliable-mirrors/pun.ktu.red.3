@@ -31,6 +31,7 @@
 
 #include "Controls.h"
 #include "ShapeControls.h"
+#include "SpeechPanel.h"
 
 #include <pun/ui/shape.hpp>
 #include <pun/ui/slice_edit.hpp>
@@ -110,6 +111,10 @@ public:
     // Issue #186: a message for the top bar (SLICE TO CLIP's).
     std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
     [[nodiscard]] ShapeControls& controls() noexcept { return *controls_; }
+    // Issue #353 (ADR 0374): SPEECH's words over the waves.
+    [[nodiscard]] SpeechEditor& speech() noexcept { return speech_; }
+    // `slot` SPEECH (one step back with its UNDO); `type`: the cursor in its TEXT.
+    void make_speech(engine::SoundSlot slot, bool type);
     // An edited zone: shown at once, published at the next tick.
     void edit_zone(const engine::SamplerZone& zone);
 
@@ -169,6 +174,8 @@ private:
     ui::ViewModel& model_;
     ui::WavePeaks peaks_;
     std::unique_ptr<ShapeControls> controls_;
+    SpeechEditor speech_;
+    void place_speech();
     ui::LearnSession* learn_ = nullptr;
     const engine::Mapping* mapping_ = nullptr;
     juce::String learn_key_;

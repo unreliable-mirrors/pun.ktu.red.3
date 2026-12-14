@@ -71,7 +71,12 @@
 //                        with KEEP PITCH, always STRETCHING, issue #189; warp: 32
 //                        warp markers, the WARP view on, issue #191; keymap: a
 //                        120-zone keymap, issue #199; channels: a silent left
-//                        side, CHANNELS R, issue #295; "-vari" after a state
+//                        side, CHANNELS R, issue #295; speech, speechab,
+//                        robot: SPEECH, its words made, speechja: with the
+//                        hint for kana, speechlist: its languages open,
+//                        speechmaking: its words never done, oscstrip: OSC
+//                        A's strip (OSC, SPEECH) over a sample, issue #353;
+//                        "-vari" after a state
 //                        sets VARI to x1.50, issue #297; "-zoom", "-whole",
 //                        "-zooming" set the wave's view, then "-p<n>" shows the
 //                        controls' page n, e.g. ab-zoom-p2), playheads in the view state

@@ -246,6 +246,9 @@ std::string root_text(const TrackView& t)
     if (t.has_sound && t.osc_wave != engine::OscWave::none) {
         return "OSC " + std::string(osc_wave_name(t.osc_wave)) + ": NO ROOT"; // issue #169
     }
+    if (t.has_sound && t.speech) {
+        return "SPEECH: TYPE ITS WORDS IN SHAPE"; // issue #353
+    }
     if (t.has_sound && t.keymap) {
         return "KEYMAP: A ROOT PER ZONE"; // issue #199
     }
@@ -473,9 +476,9 @@ SoundInLayout layout_sound_in(int width, int height) noexcept
     l.header = {pad, y, w, 22};
     y += 22 + 4;
 
-    // The control row: source, monitor, level, SOUNDS... (issue #182), OSC
-    // (issue #169), LOAD.
-    const int fixed_w = source_w + monitor_w + sounds_w + osc_w + load_w + 5 * gap;
+    // The control row: source, monitor, level, SOUNDS... (issue #182), SPEECH
+    // (issue #353), OSC (issue #169), LOAD.
+    const int fixed_w = source_w + monitor_w + sounds_w + speech_w + osc_w + load_w + 6 * gap;
     int x = pad;
     l.source = {x, y, source_w, row_h};
     x += source_w + gap;
@@ -484,7 +487,8 @@ SoundInLayout layout_sound_in(int width, int height) noexcept
     l.level = {x, y, std::max(0, w - fixed_w), row_h};
     l.load = {pad + w - load_w, y, load_w, row_h};
     l.osc = {l.load.x - gap - osc_w, y, osc_w, row_h};
-    l.sounds = {l.osc.x - gap - sounds_w, y, sounds_w, row_h};
+    l.speech = {l.osc.x - gap - speech_w, y, speech_w, row_h};
+    l.sounds = {l.speech.x - gap - sounds_w, y, sounds_w, row_h};
     y += row_h + 8;
 
     // The big row (issue #98): REC, then KEEP 1 / 2 / 4 BARS on the right,
@@ -662,6 +666,7 @@ std::string sound_action_name(const SoundAction& a)
     case SoundActionKind::recent_load: return "recent_load";
     case SoundActionKind::open_file: return "recent_open_file";
     case SoundActionKind::osc: return "sound_osc";
+    case SoundActionKind::speech: return "sound_speech"; // issue #353
     case SoundActionKind::sounds: return "sound_sounds"; // issue #182
     case SoundActionKind::sounds_prev: return "sound_sounds_prev";
     case SoundActionKind::sounds_next: return "sound_sounds_next";
@@ -685,6 +690,7 @@ std::optional<SoundAction> parse_sound_action(std::string_view name)
         {"sound_rec", K::rec},            {"sound_source", K::source},     {"sound_monitor", K::monitor},
         {"sound_load", K::load},          {"recent_prev", K::recent_prev}, {"recent_next", K::recent_next},
         {"recent_load", K::recent_load},  {"recent_open_file", K::open_file}, {"sound_osc", K::osc},
+        {"sound_speech", K::speech},
         {"sound_sounds", K::sounds}, {"sound_sounds_prev", K::sounds_prev}, {"sound_sounds_next", K::sounds_next},
         {"sound_sounds_mine", K::sounds_mine}, {"sound_sounds_import", K::sounds_import},
         {"sound_sounds_instruments", K::sounds_instruments}, {"sound_sounds_install_pack", K::sounds_install_pack},

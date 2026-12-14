@@ -87,8 +87,8 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::keep_into_b_4, CtlKind::tap, CtlSection::ab, 44, "", "keep_into_b_4"},
     {ShapeCtl::load_into_b, CtlKind::tap, CtlSection::ab, 58, "", "load_into_b"},
     // Issue #169 (ADR 0191): the oscillators.
-    {ShapeCtl::osc_into_a, CtlKind::tap, CtlSection::new_a, 48, "", "osc_into_a"}, // issue #194: 52 -> 48
-    {ShapeCtl::osc_into_b, CtlKind::tap, CtlSection::ab, 52, "", "osc_into_b"},
+    {ShapeCtl::osc_into_a, CtlKind::tap, CtlSection::new_a, 48, "Speech", "osc_into_a"}, // issue #194: 52 -> 48; #353: OSC or SPEECH
+    {ShapeCtl::osc_into_b, CtlKind::tap, CtlSection::ab, 52, "Speech", "osc_into_b"},
     // In the places of time_mode, time_value (x2), time_readout, root_fine
     // (x2) and loop_on (their widths).
     {ShapeCtl::osc_wave, CtlKind::choice, CtlSection::time, 54, "Wave", "osc_wave"},
@@ -153,6 +153,16 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // (ADR 0378): in Attack's and Decay's places.
     {ShapeCtl::pitch_env, CtlKind::tile, CtlSection::env, 56, "Pitch", "pitch_env"},
     {ShapeCtl::pitch_decay, CtlKind::tile, CtlSection::env, 56, "P.Decay", "pitch_decay"},
+    // Issue #353: SPEECH's, in the places' widths (RATE and CORRECT share the
+    // readouts' 134 px, WORDS spans the loop's square and X-Fade: 104 px).
+    {ShapeCtl::speech_mode, CtlKind::choice, CtlSection::time, 52, "Mode", "speech_mode"},
+    {ShapeCtl::speech_carrier, CtlKind::display, CtlSection::time, 54, "Carrier", "speech_carrier"},
+    {ShapeCtl::speech_rate, CtlKind::tile, CtlSection::time, 64, "Rate", "speech_rate"},
+    {ShapeCtl::speech_correct, CtlKind::tile, CtlSection::time, 64, "Correct", "speech_correct"},
+    {ShapeCtl::speech_bands, CtlKind::tile, CtlSection::root, 44, "Bands", "speech_bands"},
+    {ShapeCtl::speech_shift, CtlKind::tile, CtlSection::root, 44, "Shift", "speech_shift"},
+    {ShapeCtl::speech_blend, CtlKind::tile, CtlSection::root, 70, "Blend", "speech_blend"},
+    {ShapeCtl::speech_words, CtlKind::choice, CtlSection::play, 104, "Words", "speech_words"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -168,12 +178,14 @@ std::size_t slot_index(SoundSlot s) noexcept
 // A sound is there: a sample (or its source), or an oscillator (issue #169).
 bool has_b(const engine::SamplerZone& zone) noexcept
 {
-    return zone.b.sample != nullptr || zone.b.source != nullptr || zone.b.osc.on() || zone.b.keymap != nullptr;
+    return zone.b.sample != nullptr || zone.b.source != nullptr || zone.b.osc.on() || zone.b.keymap != nullptr ||
+           zone.b.speech != nullptr;
 }
 
 bool has_a(const engine::SamplerZone& zone) noexcept
 {
-    return zone.sample != nullptr || zone.source != nullptr || zone.osc.on() || zone.keymap != nullptr;
+    return zone.sample != nullptr || zone.source != nullptr || zone.osc.on() || zone.keymap != nullptr ||
+           zone.speech != nullptr;
 }
 
 const engine::OscSettings& osc_of(const engine::SamplerZone& zone, SoundSlot slot) noexcept
@@ -184,6 +196,33 @@ const engine::OscSettings& osc_of(const engine::SamplerZone& zone, SoundSlot slo
 engine::OscSettings& osc_of(engine::SamplerZone& zone, SoundSlot slot) noexcept
 {
     return slot == SoundSlot::b ? zone.b.osc : zone.osc;
+}
+
+// OCT and cents apply: an oscillator's and SPEECH's (issue #353).
+bool has_oct(const engine::SamplerZone& zone, SoundSlot slot) noexcept
+{
+    return (slot == SoundSlot::b ? zone.b.osc : zone.osc).on() || engine::speech_of(zone, slot) != nullptr;
+}
+
+engine::SpeechControls& speech_controls_of(engine::SamplerZone& zone, SoundSlot slot) noexcept
+{
+    return slot == SoundSlot::b ? zone.b.speech_controls : zone.speech_controls;
+}
+
+// The zone with `slot`'s SPEECH settings changed by `change` (its renders
+// stay while the voice, the language and the rate do).
+template <class Change>
+void change_speech(engine::SamplerZone& zone, SoundSlot slot, Change change)
+{
+    auto& speech = slot == SoundSlot::b ? zone.b.speech : zone.speech;
+    if (engine::speech_of(zone, slot) == nullptr) {
+        return;
+    }
+    engine::SpeechSettings s = speech->settings();
+    change(s);
+    if (!(s == speech->settings())) {
+        speech = engine::SpeechSound::with_settings(speech, std::move(s));
+    }
 }
 
 // Issue #295: the sound's sample (its source, else the playable sample) is
@@ -301,6 +340,15 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::b_cents: return ShapeCtl::root_fine;
     case ShapeCtl::osc_free: return ShapeCtl::loop_on;
     case ShapeCtl::fm_vel: return ShapeCtl::filter_vel; // issue #171
+    // Issue #353: SPEECH's.
+    case ShapeCtl::speech_mode: return ShapeCtl::play;
+    case ShapeCtl::speech_carrier: return ShapeCtl::time_mode;
+    case ShapeCtl::speech_rate:
+    case ShapeCtl::speech_correct: return ShapeCtl::time_readout;
+    case ShapeCtl::speech_bands: return ShapeCtl::root_down;
+    case ShapeCtl::speech_shift: return ShapeCtl::root_up;
+    case ShapeCtl::speech_blend: return ShapeCtl::set_root;
+    case ShapeCtl::speech_words: return ShapeCtl::loop_on;
     // Issue #358: the PITCH view's two, in the first two.
     case ShapeCtl::pitch_env: return ShapeCtl::attack;
     case ShapeCtl::pitch_decay: return ShapeCtl::decay;
@@ -336,19 +384,45 @@ ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot targe
     // Issue #199: a keymap (the oscillator wins over one) has no shape,
     // slices or warp of its own.
     const bool keymap = !osc && engine::keymap_of(zone, t) != nullptr;
-    const bool sample = !osc && !keymap;
+    const bool speech = !osc && engine::speech_of(zone, t) != nullptr; // issue #353
+    const bool sample = !osc && !keymap && !speech;
     const bool warp = sample && sound_warpable(zone, t); // issue #191
     return {osc,  t,    sample && slices.slicing(), slice_mode, sample && shape.mode == engine::TimeMode::bars,
-            warp, warp && warp_edit, keymap, sample && stereo_sample(zone, t)};
+            warp, warp && warp_edit, keymap, sample && stereo_sample(zone, t), speech};
 }
 
 bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
 {
+    // Issue #353: SPEECH has its own controls, the oscillator's OCT and cents,
+    // and none of the sample's.
+    switch (ctl) {
+    case ShapeCtl::speech_mode:
+    case ShapeCtl::speech_carrier:
+    case ShapeCtl::speech_rate:
+    case ShapeCtl::speech_correct:
+    case ShapeCtl::speech_bands:
+    case ShapeCtl::speech_shift:
+    case ShapeCtl::speech_blend:
+    case ShapeCtl::speech_words: return sound.speech;
+    case ShapeCtl::a_oct:
+    case ShapeCtl::a_cents:
+        if (sound.speech) {
+            return sound.target == SoundSlot::a;
+        }
+        break;
+    case ShapeCtl::b_oct:
+    case ShapeCtl::b_cents:
+        if (sound.speech) {
+            return sound.target == SoundSlot::b;
+        }
+        break;
+    default: break;
+    }
     // Issue #199 (ADR 0223): a keymap's zones each have their own S / E,
     // loop and root: TIME, ROOT, the loop, PLAY, TEMPO, KEEP PITCH and WARP
     // are hidden (with SLICES' and the oscillator's), read-only until the
     // keymap editor; the envelopes, filter, FM, direction and A/B stay.
-    if (sound.keymap) {
+    if (sound.keymap || sound.speech) {
         switch (ctl) {
         case ShapeCtl::play:
         case ShapeCtl::time_mode:
@@ -481,6 +555,34 @@ engine::SamplerZone with_osc(const engine::SamplerZone& zone, SoundSlot slot)
     return z;
 }
 
+engine::SamplerZone with_speech(const engine::SamplerZone& zone, SoundSlot slot)
+{
+    engine::SamplerZone z = zone;
+    if (engine::speech_of(z, slot) != nullptr) {
+        return z;
+    }
+    engine::SamplerSound s; // no sample, shape, loop; root 60
+    engine::SpeechSettings settings;
+    settings.on = true;
+    s.speech = engine::SpeechSound::make(std::move(settings));
+    engine::set_sound(z, slot, s);
+    (slot == SoundSlot::a ? z.shape_readout : z.b.shape_readout) = engine::ShapeReadout{};
+    return z;
+}
+
+std::string_view speech_carrier(const engine::SamplerZone& zone, SoundSlot slot) noexcept
+{
+    if (engine::speech_of(zone, slot) == nullptr) {
+        return "";
+    }
+    const SoundSlot other = slot == SoundSlot::b ? SoundSlot::a : SoundSlot::b;
+    const bool there = other == SoundSlot::b ? has_b(zone) : has_a(zone);
+    if (!there || engine::speech_of(zone, other) != nullptr) {
+        return "SAW";
+    }
+    return other == SoundSlot::b ? "B" : "A";
+}
+
 std::string_view osc_wave_name(engine::OscWave wave) noexcept
 {
     switch (wave) {
@@ -553,6 +655,8 @@ std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
         }
         return out;
     }
+    case ShapeCtl::speech_mode: return {"TUNE", "ROBOT"}; // issue #353
+    case ShapeCtl::speech_words: return {"SYLLABLES", "PHRASE"};
     case ShapeCtl::osc_wave: {
         std::vector<std::string> out;
         for (const auto w : osc_waves) {
@@ -598,7 +702,24 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
                                                                 : d.release_seconds);
         return spec;
     }
+    // Issue #353: CORRECT from 1 ms, where it reads 0 (at once), to 1000,
+    // where it reads OFF; the short times have most of the travel.
+    using engine::SpeechControls;
+    using engine::SpeechSettings;
     switch (ctl) {
+    case ShapeCtl::speech_rate:
+        return {static_cast<float>(SpeechSettings::min_words_per_minute),
+                static_cast<float>(SpeechSettings::max_words_per_minute),
+                static_cast<float>(SpeechSettings::default_words_per_minute), 0, Curve::linear, ""};
+    case ShapeCtl::speech_correct:
+        return {1.0f, static_cast<float>(SpeechControls::max_correct_ms), 1.0f, 0, Curve::exponential, "MS"};
+    case ShapeCtl::speech_bands:
+        return {static_cast<float>(SpeechControls::min_bands), static_cast<float>(SpeechControls::max_bands),
+                static_cast<float>(SpeechControls{}.bands), 0, Curve::linear, ""};
+    case ShapeCtl::speech_shift:
+        return {-static_cast<float>(SpeechControls::max_shift), static_cast<float>(SpeechControls::max_shift), 0.0f, 0,
+                Curve::linear, "", true};
+    case ShapeCtl::speech_blend: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
     case ShapeCtl::filter_vel:
     case ShapeCtl::fm_vel: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
     // Issue #171 (ADR 0192): the FM row. RATIO's readout is
@@ -736,6 +857,11 @@ std::optional<std::string> shape_ctl_value_text(ShapeCtl ctl, float value, engin
             return shape_bars_text(static_cast<double>(value));
         }
         return std::nullopt;
+    case ShapeCtl::speech_correct: // issue #353
+        if (value >= static_cast<float>(engine::SpeechControls::max_correct_ms) * 0.9995f) {
+            return std::string("OFF");
+        }
+        return fmt("%.0f MS", value <= 1.0001f ? 0.0 : static_cast<double>(value));
     case ShapeCtl::fm_ratio: {
         // On a step one decimal, off one (SHIFT) two; one width either way.
         const auto spec = shape_ctl_value_spec(ctl);
@@ -939,6 +1065,15 @@ std::string shape_root_text(const engine::SamplerZone& zone, const ShapeKeys& ke
         std::snprintf(c, sizeof c, "%+03d", static_cast<int>(std::lround(s.osc.cents)));
         return out + "OSC " + std::string(osc_wave_name(s.osc.wave)) + "  OCT " + (s.osc.oct >= 0 ? "+" : "") +
                std::to_string(s.osc.oct) + "  " + c + " CT";
+    }
+    if (const auto* speech = engine::speech_of(zone, sound)) {
+        // Issue #353: in ROBOT what sings it, in plain words; else the shift.
+        if (speech->settings().mode == engine::SpeechMode::robot) {
+            return out + "SPEECH  CARRIER: " + std::string(speech_carrier(zone, sound));
+        }
+        char c[16];
+        std::snprintf(c, sizeof c, "%+03d", static_cast<int>(std::lround(s.osc.cents)));
+        return out + "SPEECH  OCT " + (s.osc.oct >= 0 ? "+" : "") + std::to_string(s.osc.oct) + "  " + c + " CT";
     }
     if (s.keymap != nullptr) {
         return out + keymap_text(*s.keymap); // issue #199: a root per zone
@@ -1186,10 +1321,10 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
 
     // Oscillators (issue #169, ADR 0191). OSC A / OSC B lit while the sound
     // is one (a tap on a lit one changes nothing); B needs an A, as its REC.
-    set(ShapeCtl::osc_into_a).text = "OSC A";
-    set(ShapeCtl::osc_into_a).active = zone.osc.on();
-    set(ShapeCtl::osc_into_b).text = "OSC B";
-    set(ShapeCtl::osc_into_b).active = zone.b.osc.on();
+    set(ShapeCtl::osc_into_a).text = engine::speech_of(zone, SoundSlot::a) != nullptr ? "SPEECH" : "OSC A";
+    set(ShapeCtl::osc_into_a).active = zone.osc.on() || engine::speech_of(zone, SoundSlot::a) != nullptr;
+    set(ShapeCtl::osc_into_b).text = engine::speech_of(zone, SoundSlot::b) != nullptr ? "SPEECH" : "OSC B";
+    set(ShapeCtl::osc_into_b).active = zone.b.osc.on() || engine::speech_of(zone, SoundSlot::b) != nullptr;
     set(ShapeCtl::sounds).text = "SOUNDS"; // issue #182: the factory sounds picker
     set(ShapeCtl::save_sound).text = "SOUND"; // issue #194: "Save" over "SOUND"
     if (!has_a(zone)) {
@@ -1214,7 +1349,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         const auto& o = osc_of(zone, slot);
         set(oct).value = static_cast<float>(o.oct);
         set(cents).value = static_cast<float>(o.cents);
-        const char* why = o.on() ? "" : (slot == SoundSlot::b && !b ? "NO B" : "NOT OSC");
+        const char* why = has_oct(zone, slot) ? "" : (slot == SoundSlot::b && !b ? "NO B" : "NOT OSC");
         set(oct).reason = why;
         set(cents).reason = why;
     }
@@ -1224,11 +1359,71 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         set(ShapeCtl::direction).struck.clear();
     }
 
+    // SPEECH (issue #353, ADR 0374, 0384, 0388, 0391): its controls, and what
+    // does nothing dimmed: CORRECT in ROBOT; BANDS, SHIFT and BLEND in TUNE;
+    // in ROBOT with the other sound as the carrier the speech's own OCT and
+    // cents and the A/B balance; the direction and the tape when no sound
+    // there is uses them.
+    for (const SoundSlot slot : {SoundSlot::a, SoundSlot::b}) {
+        const engine::SpeechSound* speech = engine::speech_of(zone, slot);
+        const bool robot = speech != nullptr && speech->settings().mode == engine::SpeechMode::robot;
+        const bool carried = robot && speech_carrier(zone, slot) != "SAW";
+        if (carried) {
+            set(slot == SoundSlot::b ? ShapeCtl::b_oct : ShapeCtl::a_oct).dim = true;
+            set(slot == SoundSlot::b ? ShapeCtl::b_cents : ShapeCtl::a_cents).dim = true;
+            set(ShapeCtl::balance).dim = true;
+        }
+        if (slot != target) {
+            continue;
+        }
+        const auto& sc = snd.speech_controls;
+        set(ShapeCtl::speech_carrier).text = std::string(speech_carrier(zone, slot));
+        set(ShapeCtl::speech_carrier).dim = !robot;
+        set(ShapeCtl::speech_correct).value = std::max(1.0f, static_cast<float>(sc.correct_ms));
+        set(ShapeCtl::speech_correct).dim = robot;
+        set(ShapeCtl::speech_bands).value = static_cast<float>(sc.bands);
+        set(ShapeCtl::speech_shift).value = static_cast<float>(sc.shift);
+        set(ShapeCtl::speech_blend).value = static_cast<float>(sc.blend * 100.0);
+        for (const auto c : {ShapeCtl::speech_bands, ShapeCtl::speech_shift, ShapeCtl::speech_blend}) {
+            set(c).dim = !robot;
+        }
+        if (speech != nullptr) {
+            const auto& s = speech->settings();
+            set(ShapeCtl::speech_mode).index = static_cast<int>(s.mode);
+            set(ShapeCtl::speech_words).index = static_cast<int>(s.words);
+            set(ShapeCtl::speech_rate).value =
+                static_cast<float>(context.speech_rate > 0 ? context.speech_rate : s.words_per_minute);
+        } else {
+            for (const auto c : {ShapeCtl::speech_mode, ShapeCtl::speech_rate, ShapeCtl::speech_correct,
+                                 ShapeCtl::speech_bands, ShapeCtl::speech_shift, ShapeCtl::speech_blend,
+                                 ShapeCtl::speech_words}) {
+                set(c).reason = "NOT SPEECH";
+            }
+        }
+    }
+    {
+        // SPEECH, like an oscillator, plays in one direction, without a tape.
+        const bool speech_a = engine::speech_of(zone, SoundSlot::a) != nullptr;
+        const bool speech_b = engine::speech_of(zone, SoundSlot::b) != nullptr;
+        const bool plain_a = speech_a || zone.osc.on();
+        const bool plain_b = !b || speech_b || zone.b.osc.on();
+        if ((speech_a || speech_b) && plain_a && plain_b) {
+            set(ShapeCtl::direction).reason = speech_a && (!b || speech_b) ? "SPEECH" : "OSC";
+            set(ShapeCtl::direction).struck.clear();
+        }
+        if (speech_a && (!b || speech_b)) {
+            for (const auto c : {ShapeCtl::tape_on, ShapeCtl::tape_length, ShapeCtl::tape_rewind, ShapeCtl::tape_mode,
+                                 ShapeCtl::tape_left}) {
+                set(c).dim = true;
+            }
+        }
+    }
+
     // SLICES (issue #185, ADR 0209, 0212, 0214): PLAY, the count, UNDO, the
     // detection's MODE and its setting, SLICE, CHOKE and ONE-SHOT.
     {
         const auto& sl = target == SoundSlot::b ? zone.b.slices : zone.slices;
-        const bool slicing = sl.slicing() && !snd.osc.on();
+        const bool slicing = sl.slicing() && !snd.osc.on() && snd.speech == nullptr;
         set(ShapeCtl::play).index = slicing ? 1 : 0;
         if (!sound.has_wave()) {
             set(ShapeCtl::play).reason = "NO SOUND";
@@ -1300,6 +1495,8 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
             ch.reason = "NO SOUND";
         } else if (snd.osc.on()) {
             ch.reason = "OSC";
+        } else if (snd.speech != nullptr) {
+            ch.reason = "SPEECH";
         } else if (snd.keymap != nullptr) {
             ch.reason = "KEYMAP";
         } else if (!sound.has_wave()) {
@@ -1426,11 +1623,12 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
                                           engine::SamplerZone::max_b_offset);
         return z;
     // Issue #169: OCT in whole octaves, the cents; each of its own sound,
-    // only while that sound is an oscillator.
+    // only while that sound is an oscillator or SPEECH (issue #353).
     case ShapeCtl::a_oct:
     case ShapeCtl::b_oct: {
-        auto& o = osc_of(z, ctl == ShapeCtl::b_oct ? SoundSlot::b : SoundSlot::a);
-        if (o.on() && std::isfinite(value)) {
+        const SoundSlot slot = ctl == ShapeCtl::b_oct ? SoundSlot::b : SoundSlot::a;
+        auto& o = osc_of(z, slot);
+        if (has_oct(z, slot) && std::isfinite(value)) {
             o.oct = std::clamp(static_cast<int>(std::lround(value)), engine::OscSettings::min_oct,
                                engine::OscSettings::max_oct);
         }
@@ -1438,11 +1636,43 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
     }
     case ShapeCtl::a_cents:
     case ShapeCtl::b_cents: {
-        auto& o = osc_of(z, ctl == ShapeCtl::b_cents ? SoundSlot::b : SoundSlot::a);
-        if (o.on() && std::isfinite(value)) {
+        const SoundSlot slot = ctl == ShapeCtl::b_cents ? SoundSlot::b : SoundSlot::a;
+        auto& o = osc_of(z, slot);
+        if (has_oct(z, slot) && std::isfinite(value)) {
             o.cents = std::clamp(static_cast<double>(value), -engine::OscSettings::max_cents,
                                  engine::OscSettings::max_cents);
         }
+        return z;
+    }
+    // Issue #353: SPEECH, the sound the controls edit. A new RATE needs new
+    // renders.
+    case ShapeCtl::speech_rate:
+        if (std::isfinite(value)) {
+            change_speech(z, target, [&](engine::SpeechSettings& s) {
+                s.words_per_minute = static_cast<int>(std::lround(value));
+            });
+        }
+        return z;
+    case ShapeCtl::speech_correct:
+    case ShapeCtl::speech_bands:
+    case ShapeCtl::speech_shift:
+    case ShapeCtl::speech_blend: {
+        if (engine::speech_of(z, target) == nullptr || !std::isfinite(value)) {
+            return z;
+        }
+        auto& c = speech_controls_of(z, target);
+        const auto v = static_cast<double>(value);
+        switch (ctl) {
+        case ShapeCtl::speech_correct:
+            c.correct_ms = v <= 1.0001 ? 0.0 : v >= engine::SpeechControls::max_correct_ms * 0.9995
+                                                   ? engine::SpeechControls::max_correct_ms
+                                                   : v;
+            break;
+        case ShapeCtl::speech_bands: c.bands = static_cast<int>(std::lround(std::clamp(v, 0.0, 1000.0))); break;
+        case ShapeCtl::speech_shift: c.shift = std::round(v); break;
+        default: c.blend = v / 100.0; break;
+        }
+        engine::clamp_speech_controls(c);
         return z;
     }
     default: return z;
@@ -1491,6 +1721,15 @@ engine::SamplerZone set_shape_choice(const engine::SamplerZone& zone, ShapeCtl c
         }
         return z;
     }
+    // Issue #353: SPEECH's MODE and WORDS.
+    case ShapeCtl::speech_mode:
+        change_speech(z, target_of(zone, context),
+                      [&](engine::SpeechSettings& s) { s.mode = static_cast<engine::SpeechMode>(index); });
+        return z;
+    case ShapeCtl::speech_words:
+        change_speech(z, target_of(zone, context),
+                      [&](engine::SpeechSettings& s) { s.words = static_cast<engine::SpeechWords>(index); });
+        return z;
     // Issue #185: PLAY, the sound the controls edit (into SLICES with no
     // markers: one slice, S..E). MODE, PARTS and GRID are the view's.
     case ShapeCtl::play:
@@ -1686,6 +1925,21 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
             l.rects[idx(ShapeCtl::slice_undo)] = {r.right() - undo_w, r.y, undo_w, r.h};
         }
     }
+    // Issue #353: RATE and CORRECT side by side in the readouts' place; WORDS
+    // over the loop's square and X-Fade.
+    {
+        const Rect r = l.rects[idx(ShapeCtl::time_readout)];
+        if (!r.empty()) {
+            const int w = (r.w - item_gap) / 2;
+            l.rects[idx(ShapeCtl::speech_rate)] = {r.x, r.y, w, r.h};
+            l.rects[idx(ShapeCtl::speech_correct)] = {r.right() - w, r.y, w, r.h};
+        }
+        const Rect loop = l.rects[idx(ShapeCtl::loop_on)];
+        const Rect fade = l.rects[idx(ShapeCtl::crossfade)];
+        if (!loop.empty() && !fade.empty()) {
+            l.rects[idx(ShapeCtl::speech_words)] = {loop.x, loop.y, fade.right() - loop.x, loop.h};
+        }
+    }
     // Issue #191: WARP's strip, to its right in its row (before the page
     // button): the count, SENS, AUTO WARP, CLEAR, UNDO. While the view is on
     // it covers the controls there (they are hidden).
@@ -1761,6 +2015,32 @@ TempoStripLayout layout_tempo_strip(const ShapeControlsLayout& layout, const Rec
     t.set = next(tempo_strip::set_w);
     t.cancel = next(tempo_strip::cancel_w);
     return t;
+}
+
+OscStripLayout layout_osc_strip(const ShapeControlsLayout& layout, const Rect& area, SoundSlot slot)
+{
+    using namespace shape_ctl;
+    OscStripLayout s;
+    const auto i = idx(slot == SoundSlot::b ? ShapeCtl::osc_into_b : ShapeCtl::osc_into_a);
+    if (!layout.shown[i] || area.empty()) {
+        return s;
+    }
+    const Rect& tile = layout.rects[i];
+    const int right = layout.pages > 1 ? area.right() - page_w - item_gap : area.right();
+    const int w = osc_strip::osc_w + osc_strip::speech_w + osc_strip::cancel_w + 2 * item_gap;
+    const int x = std::max(area.x, std::min(tile.x, right - w));
+    s.strip = {x, tile.y, w, tile.h};
+    const int y = tile.y + label_h;
+    const int h = tile.h - label_h;
+    s.osc = {x, y, osc_strip::osc_w, h};
+    s.speech = {s.osc.right() + item_gap, y, osc_strip::speech_w, h};
+    s.cancel = {s.speech.right() + item_gap, y, osc_strip::cancel_w, h};
+    return s;
+}
+
+bool osc_strip_covers(const OscStripLayout& strip, const Rect& r) noexcept
+{
+    return tempo_strip_covers(TempoStripLayout{strip.strip, {}, {}, {}, {}, {}}, r);
 }
 
 bool tempo_strip_covers(const TempoStripLayout& strip, const Rect& r) noexcept
@@ -1975,8 +2255,28 @@ std::optional<ShapeAction> parse_shape_action(std::string_view name)
         a.tempo_set = true;
         return a;
     }
+    // Issue #353.
+    const auto speech = [](ShapeAction::Speech what, SoundSlot slot = SoundSlot::a) {
+        ShapeAction a;
+        a.speech = what;
+        a.slot = slot;
+        return a;
+    };
+    if (name == shape_speech_into_a_action || name == shape_speech_into_b_action) {
+        return speech(ShapeAction::Speech::into, name == shape_speech_into_b_action ? SoundSlot::b : SoundSlot::a);
+    }
+    if (name == shape_speech_voice_action) {
+        return speech(ShapeAction::Speech::voice);
+    }
+    if (name == shape_speech_language_action) {
+        return speech(ShapeAction::Speech::language);
+    }
+    if (name == shape_speech_undo_action) {
+        return speech(ShapeAction::Speech::undo);
+    }
     for (const auto& s : specs) {
         if (s.kind != CtlKind::display && name == shape_action_name(s.id)) {
+
             ShapeAction a;
             a.ctl = s.id;
             return a;
@@ -1998,7 +2298,7 @@ std::optional<ShapeAction> parse_shape_action(std::string_view name)
 bool is_shape_value_action(std::string_view name)
 {
     const auto a = parse_shape_action(name);
-    if (!a || a->page || a->tempo_set) {
+    if (!a || a->page || a->tempo_set || a->speech != ShapeAction::Speech::none) {
         return false;
     }
     if (a->handle != Handle::none || a->view != ShapeAction::View::none) {

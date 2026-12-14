@@ -47,7 +47,7 @@ engine::SoundSlices& slices_of(engine::SamplerZone& zone, SoundSlot slot) noexce
 bool sound_slicing(const engine::SamplerZone& zone, SoundSlot slot) noexcept
 {
     const auto& osc = slot == SoundSlot::b ? zone.b.osc : zone.osc;
-    return !osc.on() && slices_of(zone, slot).slicing();
+    return !osc.on() && engine::speech_of(zone, slot) == nullptr && slices_of(zone, slot).slicing();
 }
 
 std::string slice_key_name(std::size_t index)

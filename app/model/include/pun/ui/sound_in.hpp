@@ -52,6 +52,7 @@ inline constexpr int source_w = 150;
 inline constexpr int monitor_w = 96;
 inline constexpr int load_w = 120;
 inline constexpr int osc_w = 96;            // OSC, left of LOAD (issue #169)
+inline constexpr int speech_w = 96;         // SPEECH, left of OSC (issue #353)
 inline constexpr int sounds_w = 112;        // SOUNDS..., left of OSC (issue #182)
 inline constexpr int level_min_w = 160;
 inline constexpr int reason_h = 20;         // a crossed-out KEEP's reason
@@ -252,6 +253,7 @@ struct SoundInLayout {
     Rect level;         // numbers and the flat bars
     Rect load;          // LOAD (RECENT SOUNDS in CONTEXT)
     Rect osc;           // OSC, left of LOAD (issue #169)
+    Rect speech;        // SPEECH, left of OSC (issue #353)
     Rect sounds;        // SOUNDS..., left of OSC (issue #182)
     Rect rec;           // the big REC tile (issue #98)
     std::array<Rect, 3> keep{}; // KEEP 1 / 2 / 4 BARS, right of REC, as tall
@@ -351,6 +353,7 @@ enum class SoundActionKind : std::uint8_t {
     recent_load, // load the highlighted row (OPEN FILE... on that row)
     open_file,   // OPEN FILE...
     osc,         // OSC (issue #169, ADR 0191): A becomes an oscillator at once
+    speech,      // SPEECH (issue #353): A becomes SPEECH at once, its words typed in SHAPE
     // Issue #182 (ADR 0208): SOUNDS... opens the factory sounds picker; its
     // ◀ ▶ step through the shown family (closed: they open it and step).
     sounds,

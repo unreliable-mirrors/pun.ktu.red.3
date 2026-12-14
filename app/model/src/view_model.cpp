@@ -152,17 +152,20 @@ std::uint32_t ViewModel::update(double now_ms)
             // the zone, copied only when the zone's serial moved.
             const auto osc = poll_osc_wave(t);
             const bool keymap = keymap_[t]; // issue #199: polled with the wave
+            const bool speech = speech_[t]; // issue #353
             const bool has =
-                engine_.playing_sound(t, engine::SoundSlot::a) != nullptr || osc != engine::OscWave::none || keymap;
+                engine_.playing_sound(t, engine::SoundSlot::a) != nullptr || osc != engine::OscWave::none || keymap ||
+                speech;
             const bool mute = engine_.track_channel(t).mute;
             const bool solo = engine_.track_solo(t);
             const auto status = engine_.track_status(t);
             if (has != track.has_sound || mute != track.mute || solo != track.solo ||
                 !(status.source == track.source) || status.monitor != track.monitor || osc != track.osc_wave ||
-                keymap != track.keymap) {
+                keymap != track.keymap || speech != track.speech) {
                 track.has_sound = has;
                 track.osc_wave = osc;
                 track.keymap = keymap;
+                track.speech = speech;
                 track.mute = mute;
                 track.solo = solo;
                 track.source = status.source;
@@ -340,6 +343,7 @@ engine::Engine::DuplicateTrackResult ViewModel::duplicate_track(std::size_t src,
     view.has_sound = from.has_sound;
     view.osc_wave = from.osc_wave;
     view.keymap = from.keymap;
+    view.speech = from.speech;
     view.source = engine_.track_status(dst).source;
     view.monitor = engine_.track_status(dst).monitor;
     view.mute = true;
@@ -362,6 +366,7 @@ void ViewModel::reset_track(std::size_t track)
     view.has_sound = false;
     view.osc_wave = engine::OscWave::none;
     view.keymap = false;
+    view.speech = false;
     view.mute = false;
     view.solo = false;
     view.monitor = false;
@@ -581,12 +586,14 @@ bool ViewModel::publish_sound(std::size_t track, std::unique_ptr<const engine::P
     }
     const auto osc = snapshot->zone.osc.wave; // issue #169
     const bool keymap = engine::keymap_of(snapshot->zone, engine::SoundSlot::a) != nullptr; // issue #199
+    const bool speech = engine::speech_of(snapshot->zone, engine::SoundSlot::a) != nullptr; // issue #353
     const bool sound = snapshot->zone.sample != nullptr || snapshot->zone.source != nullptr ||
                        snapshot->zone.osc.on() || keymap || snapshot->zone.speech != nullptr; // issue #350
     engine_.publish(track, std::move(snapshot));
     state_.tracks[track].has_sound = sound;
     state_.tracks[track].osc_wave = osc;
     state_.tracks[track].keymap = keymap;
+    state_.tracks[track].speech = speech;
     pending_dirty_ |= dirty_tracks;
     return true;
 }
@@ -601,6 +608,7 @@ engine::OscWave ViewModel::poll_osc_wave(std::size_t track)
         const auto zone = engine_.track_zone(track);
         osc_wave_[track] = zone ? zone->osc.wave : engine::OscWave::none;
         keymap_[track] = zone && engine::keymap_of(*zone, engine::SoundSlot::a) != nullptr; // issue #199
+        speech_[track] = zone && engine::speech_of(*zone, engine::SoundSlot::a) != nullptr; // issue #353
         osc_serial_[track] = serial;
         osc_polled_[track] = true;
     }
@@ -630,6 +638,7 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
                                      zone.speech != nullptr; // issue #350
     state_.tracks[track].osc_wave = zone.osc.wave; // issue #169
     state_.tracks[track].keymap = keymap;
+    state_.tracks[track].speech = engine::speech_of(zone, engine::SoundSlot::a) != nullptr; // issue #353
     pending_dirty_ |= dirty_tracks;
     return true;
 }
@@ -651,6 +660,56 @@ bool ViewModel::make_osc(std::size_t track, engine::SoundSlot slot)
         return false;
     }
     return publish_zone(track, with_osc(engine_.track_zone(track).value_or(engine::SamplerZone{}), slot));
+}
+
+bool ViewModel::make_speech(std::size_t track, engine::SoundSlot slot)
+{
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return false;
+    }
+    return publish_zone(track, with_speech(engine_.track_zone(track).value_or(engine::SamplerZone{}), slot));
+}
+
+bool ViewModel::edit_speech(std::size_t track, engine::SoundSlot slot,
+                            const std::function<void(engine::SpeechSettings&)>& change)
+{
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return false;
+    }
+    auto zone = engine_.track_zone(track);
+    if (!zone || engine::speech_of(*zone, slot) == nullptr) {
+        return false;
+    }
+    auto& speech = slot == engine::SoundSlot::b ? zone->b.speech : zone->speech;
+    engine::SpeechSettings s = speech->settings();
+    change(s);
+    engine::clamp_speech(s);
+    if (s == speech->settings()) {
+        return false;
+    }
+    speech = engine::SpeechSound::with_settings(speech, std::move(s));
+    return publish_zone(track, *zone);
+}
+
+std::string ViewModel::clip_speech(std::size_t track) const
+{
+    if (track >= engine_.track_count()) {
+        return {};
+    }
+    const auto id = engine_.current_track_clip(track).playing;
+    const auto clip = id != engine::no_clip ? engine_.clip_store().get(id) : nullptr;
+    return clip != nullptr && engine::speech_text_id(clip->contents().text) != 0 ? clip->contents().text : std::string();
+}
+
+std::vector<engine::SpeechRequest> ViewModel::missing_speech() const
+{
+    return engine_.missing_speech();
+}
+
+void ViewModel::add_speech(const engine::SpeechRequest& request,
+                           const std::shared_ptr<const engine::SpeechAudio>& speech)
+{
+    (void)engine_.add_speech(request, speech);
 }
 
 TrackSound ViewModel::track_sound(std::size_t track) const
@@ -683,6 +742,7 @@ bool ViewModel::apply_track_sound(std::size_t track, const TrackSound& sound)
                                      zone.speech != nullptr; // issue #350
     state_.tracks[track].osc_wave = zone.osc.wave;
     state_.tracks[track].keymap = keymap;
+    state_.tracks[track].speech = engine::speech_of(zone, engine::SoundSlot::a) != nullptr; // issue #353
     if (track == shape_.track) {
         shape_.zone = zone;
         shape_.has_zone = true;

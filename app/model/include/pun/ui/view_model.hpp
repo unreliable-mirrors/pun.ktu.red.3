@@ -216,6 +216,19 @@ public:
     // rest of its zone kept; published as publish_zone. False for a track
     // out of range.
     bool make_osc(std::size_t track, engine::SoundSlot slot = engine::SoundSlot::a);
+    // Issue #353 (ADR 0374): SPEECH, likewise (ui::with_speech).
+    bool make_speech(std::size_t track, engine::SoundSlot slot = engine::SoundSlot::a);
+    // A SPEECH sound's settings changed by `change`, published as
+    // publish_zone; its renders stay while its voice, language and rate do.
+    // False when it isn't SPEECH, or nothing changed.
+    bool edit_speech(std::size_t track, engine::SoundSlot slot,
+                     const std::function<void(engine::SpeechSettings&)>& change);
+    // The TEXT of the clip playing on the track, when it has words to sing
+    // (its notes sing that); "" when they sing the sound's.
+    [[nodiscard]] std::string clip_speech(std::size_t track) const;
+    // What the engine still needs rendered, and taking it (SpeechWork).
+    [[nodiscard]] std::vector<engine::SpeechRequest> missing_speech() const;
+    void add_speech(const engine::SpeechRequest& request, const std::shared_ptr<const engine::SpeechAudio>& speech);
     // Issue #182 (ADR 0208): what a factory sound sets on a track, as the
     // engine has it (Engine::capture_track, capture_channel,
     // capture_modulators), and setting it (restore_track, the channel's
@@ -703,6 +716,7 @@ private:
     std::array<bool, max_tracks> osc_polled_{};
     // Issue #199: and whether A is a keymap (polled with it).
     std::array<bool, max_tracks> keymap_{};
+    std::array<bool, max_tracks> speech_{}; // issue #353: and whether it is SPEECH
     // The selected track's MIDI FX chain (issue #84).
     std::uint32_t poll_midi_fx();
     void midi_fx_changed(std::size_t track);

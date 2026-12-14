@@ -127,6 +127,8 @@ struct TrackView {
     // Issue #199 (ADR 0223): sound A is a KEYMAP (polled and set as
     // osc_wave): a root per zone, so the TRACKS cell says KEYMAP.
     bool keymap = false;
+    // Issue #353: sound A is SPEECH (polled and set as osc_wave).
+    bool speech = false;
     // Issue #80 (the TRACKS row): polled four times a second, and set at
     // once by the view model's own commands. MUTE (the channel's), the
     // source and its monitor switch.

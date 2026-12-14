@@ -5,6 +5,7 @@
 
 #include "TextCache.h"
 #include "Theme.h"
+#include "UiClock.h"
 
 #include <pun/ui/sound_in.hpp>
 
@@ -54,9 +55,9 @@ bool parent_labels(CtlKind k) noexcept
     return k == CtlKind::tap || k == CtlKind::on;
 }
 
-// The learn tag at a control's bottom right, and the 3 px frame of the one
-// waiting for a MIDI control (as SOUND IN's and the row's, 0052).
-void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& tag, bool target)
+} // namespace
+
+void ShapeControls::learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& tag, bool target)
 {
     if (target) {
         g.setColour(theme::lavender);
@@ -78,8 +79,6 @@ void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& ta
     text_cache::draw(g, label, box, juce::Justification::centred, false,
                      tag.isNotEmpty() ? theme::background : theme::lavender);
 }
-
-} // namespace
 
 ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
 {
@@ -172,6 +171,26 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
         }
     };
     tempo_cancel_.on_tap = [this] { close_tempo(); };
+    // Issue #353: OSC A / OSC B's strip.
+    for (auto* b : {&osc_strip_osc_, &osc_strip_speech_, &osc_strip_cancel_}) {
+        b->set_colour(theme::green);
+        addChildComponent(*b);
+    }
+    osc_strip_osc_.on_tap = [this] {
+        if (const auto slot = osc_strip_for_) {
+            close_osc_strip();
+            make_osc(*slot);
+        }
+    };
+    osc_strip_speech_.on_tap = [this] {
+        if (const auto slot = osc_strip_for_) {
+            close_osc_strip();
+            if (on_speech && has_zone_) {
+                on_speech(*slot);
+            }
+        }
+    };
+    osc_strip_cancel_.on_tap = [this] { close_osc_strip(); };
 }
 
 ShapeControls::~ShapeControls() = default;
@@ -246,6 +265,19 @@ void ShapeControls::resized()
     // Issue #174: the open tempo strip covers the rest of TEMPO's row.
     tempo_layout_ = ui::layout_tempo_strip(layout_, {0, 0, getWidth(), getHeight()});
     const bool strip = tempo_ && !tempo_layout_.empty();
+    // Issue #353: OSC A's or OSC B's covers the tiles beside it (another page: closed).
+    osc_strip_layout_ = osc_strip_for_ ? ui::layout_osc_strip(layout_, {0, 0, getWidth(), getHeight()}, *osc_strip_for_)
+                                       : ui::OscStripLayout{};
+    if (osc_strip_layout_.empty()) {
+        osc_strip_for_.reset();
+    }
+    const std::array<std::pair<TapButton*, ui::Rect>, 3> osc_buttons{{{&osc_strip_osc_, osc_strip_layout_.osc},
+                                                                      {&osc_strip_speech_, osc_strip_layout_.speech},
+                                                                      {&osc_strip_cancel_, osc_strip_layout_.cancel}}};
+    for (const auto& [b, r] : osc_buttons) {
+        b->setBounds(to_juce(r));
+        b->setVisible(osc_strip_open());
+    }
     for (std::size_t i = 0; i < controls_.size(); ++i) {
         if (auto* c = controls_[i].get()) {
             c->setVisible(layout_.shown[i] && !covered(i));
@@ -267,7 +299,48 @@ void ShapeControls::resized()
 
 bool ShapeControls::covered(std::size_t i) const noexcept
 {
-    return tempo_ && i < layout_.rects.size() && ui::tempo_strip_covers(tempo_layout_, layout_.rects[i]);
+    return i < layout_.rects.size() && ((tempo_ && ui::tempo_strip_covers(tempo_layout_, layout_.rects[i])) ||
+                                        ui::osc_strip_covers(osc_strip_layout_, layout_.rects[i]));
+}
+
+// ---------------------------------------------------------------------------
+// An oscillator or SPEECH (issue #353)
+
+void ShapeControls::open_osc_strip(engine::SoundSlot slot)
+{
+    close_tempo();
+    osc_strip_for_ = slot;
+    osc_strip_osc_.set_selected(engine::sound_of(zone_, slot).osc.on());
+    osc_strip_speech_.set_selected(engine::speech_of(zone_, slot) != nullptr);
+    resized();
+}
+
+void ShapeControls::close_osc_strip()
+{
+    if (osc_strip_for_) {
+        osc_strip_for_.reset();
+        resized();
+    }
+}
+
+void ShapeControls::make_osc(engine::SoundSlot slot)
+{
+    if (!has_zone_) {
+        return;
+    }
+    const auto z = ui::with_osc(zone_, slot);
+    if (slot == engine::SoundSlot::b) {
+        target_ = engine::SoundSlot::b; // the controls show the new B
+    }
+    edit(z);
+}
+
+void ShapeControls::publish_rate()
+{
+    if (const auto r = rate_.flush()) {
+        (void)model_.edit_speech(r->track, r->slot,
+                                 [&](engine::SpeechSettings& s) { s.words_per_minute = r->words_per_minute; });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +356,7 @@ std::optional<ui::TempoFromLoop> ShapeControls::tempo_guess() const
 
 void ShapeControls::open_tempo()
 {
+    close_osc_strip();
     const bool was = tempo_open();
     tempo_ = tempo_guess();
     if (tempo_open() != was) {
@@ -357,6 +431,10 @@ ui::ShapeCtlContext ShapeControls::context() const
     c.warp_busy = warp_detector_.busy();
     c.warp_undo = warp_history_.can_undo(track_, sound_view_.target);
     c.warp_sens = warp_sens_;
+    // Issue #353: RATE while it is turned.
+    if (const auto& r = rate_.value(); r && r->track == track_ && r->slot == sound_view_.target) {
+        c.speech_rate = r->words_per_minute;
+    }
     return c;
 }
 
@@ -546,6 +624,10 @@ void ShapeControls::push_slice_undo(std::size_t track, engine::SoundSlot slot, s
 void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::size_t track,
                            const std::vector<ui::Playhead>& heads)
 {
+    if (track != track_) {
+        publish_rate(); // issue #353: it is the other track's
+        close_osc_strip();
+    }
     zone_ = zone;
     has_zone_ = has_zone;
     track_ = track;
@@ -553,6 +635,16 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
     if (pending_cents_) {
         (void)model_.set_root_cents(track_, target_, *pending_cents_);
         pending_cents_.reset();
+    }
+    if (osc_strip_next_ && has_zone_ && layout_.shown[idx(ShapeCtl::osc_into_a)]) {
+        osc_strip_next_ = false;
+        open_osc_strip(engine::SoundSlot::a);
+    }
+    if (rate_.pending()) { // issue #353
+        if (const auto r = rate_.take(ui_clock::now_ms())) {
+            rate_.set(*r, 0.0);
+            publish_rate();
+        }
     }
     auto tape = ui::tape_left(heads, zone.tape);
     if (tape != tape_left_) {
@@ -696,6 +788,16 @@ void ShapeControls::value_changed(ShapeCtl ctl, float value)
         apply(false);
         return;
     }
+    if (ctl == ShapeCtl::speech_rate) {
+        const auto slot = sound_view_.target;
+        if (rate_.pending() && rate_.value()->slot != slot) {
+            publish_rate(); // the other sound's
+        }
+        rate_.set({track_, slot, juce::roundToInt(value)}, ui_clock::now_ms());
+        states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+        apply(false);
+        return;
+    }
     if (ctl == ShapeCtl::slice_sens) {
         // Issue #185: the view's, for the next SLICE.
         auto s = slice_settings_;
@@ -788,19 +890,13 @@ void ShapeControls::tapped(ShapeCtl ctl)
             on_load_into(ctl == ShapeCtl::load_into_a ? engine::SoundSlot::a : engine::SoundSlot::b);
         }
         break;
-    // Issue #169 (ADR 0191): the sound an oscillator at once (lit: it is one).
+    // Issue #169 (ADR 0191), #353: an oscillator or SPEECH, from the strip.
     case ShapeCtl::osc_into_a:
     case ShapeCtl::osc_into_b:
         if (has_zone_) {
-            const auto slot = ctl == ShapeCtl::osc_into_a ? engine::SoundSlot::a : engine::SoundSlot::b;
-            const auto z = ui::with_osc(zone_, slot);
-            if (slot == engine::SoundSlot::b) {
-                target_ = engine::SoundSlot::b; // the controls show the new B
-            }
-            edit(z);
-            return;
+            open_osc_strip(ctl == ShapeCtl::osc_into_a ? engine::SoundSlot::a : engine::SoundSlot::b);
         }
-        break;
+        return;
     case ShapeCtl::sounds: // issue #182: the factory sounds picker
         if (on_sounds) {
             on_sounds();
@@ -889,7 +985,13 @@ void ShapeControls::perform(const ui::ShapeAction& action, const engine::AppActi
         break;
     }
     case CtlKind::on: on_changed(c, !static_cast<OnSquare*>(control)->on()); break;
-    case CtlKind::tap: tapped(c); break;
+    case CtlKind::tap:
+        if (c == ShapeCtl::osc_into_a || c == ShapeCtl::osc_into_b) {
+            make_osc(c == ShapeCtl::osc_into_a ? engine::SoundSlot::a : engine::SoundSlot::b); // learned: at once
+        } else {
+            tapped(c);
+        }
+        break;
     default: break;
     }
 }
@@ -987,7 +1089,8 @@ void ShapeControls::apply_learn_mode()
         }
     }
     page_.setInterceptsMouseClicks(!learn, !learn);
-    for (auto* b : {&tempo_halve_, &tempo_double_, &tempo_set_, &tempo_cancel_}) {
+    for (auto* b : {&tempo_halve_, &tempo_double_, &tempo_set_, &tempo_cancel_, &osc_strip_osc_, &osc_strip_speech_,
+                    &osc_strip_cancel_}) {
         b->setInterceptsMouseClicks(!learn, !learn);
     }
 }
@@ -1001,6 +1104,12 @@ void ShapeControls::mouseDown(const juce::MouseEvent& e)
         learn_->select(ui::shape_page_action);
     } else if (tempo_set_.isVisible() && to_juce(tempo_layout_.set).contains(e.getPosition())) {
         learn_->select(ui::shape_tempo_set_action); // issue #174
+    } else if (osc_strip_for_ && to_juce(osc_strip_layout_.speech).contains(e.getPosition())) {
+        learn_->select(*osc_strip_for_ == engine::SoundSlot::b ? ui::shape_speech_into_b_action // issue #353
+                                                               : ui::shape_speech_into_a_action);
+    } else if (osc_strip_for_ && to_juce(osc_strip_layout_.osc).contains(e.getPosition())) {
+        learn_->select(ui::shape_action_name(*osc_strip_for_ == engine::SoundSlot::b ? ShapeCtl::osc_into_b
+                                                                                    : ShapeCtl::osc_into_a));
     } else {
         for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
             const auto c = static_cast<ShapeCtl>(i);
@@ -1111,6 +1220,29 @@ void ShapeControls::paint(juce::Graphics& g)
             }
         }
     }
+    // Issue #353: ROBOT's carrier, its name framed as a value.
+    if (const auto i = idx(ShapeCtl::speech_carrier); layout_.shown[i] && !covered(i)) {
+        const auto r = to_juce(layout_.rects[i]);
+        const auto& s = states_[i];
+        const auto ink = s.dim ? theme::dim(theme::lavender) : theme::lavender;
+        g.setFont(theme::font(14.0f));
+        text_cache::draw_fitted(g, "Carrier", r.withHeight(ui::shape_ctl::label_h), juce::Justification::centredLeft, 1,
+                                0.7f, s.dim ? theme::dim(theme::green) : theme::green);
+        const auto body = r.withTrimmedTop(ui::shape_ctl::label_h);
+        g.setColour(theme::dim(ink));
+        g.drawRect(body, 1);
+        g.setFont(theme::font(16.0f));
+        text_cache::draw_fitted(g, str(s.text), body.reduced(4, 2), juce::Justification::centred, 1, 0.7f, ink);
+    }
+    // Issue #353: the strip of OSC A / OSC B.
+    if (osc_strip_for_) {
+        const auto strip = to_juce(osc_strip_layout_.strip);
+        g.setColour(theme::background);
+        g.fillRect(strip);
+        g.setFont(theme::font(14.0f));
+        text_cache::draw(g, *osc_strip_for_ == engine::SoundSlot::b ? "New Sound B" : "New Sound A",
+                         strip.withHeight(ui::shape_ctl::label_h), juce::Justification::centredLeft, true, theme::green);
+    }
     // Issue #174: the tempo strip, "Tempo From Loop" (or S-E) over the
     // guess, framed in lavender like the readouts' values.
     if (tempo_ && !tempo_layout_.empty()) {
@@ -1142,6 +1274,13 @@ void ShapeControls::paintOverChildren(juce::Graphics& g)
         }
         const auto name = ui::shape_action_name(c);
         learn_box(g, to_juce(layout_.rects[i]), learn_tag(name), learn_->marked() == name);
+    }
+    if (osc_strip_for_) { // issue #353
+        const bool b = *osc_strip_for_ == engine::SoundSlot::b;
+        const std::string osc = ui::shape_action_name(b ? ShapeCtl::osc_into_b : ShapeCtl::osc_into_a);
+        const std::string speech(b ? ui::shape_speech_into_b_action : ui::shape_speech_into_a_action);
+        learn_box(g, to_juce(osc_strip_layout_.osc), learn_tag(osc), learn_->marked() == osc);
+        learn_box(g, to_juce(osc_strip_layout_.speech), learn_tag(speech), learn_->marked() == speech);
     }
     if (tempo_set_.isVisible()) {
         const std::string name(ui::shape_tempo_set_action);

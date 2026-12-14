@@ -76,7 +76,7 @@ private:
 
 class SoundInComponent final : public juce::Component {
 public:
-    enum Part { source, monitor, keep, load, rec, osc, sounds }; // osc: issue #169; sounds: #182
+    enum Part { source, monitor, keep, load, rec, osc, sounds, speech }; // osc: issue #169; sounds: #182; speech: #353
 
     explicit SoundInComponent(ui::ViewModel& model);
     ~SoundInComponent() override;
@@ -149,6 +149,7 @@ private:
     std::unique_ptr<OwnedTile> rec_;   // REC (issue #98)
     std::unique_ptr<OwnedTile> osc_;   // OSC (issue #169)
     std::unique_ptr<OwnedTile> sounds_; // SOUNDS... (issue #182)
+    std::unique_ptr<OwnedTile> speech_; // SPEECH (issue #353)
     std::unique_ptr<ShapeComponent> shape_;
 
     juce::String number_ = "01";

@@ -310,6 +310,10 @@ struct ShapeSound {
     // key ranges (keymap_bars), read-only until the keymap editor (#201).
     std::shared_ptr<const engine::Keymap> keymap;
     [[nodiscard]] bool is_keymap() const noexcept { return keymap != nullptr; }
+    // Issue #353: SPEECH. Present, not shapeable, with no wave and no frames
+    // (as an oscillator): its panel (speech_panel.hpp) is in the wave's place.
+    std::shared_ptr<const engine::SpeechSound> speech;
+    [[nodiscard]] bool is_speech() const noexcept { return speech != nullptr; }
     // Issue #185 (ADR 0209, 0214): a sample in SLICES and its markers
     // (source frames, the first S). The loop is off in SLICES: loop_on is
     // false then (its points stay in the zone).
@@ -590,6 +594,15 @@ struct ShapeDemo {
     // falling over P.DECAY 80 ms (a kick's drop), the PITCH view chosen
     // (issue #358; the others ghosted).
     bool pitch_env = false;
+    // Issue #353 ("speech", "robot", "speechab"): A SPEECH with words, in TUNE;
+    // in ROBOT with a SAW oscillator in B; A and B SPEECH. The app renders them.
+    // "speechlist": the languages open; "speechmaking": the words never done.
+    bool speech = false;
+    bool robot = false;
+    bool speech_list = false;
+    bool speech_making = false;
+    bool osc_strip = false; // "oscstrip": a sample, OSC A's strip open
+    bool speech_ja = false; // "speechja": Japanese with a kanji word, the hint
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);

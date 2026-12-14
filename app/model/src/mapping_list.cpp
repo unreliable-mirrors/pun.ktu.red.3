@@ -145,6 +145,8 @@ constexpr Word parts[] = {
     {"hear", "HEAR"}, // issue #330: HEAR in the clip list
     {"hum", "HUM"}, {"scale", "SCALE"}, {"strength", "STRENGTH"}, {"again", "AGAIN"}, // issue #356: HUM TO CLIP
     {"sing", "SING"}, // issue #357: HUM's SING
+    {"speech", "SPEECH"}, {"voice", "VOICE"}, {"language", "LANGUAGE"}, {"carrier", "CARRIER"}, // issue #353: SPEECH
+    {"correct", "CORRECT"}, {"bands", "BANDS"}, {"blend", "BLEND"}, {"words", "WORDS"},
     {"move", "MOVE"}, // issue #230: TRACK FX MOVE LEFT / RIGHT / UNDO
     {"duplicate", "DUPLICATE"}, // issue #233: TRACK DUPLICATE
     {"copy", "COPY"}, {"paste", "PASTE"}, // issue #231: TRACK FX COPY / PASTE

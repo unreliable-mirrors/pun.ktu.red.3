@@ -187,6 +187,20 @@ enum class ShapeCtl : std::uint8_t {
     // envelope switch's PITCH view, in Attack's and Decay's places.
     pitch_env,    // tile: PITCH -48..+48 semitones, whole; 0 reads OFF
     pitch_decay,  // tile: P.DECAY 1 ms..2 s, "100 MS", "1.20 S"
+    // Issue #353 (ADR 0374): a SPEECH sound's, in the places of the sample's
+    // controls, beside OCT and cents (the oscillator's tiles, per sound): MODE
+    // in PLAY's, CARRIER in TIME's mode, RATE and CORRECT in the readouts',
+    // BANDS and SHIFT in ROOT's - and +, BLEND in SET ROOT's, WORDS over the
+    // loop's square and X-Fade. The TEXT, VOICE and LANGUAGE are over the
+    // wave's place (speech_panel.hpp).
+    speech_mode,    // choice TUNE / ROBOT
+    speech_carrier, // display: ROBOT's sound, "A", "B" or "SAW"
+    speech_rate,    // tile: 80..450 words a minute
+    speech_correct, // tile: TUNE, 0..1000 ms; 1000 reads OFF
+    speech_bands,   // tile: ROBOT, 8..32
+    speech_shift,   // tile: ROBOT, -12..+12 semitones
+    speech_blend,   // tile: ROBOT, 0-100%
+    speech_words,   // choice SYLLABLES / PHRASE
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -287,6 +301,8 @@ struct ShapeCtlContext {
     bool warp_busy = false;
     bool warp_undo = false;
     double warp_sens = 0.5;
+    // Issue #353: the RATE being turned, published after a pause (0: the zone's).
+    int speech_rate = 0;
 };
 
 // Issue #169: what the sound the controls edit is, for the layout: a
@@ -313,6 +329,8 @@ struct ShapeSoundView {
     bool keymap = false;
     // Issue #295 (ADR 0337): a stereo sample (CHANNELS shown).
     bool stereo = false;
+    // Issue #353: SPEECH (the oscillator wins over it, it wins over a keymap).
+    bool speech = false;
     friend bool operator==(const ShapeSoundView&, const ShapeSoundView&) = default;
 };
 // The view of `zone` with the controls on `target` (B only when it has one).
@@ -338,6 +356,13 @@ struct ShapeSoundView {
 // 0 cents, phase 0): its sample, shape, loop and root cleared; the rest of
 // the zone stays. A sound already an oscillator stays as it is.
 [[nodiscard]] engine::SamplerZone with_osc(const engine::SamplerZone& zone, engine::SoundSlot slot);
+// Issue #353: the zone with `slot` a SPEECH sound in the default voice with
+// no words yet: its sample, shape, loop and root cleared; the rest of the
+// zone stays. A SPEECH sound stays as it is.
+[[nodiscard]] engine::SamplerZone with_speech(const engine::SamplerZone& zone, engine::SoundSlot slot);
+// The sound singing for `slot`'s SPEECH in ROBOT: the track's other sound,
+// "A" or "B"; "SAW" when that is empty or SPEECH too. "" for no SPEECH.
+[[nodiscard]] std::string_view speech_carrier(const engine::SamplerZone& zone, engine::SoundSlot slot) noexcept;
 // The waves the picker offers, in its order, and their names.
 inline constexpr std::array<engine::OscWave, 5> osc_waves{engine::OscWave::sine, engine::OscWave::triangle,
                                                           engine::OscWave::saw, engine::OscWave::square,
@@ -529,6 +554,23 @@ struct TempoStripLayout {
     [[nodiscard]] bool empty() const noexcept { return strip.empty(); }
 };
 [[nodiscard]] TempoStripLayout layout_tempo_strip(const ShapeControlsLayout& layout, const Rect& area);
+// Issue #353: what OSC A / OSC B offers, over the tile's row and within it:
+// the label line ("New Sound A"), then OSC, SPEECH, CANCEL (44 px). Empty
+// when the tile isn't shown.
+namespace osc_strip {
+inline constexpr int osc_w = 64;
+inline constexpr int speech_w = 88;
+inline constexpr int cancel_w = 80;
+} // namespace osc_strip
+struct OscStripLayout {
+    Rect strip;
+    Rect osc;
+    Rect speech;
+    Rect cancel;
+    [[nodiscard]] bool empty() const noexcept { return strip.empty(); }
+};
+[[nodiscard]] OscStripLayout layout_osc_strip(const ShapeControlsLayout& layout, const Rect& area, engine::SoundSlot slot);
+[[nodiscard]] bool osc_strip_covers(const OscStripLayout& strip, const Rect& r) noexcept;
 // True for a control the open strip covers (its rect overlaps the strip).
 [[nodiscard]] bool tempo_strip_covers(const TempoStripLayout& strip, const Rect& r) noexcept;
 
@@ -594,6 +636,16 @@ inline constexpr std::string_view shape_scroll_action = "shape_scroll";
 // With the strip open it sets the strip's tempo; closed, the guess's.
 inline constexpr std::string_view shape_tempo_set_action = "shape_tempo_set";
 
+// Issue #353: SPEECH into A or B at once, a press (OSC A's and OSC B's own
+// learned presses, shape_osc_into_a and _b, still make an oscillator at once).
+inline constexpr std::string_view shape_speech_into_a_action = "shape_speech_into_a";
+inline constexpr std::string_view shape_speech_into_b_action = "shape_speech_into_b";
+// The SPEECH panel's, presses: the next voice, the list of languages, the
+// sound there was before SPEECH.
+inline constexpr std::string_view shape_speech_voice_action = "shape_speech_voice";
+inline constexpr std::string_view shape_speech_language_action = "shape_speech_language";
+inline constexpr std::string_view shape_speech_undo_action = "shape_speech_undo";
+
 // "shape_cutoff", "shape_time_mode"...
 [[nodiscard]] std::string shape_action_name(ShapeCtl ctl);
 // A wave handle: "shape_a_start", "shape_b_loop_end". The envelope's
@@ -612,6 +664,8 @@ struct ShapeAction {
     enum class View : std::uint8_t { none, zoom, scroll };
     View view = View::none;           // issue #97: the wave's zoom or scroll
     bool tempo_set = false;           // issue #174: the tempo strip's SET
+    enum class Speech : std::uint8_t { none, into, voice, language, undo };
+    Speech speech = Speech::none;     // issue #353 (into: with slot)
     friend bool operator==(const ShapeAction&, const ShapeAction&) = default;
 };
 [[nodiscard]] std::optional<ShapeAction> parse_shape_action(std::string_view name);

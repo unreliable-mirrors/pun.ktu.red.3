@@ -407,6 +407,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/modulators_tab_ui_test.cpp
         fast/osc_sound_test.cpp
         fast/osc_sound_ui_test.cpp
+        fast/speech_panel_test.cpp
+        fast/speech_panel_ui_test.cpp
         fast/own_sounds_test.cpp
         fast/own_sounds_ui_test.cpp
         fast/pack_tabs_test.cpp

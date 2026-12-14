@@ -71,7 +71,7 @@ bool is_tab(ui::Handle h) noexcept
 } // namespace
 
 ShapeComponent::ShapeComponent(ui::ViewModel& model)
-    : model_(model), controls_(std::make_unique<ShapeControls>(model)), colour_(theme::track_colour(0))
+    : model_(model), controls_(std::make_unique<ShapeControls>(model)), speech_(model), colour_(theme::track_colour(0))
 {
     setOpaque(true);
     controls_->on_edit = [this](const engine::SamplerZone& zone) { edit_zone(zone); };
@@ -114,6 +114,35 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
         }
     };
     addChildComponent(edit_keymap_);
+    controls_->on_speech = [this](engine::SoundSlot slot) { make_speech(slot, true); }; // issue #353
+    addAndMakeVisible(speech_);
+}
+
+void ShapeComponent::make_speech(engine::SoundSlot slot, bool type)
+{
+    if (!has_zone_ || (slot == engine::SoundSlot::b && !sounds_[0].present)) {
+        return;
+    }
+    if (slot == engine::SoundSlot::b) {
+        controls_->set_target(slot);
+    }
+    edit_zone(speech_.choose(zone_, track_, slot));
+    if (type) {
+        speech_.type_next(slot);
+    }
+}
+
+void ShapeComponent::place_speech()
+{
+    std::array<ui::Rect, 2> areas{};
+    for (std::size_t i = 0; i < areas.size() && i < layout_.strip_count; ++i) {
+        const auto& s = layout_.strips[i];
+        if (sounds_[i].is_speech()) {
+            areas[i] = {s.top_tabs.x, s.top_tabs.y, s.top_tabs.w, s.bottom_tabs.bottom() - s.top_tabs.y};
+        }
+    }
+    speech_.setBounds(getLocalBounds());
+    speech_.place(areas);
 }
 
 ShapeComponent::~ShapeComponent() = default;
@@ -128,7 +157,7 @@ void ShapeComponent::paintOverChildren(juce::Graphics& g)
 void ShapeComponent::place_edit_keymap()
 {
     const bool keymap = sounds_[0].is_keymap() || sounds_[1].is_keymap();
-    const auto& tabs = layout_.strips[0].top_tabs;
+    const auto& tabs = layout_.strips[sounds_[0].is_keymap() ? 0 : 1].top_tabs; // issue #353: A may be SPEECH, its panel there
     if (!keymap || tabs.empty()) {
         edit_keymap_.setVisible(false);
         return;
@@ -187,6 +216,7 @@ void ShapeComponent::resized()
     layout_ = ui::layout_shape(getWidth(), getHeight(), sounds_[1].present);
     controls_->setBounds(to_juce(layout_.controls));
     place_edit_keymap();
+    place_speech();
     update_waves();
     repaint();
 }
@@ -230,6 +260,7 @@ void ShapeComponent::set_zone(const engine::SamplerZone& zone, bool has_zone)
         controls_->setBounds(to_juce(layout_.controls)); // B came or went
     }
     place_edit_keymap();
+    place_speech();
     update_waves();
 }
 
@@ -273,6 +304,10 @@ void ShapeComponent::update_waves()
         const auto& rect = layout_.strips[i].wave;
         const int columns = std::max(1, juce::roundToInt(static_cast<float>(rect.w) * scale));
         const int rows = std::max(1, juce::roundToInt(static_cast<float>(rect.h) * scale));
+        if (s.is_speech()) {
+            w = {}; // issue #353: its panel
+            continue;
+        }
         if (s.is_osc()) {
             // Issue #169: one cycle of the wave (NOISE: a band), drawn once
             // into an image per wave and size.
@@ -452,7 +487,7 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
         track_ = shape.track;
         set_zone(shape.zone, shape.has_zone);
         repaint();
-    } else if (!waves_[0].image.isValid() || (sounds_[1].present && !waves_[1].image.isValid()) ||
+    } else if ((!waves_[0].image.isValid() && !sounds_[0].is_speech()) || (sounds_[1].present && !waves_[1].image.isValid() && !sounds_[1].is_speech()) ||
                stale_channels(0) || stale_channels(1)) {
         update_waves(); // the peaks may have come (issue #295: of the channels now played)
     }
@@ -527,6 +562,15 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
     // The controls under the wave (issue #83): the zone as shown here, the
     // tape left of the notes sounding.
     controls_->update(zone_, has_zone_, track_ < ui::max_tracks ? track_ : state.selected, heads_[0]);
+    // Issue #353: SPEECH's panels; what they and RATE published shows at once.
+    if (track_ < ui::max_tracks) {
+        speech_.tick(zone_, has_zone_, track_, heads_, dragging, now_ms);
+    }
+    if (!any_drag() && !pending_ && shape.track == track_ && shape.serial != serial_) {
+        serial_ = shape.serial;
+        set_zone(shape.zone, shape.has_zone);
+        repaint();
+    }
     // Issue #191: the WARP view (opened or closed by its tap, or by TIME or
     // KEEP PITCH); SHIFT pressed or let go while a warp marker is held.
     sync_warp_view();
@@ -589,6 +633,7 @@ void ShapeComponent::edit_zone(const engine::SamplerZone& zone)
 
 void ShapeComponent::set_learn(ui::LearnSession* learn) noexcept
 {
+    speech_.set_learn(learn);
     learn_ = learn;
     controls_->set_learn(learn);
 }
@@ -597,6 +642,7 @@ void ShapeComponent::set_mapping(const engine::Mapping* mapping)
 {
     mapping_ = mapping;
     controls_->set_mapping(mapping);
+    speech_.set_mapping(mapping);
     learn_key_ = "?";
 }
 
@@ -604,6 +650,20 @@ void ShapeComponent::perform(const engine::AppAction& action)
 {
     const auto a = ui::parse_shape_action(action.name);
     if (!a || !has_zone_) {
+        return;
+    }
+    if (a->speech != ui::ShapeAction::Speech::none) {
+        // Issue #353: presses, on the sound the controls edit.
+        if (action.pressed && !action.continuous) {
+            const auto slot = controls_->target();
+            switch (a->speech) {
+            case ui::ShapeAction::Speech::into: make_speech(a->slot, false); break;
+            case ui::ShapeAction::Speech::voice: speech_.next_voice(slot); break;
+            case ui::ShapeAction::Speech::language: speech_.toggle_languages(slot); break;
+            case ui::ShapeAction::Speech::undo: speech_.undo(slot); break;
+            case ui::ShapeAction::Speech::none: break;
+            }
+        }
         return;
     }
     if (a->view != ui::ShapeAction::View::none) {
@@ -1324,6 +1384,9 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
     if (!s.present) {
         text(g, i == 1 ? "B: EMPTY" : "NO SOUND", wave.reduced(8, 0), theme::dim(theme::lavender), 14.0f);
         return;
+    }
+    if (s.is_speech()) {
+        return; // issue #353: its panel is over it
     }
     if (s.is_osc()) {
         // Issue #169 (ADR 0191): an oscillator has no frames: one cycle of

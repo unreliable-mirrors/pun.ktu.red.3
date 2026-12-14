@@ -216,6 +216,7 @@ SoundInComponent::SoundInComponent(ui::ViewModel& model) : model_(model), colour
     load_ = make(load, 0);
     rec_ = make(rec, 0);
     osc_ = make(osc, 0);
+    speech_ = make(speech, 0);
     sounds_ = make(sounds, 0);
     shape_ = std::make_unique<ShapeComponent>(model_);
     addChildComponent(*shape_);
@@ -231,6 +232,7 @@ OwnedTile& SoundInComponent::part(Part p, int index) noexcept
     case keep: return *keeps_[static_cast<std::size_t>(std::clamp(index, 0, 2))];
     case load: return *load_;
     case osc: return *osc_;
+    case speech: return *speech_;
     case sounds: return *sounds_;
     case rec: break;
     }
@@ -306,6 +308,7 @@ std::string SoundInComponent::action_of(const OwnedTile& tile) const
              static_cast<int>(ui::sound_in::keep_bars[static_cast<std::size_t>(tile.index())])});
     case load: return ui::sound_action_name({ui::SoundActionKind::load});
     case osc: return ui::sound_action_name({ui::SoundActionKind::osc});
+    case speech: return ui::sound_action_name({ui::SoundActionKind::speech});
     case sounds: return ui::sound_action_name({ui::SoundActionKind::sounds});
     default: return ui::sound_action_name({ui::SoundActionKind::rec});
     }
@@ -330,6 +333,7 @@ void SoundInComponent::apply_layout()
     }
     place(*load_, layout_.load);
     place(*osc_, layout_.osc);
+    place(*speech_, layout_.speech);
     place(*sounds_, layout_.sounds);
     place(*rec_, layout_.rec);
     shape_->setBounds(getLocalBounds());
@@ -388,6 +392,7 @@ juce::String SoundInComponent::look_of(const OwnedTile& tile) const
     }
     case load:
     case osc:
+    case speech:
     case sounds: break;
     default:
         k << b(text_.recording) << str(text_.rec_line) << str(text_.rec_elapsed) << str(text_.rec_left)
@@ -407,7 +412,7 @@ void SoundInComponent::refresh()
     ui::note_input_refused(text_, t.source, s.input_refused); // issue #274
     if (showing_sound_in_) {
         for (auto* tile :
-             {source_.get(), monitor_.get(), load_.get(), osc_.get(), sounds_.get(), rec_.get(), keeps_[0].get(), keeps_[1].get(),
+             {source_.get(), monitor_.get(), load_.get(), osc_.get(), speech_.get(), sounds_.get(), rec_.get(), keeps_[0].get(), keeps_[1].get(),
               keeps_[2].get()}) {
             tile->set_look(look_of(*tile));
         }
@@ -486,6 +491,12 @@ void SoundInComponent::perform(const ui::SoundAction& action, bool is_pressed)
             sound_in_.osc_made(e, now_ms_);
         }
         break;
+    case ui::SoundActionKind::speech:
+        // Issue #353 (ADR 0374): A SPEECH at once, its TEXT in SHAPE next.
+        if (model_.make_speech(e, engine::SoundSlot::a)) {
+            sound_in_.osc_made(e, now_ms_);
+        }
+        break;
     case ui::SoundActionKind::sounds:
         if (on_sounds) {
             on_sounds(); // issue #182: the picker
@@ -513,6 +524,10 @@ void SoundInComponent::pressed(const OwnedTile& tile)
         break;
     case load: perform({ui::SoundActionKind::load}, true); break;
     case osc: perform({ui::SoundActionKind::osc}, true); break;
+    case speech:
+        perform({ui::SoundActionKind::speech}, true);
+        shape_->speech().type_next(engine::SoundSlot::a); // tapped: the keys type its words
+        break;
     case sounds: perform({ui::SoundActionKind::sounds}, true); break;
     default: perform({ui::SoundActionKind::rec}, true); break;
     }
@@ -801,6 +816,16 @@ void SoundInComponent::paint_part(juce::Graphics& g, const OwnedTile& tile) cons
         auto in = box.reduced(8, 4);
         text(g, "OSC", in.removeFromTop(in.getHeight() * 3 / 5), theme::green, 18.0f, juce::Justification::centred);
         text(g, "SINE, NO REC", in, theme::dim(theme::green), 10.0f, juce::Justification::centred);
+        break;
+    }
+    case speech: {
+        // Issue #353 (ADR 0374): words typed, sung by the notes.
+        text(g, "Speech", label, theme::dim(theme::green), 13.0f);
+        g.setColour(theme::green);
+        g.drawRect(box, 1);
+        auto in = box.reduced(4, 4);
+        text(g, "SPEECH", in.removeFromTop(in.getHeight() * 3 / 5), theme::green, 18.0f, juce::Justification::centred);
+        text(g, "TYPE, IT SINGS", in, theme::dim(theme::green), 10.0f, juce::Justification::centred);
         break;
     }
     case sounds: {

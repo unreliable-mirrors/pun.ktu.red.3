@@ -117,6 +117,10 @@ add_library(ui_controls STATIC
     src/ui/SoundLoader.h
     src/ui/SoundPicker.cpp
     src/ui/SoundPicker.h
+    src/ui/SpeechKit.cpp
+    src/ui/SpeechKit.h
+    src/ui/SpeechPanel.cpp
+    src/ui/SpeechPanel.h
     src/ui/SpectrumView.cpp
     src/ui/SpectrumView.h
     src/ui/SwitcherTiles.cpp
@@ -128,12 +132,22 @@ add_library(ui_controls STATIC
     src/ui/Shortcut.h
     src/ui/TextCache.cpp
     src/ui/TextCache.h
+    src/ui/TextField.cpp
+    src/ui/TextField.h
     src/ui/Visuals.cpp
     src/ui/Visuals.h
     src/ui/WindowPlacement.cpp
     src/ui/WindowPlacement.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
 target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts ui_visuals ui_sounds ui_licence)
+# Issue #353: SPEECH's words are made by speech_render (not on Android, ADR
+# 0380: without it a set's SPEECH sounds play, new words can't be made).
+if(TARGET speech_render)
+    target_link_libraries(ui_controls PRIVATE speech_render)
+    target_compile_definitions(ui_controls PRIVATE PUN_SPEECH_RENDER=1)
+else()
+    target_compile_definitions(ui_controls PRIVATE PUN_SPEECH_RENDER=0)
+endif()
 pun_target_defaults(ui_controls)
 pun_precompile_juce(ui_controls)
 

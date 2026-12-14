@@ -1,0 +1,562 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// SPEECH in SHAPE, the plain part (issue #353, ADR 0374): choosing it, its
+// controls for A and B at both sizes, what is dimmed, the words' panel, the
+// pause before publishing, the syllables, the line and the hint, the lists,
+// the way back, and rendering on a thread.
+
+#include "support/test_speech.hpp"
+
+#include <pun/engine/engine.hpp>
+#include <pun/ui/shape.hpp>
+#include <pun/ui/shape_controls.hpp>
+#include <pun/ui/sound_in.hpp>
+#include <pun/ui/speech_panel.hpp>
+#include <pun/ui/view_model.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <thread>
+
+using namespace pun::ui;
+using pun::engine::SamplerZone;
+using pun::engine::SoundSlot;
+using pun::engine::SpeechMode;
+using pun::engine::SpeechRequest;
+using pun::engine::SpeechSettings;
+using pun::engine::SpeechSound;
+using pun::engine::SpeechWords;
+
+namespace {
+
+std::size_t idx(ShapeCtl c)
+{
+    return static_cast<std::size_t>(c);
+}
+
+// The controls of a SHAPE block of the app at 1280x800 (960) and 1920x1080 (1440).
+Rect controls_area(int w)
+{
+    return layout_shape(w, w == 960 ? 372 : 652, true).controls;
+}
+
+SamplerZone sample_zone()
+{
+    return demo_shape_zone(*parse_shape_demo("a"), 48000.0);
+}
+
+// A SPEECH; B a SAW when `b`.
+SamplerZone speech_zone(SpeechMode mode, bool b)
+{
+    auto z = with_speech(SamplerZone{}, SoundSlot::a);
+    auto s = z.speech->settings();
+    s.mode = mode;
+    s.text = "one two";
+    z.speech = SpeechSound::make(s);
+    return b ? with_osc(z, SoundSlot::b) : z;
+}
+
+ShapeCtlStates states_of(const SamplerZone& z, SoundSlot target = SoundSlot::a)
+{
+    ShapeCtlContext c;
+    c.target = target;
+    return shape_ctl_states(z, {}, c);
+}
+
+constexpr ShapeCtl speech_ctls[] = {ShapeCtl::speech_mode,  ShapeCtl::speech_carrier, ShapeCtl::speech_rate,
+                                    ShapeCtl::speech_correct, ShapeCtl::speech_bands,   ShapeCtl::speech_shift,
+                                    ShapeCtl::speech_blend, ShapeCtl::speech_words};
+
+// update() until `done`, for at most 5 s.
+template <class F>
+bool work_until(SpeechWork& work, double& now, const SpeechWork::Missing& missing, const SpeechWork::Add& add, F done)
+{
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > until) {
+            return false;
+        }
+        now += 20.0;
+        work.update(now, missing, add);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("speech panel: choosing SPEECH clears the sound and keeps the rest; a SPEECH sound stays", "[speech][shape]")
+{
+    auto from = sample_zone();
+    from.filter.cutoff_hz = 777.0;
+    const auto z = with_speech(from, SoundSlot::a);
+    REQUIRE(z.speech != nullptr);
+    CHECK(z.sample == nullptr);
+    CHECK_FALSE(z.osc.on());
+    CHECK(z.filter.cutoff_hz == 777.0);
+    CHECK(z.speech->settings().on);
+    CHECK(z.speech->settings().text.empty());
+    CHECK(z.speech->settings().voice == SpeechSettings::default_voice);
+    CHECK(with_speech(z, SoundSlot::a).speech == z.speech);
+    // B, beside it.
+    const auto both = with_speech(from, SoundSlot::b);
+    CHECK(both.sample == from.sample);
+    CHECK(both.b.speech != nullptr);
+}
+
+TEST_CASE("speech panel: its controls for A and B at 1280 and 1920, inside the block, apart, 44 px", "[speech][shape]")
+{
+    for (const int w : {960, 1440}) {
+        for (const auto slot : {SoundSlot::a, SoundSlot::b}) {
+            auto z = speech_zone(SpeechMode::robot, false);
+            if (slot == SoundSlot::b) {
+                z = with_speech(with_osc(SamplerZone{}, SoundSlot::a), SoundSlot::b);
+            }
+            const auto view = shape_sound_view(z, slot);
+            REQUIRE(view.speech);
+            std::vector<Rect> seen;
+            std::array<bool, 8> shown{};
+            for (int page = 0; page < 8; ++page) {
+                const auto l = layout_shape_controls(controls_area(w), page, EnvView::amp, view);
+                seen.clear();
+                for (std::size_t i = 0; i < l.shown.size(); ++i) {
+                    if (!l.shown[i] || l.rects[i].empty()) {
+                        continue;
+                    }
+                    const auto c = static_cast<ShapeCtl>(i);
+                    CHECK(c != ShapeCtl::time_mode);
+                    CHECK(c != ShapeCtl::osc_wave);
+                    CHECK(c != ShapeCtl::loop_on);
+                    CHECK(c != ShapeCtl::set_root);
+                    for (std::size_t k = 0; k < std::size(speech_ctls); ++k) {
+                        if (speech_ctls[k] == c) {
+                            shown[k] = true;
+                            const auto& r = l.rects[i];
+                            INFO("control " << k << " at " << r.x << "," << r.y << " " << r.w << "x" << r.h);
+                            CHECK(r.w >= 44);
+                            CHECK(r.h >= 44);
+                            CHECK(r.x >= controls_area(w).x);
+                            CHECK(r.right() <= controls_area(w).right());
+                            for (const auto& o : seen) {
+                                CHECK((r.x >= o.right() || o.x >= r.right() || r.y >= o.bottom() || o.y >= r.bottom()));
+                            }
+                            seen.push_back(r);
+                        }
+                    }
+                }
+                if (page + 1 >= l.pages) {
+                    break;
+                }
+            }
+            for (const bool s : shown) {
+                CHECK(s);
+            }
+        }
+    }
+}
+
+TEST_CASE("speech panel: what does nothing is dimmed: TUNE, ROBOT, the carrier in words", "[speech][shape]")
+{
+    // TUNE.
+    auto s = states_of(speech_zone(SpeechMode::tune, false));
+    CHECK(s[idx(ShapeCtl::speech_mode)].index == 0);
+    CHECK_FALSE(s[idx(ShapeCtl::speech_correct)].dim);
+    CHECK(s[idx(ShapeCtl::speech_bands)].dim);
+    CHECK(s[idx(ShapeCtl::speech_shift)].dim);
+    CHECK(s[idx(ShapeCtl::speech_blend)].dim);
+    CHECK(s[idx(ShapeCtl::speech_carrier)].dim);
+    CHECK(s[idx(ShapeCtl::osc_into_a)].text == "SPEECH");
+    CHECK(s[idx(ShapeCtl::osc_into_a)].active);
+    // ROBOT alone: a saw, with the speech's OCT.
+    s = states_of(speech_zone(SpeechMode::robot, false));
+    CHECK(s[idx(ShapeCtl::speech_mode)].index == 1);
+    CHECK(s[idx(ShapeCtl::speech_correct)].dim);
+    CHECK_FALSE(s[idx(ShapeCtl::speech_bands)].dim);
+    CHECK(s[idx(ShapeCtl::speech_carrier)].text == "SAW");
+    CHECK_FALSE(s[idx(ShapeCtl::a_oct)].dim);
+    // With B: B sings it, its own OCT.
+    const auto robot = speech_zone(SpeechMode::robot, true);
+    s = states_of(robot);
+    CHECK(s[idx(ShapeCtl::speech_carrier)].text == "B");
+    CHECK(s[idx(ShapeCtl::a_oct)].dim);
+    CHECK(s[idx(ShapeCtl::a_cents)].dim);
+    CHECK(s[idx(ShapeCtl::balance)].dim);
+    // Two SPEECH sounds: a saw each.
+    CHECK(speech_carrier(with_speech(robot, SoundSlot::b), SoundSlot::a) == "SAW");
+    CHECK(speech_carrier(with_speech(with_osc(SamplerZone{}, SoundSlot::a), SoundSlot::b), SoundSlot::b) == "A");
+    CHECK(speech_carrier(sample_zone(), SoundSlot::a).empty());
+    // Not SPEECH: they say so.
+    CHECK(states_of(sample_zone())[idx(ShapeCtl::speech_mode)].reason == "NOT SPEECH");
+}
+
+TEST_CASE("speech panel: each control sets its own, in its range; CORRECT reads OFF at the top", "[speech][shape]")
+{
+    ShapeCtlContext c;
+    const auto z = speech_zone(SpeechMode::robot, true);
+    CHECK(set_shape_value(z, ShapeCtl::speech_rate, 240.4f, c).speech->settings().words_per_minute == 240);
+    CHECK(set_shape_value(z, ShapeCtl::speech_rate, 9000.0f, c).speech->settings().words_per_minute ==
+          SpeechSettings::max_words_per_minute);
+    CHECK(set_shape_value(z, ShapeCtl::speech_correct, 1.0f, c).speech_controls.correct_ms == 0.0);
+    CHECK(set_shape_value(z, ShapeCtl::speech_correct, 120.0f, c).speech_controls.correct_ms == 120.0);
+    CHECK(set_shape_value(z, ShapeCtl::speech_correct, 1000.0f, c).speech_controls.correct_ms == 1000.0);
+    CHECK(shape_ctl_value_text(ShapeCtl::speech_correct, 1000.0f) == "OFF");
+    CHECK(shape_ctl_value_text(ShapeCtl::speech_correct, 1.0f) == "0 MS");
+    CHECK(set_shape_value(z, ShapeCtl::speech_bands, 99.0f, c).speech_controls.bands == 32);
+    CHECK(set_shape_value(z, ShapeCtl::speech_bands, 1.0f, c).speech_controls.bands == 8);
+    CHECK(set_shape_value(z, ShapeCtl::speech_shift, -7.2f, c).speech_controls.shift == -7.0);
+    CHECK(set_shape_value(z, ShapeCtl::speech_blend, 25.0f, c).speech_controls.blend == 0.25);
+    CHECK(set_shape_value(z, ShapeCtl::a_oct, 1.0f, c).osc.oct == 1);
+    CHECK(set_shape_value(z, ShapeCtl::a_cents, -12.0f, c).osc.cents == -12.0);
+    CHECK(set_shape_choice(z, ShapeCtl::speech_mode, 0, c).speech->settings().mode == SpeechMode::tune);
+    CHECK(set_shape_choice(z, ShapeCtl::speech_words, 1, c).speech->settings().words == SpeechWords::phrase);
+    // B's, A left alone.
+    c.target = SoundSlot::b;
+    const auto b = set_shape_value(with_speech(z, SoundSlot::b), ShapeCtl::speech_bands, 12.0f, c);
+    CHECK(b.b.speech_controls.bands == 12);
+    CHECK(b.speech_controls.bands == z.speech_controls.bands);
+    // None on a sample.
+    CHECK(set_shape_value(sample_zone(), ShapeCtl::speech_bands, 12.0f, {}).speech_controls == pun::engine::SpeechControls{});
+}
+
+TEST_CASE("speech panel: OSC A's strip offers OSC and SPEECH within the block", "[speech][shape]")
+{
+    for (const int w : {960, 1440}) {
+        for (const auto slot : {SoundSlot::a, SoundSlot::b}) {
+            const auto view = shape_sound_view(with_osc(with_osc(SamplerZone{}, SoundSlot::a), SoundSlot::b), slot);
+            const Rect area = controls_area(w);
+            bool found = false;
+            for (int page = 0; page < 8 && !found; ++page) {
+                const auto l = layout_shape_controls(area, page, EnvView::amp, view);
+                const auto s = layout_osc_strip(l, area, slot);
+                if (s.empty()) {
+                    continue;
+                }
+                found = true;
+                CHECK(s.strip.x >= area.x);
+                CHECK(s.strip.right() <= area.right());
+                CHECK(s.osc.h >= 44);
+                CHECK(s.osc.right() < s.speech.x);
+                CHECK(s.speech.right() < s.cancel.x);
+                CHECK(s.cancel.right() <= s.strip.right());
+                CHECK(osc_strip_covers(s, l.rects[idx(slot == SoundSlot::b ? ShapeCtl::osc_into_b : ShapeCtl::osc_into_a)]));
+                CHECK_FALSE(osc_strip_covers(s, l.page_button));
+            }
+            CHECK(found);
+        }
+    }
+    CHECK_FALSE(osc_strip_covers({}, {0, 0, 10, 10}));
+}
+
+TEST_CASE("speech panel: the learned presses parse and have readable names; SOUND IN's", "[speech][mapping]")
+{
+    const auto into_b = parse_shape_action("shape_speech_into_b");
+    REQUIRE(into_b);
+    CHECK(into_b->speech == ShapeAction::Speech::into);
+    CHECK(into_b->slot == SoundSlot::b);
+    CHECK(parse_shape_action(shape_speech_voice_action)->speech == ShapeAction::Speech::voice);
+    CHECK(parse_shape_action(shape_speech_language_action)->speech == ShapeAction::Speech::language);
+    CHECK(parse_shape_action(shape_speech_undo_action)->speech == ShapeAction::Speech::undo);
+    CHECK(parse_shape_action("shape_speech_bands")->ctl == ShapeCtl::speech_bands);
+    const auto sound = parse_sound_action("sound_speech");
+    REQUIRE(sound);
+    CHECK(sound->kind == SoundActionKind::speech);
+    CHECK(sound_action_name(*sound) == "sound_speech");
+    // SOUND IN at 1280: SPEECH left of OSC, the level still wide enough.
+    const auto l = layout_sound_in(960, 372);
+    CHECK(l.speech.w >= 44);
+    CHECK(l.speech.h >= 44);
+    CHECK(l.sounds.right() < l.speech.x);
+    CHECK(l.speech.right() < l.osc.x);
+    CHECK(l.level.w >= 160);
+}
+
+TEST_CASE("speech panel: the words' places, alone and one of two, with and without UNDO", "[speech][shape]")
+{
+    for (const Rect area : {Rect{10, 32, 940, 178}, Rect{10, 32, 940, 122}, Rect{10, 32, 1420, 400}}) {
+        for (const bool undo : {false, true}) {
+            const auto l = layout_speech_panel(area, undo);
+            for (const auto& r : {l.text, l.voice, l.language}) {
+                CHECK(r.h == 44);
+                CHECK(r.x >= area.x);
+                CHECK(r.right() <= area.right());
+            }
+            CHECK(l.text.w >= 400);
+            CHECK(l.text.right() < l.voice.x);
+            CHECK(l.voice.right() < l.language.x);
+            CHECK(l.undo.empty() == !undo);
+            CHECK(l.syllables.y > l.text.bottom());
+            CHECK(l.syllables.h >= speech_panel::syllable_h);
+            CHECK(l.line.y >= l.syllables.bottom());
+            CHECK(l.line.bottom() <= area.bottom());
+        }
+    }
+    CHECK(layout_speech_panel({}, true).text.empty());
+}
+
+TEST_CASE("speech panel: a text is given out after a pause, not while composing, and when the field is left", "[speech]")
+{
+    Pause<std::string> p(text_pause_ms);
+    CHECK_FALSE(p.take(0.0));
+    p.set("h", 0.0);
+    p.set("he", 400.0);
+    CHECK_FALSE(p.take(900.0)); // 500 ms after the last
+    CHECK(p.pending());
+    CHECK(p.take(1000.0) == "he");
+    CHECK_FALSE(p.take(5000.0)); // once
+    p.set("hel", 5000.0);
+    p.hold(true); // an input method's word isn't done
+    CHECK_FALSE(p.take(9000.0));
+    p.hold(false);
+    CHECK(p.take(9000.0) == "hel");
+    p.set("hell", 9000.0);
+    CHECK(p.flush() == "hell");
+    CHECK_FALSE(p.pending());
+}
+
+TEST_CASE("speech panel: syllables: a word's side by side, rows, pages that follow the sounding one", "[speech]")
+{
+    const std::vector<int> widths{50, 50, 60, 10};
+    const std::vector<std::uint32_t> words{0, 0, 1, 2};
+    auto r = layout_syllables({0, 0, 400, 40}, widths, words, 0);
+    REQUIRE(r.boxes.size() == 4);
+    CHECK(r.boxes[1].x == r.boxes[0].right());
+    CHECK(r.boxes[2].x == r.boxes[1].right() + speech_panel::word_gap);
+    CHECK(r.boxes[3].w == speech_panel::syllable_min_w);
+    CHECK(r.pages == 1);
+    // Two a row, one row: pages.
+    r = layout_syllables({0, 0, 110, 40}, widths, words, 0);
+    CHECK(r.boxes.size() == 2);
+    CHECK(r.pages == 2);
+    r = layout_syllables({0, 0, 110, 40}, widths, words, 3);
+    CHECK(r.page == 1);
+    CHECK(r.first == 2);
+    CHECK(layout_syllables({0, 0, 110, 90}, widths, words, 0).pages == 1); // two rows
+    CHECK(layout_syllables({0, 0, 110, 40}, {}, {}, 0).boxes.empty());
+
+    const auto speech = pun::test::tone_speech(4);
+    const auto marks = speech->syllables();
+    CHECK(syllable_at(marks, 0.0) == 0u);
+    CHECK(syllable_at(marks, 6000.0) == 1u);
+    CHECK(syllable_at(marks, 1.0e9) == 3u);
+    CHECK_FALSE(syllable_at({}, 0.0));
+    std::vector<Playhead> heads(3);
+    heads[0].position = 13000.0;
+    heads[1].position = 100.0;
+    heads[2].position = 12500.0;
+    CHECK(sounding_syllables(marks, heads) == std::vector<std::size_t>{0, 2});
+    CHECK(syllable_text({}) == "-");
+}
+
+TEST_CASE("speech panel: the line: to type, made, failed, done, the clip's own text", "[speech]")
+{
+    using Kind = SpeechLine::Kind;
+    const SpeechSettings settings;
+    SpeechLineInput in;
+    in.settings = &settings;
+    CHECK(speech_line(in).text == "TYPE THE WORDS TO SING");
+    in.text = "hello";
+    in.wait = SpeechWait::making;
+    CHECK(speech_line(in) == SpeechLine{"MAKING THE WORDS", Kind::busy});
+    in.behind = 3;
+    CHECK(speech_line(in).text == "MAKING THE WORDS: 3 TEXTS TO GO");
+    in.wait = SpeechWait::cannot;
+    CHECK(speech_line(in) == SpeechLine{"NEW WORDS CAN'T BE MADE ON THIS DEVICE", Kind::error});
+    in.wait = SpeechWait::failed;
+    in.error = "no voice \"x\"";
+    CHECK(speech_line(in) == SpeechLine{"THIS VOICE ISN'T ON THIS MACHINE: CHOOSE ANOTHER", Kind::error});
+    in.wait = SpeechWait::none;
+    in.syllables = 2;
+    CHECK(speech_line(in) == SpeechLine{"2 SYLLABLES: ONE A NOTE", Kind::info});
+    in.clip_text = true;
+    CHECK(speech_line(in).text == "THE CLIP PLAYING SINGS ITS OWN TEXT");
+    for (const char* e : {"the text is longer than 16384 bytes", "the text isn't valid UTF-8", "out of memory",
+                          "no language \"x\"", "eSpeak NG: 42"}) {
+        CHECK_FALSE(speech_error_text(e).empty());
+        CHECK(speech_error_text(e).find("eSpeak") == std::string::npos);
+    }
+}
+
+TEST_CASE("speech panel: Japanese with kanji or Latin letters asks for kana", "[speech]")
+{
+    CHECK(needs_kana("ja", "\xe4\xb8\x96\xe7\x95\x8c"));                       // sekai, kanji
+    CHECK(needs_kana("ja", "\xe3\x81\x93 konnichiwa"));                        // romaji
+    CHECK_FALSE(needs_kana("ja", "\xe3\x81\x93\xe3\x82\x93 \xe3\x82\xbb\xe3\x83\xbc!")); // hiragana, katakana, the long mark
+    CHECK_FALSE(needs_kana("en-us", "hello"));
+    CHECK_FALSE(needs_kana("ja", ""));
+    CHECK_FALSE(needs_kana("ja", "\xe4")); // cut short
+    SpeechSettings s;
+    s.language = "ja";
+    SpeechLineInput in;
+    in.settings = &s;
+    in.text = "konnichiwa";
+    in.syllables = 5;
+    CHECK(speech_line(in) == SpeechLine{"WRITE JAPANESE IN KANA, WITH SPACES BETWEEN WORDS", SpeechLine::Kind::hint});
+}
+
+TEST_CASE("speech panel: a list opens at the chosen one, is searched and paged; next goes round", "[speech]")
+{
+    std::vector<PickItem> items;
+    for (int i = 0; i < 23; ++i) {
+        items.push_back({"id" + std::to_string(i), "NAME " + std::to_string(i), ""});
+    }
+    items.push_back({"ja", "JAPANESE", "JA"});
+    PickList l;
+    l.set_cells(10);
+    l.open(items, "ja");
+    CHECK(l.pages() == 3);
+    CHECK(l.page() == 2);
+    CHECK(l.at(3)->id == "ja");
+    CHECK(l.at(4) == nullptr);
+    l.turn(-9);
+    CHECK(l.page() == 0);
+    CHECK(l.at(0)->id == "id0");
+    l.search("japa");
+    CHECK(l.found() == 1);
+    CHECK(l.pages() == 1);
+    CHECK(l.at(0)->id == "ja");
+    l.search("zzz");
+    CHECK(l.found() == 0);
+    CHECK(l.at(0) == nullptr);
+    CHECK(next_item(items, "id0")->id == "id1");
+    CHECK(next_item(items, "ja")->id == "id0");
+    CHECK(next_item(items, "nothing")->id == "id0");
+    CHECK(next_item({}, "x") == nullptr);
+    CHECK(item_name(items, "ja") == "JAPANESE");
+    CHECK(item_name(items, "gone") == "gone");
+    for (const Rect area : {Rect{0, 0, 940, 352}, Rect{0, 0, 1420, 632}}) {
+        const auto p = layout_pick_list(area);
+        CHECK(p.cells.size() >= 24);
+        CHECK(p.search.w >= 200);
+        for (const auto& c : p.cells) {
+            CHECK(c.h >= 44);
+            CHECK(c.right() <= area.right());
+            CHECK(c.bottom() <= area.bottom());
+        }
+    }
+}
+
+TEST_CASE("speech panel: the sound before comes back once; an empty one isn't kept", "[speech]")
+{
+    SoundsBefore before;
+    const auto z = sample_zone();
+    before.keep(3, SoundSlot::a, {});
+    CHECK_FALSE(before.has(3, SoundSlot::a));
+    before.keep(3, SoundSlot::a, pun::engine::sound_of(z, SoundSlot::a));
+    CHECK(before.has(3, SoundSlot::a));
+    CHECK_FALSE(before.has(3, SoundSlot::b));
+    CHECK_FALSE(before.has(2, SoundSlot::a));
+    const auto s = before.take(3, SoundSlot::a);
+    REQUIRE(s);
+    CHECK(s->sample == z.sample);
+    CHECK(s->shape == z.shape);
+    CHECK_FALSE(before.take(3, SoundSlot::a));
+    before.keep(max_tracks, SoundSlot::a, pun::engine::sound_of(z, SoundSlot::a)); // no such track
+    CHECK_FALSE(before.has(max_tracks, SoundSlot::a));
+}
+
+TEST_CASE("speech panel: words are made one at a time on a thread; a failure isn't tried again until another set",
+          "[speech]")
+{
+    const SpeechRequest good{"classic", "en-us", 175, "one"};
+    const SpeechRequest bad{"gone", "en-us", 175, "two"};
+    std::vector<SpeechRequest> wanted{good, bad};
+    std::atomic<int> calls{0};
+    const auto here = std::this_thread::get_id();
+    std::atomic<bool> other_thread{true};
+    SpeechWork work([&](const SpeechRequest& q) {
+        ++calls;
+        other_thread = other_thread && std::this_thread::get_id() != here;
+        return q.voice == "gone" ? SpeechWork::Result{nullptr, "no voice \"gone\""}
+                                 : SpeechWork::Result{pun::test::tone_speech(1), ""};
+    });
+    int added = 0;
+    double now = 0.0;
+    const auto missing = [&] { return wanted; };
+    const auto add = [&](const SpeechRequest& q, const std::shared_ptr<const pun::engine::SpeechAudio>& s) {
+        CHECK(q == good);
+        CHECK(s != nullptr);
+        ++added;
+        std::erase(wanted, q);
+    };
+    work.update(now, missing, add);
+    CHECK(work.wait_of(good) == SpeechWait::making);
+    CHECK(work.wait_of(bad) == SpeechWait::waiting);
+    CHECK(work.behind() == 2);
+    REQUIRE(work_until(work, now, missing, add, [&] { return work.wait_of(bad) == SpeechWait::failed; }));
+    CHECK(added == 1);
+    CHECK(work.error_of(bad) == "no voice \"gone\"");
+    CHECK(work.error_of(good).empty());
+    for (int i = 0; i < 20; ++i) {
+        work.update(now += 100.0, missing, add);
+    }
+    CHECK(calls == 2);
+    CHECK(work.behind() == 0);
+    work.forget();
+    REQUIRE(work_until(work, now, missing, add, [&] { return calls == 3; }));
+    CHECK(other_thread);
+}
+
+TEST_CASE("speech panel: closed while words are made: it waits for them and gives nothing back", "[speech]")
+{
+    std::promise<void> started;
+    std::atomic<bool> finished{false};
+    {
+        SpeechWork work([&](const SpeechRequest&) {
+            started.set_value();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            finished = true;
+            return SpeechWork::Result{pun::test::tone_speech(1), ""};
+        });
+        work.update(0.0, [] { return std::vector<SpeechRequest>{{"classic", "en-us", 175, "one"}}; },
+                    [](const auto&, const auto&) { FAIL("added after closing"); });
+        started.get_future().wait();
+    }
+    CHECK(finished);
+    // Without a renderer nothing is tried, and the panel says so.
+    SpeechWork none;
+    none.update(0.0, [] { return std::vector<SpeechRequest>{{"classic", "en-us", 175, "one"}}; },
+                [](const auto&, const auto&) { FAIL("made from nothing"); });
+    CHECK_FALSE(none.can_render());
+    CHECK(none.wait_of({"classic", "en-us", 175, "one"}) == SpeechWait::cannot);
+}
+
+TEST_CASE("speech panel: a track's SPEECH in the model: made, edited, rendered once, a set with its renders asks for nothing",
+          "[speech][model]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 256);
+    ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    model.update(0.0);
+    REQUIRE(model.make_speech(0));
+    CHECK(model.missing_speech().empty()); // no words yet
+    const auto text = [&](const std::string& t) {
+        return model.edit_speech(0, SoundSlot::a, [&](SpeechSettings& s) { s.text = t; });
+    };
+    CHECK(text("one two"));
+    CHECK_FALSE(text("one two")); // the same: nothing is published
+    auto missing = model.missing_speech();
+    REQUIRE(missing.size() == 1);
+    CHECK(missing[0].text == "one two");
+    model.add_speech(missing[0], pun::test::tone_speech(2));
+    CHECK(model.missing_speech().empty());
+    CHECK(engine.track_zone(0)->speech->render_of("one two") != nullptr);
+    CHECK_FALSE(model.edit_speech(0, SoundSlot::b, [](SpeechSettings& s) { s.text = "no"; }));
+
+    // Opened with its renders: nothing to make; without them: asked for.
+    const auto reopen = [](const SamplerZone& zone) {
+        pun::engine::Engine other;
+        other.prepare(48000.0, 256);
+        ViewModel opened(other, [&](const pun::engine::Command& c) { return other.push_command(c); });
+        opened.update(0.0);
+        REQUIRE(opened.publish_zone(0, zone));
+        return opened.missing_speech().size();
+    };
+    auto zone = *engine.track_zone(0);
+    CHECK(reopen(zone) == 0);
+    zone.speech = SpeechSound::make(zone.speech->settings());
+    CHECK(reopen(zone) == 1);
+}

@@ -42,6 +42,7 @@
 #include "SoundIn.h"
 #include "SoundLoader.h"
 #include "SoundPicker.h"
+#include "SpeechKit.h"
 #include "SwitcherTiles.h"
 #include "TopBar.h"
 #include "TrackFx.h"
@@ -434,6 +435,8 @@ private:
     ModulatorsComponent modulators_; // F3 (issue #120)
     bool mods_shown_ = false;
     [[nodiscard]] juce::String track_label(std::size_t engine_track) const;
+    SpeechKit speech_kit_ = speech_kit();
+    ui::SpeechWork speech_work_{speech_kit_.render}; // SPEECH's words (issue #353); before SHAPE, which asks it
     SoundInComponent sound_in_;
     RecentSoundsComponent recent_;
     SoundLoader loader_; // after sound_in_, whose SoundIn it reports to

@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+#include "SpeechPanel.h"
+
+#include "ShapeControls.h"
+#include "TextCache.h"
+#include "Theme.h"
+#include "UiClock.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace pun::app {
+
+namespace {
+
+juce::String str(const std::string& s)
+{
+    return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
+}
+
+juce::Rectangle<int> to_juce(const ui::Rect& r)
+{
+    return {r.x, r.y, r.w, r.h};
+}
+
+constexpr float syllable_font = 18.0f;
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// SyllablesView
+
+SyllablesView::SyllablesView()
+{
+    setInterceptsMouseClicks(false, false);
+}
+
+void SyllablesView::show(std::shared_ptr<const engine::SpeechAudio> speech, std::vector<std::size_t> sounding, bool old)
+{
+    const bool other = speech != speech_;
+    if (!other && sounding == sounding_ && old == old_) {
+        return;
+    }
+    if (other) {
+        speech_ = std::move(speech);
+        texts_.clear();
+        widths_.clear();
+        words_.clear();
+        show_ = 0;
+        if (speech_ != nullptr) {
+            const auto font = theme::font(syllable_font);
+            for (const auto& s : speech_->syllables()) {
+                texts_.push_back(str(ui::syllable_text(s)));
+                widths_.push_back(juce::roundToInt(text_cache::width(font, texts_.back())) + 14);
+                words_.push_back(s.word);
+            }
+        }
+    }
+    sounding_ = std::move(sounding);
+    old_ = old;
+    const std::size_t show = sounding_.empty() ? show_ : sounding_.back();
+    if (other || show != show_) {
+        show_ = show;
+        arrange();
+    }
+    repaint();
+}
+
+void SyllablesView::arrange()
+{
+    row_ = ui::layout_syllables({0, 0, getWidth() - 44, getHeight()}, widths_, words_, show_); // the page's number at the right
+}
+
+void SyllablesView::resized()
+{
+    arrange();
+}
+
+void SyllablesView::paint(juce::Graphics& g)
+{
+    g.setFont(theme::font(syllable_font));
+    for (std::size_t k = 0; k < row_.boxes.size(); ++k) {
+        const std::size_t i = row_.first + k;
+        const auto r = to_juce(row_.boxes[k]);
+        const bool on = !old_ && std::binary_search(sounding_.begin(), sounding_.end(), i);
+        const auto ink = old_ ? theme::dim(theme::green) : on ? theme::lavender : theme::green;
+        g.setColour(ink);
+        if (on) {
+            g.fillRect(r);
+        } else {
+            g.drawRect(r.withTrimmedRight(-1), 1); // a word's boxes share their lines
+        }
+        text_cache::draw_fitted(g, texts_[i], r.reduced(3, 0), juce::Justification::centred, 1, 0.6f,
+                                on ? theme::background : ink);
+    }
+    if (row_.pages > 1) {
+        g.setFont(theme::font(13.0f));
+        text_cache::draw(g, juce::String(row_.page + 1) + "/" + juce::String(row_.pages),
+                         getLocalBounds().removeFromRight(40).withHeight(ui::speech_panel::syllable_h),
+                         juce::Justification::centredRight, false, theme::dim(theme::lavender));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PickListView
+
+PickListView::PickListView()
+{
+    setOpaque(true);
+    for (auto* b : {&up_, &down_, &close_}) {
+        b->set_colour(theme::green);
+        addAndMakeVisible(*b);
+    }
+    up_.on_tap = [this] {
+        list_.turn(-1);
+        refresh();
+    };
+    down_.on_tap = [this] {
+        list_.turn(1);
+        refresh();
+    };
+    const auto leave = [this] {
+        if (on_close) {
+            on_close();
+        }
+    };
+    close_.on_tap = leave;
+    search_.on_leave = leave;
+    search_.set_hint("TYPE TO SEARCH");
+    search_.on_typed = [this] {
+        list_.search(search_.getText().toStdString());
+        refresh();
+    };
+    addAndMakeVisible(search_);
+}
+
+void PickListView::open(const juce::String& title, std::vector<ui::PickItem> items, const std::string& chosen,
+                        const juce::String& empty)
+{
+    title_ = title;
+    empty_ = items.empty() ? empty : juce::String();
+    search_.show({});
+    search_.setVisible(items.size() > 12);
+    list_.open(std::move(items), chosen);
+    list_.set_cells(layout_.cells.size());
+    refresh();
+    setVisible(true);
+    toFront(false);
+}
+
+void PickListView::close()
+{
+    setVisible(false);
+}
+
+void PickListView::refresh()
+{
+    for (std::size_t i = 0; i < cells_.size(); ++i) {
+        const auto* item = list_.at(i);
+        auto& c = *cells_[i];
+        c.setVisible(item != nullptr);
+        if (item != nullptr) {
+            c.set_text(str(item->name));
+            c.set_detail(str(item->detail));
+            c.set_selected(item->id == list_.chosen());
+        }
+    }
+    const bool pages = list_.pages() > 1;
+    up_.setVisible(pages);
+    down_.setVisible(pages);
+    up_.set_unavailable(list_.page() > 0 ? "" : "FIRST");
+    down_.set_unavailable(list_.page() + 1 < list_.pages() ? "" : "LAST");
+    repaint();
+}
+
+void PickListView::resized()
+{
+    const int pad = ui::shape::pad;
+    layout_ = ui::layout_pick_list({pad, pad, std::max(0, getWidth() - 2 * pad), std::max(0, getHeight() - 2 * pad)});
+    search_.setBounds(to_juce(layout_.search));
+    up_.setBounds(to_juce(layout_.up));
+    down_.setBounds(to_juce(layout_.down));
+    close_.setBounds(to_juce(layout_.close));
+    while (cells_.size() > layout_.cells.size()) {
+        cells_.pop_back();
+    }
+    while (cells_.size() < layout_.cells.size()) {
+        const std::size_t i = cells_.size();
+        auto c = std::make_unique<TapButton>("");
+        c->set_colour(theme::green);
+        c->on_tap = [this, i] {
+            if (const auto* item = list_.at(i); item != nullptr && on_pick) {
+                on_pick(std::string(item->id)); // a copy: the list may close
+            }
+        };
+        addChildComponent(*c);
+        cells_.push_back(std::move(c));
+    }
+    for (std::size_t i = 0; i < cells_.size(); ++i) {
+        cells_[i]->setBounds(to_juce(layout_.cells[i]));
+    }
+    list_.set_cells(layout_.cells.size());
+    refresh();
+}
+
+void PickListView::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
+{
+    if (wheel.deltaY != 0.0f) {
+        list_.turn(wheel.deltaY > 0.0f ? -1 : 1);
+        refresh();
+    }
+}
+
+void PickListView::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    g.setFont(theme::font(18.0f));
+    text_cache::draw(g, title_, to_juce(layout_.title), juce::Justification::centredLeft, true, theme::lavender);
+    const juce::String none = empty_.isNotEmpty() ? empty_ : list_.found() == 0 ? juce::String("NOTHING LIKE THAT") : juce::String();
+    if (none.isNotEmpty() && !layout_.cells.empty()) {
+        text_cache::draw(g, none, to_juce(layout_.cells.front()).withWidth(getWidth()), juce::Justification::centredLeft,
+                         true, theme::dim(theme::lavender));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SpeechPanel
+
+SpeechPanel::SpeechPanel()
+{
+    setOpaque(true);
+    text_.set_hint("TAP AND TYPE THE WORDS");
+    addAndMakeVisible(text_);
+    for (auto* b : {&voice_, &language_, &undo_}) {
+        b->set_colour(theme::green);
+        addAndMakeVisible(*b);
+    }
+    voice_.set_detail("VOICE");
+    language_.set_detail("LANGUAGE");
+    undo_.set_detail("THE SOUND BEFORE");
+    addAndMakeVisible(syllables_);
+}
+
+void SpeechPanel::set_learn(ui::LearnSession* learn, const engine::Mapping* mapping)
+{
+    const bool on = learn != nullptr && learn->on();
+    learn_ = learn;
+    mapping_ = mapping;
+    if (on != learning_) {
+        learning_ = on;
+        for (juce::Component* c : {static_cast<juce::Component*>(&text_), static_cast<juce::Component*>(&voice_),
+                                   static_cast<juce::Component*>(&language_), static_cast<juce::Component*>(&undo_)}) {
+            c->setInterceptsMouseClicks(!on, !on);
+        }
+    }
+    juce::String key;
+    if (on) {
+        key << str(learn->marked()) << "|" << (mapping != nullptr ? static_cast<int>(mapping->bindings.size()) : 0);
+    }
+    if (key != learn_key_) {
+        learn_key_ = key;
+        repaint();
+    }
+}
+
+void SpeechPanel::show(const View& view, double now_ms)
+{
+    voice_.set_text(view.voice);
+    language_.set_text(view.language);
+    if (view.undo != view_.undo) {
+        view_.undo = view.undo;
+        resized();
+    }
+    const int step = view.line.kind == ui::SpeechLine::Kind::busy ? static_cast<int>(now_ms / 150.0) % 4 : 0;
+    if (!(view.line == view_.line) || step != busy_step_ || view.name != view_.name) {
+        repaint(to_juce(layout_.line));
+    }
+    busy_step_ = step;
+    view_ = view;
+}
+
+void SpeechPanel::resized()
+{
+    layout_ = ui::layout_speech_panel({0, 0, getWidth(), getHeight()}, view_.undo);
+    text_.setBounds(to_juce(layout_.text));
+    voice_.setBounds(to_juce(layout_.voice));
+    language_.setBounds(to_juce(layout_.language));
+    undo_.setBounds(to_juce(layout_.undo));
+    undo_.setVisible(!layout_.undo.empty());
+    syllables_.setBounds(to_juce(layout_.syllables));
+}
+
+void SpeechPanel::paint(juce::Graphics& g)
+{
+    using Kind = ui::SpeechLine::Kind;
+    g.fillAll(theme::background);
+    auto r = to_juce(layout_.line);
+    g.setFont(theme::font(15.0f));
+    if (view_.name.isNotEmpty()) {
+        text_cache::draw(g, view_.name, r.removeFromLeft(20), juce::Justification::centredLeft, false, theme::green);
+    }
+    if (view_.line.kind == Kind::busy) {
+        // The mark that it goes on: four blocks, one lit after the other.
+        for (int i = 0; i < 4; ++i) {
+            g.setColour(i == busy_step_ ? theme::lavender : theme::dim(theme::lavender));
+            g.fillRect(r.getX() + i * 12, r.getCentreY() - 4, 8, 8);
+        }
+        r.removeFromLeft(56);
+    }
+    const auto ink = view_.line.kind == Kind::error  ? theme::alarm
+                     : view_.line.kind == Kind::info ? theme::dim(theme::lavender)
+                                                     : theme::lavender;
+    text_cache::draw(g, str(view_.line.text), r, juce::Justification::centredLeft, true, ink);
+}
+
+namespace {
+
+struct LearnPart {
+    ui::Rect ui::SpeechPanelLayout::* rect;
+    std::string_view action;
+};
+constexpr LearnPart learn_parts[] = {
+    {&ui::SpeechPanelLayout::voice, ui::shape_speech_voice_action},
+    {&ui::SpeechPanelLayout::language, ui::shape_speech_language_action},
+    {&ui::SpeechPanelLayout::undo, ui::shape_speech_undo_action},
+};
+
+} // namespace
+
+void SpeechPanel::paintOverChildren(juce::Graphics& g)
+{
+    if (!learning_) {
+        return;
+    }
+    for (const auto& part : learn_parts) {
+        const auto& r = layout_.*part.rect;
+        if (!r.empty()) {
+            const std::string action(part.action);
+            const auto tag = mapping_ != nullptr ? ui::learned_tag(*mapping_, action) : std::nullopt;
+            ShapeControls::learn_box(g, to_juce(r), tag ? str(*tag) : juce::String(), learn_->marked() == action);
+        }
+    }
+}
+
+void SpeechPanel::mouseDown(const juce::MouseEvent& e)
+{
+    if (!learning_) {
+        return;
+    }
+    for (const auto& part : learn_parts) {
+        if (to_juce(layout_.*part.rect).contains(e.getPosition())) {
+            learn_->select(part.action);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SpeechEditor
+
+SpeechEditor::SpeechEditor(ui::ViewModel& model) : model_(model)
+{
+    setInterceptsMouseClicks(false, true);
+    for (std::size_t i = 0; i < panels_.size(); ++i) {
+        const auto slot = i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
+        auto& p = panels_[i];
+        addChildComponent(p);
+        p.text().on_typed = [this, i] { typed(i); };
+        p.text().on_leave = [this] { give_focus_back(); };
+        p.text().on_left = [this, i] {
+            typed(i);
+            publish_text();
+        };
+        p.voice().on_tap = [this, slot] { open_list(Picking::voice, slot); };
+        p.language().on_tap = [this, slot] { open_list(Picking::language, slot); };
+        p.undo().on_tap = [this, slot] { undo(slot); };
+    }
+    list_.on_close = [this] { close_list(); };
+    list_.on_pick = [this](const std::string& id) {
+        const auto slot = picking_for_;
+        if (picking_ == Picking::voice) {
+            set_voice(slot, id);
+        } else {
+            (void)model_.edit_speech(track_, slot, [&](engine::SpeechSettings& s) { s.language = id; });
+        }
+        close_list();
+    };
+    addChildComponent(list_);
+}
+
+SpeechEditor::~SpeechEditor() = default;
+
+void SpeechEditor::set_speech(const ui::SpeechWork* work, std::vector<ui::PickItem> voices,
+                              std::vector<ui::PickItem> languages)
+{
+    work_ = work;
+    voices_ = std::move(voices);
+    languages_ = std::move(languages);
+}
+
+void SpeechEditor::place(const std::array<ui::Rect, 2>& areas)
+{
+    for (std::size_t i = 0; i < panels_.size(); ++i) {
+        auto& p = panels_[i];
+        const bool show = !areas[i].empty();
+        if (!show && p.text().hasKeyboardFocus(true)) {
+            give_focus_back(); // the sound is another now
+        }
+        p.setBounds(to_juce(areas[i]));
+        p.setVisible(show);
+    }
+}
+
+void SpeechEditor::resized()
+{
+    list_.setBounds(getLocalBounds());
+}
+
+void SpeechEditor::give_focus_back()
+{
+    if (return_focus) {
+        return_focus();
+    }
+}
+
+void SpeechEditor::typed(std::size_t i)
+{
+    // What the field says against what is published (or waits to be).
+    const auto slot = i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
+    const auto* speech = engine::speech_of(zone_, slot);
+    if (speech == nullptr || !panels_[i].isVisible()) {
+        return;
+    }
+    std::string text = panels_[i].text().getText().toStdString();
+    const bool waiting = typed_.pending() && typed_.value()->track == track_ && typed_.value()->slot == slot;
+    if (text != (waiting ? typed_.value()->text : speech->settings().text)) {
+        typed_.set({track_, slot, std::move(text)}, ui_clock::now_ms());
+    }
+}
+
+void SpeechEditor::publish_text()
+{
+    if (auto t = typed_.flush()) {
+        (void)model_.edit_speech(t->track, t->slot, [&](engine::SpeechSettings& s) { s.text = t->text; });
+    }
+}
+
+void SpeechEditor::set_voice(engine::SoundSlot slot, const std::string& id)
+{
+    (void)model_.edit_speech(track_, slot, [&](engine::SpeechSettings& s) { s.voice = id; });
+}
+
+void SpeechEditor::next_voice(engine::SoundSlot slot)
+{
+    const auto* speech = engine::speech_of(zone_, slot);
+    if (const auto* v = speech != nullptr ? ui::next_item(voices_, speech->settings().voice) : nullptr) {
+        set_voice(slot, v->id);
+    }
+}
+
+void SpeechEditor::toggle_languages(engine::SoundSlot slot)
+{
+    if (picking_ == Picking::language) {
+        close_list();
+    } else {
+        open_list(Picking::language, slot);
+    }
+}
+
+void SpeechEditor::open_list(Picking what, engine::SoundSlot slot)
+{
+    const auto* speech = engine::speech_of(zone_, slot);
+    if (speech == nullptr) {
+        return;
+    }
+    if (panels_[0].text().hasKeyboardFocus(true) || panels_[1].text().hasKeyboardFocus(true)) {
+        give_focus_back(); // not typing into what the list hides
+    }
+    picking_ = what;
+    picking_for_ = slot;
+    const bool voice = what == Picking::voice;
+    const auto& s = speech->settings();
+    list_.open(voice ? "VOICE" : "LANGUAGE", voice ? voices_ : languages_, voice ? s.voice : s.language,
+               "NEW WORDS CAN'T BE MADE ON THIS DEVICE");
+}
+
+void SpeechEditor::close_list()
+{
+    const bool typing = list_.search().hasKeyboardFocus(true);
+    picking_ = Picking::none;
+    list_.close();
+    if (typing) {
+        give_focus_back();
+    }
+}
+
+engine::SamplerZone SpeechEditor::choose(const engine::SamplerZone& zone, std::size_t track, engine::SoundSlot slot)
+{
+    if (engine::speech_of(zone, slot) == nullptr) {
+        before_.keep(track, slot, engine::sound_of(zone, slot));
+    }
+    return ui::with_speech(zone, slot);
+}
+
+void SpeechEditor::undo(engine::SoundSlot slot)
+{
+    if (engine::speech_of(zone_, slot) == nullptr) {
+        return;
+    }
+    if (const auto before = before_.take(track_, slot)) {
+        (void)typed_.flush(); // the words go with the sound
+        auto z = zone_;
+        engine::set_sound(z, slot, *before);
+        (void)model_.publish_zone(track_, z);
+    }
+}
+
+void SpeechEditor::set_opened()
+{
+    (void)typed_.flush();
+    before_.clear();
+    close_list();
+    type_next_.reset();
+    shown_ = {};
+    for (auto& p : panels_) {
+        if (p.text().hasKeyboardFocus(true)) {
+            zone_ = {}; // what the field says is the old set's
+            give_focus_back();
+        }
+    }
+}
+
+void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::size_t track,
+                        const std::array<std::vector<ui::Playhead>, 2>& heads, bool busy, double now_ms)
+{
+    const bool typing = panels_[0].text().hasKeyboardFocus(true) || panels_[1].text().hasKeyboardFocus(true);
+    if (track != track_) {
+        // Another track: the words typed go to theirs.
+        if (typing) {
+            give_focus_back();
+        }
+        publish_text();
+        track_ = track;
+        shown_ = {};
+        if (picking_ != Picking::none) {
+            close_list();
+        }
+    }
+    zone_ = has_zone ? zone : engine::SamplerZone{};
+    typed_.hold(busy || panels_[0].text().composing() || panels_[1].text().composing());
+    if (auto t = typed_.take(ui_clock::now_ms())) {
+        (void)model_.edit_speech(t->track, t->slot, [&](engine::SpeechSettings& s) { s.text = t->text; });
+        if (const auto& shape = model_.shape(); shape.track == track_ && shape.has_zone) {
+            zone_ = shape.zone;
+        }
+    }
+    const std::string clip = model_.clip_speech(track_);
+    for (std::size_t i = 0; i < panels_.size(); ++i) {
+        const auto slot = i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
+        auto& p = panels_[i];
+        const auto* speech = engine::speech_of(zone_, slot);
+        if (speech == nullptr) {
+            before_.drop(track_, slot); // a load, a take: that has its own way back
+            shown_[i] = nullptr;
+            if (picking_ != Picking::none && picking_for_ == slot) {
+                close_list();
+            }
+            continue;
+        }
+        p.set_learn(learn_, mapping_);
+        const auto& s = speech->settings();
+        const bool waiting = typed_.pending() && typed_.value()->track == track_ && typed_.value()->slot == slot;
+        if (!waiting && !p.text().hasKeyboardFocus(true)) {
+            p.text().show(str(s.text));
+        }
+        const std::string& text = waiting ? typed_.value()->text : s.text;
+        const auto* render = waiting ? nullptr : speech->render_of(text);
+        const bool sings = engine::speech_text_id(text) != 0;
+        ui::SpeechLineInput in;
+        in.settings = &s;
+        in.text = text;
+        if (sings && render == nullptr) {
+            const auto request = engine::speech_request(s, text);
+            in.wait = work_ != nullptr ? work_->wait_of(request) : ui::SpeechWait::cannot;
+            in.behind = work_ != nullptr ? work_->behind() : 0;
+        }
+        const std::string error =
+            in.wait == ui::SpeechWait::failed ? work_->error_of(engine::speech_request(s, text)) : std::string();
+        in.error = error;
+        if (render != nullptr || !sings) {
+            shown_[i] = render != nullptr ? render->speech : nullptr;
+        }
+        in.syllables = render != nullptr ? render->speech->syllables().size() : 0;
+        // The clip's own words: what sounds isn't in these boxes.
+        in.clip_text = !clip.empty() && clip != text;
+        p.syllables().show(shown_[i],
+                           render != nullptr && !in.clip_text
+                               ? ui::sounding_syllables(render->speech->syllables(), heads[i])
+                               : std::vector<std::size_t>(),
+                           render == nullptr);
+        SpeechPanel::View v;
+        v.name = engine::has_sound(zone_, engine::SoundSlot::b) ? (i == 0 ? "A" : "B") : "";
+        v.voice = str(ui::item_name(voices_, s.voice));
+        v.language = str(ui::item_name(languages_, s.language));
+        v.undo = before_.has(track_, slot);
+        v.line = ui::speech_line(in);
+        p.show(v, now_ms);
+        if (languages_next_) {
+            languages_next_ = false;
+            open_list(Picking::language, slot);
+        }
+        if (type_next_ == slot && p.isShowing()) {
+            type_next_.reset();
+            p.text().grabKeyboardFocus();
+        }
+    }
+}
+
+} // namespace pun::app

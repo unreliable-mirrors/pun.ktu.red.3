@@ -48,6 +48,7 @@ add_library(ui_model STATIC
     src/shortcut.cpp
     src/slice_edit.cpp
     src/song_chain.cpp
+    src/speech_panel.cpp
     src/spectrum.cpp
     src/spectrum_demo.cpp
     src/spectrum_taps.cpp
