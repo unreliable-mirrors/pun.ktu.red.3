@@ -73,6 +73,7 @@ public class TypesChanged : System.Windows.Forms.NativeWindow {
             var all = new Entry { Below = true };
             Listening = SHChangeNotifyRegister(w.Handle, 0x8002, 0x08000000, 0x8001, 1, ref all) != 0; // SHCNE_ASSOCCHANGED
             System.Windows.Forms.Application.Run();
+            GC.KeepAlive(w); // else .NET may drop the window, and with it every message
         });
         t.SetApartmentState(System.Threading.ApartmentState.STA);
         t.IsBackground = true;
@@ -179,17 +180,21 @@ function Start-Msi([string]$what, [string]$arguments) {
     $script:step++
     $log = Join-Path $Logs ('{0:d2}-{1}.log' -f $script:step, ($what -replace '[^\w.]+', '-'))
     Write-Host "$what`: msiexec $arguments"
+    $script:toldBefore = [TypesChanged]::Count
     $p = Start-Process msiexec.exe -ArgumentList "$arguments /l*v `"$log`"" -PassThru
     [void]$p.Handle # keeps the exit code readable
     $script:lastLog = $log
     $p
 }
 function Wait-Msi($p, [int[]]$expected) {
+    $told = $script:toldBefore
     if (-not $p.WaitForExit(120000)) {
         Save-Screen 'timeout'
         throw "FAILED: msiexec still runs after two minutes; its windows: $([Win]::Read($p.Id))"
     }
     Assert ($expected -contains $p.ExitCode) "msiexec returned $($p.ExitCode), expected $($expected -join ' or ')"
+    Start-Sleep 2 # messages still on their way
+    Write-Host "  during it the shell heard that file types changed: $([TypesChanged]::Count - $told) time(s)"
     Assert (Test-Path -LiteralPath $settings) "the user's settings are there"
 }
 function Invoke-Msi([string]$what, [string]$arguments, [int[]]$expected = 0) {
