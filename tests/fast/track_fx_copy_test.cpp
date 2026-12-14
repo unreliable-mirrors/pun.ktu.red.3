@@ -343,8 +343,8 @@ TEST_CASE("track fx copy: notes, the note box and a paste's UNDO, buttons, strip
     CHECK(add.types.back().w >= 44);
     for (const int w : {1036, 1690}) { // the strips at 1280 and 1920
         const auto a = pun::ui::layout_track_fx_add(Rect{60, 4, w, 72}, true);
-        CHECK(a.types[0].w >= 56);
-        CHECK(a.paste.w >= 84);
+        CHECK(a.types[0].w >= 52); // 12 types (issue #338)
+        CHECK(a.paste.w >= 78);
     }
 
     // The edit strip: COPY always; PASTE with something copied, over this

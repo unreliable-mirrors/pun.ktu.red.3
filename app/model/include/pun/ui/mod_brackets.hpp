@@ -31,6 +31,7 @@
 //   they reach, and a short mark (no line) on the one playing (ModulatorsView::length; the
 //   readout's value is where the sum points). `length` is its index: the
 //   control shows it instead of the player's value (not while dragged).
+//   CHOP's RATE and PATTERN the same way (issue #338).
 //
 // Message thread only.
 

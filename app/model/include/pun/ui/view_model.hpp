@@ -302,6 +302,12 @@ public:
     [[nodiscard]] engine::Engine::TrackStatus track_listens(std::size_t track) const { return engine_.track_status(track); }
     [[nodiscard]] std::int64_t input_latency() const noexcept { return engine_.input_latency(); }
     void set_click_bars(std::uint32_t from_bar, std::uint32_t to_bar) noexcept { engine_.set_click_bars(from_bar, to_bar); }
+    // Issue #338: the step a CHOP slot sounds now and the pattern playing (an
+    // atomic the audio thread writes each block).
+    [[nodiscard]] engine::FxPlayingStep track_fx_step(std::size_t track, std::size_t slot) const noexcept
+    {
+        return engine_.track_fx_step(track, slot);
+    }
     // Any track's (a mapping pinned to a track).
     [[nodiscard]] TrackFxView track_fx_of(std::size_t track) const;
     bool set_track_fx(std::size_t track, std::size_t slot, engine::EffectType type); // add or replace

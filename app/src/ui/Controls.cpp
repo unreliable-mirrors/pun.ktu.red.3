@@ -333,11 +333,13 @@ void ValueControl::pointer_drag(const juce::MouseEvent& e)
     apply_normal(drag_.move(position, e.mods.isShiftDown()));
 }
 
-void ValueControl::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release)
+void ValueControl::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release release)
 {
     if (drag_.active()) {
         drag_.end();
         repaint();
+    } else if (release == ui::PressGesture::Release::tap && on_tap) {
+        on_tap();
     }
 }
 

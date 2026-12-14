@@ -167,6 +167,8 @@ public:
     [[nodiscard]] virtual juce::Rectangle<int> label_row_value() const { return {}; }
 
     std::function<void(float value)> on_change;
+    // Issue #338: a tap that isn't a drag (CHOP's PATTERN opens its steps). Unset: nothing.
+    std::function<void()> on_tap;
 
 protected:
     // Along the drag axis, growing with the value.

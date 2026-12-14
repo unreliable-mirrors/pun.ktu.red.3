@@ -69,6 +69,11 @@
 // - GATE (issue #336; ADR 0368, 0383): COMP's KEY list with DRY first, and
 //   its light (OPEN filled, CLOSED a frame) and reduction over its tiles; a
 //   head without them (folded, the peek) reads OPEN or CLOSED.
+// - CHOP (issue #338; ADR 0369, 0387): its 16 steps over its tiles, painted
+//   with a touch or a drag, the one sounding lit green; a tap on PATTERN (or on
+//   steps too narrow to paint, a 1280 window) opens them big across the tab
+//   with the 9 patterns over them (DONE, Esc or folding close it); a head
+//   without them draws them small.
 // - Rate MOD (issue #305, ADR 0348): on TREMOLO and AUTOPAN the Rate tile
 //   picks the modulator (M9 over STEP, OFF or EMPTY); Shape, Phase and On
 //   Scene Launch dim; at 400 TREMOLO's picture is the modulator's moving
@@ -114,6 +119,7 @@ public:
         paste_add, pick_copy, pick_paste, // issue #231 (ADR 0268): + ADD's PASTE, the picked slot's COPY / PASTE
         key_title, key_option,            // issue #257: a COMP's KEY list, its title and options (SELF, the tracks)
         gate,                             // issue #336: a GATE's light and reduction
+        steps_title, steps_pattern,       // issue #338: over a CHOP's big steps: the title, the patterns
     };
     TfxPart(TrackFxComponent& owner, Kind kind, int index = 0);
 
@@ -155,6 +161,38 @@ private:
     juce::String name_;
     juce::Colour key_colour_;
     bool self_ = true;
+};
+
+// CHOP's 16 steps (issue #338, ADR 0387): one filled where the sound passes,
+// the one sounding green, a mark under each beat, the steps that don't play
+// faint. While a modulator moves PATTERN the pattern playing is lavender and
+// the player's own a strip of the slot's colour along the top. A touch
+// paints at once (on_steps) where the steps are wide enough, else it opens
+// the big ones (on_open). Repaints only the steps that changed.
+class ChopGrid final : public Control {
+public:
+    explicit ChopGrid(int rows);
+
+    void show(const ui::ChopView& view, bool live);
+    [[nodiscard]] const ui::ChopView& shown() const noexcept { return view_; }
+    [[nodiscard]] const ui::ChopGridLayout& grid() const noexcept { return grid_; }
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+
+    std::function<void(std::uint16_t steps)> on_steps; // the player's pattern, painted
+    std::function<void()> on_open;
+
+private:
+    void pointer_down(const juce::MouseEvent& e) override;
+    void pointer_drag(const juce::MouseEvent& e) override;
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+
+    int rows_;
+    ui::ChopGridLayout grid_;
+    ui::ChopPainter painter_;
+    ui::ChopView view_;
+    bool live_ = true;
 };
 
 class TrackFxComponent final : public juce::Component {
@@ -209,6 +247,11 @@ public:
     [[nodiscard]] Control* slot_control(std::size_t slot, std::size_t ctl) const noexcept;
     [[nodiscard]] Control* end_control(ui::EndCtl ctl) const noexcept;
     [[nodiscard]] ChoiceTile& comp_auto() noexcept { return *comp_auto_; }
+    // Issue #338: a slot's CHOP steps, the big ones and their layout; what they show.
+    [[nodiscard]] ChopGrid& chop_grid(std::size_t slot) noexcept { return *chop_grids_[slot % ui::track_fx_slots]; }
+    [[nodiscard]] ChopGrid& big_steps() noexcept { return *big_steps_; }
+    [[nodiscard]] ui::ChopView chop_view(std::size_t slot) const;
+    [[nodiscard]] const ui::TrackFxStepsLayout& steps_layout() const noexcept { return steps_layout_; }
     // Debug (--demo-track-fx): a strip open.
     void show_demo(const ui::TrackFxDemo& demo);
     // Issue #230: Esc ends a pick (true: it did); assign mode on ends it and
@@ -279,6 +322,7 @@ private:
         ui::Rect rect;
         std::string action;
         int pick = -1; // issue #230: a slot's name, learning, picks it too
+        std::function<void()> open = {}; // issue #338: not a target; learning, it opens or closes the big steps
     };
 
     // Issue #305: "M9 STEP" on Rate MOD, else the Rate Mode's number ("" without one).
@@ -300,6 +344,9 @@ private:
     void update_pan_dots(double now_ms);
     // A head outside its full slot (the peek, the folded row, the strips).
     void paint_gate(juce::Graphics& g, juce::Rectangle<int> r, std::size_t slot) const; // issue #336
+    // Issue #338: the player's steps of a slot's CHOP set; its big steps opened.
+    void set_steps(std::size_t slot, std::uint16_t steps);
+    void open_steps(std::size_t slot);
     void paint_head(juce::Graphics& g, juce::Rectangle<int> r, std::size_t slot, bool selected,
                     const juce::String& flash) const;
     void toggle_on(std::size_t slot);
@@ -423,6 +470,14 @@ private:
     // Issue #257: the KEY list (title, COMP's 17 options, GATE's 18; CANCEL is + ADD's),
     // its layout, and the row when no track_list is given.
     std::unique_ptr<TfxPart> key_title_;
+    // Issue #338: the slots' CHOP steps, the big ones with their patterns, the
+    // demo's made-up steps.
+    std::array<std::unique_ptr<ChopGrid>, ui::track_fx_slots> chop_grids_;
+    std::unique_ptr<TfxPart> steps_title_;
+    std::array<std::unique_ptr<TfxPart>, ui::chop_pattern_count> steps_patterns_;
+    std::unique_ptr<ChopGrid> big_steps_;
+    ui::TrackFxStepsLayout steps_layout_;
+    std::vector<ui::TrackFxDemo::ChopStep> demo_chops_;
     std::array<std::unique_ptr<TfxPart>, ui::fx_key_option_count> key_options_;
     ui::TrackFxKeyLayout key_layout_;
     mutable std::optional<ui::TrackList> own_row_;

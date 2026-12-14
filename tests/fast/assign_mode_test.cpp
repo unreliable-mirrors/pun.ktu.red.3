@@ -10,6 +10,7 @@
 #include "support/offline_render.hpp"
 #include "support/test_samples.hpp"
 
+#include <pun/engine/chop_effect.hpp>
 #include <pun/engine/comp_effect.hpp>
 #include <pun/engine/gate_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
@@ -339,6 +340,28 @@ TEST_CASE("assign mode: GATE's tiles, KEY HPF and Mix are targets; its KEY is no
     }
     CHECK_FALSE(r.target("trackfx_fx2_key"));
     CHECK_FALSE(r.target("trackfx_fx2_ratio")); // COMP's
+}
+
+TEST_CASE("assign mode: CHOP's tiles and Mix are targets, its steps are not; RATE and PATTERN snap to their choices",
+          "[ui][assign]")
+{
+    // Issue #338 (ADR 0387).
+    Rig r;
+    REQUIRE(r.model->set_track_fx(0, 1, e::EffectType::chop));
+    r.frame();
+    using C = e::ChopEffect;
+    const std::pair<const char*, std::size_t> tiles[] = {
+        {"trackfx_fx2_rate", C::rate},   {"trackfx_fx2_pattern", C::pattern}, {"trackfx_fx2_depth", C::depth},
+        {"trackfx_fx2_swing", C::swing}, {"trackfx_fx2_smooth", C::smooth},   {"trackfx_fx2_mix", e::track_fx_mix_param}};
+    for (const auto& [name, param] : tiles) {
+        INFO(name);
+        const auto t = r.target(name);
+        REQUIRE(t);
+        CHECK(*t == e::track_fx_address(0, 1, param));
+        CHECK(r.engine.mod_target_spec(*t) != nullptr); // the engine takes it
+    }
+    CHECK_FALSE(r.target("trackfx_fx2_step_05"));
+    CHECK_FALSE(r.target("trackfx_fx2_thresh")); // GATE's
 }
 
 TEST_CASE("assign mode: MIDI FX knobs map to their parameter; choices and taps have none", "[ui][assign]")

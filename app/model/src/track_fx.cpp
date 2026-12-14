@@ -24,6 +24,7 @@ namespace {
 
 using engine::AutopanEffect;
 using engine::BitcrusherEffect;
+using engine::ChopEffect;
 using engine::CompEffect;
 using engine::CompParam;
 using engine::DelayEffect;
@@ -470,6 +471,60 @@ float gate_value(const FxSlotStatus& s, std::size_t p)
     return std::clamp(param_or(s, p, spec.def), spec.min, spec.max);
 }
 
+// CHOP (issue #338, ADR 0369 / 0387): one row of tiles under its 16 steps, by
+// how much they are played: RATE PATTERN DEPTH (and SWING where four fit, a
+// 256 px slot); SMOOTH and Mix at 400. RATE, DEPTH and Mix keep TREMOLO's keys.
+constexpr std::array<TfxCtlSpec, 6> chop_ctls{{
+    {"rate", "Rate", K::tile, false},
+    {"pattern", "Pattern", K::tile, false, "Pat"},
+    {"depth", "Depth", K::tile, false},
+    {"swing", "Swing", K::tile, false},
+    {"smooth", "Smooth", K::tile, true, "Smth"},
+    {"mix", "Mix", K::tile, true},
+}};
+constexpr std::array<std::size_t, 5> chop_params{ChopEffect::rate, ChopEffect::pattern, ChopEffect::depth,
+                                                 ChopEffect::swing, ChopEffect::smooth}; // by chop_ctls, before Mix
+
+// A CHOP control's parameter (all but Mix), or none.
+std::optional<std::size_t> chop_param(const FxSlotStatus& slot, std::size_t ctl) noexcept
+{
+    if (slot.type != EffectType::chop || ctl >= chop_params.size()) {
+        return std::nullopt;
+    }
+    return chop_params[ctl];
+}
+
+// RATE and PATTERN by index, DEPTH and SWING in %, SMOOTH in ms.
+ValueSpec chop_spec(std::size_t p)
+{
+    using C = ChopEffect;
+    switch (p) {
+    case C::rate:
+        return ValueSpec{0.0f, static_cast<float>(C::rate_count - 1), static_cast<float>(C::default_rate), 0, Curve::linear, ""};
+    case C::pattern:
+        return ValueSpec{0.0f, static_cast<float>(C::pattern_count - 1), static_cast<float>(C::default_pattern), 0,
+                         Curve::linear, ""};
+    case C::swing: return ValueSpec{0.0f, C::max_swing * 100.0f, 0.0f, 0, Curve::linear, "%"};
+    case C::smooth: return ValueSpec{C::min_smooth_ms, C::max_smooth_ms, C::default_smooth_ms, 1, Curve::exponential, "MS"};
+    default: break;
+    }
+    return ValueSpec{0.0f, 100.0f, C::default_depth * 100.0f, 0, Curve::linear, "%"};
+}
+
+// A CHOP slot's parameter in its tile's units, clamped, or its default (NaN).
+float chop_value(const FxSlotStatus& s, std::size_t p)
+{
+    if (p == ChopEffect::rate) {
+        return static_cast<float>(ChopEffect::rate_of(s.params));
+    }
+    if (p == ChopEffect::pattern) {
+        return static_cast<float>(ChopEffect::pattern_of(s.params));
+    }
+    const auto spec = chop_spec(p);
+    const float scale = p == ChopEffect::smooth ? 1.0f : 100.0f;
+    return std::clamp(param_or(s, p, spec.def / scale) * scale, spec.min, spec.max);
+}
+
 // In parameter order: LO-FI's control k (before Mix) is its parameter k.
 static_assert(engine::LofiEffect::age == 0 && engine::LofiEffect::drive == 3 && engine::LofiEffect::high_pass == 7);
 
@@ -886,6 +941,7 @@ std::span<const TfxCtlSpec> track_fx_controls(EffectType type) noexcept
     case EffectType::eq: return eq_ctls;           // issue #228
     case EffectType::comp: return comp_ctls;       // issue #257
     case EffectType::gate: return gate_ctls;       // issue #336
+    case EffectType::chop: return chop_ctls;       // issue #338
     default: break;
     }
     return {};
@@ -896,6 +952,10 @@ int track_fx_grid_columns(EffectType type) noexcept
     // EQ (issue #228, ADR 0255): LOW, MID, HIGH over their frequencies.
     // COMP (issue #257): THRESH RATIO KEY over ATTACK RELEASE MIX.
     // GATE (issue #336): THRESH ATTACK HOLD over RELEASE RANGE KEY.
+    // CHOP (issue #338): one row, as many as fit at 44 px.
+    if (type == EffectType::chop) {
+        return 4;
+    }
     return type == EffectType::delay || type == EffectType::reverb || type == EffectType::eq || track_fx_dynamics(type) ? 3 : 0;
 }
 
@@ -1059,6 +1119,9 @@ ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
     if (const auto p = gate_param(slot, ctl); p && *p != GateEffect::key) {
         return gate_spec(*p); // issue #336
     }
+    if (const auto p = chop_param(slot, ctl)) {
+        return chop_spec(*p); // issue #338
+    }
     if (key == "rate" && track_fx_rate_mod(slot)) {
         return rate_source_spec(); // issue #305: M1..M16
     }
@@ -1157,6 +1220,16 @@ std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::si
         case GateEffect::range: return fixed(v, 1) + " DB";
         case GateEffect::hold: return fixed(v, 0) + "MS";
         default: return end_ctl_value_text(*p == GateEffect::attack ? EndCtl::comp_attack : EndCtl::comp_release, v);
+        }
+    }
+    if (const auto p = chop_param(slot, ctl)) { // issue #338: "1/16T", "TRESILLO", "62%", "5.0MS", "12MS"
+        const auto spec = chop_spec(*p);
+        const float v = std::clamp(value, spec.min, spec.max);
+        switch (*p) {
+        case ChopEffect::rate: return ChopEffect::rate_name(static_cast<int>(std::lround(v)));
+        case ChopEffect::pattern: return ChopEffect::pattern_name(static_cast<int>(std::lround(v)));
+        case ChopEffect::smooth: return fixed(v, v < 9.95f ? 1 : 0) + "MS";
+        default: return fixed(v, 0) + "%";
         }
     }
     if (key == "lowpass" || key == "highpass") {
@@ -1275,6 +1348,10 @@ TfxCtlState track_fx_ctl_state(const FxSlotStatus& slot, std::size_t ctl)
         } else {
             s.value = gate_value(slot, *p);
         }
+        return s;
+    }
+    if (const auto p = chop_param(slot, ctl)) { // issue #338
+        s.value = chop_value(slot, *p);
         return s;
     }
     // Issue #305 (ADR 0348): what MOD doesn't use.
@@ -1443,6 +1520,10 @@ TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float va
     if (const auto p = gate_param(slot, ctl); p && *p != GateEffect::key) { // issue #336
         return {{*p, *p == GateEffect::key_hpf && v < key_hpf_snap_hz ? CompEffect::hpf_off_hz : v}};
     }
+    if (const auto p = chop_param(slot, ctl)) { // issue #338: the choices by index
+        const bool choice = *p == ChopEffect::rate || *p == ChopEffect::pattern;
+        return {{*p, choice ? std::round(v) : *p == ChopEffect::smooth ? v : v / 100.0f}};
+    }
     if (key == "rate") {
         if (track_fx_rate_mod(slot)) { // issue #305: the SYNC and FREE rates stay
             return {{rate_source_index, static_cast<float>(rate_source_at(v))}};
@@ -1485,6 +1566,18 @@ TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float va
         return {{FilterEffect::reso, v}};
     }
     return {};
+}
+
+TfxWrites track_fx_set_steps(const FxSlotStatus& slot, std::uint16_t steps)
+{
+    if (slot.type != EffectType::chop || steps == ChopEffect::steps_of(slot.params)) {
+        return {};
+    }
+    TfxWrites out{{ChopEffect::steps, static_cast<float>(steps)}};
+    if (ChopEffect::pattern_of(slot.params) != ChopEffect::pattern_user) {
+        out.emplace_back(ChopEffect::pattern, static_cast<float>(ChopEffect::pattern_user)); // after the steps (ADR 0387)
+    }
+    return out;
 }
 
 std::string track_fx_summary(const FxSlotStatus& s, double sample_rate, const TrackList* row, std::size_t own_track,
@@ -1555,6 +1648,13 @@ std::string track_fx_summary(const FxSlotStatus& s, double sample_rate, const Tr
         text = fixed(gate_value(s, GateEffect::threshold), 1) + " DB" + std::string(dot) + "KEY " +
                fx_key_label(fx_key_shown(s, own_track), row);
         break;
+    case EffectType::chop: { // issue #338: "1/16 · TRANCE", "1/8T · USER · 62%"
+        const float depth = chop_value(s, ChopEffect::depth);
+        text = std::string(ChopEffect::rate_name(ChopEffect::rate_of(s.params))) + std::string(dot) +
+               ChopEffect::pattern_name(ChopEffect::pattern_of(s.params)) +
+               (depth < 99.5f ? std::string(dot) + percent(depth / 100.0f) : std::string());
+        break;
+    }
     case EffectType::pass_through: text = "PASS THROUGH"; break;
     case EffectType::none: break;
     default: break;
@@ -1606,7 +1706,7 @@ std::string lofi_latency_text(double sample_rate)
 TrackFxSlotLook track_fx_slot_look(std::size_t slot, const FxSlotStatus& status, bool bypass,
                                    const std::array<float, 2>& peak, double sample_rate, float gr_db,
                                    const TrackList* row, std::size_t own_track, ModSettingsSpan modulators,
-                                   bool gate_open)
+                                   bool gate_open, const ChopView* chop)
 {
     TrackFxSlotLook l;
     if (status.type == EffectType::none) {
@@ -1626,6 +1726,12 @@ TrackFxSlotLook track_fx_slot_look(std::size_t slot, const FxSlotStatus& status,
         l.gate = !status.on || bypass ? GateLight::off : gate_open ? GateLight::open : GateLight::closed;
         const float range = -gate_value(status, GateEffect::range);
         l.gate_fill = range > 0.0f ? std::clamp(static_cast<float>(l.gr_tenths) / 10.0f / range, 0.0f, 1.0f) : 0.0f;
+    }
+    if (chop != nullptr && status.type == EffectType::chop) { // issue #338
+        l.chop = *chop;
+        if (bypass) {
+            l.chop->step = -1; // the sound passes it by
+        }
     }
     return l;
 }
@@ -1670,7 +1776,7 @@ double log_axis_hz(float x) noexcept
 }
 
 FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tempo_bpm, double sample_rate,
-                           ModSettingsSpan modulators)
+                           ModSettingsSpan modulators, std::uint32_t beats_per_bar)
 {
     FxPicture p;
     points = std::max<std::size_t>(points, 2);
@@ -1928,6 +2034,51 @@ FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tem
                     " MS AFTER";
         break;
     }
+    case EffectType::chop: {
+        // Issue #338: the gain over the pattern's loop, as ChopEffect places
+        // its steps: an edge starts on its step and takes SMOOTH, or the
+        // whole step when that is shorter, along a smoothstep.
+        p.a.clear();
+        p.b.clear();
+        const int rate = ChopEffect::rate_of(s.params);
+        const auto steps = ChopEffect::steps_of(s.params);
+        const int loop = ChopEffect::loop_steps(rate, beats_per_bar);
+        const double step_beats = ChopEffect::rate_beats(rate);
+        const double loop_beats = static_cast<double>(loop) * step_beats;
+        const double swing = static_cast<double>(chop_value(s, ChopEffect::swing)) / 100.0;
+        const double smooth = static_cast<double>(chop_value(s, ChopEffect::smooth)) / 60000.0 * std::max(tempo_bpm, 1.0); // beats
+        const float closed = 1.0f - std::clamp(s.mix, 0.0f, 1.0f) * chop_value(s, ChopEffect::depth) / 100.0f;
+        const auto gain = [&](int step) {
+            return (steps >> (step % ChopEffect::step_count) & 1) != 0 ? 1.0f : closed;
+        };
+        const auto begin = [&](int step) {
+            return (static_cast<double>(step) + (step % 2 == 1 ? swing : 0.0)) * step_beats;
+        };
+        const auto add = [&](double beat, float y) { p.solid.push_back({static_cast<float>(beat / loop_beats), y}); };
+        float from = gain(loop - 1);
+        for (int k = 0; k < loop; ++k) {
+            const double end = k + 1 < loop ? begin(k + 1) : loop_beats;
+            const float to = gain(k);
+            if (to != from) {
+                const double edge = std::min(smooth, end - begin(k));
+                constexpr int parts = 6;
+                for (int i = 0; i <= parts; ++i) {
+                    const float x = static_cast<float>(i) / static_cast<float>(parts);
+                    add(begin(k) + edge * static_cast<double>(x), from + (to - from) * x * x * (3.0f - 2.0f * x));
+                }
+            } else {
+                add(begin(k), to);
+            }
+            add(end, to);
+            from = to;
+        }
+        for (int beat = 1; static_cast<double>(beat) < loop_beats - 1.0e-6; ++beat) {
+            p.grid_x.push_back(static_cast<float>(static_cast<double>(beat) / loop_beats));
+        }
+        const int bars = std::max(1, static_cast<int>(std::lround(loop_beats / static_cast<double>(std::max(beats_per_bar, 1u)))));
+        p.caption = "GAIN" + std::string(dot) + std::to_string(bars) + (bars == 1 ? " BAR" : " BARS");
+        break;
+    }
     default: p.a.clear(); p.b.clear(); break;
     }
     return p;
@@ -2104,10 +2255,15 @@ TrackFxSlotLayout layout_track_fx_slot(Rect slot, EffectType type, BottomHeight 
     // column when every tile still fits.
     const auto main = track_fx_main_count(type);
     // GATE (issue #336): its light and reduction over the tiles, which are 18 px shorter for it.
-    const int light = type == EffectType::gate ? gate_h + 4 : 0;
+    // CHOP (issue #338): its 16 steps there, the tiles in one row under them.
+    const bool is_chop = type == EffectType::chop;
+    const int steps_h = height == BottomHeight::grown ? chop_h_grown : chop_h;
+    const int light = type == EffectType::gate ? gate_h + 4 : is_chop ? steps_h + 4 : 0;
     const int area_y = slot.y + head_h + 4 + light;
-    const int area_h = 2 * (label_h + 44) + 4 + 36 - light; // 164: the 220 px tab's
-    if (light > 0) {
+    const int area_h = is_chop ? label_h + 44 : 2 * (label_h + 44) + 4 + 36 - light; // 164: the 220 px tab's
+    if (is_chop) {
+        l.steps = Rect{slot.x, slot.y + head_h + 4, slot.w, steps_h};
+    } else if (light > 0) {
         l.gate = Rect{slot.x, slot.y + head_h + 4, slot.w, gate_h};
     }
     const int max_rows = (area_h + 4) / (label_h + tile_min + 4);
@@ -2431,6 +2587,43 @@ TrackFxKeyLayout layout_track_fx_key(const TrackFxStripLayout& strip)
     return l;
 }
 
+TrackFxStepsLayout layout_track_fx_steps(const TrackFxLayout& tab)
+{
+    using namespace track_fx;
+    TrackFxStepsLayout l;
+    if (tab.height == BottomHeight::folded) {
+        return l;
+    }
+    const int x = tab.chain.right() + gap;
+    const int w = std::max(0, tab.end.right() - x);
+    const int y = tab.chain.y;
+    const int h = tab.end.h;
+    const int top = tab.height == BottomHeight::grown ? 96 : 68;
+    const int title_w = std::min(150, w / 4);
+    const int done_w = std::min(96, w / 6);
+    l.title = Rect{x, y, title_w, top};
+    l.done = Rect{x + w - done_w, y, done_w, top};
+    const int px = l.title.right() + slot_gap;
+    const int span = l.done.x - slot_gap - px;
+    constexpr int n = static_cast<int>(chop_pattern_count);
+    const int pw = (span - (n - 1) * slot_gap) / n;
+    for (int k = 0; k < n; ++k) {
+        l.patterns[static_cast<std::size_t>(k)] = Rect{px + k * (pw + slot_gap), y, pw, top};
+    }
+    constexpr int tile_h = label_h + 44;
+    const int tiles_y = y + h - tile_h;
+    l.steps = Rect{x, y + top + gap, w, tiles_y - 4 - (y + top + gap)};
+    constexpr int tiles = static_cast<int>(chop_ctls.size()) - 1;
+    const int tile_w = (w - (tiles - 1) * slot_gap) / tiles;
+    int at = 0;
+    for (std::size_t k = 0; k < chop_ctls.size(); ++k) {
+        if (chop_ctls[k].key != "pattern") {
+            l.controls[k] = Rect{x + at++ * (tile_w + slot_gap), tiles_y, tile_w, tile_h};
+        }
+    }
+    return l;
+}
+
 TrackFxSpectrumLayout layout_track_fx_spectrum(const TrackFxLayout& tab)
 {
     using namespace track_fx;
@@ -2509,6 +2702,15 @@ void TrackFxUi::open_key(std::size_t slot) noexcept
 {
     if (slot < track_fx_slots) { // issue #257: validate() closes it unless a COMP or a GATE is there
         mode_ = Mode::key;
+        strip_ = slot;
+        picked_.reset();
+    }
+}
+
+void TrackFxUi::open_steps(std::size_t slot) noexcept
+{
+    if (slot < track_fx_slots) { // issue #338: validate() closes it unless a CHOP is there
+        mode_ = Mode::steps;
         strip_ = slot;
         picked_.reset();
     }
@@ -2606,7 +2808,8 @@ void TrackFxUi::validate(const engine::FxChainStatus& chain) noexcept
     }
     const bool filled = chain.slots[strip_].type != EffectType::none;
     if ((mode_ == Mode::add && filled) || (mode_ != Mode::add && !filled) ||
-        (mode_ == Mode::key && !engine::effect_has_key(chain.slots[strip_].type))) { // issue #257, #336: a COMP's or a GATE's
+        (mode_ == Mode::key && !engine::effect_has_key(chain.slots[strip_].type)) || // issue #257, #336: a COMP's or a GATE's
+        (mode_ == Mode::steps && chain.slots[strip_].type != EffectType::chop)) {      // issue #338
         mode_ = Mode::slots;
     }
 }
@@ -2985,6 +3188,7 @@ std::string track_fx_strip_hint(TrackFxUi::Mode mode, const engine::FxChainStatu
             return "OR TAP A SLOT BELOW: " + track_fx_name(chain.slots[slot].type) + " MOVES THERE (SWAP)";
         }
         return {};
+    case Mode::steps: // issue #338: the title says it
     case Mode::slots: break;
     }
     return {};
@@ -3083,6 +3287,8 @@ std::string track_fx_action_name(const TrackFxAction& a)
     case Kd::move_undo: return std::string(prefix) + "move_undo";
     case Kd::copy: return std::string(prefix) + "copy"; // issue #231: the tab's too
     case Kd::paste: return std::string(prefix) + "paste";
+    case Kd::fx_step: // issue #338
+        return s + "fx" + std::to_string(a.slot + 1) + "_step_" + (a.step < 9 ? "0" : "") + std::to_string(a.step + 1);
     }
     return s;
 }
@@ -3174,6 +3380,13 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
             return std::nullopt; // issue #230: the tab's, never pinned
         }
         a.kind = Kd::fx_pick;
+    } else if (rest.size() == 7 && rest.starts_with("step_")) { // issue #338: step_01 .. step_16
+        const auto step = number(rest.substr(5));
+        if (!step || *step < 1 || *step > chop_steps) {
+            return std::nullopt;
+        }
+        a.kind = Kd::fx_step;
+        a.step = *step - 1;
     } else if (known_key(rest)) {
         a.kind = Kd::fx_control;
         a.key = std::string(rest);
@@ -3341,6 +3554,22 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
         if (name == "gatekey") {
             d.mode = Mode::key;
             d.strip = 1;
+        }
+    } else if (name == "chopfx" || name == "chopsteps" || name == "chopmod") {
+        // Issue #338: TRANCE at 1/16, its third step sounding; steps drawn by
+        // hand at 1/8 with swing; a modulator on PATTERN, at BREAK now; one
+        // OFF at 1/8T (12 of its steps in 4/4).
+        using C = ChopEffect;
+        d.fx = {{0, T::chop}, {1, T::chop}, {2, T::chop}, {3, T::chop}, {4, T::chop}, {5, T::reverb}};
+        d.params = {{0, {C::pattern, 6.0f}},  {1, {C::rate, 0.0f}},     {1, {C::steps, 46425.0f}},
+                    {1, {C::pattern, 0.0f}},  {1, {C::swing, 0.33f}},   {1, {C::depth, 0.8f}},
+                    {1, {C::smooth, 30.0f}},  {2, {C::pattern, 5.0f}},  {3, {C::rate, 1.0f}},
+                    {3, {C::pattern, 3.0f}},  {4, {C::pattern, 8.0f}}};
+        d.off = {3};
+        d.chops = {{0, 2, -1}, {1, 5, -1}, {2, 8, 7}, {4, 9, -1}};
+        if (name != "chopfx") {
+            d.mode = Mode::steps;
+            d.strip = name == "chopsteps" ? 1 : 2;
         }
     } else if (name == "comp") {
         d.fx = {{0, T::distortion}};

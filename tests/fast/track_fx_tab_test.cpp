@@ -20,7 +20,9 @@
 // by the TRACKS row, the head with KEY and GR, the curve, learn, units.
 // GATE (issue #336): its light and 3 x 2 in the order of use, the KEY with
 // DRY first, the read-out in the view state, the picture, learn, units.
+// CHOP (issue #338): its steps over its tiles, editing them, what they show.
 
+#include <pun/engine/chop_effect.hpp>
 #include <pun/engine/comp_effect.hpp>
 #include <pun/engine/gate_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
@@ -180,7 +182,9 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
                 REQUIRE(s.controls.size() == specs.size());
                 for (std::size_t k = 0; k < specs.size(); ++k) {
                     // LO-FI's last tiles move to 400 in a narrow slot (issue #193).
-                    const bool spills = type == EffectType::lofi && l.slots[1].w < 256 && k >= 6;
+                    // So does CHOP's SWING (issue #338).
+                    const bool spills = l.slots[1].w < 256 && ((type == EffectType::lofi && k >= 6) ||
+                                                               (type == EffectType::chop && k == 3));
                     const bool shown =
                         h == BottomHeight::grown ||
                         (h == BottomHeight::normal && (!specs[k].second || specs[k].also_220) && !spills);
@@ -728,11 +732,11 @@ TEST_CASE("track fx: LO-FI in the add strip, its tiles at 1280 and 1920, readout
 {
     using L = pun::engine::LofiEffect;
     // The add strip: LO-FI fifth (AUTOPAN after it, issue #215; DELAY, REVERB: #220; EQ: #228).
-    CHECK(pun::ui::track_fx_addable.size() == 11); // COMP: #257; GATE: #336
+    CHECK(pun::ui::track_fx_addable.size() == 12); // COMP: #257; GATE: #336; CHOP: #338
     CHECK(pun::ui::track_fx_addable[4] == EffectType::lofi);
     CHECK(pun::ui::track_fx_name(EffectType::lofi) == "LO-FI");
     const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, 1000, 72});
-    REQUIRE(add.types.size() == 11);
+    REQUIRE(add.types.size() == 12);
     CHECK(add.types[4].w >= 44);
     CHECK(add.types[4].right() <= add.cancel.x);
 
@@ -1544,7 +1548,7 @@ TEST_CASE("track fx: COMP in the add strip, one 3 x 2 with KEY at every width, r
     // Issue #257 (ADR 0300, 0301).
     using C = pun::engine::CompEffect;
     // The add strip: COMP before GATE (#336), in the dynamics colour, 44 px at least before CANCEL.
-    REQUIRE(pun::ui::track_fx_addable.size() == 11);
+    REQUIRE(pun::ui::track_fx_addable.size() == 12);
     CHECK(pun::ui::track_fx_addable[9] == EffectType::comp);
     CHECK(pun::ui::track_fx_name(EffectType::comp) == "COMP");
     CHECK(pun::ui::track_fx_code(EffectType::comp) == "CMP");
@@ -1868,7 +1872,7 @@ TEST_CASE("track fx: GATE in the add strip, its light over one 3 x 2 at every wi
     using G = pun::engine::GateEffect;
     namespace u = pun::ui;
     const auto gate = slot(EffectType::gate);
-    CHECK(u::track_fx_addable.back() == EffectType::gate);
+    CHECK(u::track_fx_addable[10] == EffectType::gate);
     CHECK(u::track_fx_name(EffectType::gate) == "GATE");
     CHECK(u::track_fx_code(EffectType::gate) == "GTE");
     CHECK(u::track_fx_dynamics(EffectType::gate));
@@ -2100,6 +2104,307 @@ TEST_CASE("track fx: GATE in the add strip, its light over one 3 x 2 at every wi
     CHECK(vs.tracks[1].fx_gr_now_db[1] == 80.0f);
     u::demo_track_fx_state(vs, *u::parse_track_fx_demo("gateopen"), 2, 0.0);
     CHECK(vs.tracks[2].fx_gate_open[1]);
+}
+
+TEST_CASE("track fx: CHOP in the add strip, its 16 steps over its tiles at both sizes and heights, readouts, learn, "
+          "units, demos",
+          "[ui][track_fx][chop]")
+{
+    // Issue #338 (ADR 0369, 0387).
+    using C = pun::engine::ChopEffect;
+    namespace u = pun::ui;
+    const auto chop = slot(EffectType::chop);
+    CHECK(u::track_fx_addable.back() == EffectType::chop);
+    CHECK(u::track_fx_name(EffectType::chop) == "CHOP");
+    CHECK(u::track_fx_code(EffectType::chop) == "CHP");
+    for (const int w : {1096 - 60, 1736 - 60}) {
+        for (const bool paste : {false, true}) {
+            const auto add = u::layout_track_fx_add(Rect{60, 4, w, 72}, paste);
+            REQUIRE(add.types.size() == 12);
+            CHECK(add.types.back().w >= 44);
+            CHECK(add.types.back().right() <= add.cancel.x);
+        }
+    }
+
+    const auto specs = u::track_fx_controls(EffectType::chop);
+    const char* keys[] = {"rate", "pattern", "depth", "swing", "smooth", "mix"};
+    REQUIRE(specs.size() == std::size(keys));
+    for (std::size_t k = 0; k < specs.size(); ++k) {
+        CHECK(specs[k].key == keys[k]);
+        CHECK(specs[k].kind == u::TfxCtlKind::tile);
+    }
+    for (const int width : {1280 - 184, 1920 - 184}) {
+        for (const auto h : {BottomHeight::normal, BottomHeight::grown}) {
+            INFO(width << " " << static_cast<int>(h));
+            const bool wide = width > 1500;
+            const bool grown = h == BottomHeight::grown;
+            const auto l = u::layout_track_fx(width, h);
+            const auto s = u::layout_track_fx_slot(l.slots[0], EffectType::chop, h);
+            CHECK(inside(s.steps, l.slots[0]));
+            CHECK(s.steps.y >= s.head.bottom());
+            const auto g = u::layout_chop_grid(s.steps, 2);
+            CHECK(g.columns == 8);
+            CHECK(g.paint == wide); // at 1280 a touch opens the big ones
+            for (std::size_t k = 0; k < u::chop_steps; ++k) {
+                CHECK(g.cell[k].h >= 44);
+                CHECK(g.cell[k].w >= (wide ? 28 : 14));
+                CHECK(inside(g.cell[k], s.steps));
+                CHECK(inside(g.tick[k], s.steps));
+                CHECK(g.cell[k].y == g.cell[k < 8 ? 0 : 8].y);
+                CHECK((k % 8 == 0 || g.cell[k].x >= g.cell[k - 1].right()));
+            }
+            CHECK(g.cell[8].y >= g.tick[0].bottom());
+            for (std::size_t k = 0; k < specs.size(); ++k) {
+                INFO(keys[k]);
+                const bool shown = grown || k < (wide ? 4u : 3u);
+                CHECK(s.controls[k].empty() == !shown);
+                if (shown) {
+                    CHECK(s.controls[k].w >= 44);
+                    CHECK(s.controls[k].h >= 62);
+                    CHECK(inside(s.controls[k], l.slots[0]));
+                    CHECK_FALSE(overlaps(s.controls[k], s.steps));
+                }
+            }
+            CHECK(s.picture.empty() == !grown);
+            const auto knobs = u::track_fx_knob_controls(width, h, 0, EffectType::chop);
+            REQUIRE(knobs.size() == (grown ? 6u : wide ? 4u : 3u));
+            for (std::size_t k = 0; k < knobs.size(); ++k) {
+                CHECK(knobs[k] == k); // the order of use
+            }
+            CHECK(u::layout_track_fx_slot(l.slots[0], EffectType::gate, h).steps.empty());
+
+            // The big steps: every one a finger wide, the patterns and DONE
+            // over them, all the other tiles under them.
+            const auto b = u::layout_track_fx_steps(l);
+            const auto bg = u::layout_chop_grid(b.steps, 1);
+            CHECK(bg.columns == 16);
+            CHECK(bg.paint);
+            CHECK(bg.cell[15].right() <= l.end.right());
+            for (const auto& c : bg.cell) {
+                CHECK(c.w >= 44);
+                CHECK(c.h >= 44);
+            }
+            for (std::size_t k = 0; k < b.patterns.size(); ++k) {
+                CHECK(b.patterns[k].w >= 64);
+                CHECK(b.patterns[k].h >= 44);
+                CHECK_FALSE(overlaps(b.patterns[k], b.steps));
+                CHECK((k == 0 || b.patterns[k].x > b.patterns[k - 1].right()));
+            }
+            CHECK(b.patterns.back().right() < b.done.x);
+            CHECK(b.done.w >= 64);
+            for (std::size_t k = 0; k < b.controls.size(); ++k) {
+                CHECK(b.controls[k].empty() == (k == 1)); // PATTERN: the row on top
+                if (k != 1) {
+                    CHECK(b.controls[k].w >= 44);
+                    CHECK(b.controls[k].h == 62);
+                    CHECK(b.controls[k].y >= b.steps.bottom());
+                    CHECK(b.controls[k].bottom() <= l.end.bottom());
+                }
+            }
+        }
+        const auto f = u::layout_track_fx(width, BottomHeight::folded);
+        CHECK(u::layout_track_fx_slot(f.slots[0], EffectType::chop, BottomHeight::folded).steps.empty());
+        CHECK(u::layout_track_fx_steps(f).steps.empty());
+    }
+
+    // Ranges, defaults, readouts and writes: the engine's.
+    const auto at_key = [&](const char* k) { return ctl(EffectType::chop, k); };
+    const auto spec_is = [&](const char* k, float min, float max, float def) {
+        INFO(k);
+        const auto s = u::track_fx_ctl_value_spec(chop, at_key(k));
+        CHECK(s.min == Approx(min));
+        CHECK(s.max == Approx(max));
+        CHECK(s.def == Approx(def));
+        CHECK(u::track_fx_ctl_state(chop, at_key(k)).value == Approx(def)); // a new CHOP
+    };
+    spec_is("rate", 0.0f, 5.0f, 2.0f);
+    spec_is("pattern", 0.0f, 8.0f, 1.0f);
+    spec_is("depth", 0.0f, 100.0f, 100.0f);
+    spec_is("swing", 0.0f, 75.0f, 0.0f);
+    spec_is("smooth", 0.5f, 50.0f, 5.0f);
+    spec_is("mix", 0.0f, 100.0f, 100.0f);
+    const auto text = [&](const char* k, float v) { return u::track_fx_value_text(chop, at_key(k), v, 48000.0).value_or("?"); };
+    for (int k = 0; k < C::rate_count; ++k) {
+        CHECK(text("rate", static_cast<float>(k)) == C::rate_name(k));
+    }
+    CHECK(text("rate", 1.6f) == C::rate_name(2)); // between two, the nearest
+    CHECK(text("pattern", 0.0f) == "USER");
+    CHECK(text("pattern", 5.0f) == "TRESILLO");
+    CHECK(text("depth", 62.0f) == "62%");
+    CHECK(text("swing", 33.0f) == "33%");
+    CHECK(text("smooth", 5.0f) == "5.0MS");
+    CHECK(text("smooth", 12.0f) == "12MS");
+    CHECK(u::chop_pattern_short(5) == "TRESI");
+    CHECK(u::chop_pattern_short(0) == "USER");
+    CHECK(u::track_fx_set_value(chop, at_key("rate"), 3.4f) == u::TfxWrites{{C::rate, 3.0f}});
+    CHECK(u::track_fx_set_value(chop, at_key("pattern"), 99.0f) == u::TfxWrites{{C::pattern, 8.0f}});
+    CHECK(u::track_fx_set_value(chop, at_key("depth"), 50.0f) == u::TfxWrites{{C::depth, 0.5f}});
+    CHECK(u::track_fx_set_value(chop, at_key("swing"), 75.0f) == u::TfxWrites{{C::swing, 0.75f}});
+    CHECK(u::track_fx_set_value(chop, at_key("smooth"), 10.0f) == u::TfxWrites{{C::smooth, 10.0f}});
+    CHECK(u::track_fx_set_value(chop, at_key("mix"), 50.0f) == u::TfxWrites{{u::mix_index, 0.5f}});
+
+    // The head.
+    auto s = chop;
+    s.params.values[C::pattern] = 6.0f;
+    CHECK(u::track_fx_summary(s, 48000.0) == "1/16 \xc2\xb7 TRANCE");
+    s.params.values[C::depth] = 0.62f;
+    CHECK(u::track_fx_summary(s, 48000.0) == "1/16 \xc2\xb7 TRANCE \xc2\xb7 62%");
+
+    // MIDI learn: the tiles are values, a step a press, pinned or not.
+    for (const auto* k : keys) {
+        TrackFxAction a{TrackFxAction::Kind::fx_control};
+        a.slot = 1;
+        a.key = k;
+        const auto name = u::track_fx_action_name(a);
+        INFO(name);
+        CHECK(u::parse_track_fx_action(name) == a);
+        CHECK(u::is_track_fx_value_action(name));
+        CHECK(u::app_action_words(name).known);
+    }
+    for (std::size_t k = 0; k < u::chop_steps; ++k) {
+        TrackFxAction a{TrackFxAction::Kind::fx_step};
+        a.slot = 1;
+        a.step = k;
+        const auto name = u::track_fx_action_name(a);
+        INFO(name);
+        CHECK(u::parse_track_fx_action(name) == a);
+        CHECK_FALSE(u::is_track_fx_value_action(name));
+        CHECK(u::app_action_words(name).known);
+        a.track = 2;
+        CHECK(u::parse_track_fx_action(u::track_fx_action_name(a)) == a);
+    }
+    CHECK(u::parse_track_fx_action("trackfx_fx2_step_05")->step == 4);
+    CHECK_FALSE(u::parse_track_fx_action("trackfx_fx2_step_00"));
+    CHECK_FALSE(u::parse_track_fx_action("trackfx_fx2_step_17"));
+    CHECK_FALSE(u::parse_track_fx_action("trackfx_fx2_step_5"));
+
+    // The big steps stay open on a CHOP only; a tap on DONE closes them.
+    pun::engine::FxChainStatus chain;
+    chain.slots[2] = chop;
+    TrackFxUi ui;
+    ui.open_steps(2);
+    ui.validate(chain);
+    CHECK(ui.mode() == TrackFxUi::Mode::steps);
+    CHECK(ui.strip_slot() == 2);
+    ui.back();
+    CHECK(ui.mode() == TrackFxUi::Mode::slots);
+    ui.open_steps(2);
+    chain.slots[2] = slot(EffectType::gate);
+    ui.validate(chain);
+    CHECK(ui.mode() == TrackFxUi::Mode::slots);
+
+    // The demos.
+    REQUIRE(u::parse_track_fx_demo("chopfx"));
+    CHECK(u::parse_track_fx_demo("chopfx")->chops.size() == 4);
+    CHECK(u::parse_track_fx_demo("chopsteps")->mode == TrackFxUi::Mode::steps);
+    CHECK(u::parse_track_fx_demo("chopmod")->strip == 2);
+}
+
+TEST_CASE("track fx: CHOP's steps edited in USER and from a preset, painted with a drag, what they show in 3/4, under "
+          "a modulator and while they play, its picture",
+          "[ui][track_fx][chop]")
+{
+    using C = pun::engine::ChopEffect;
+    namespace u = pun::ui;
+    auto s = slot(EffectType::chop); // PULSE
+    const auto apply = [&](const u::TfxWrites& w) {
+        for (const auto& [param, v] : w) {
+            s.params.values[param] = v;
+        }
+    };
+    // From a preset: its steps with the edit, then PATTERN to USER.
+    const auto pulse = C::preset_steps(1);
+    const auto edited = static_cast<std::uint16_t>(pulse ^ 2u);
+    const auto first = u::track_fx_set_steps(s, edited);
+    CHECK(first == u::TfxWrites{{C::steps, static_cast<float>(edited)}, {C::pattern, 0.0f}});
+    CHECK(u::track_fx_set_steps(s, pulse).empty()); // nothing changed: it stays the preset
+    apply(first);
+    CHECK(C::steps_of(s.params) == edited);
+    CHECK(u::track_fx_summary(s, 48000.0) == "1/16 \xc2\xb7 USER");
+    // In USER: the steps only.
+    CHECK(u::track_fx_set_steps(s, 0xffff) == u::TfxWrites{{C::steps, 65535.0f}});
+    CHECK(u::track_fx_set_steps(s, 0) == u::TfxWrites{{C::steps, 0.0f}});
+    CHECK(u::track_fx_set_steps(slot(EffectType::gate), 3).empty());
+
+    // Painting: the press turns its step over, the drag gives that to every
+    // step it passes, the ones a fast swipe jumps over too.
+    const auto g = u::layout_chop_grid(Rect{0, 0, 960, 60}, 1);
+    const auto x = [&](std::size_t k) { return g.cell[k].x + g.cell[k].w / 2; };
+    u::ChopPainter p;
+    std::uint16_t bits = 0b0000'0000'0000'0100; // step 3 on
+    bits = p.press(g, bits, x(0), 20);
+    CHECK(bits == 0b101);
+    bits = p.drag(g, bits, x(5), 20); // a swipe over 2..6: 3 stays on
+    CHECK(bits == 0b11'1111);
+    bits = p.drag(g, bits, x(5), 20);
+    CHECK(bits == 0b11'1111);
+    p.release();
+    CHECK_FALSE(p.down());
+    bits = p.press(g, bits, x(4), 20); // an on step: off, and so the drag
+    bits = p.drag(g, bits, x(2), 20);
+    CHECK(bits == 0b10'0011);
+    bits = p.drag(g, bits, -50, 20); // past the edge: the first step
+    CHECK(bits == 0b10'0000);
+    p.release();
+    const auto two = u::layout_chop_grid(Rect{0, 0, 256, 98}, 2);
+    CHECK(u::chop_step_at(two, two.cell[11].x + 2, two.cell[11].y + 2) == std::size_t{11});
+    CHECK_FALSE(u::chop_step_at(u::ChopGridLayout{}, 3, 3));
+
+    // What they show: 4/4 at 1/16 all play, a mark each beat; 3/4 12 play.
+    auto v = u::chop_view(s, {3, C::steps_of(s.params)}, 4);
+    CHECK(v.loop == 16);
+    CHECK(v.beat_steps == 4);
+    CHECK(v.step == 3);
+    CHECK_FALSE(v.modulated);
+    CHECK(v.own == edited);
+    CHECK(v.playing == edited);
+    v = u::chop_view(s, {3, 0}, 3);
+    CHECK(v.loop == 12);
+    CHECK(v.used(11));
+    CHECK_FALSE(v.used(12));
+    s.params.values[C::rate] = 3.0f; // 1/16T: 6 a beat
+    CHECK(u::chop_view(s, {}, 4).beat_steps == 6);
+    s.params.values[C::rate] = 1.0f; // 1/8T: 3 a beat, 12 in a bar
+    CHECK(u::chop_view(s, {}, 4).beat_steps == 3);
+    CHECK(u::chop_view(s, {}, 4).loop == 12);
+    s.params.values[C::rate] = 2.0f;
+
+    // Modulated: the pattern playing beside the player's own; RATE's marks.
+    v = u::chop_view(s, {2, C::preset_steps(7)}, 4, 7, 0);
+    CHECK(v.modulated);
+    CHECK(v.pattern == 7);
+    CHECK(v.own == edited);
+    CHECK(v.playing == C::preset_steps(7));
+    CHECK(v.beat_steps == 2); // 1/8
+    // OFF: no step sounds.
+    s.on = false;
+    CHECK(u::chop_view(s, {2, 0}, 4).step == -1);
+    s.on = true;
+    const auto view = u::chop_view(s, {2, C::steps_of(s.params)}, 4);
+    CHECK(u::track_fx_slot_look(0, s, false, {}, 48000.0, 0.0f, nullptr, 0, {}, false, &view).chop->step == 2);
+    CHECK(u::track_fx_slot_look(0, s, true, {}, 48000.0, 0.0f, nullptr, 0, {}, false, &view).chop->step == -1);
+    CHECK_FALSE(u::track_fx_slot_look(0, slot(EffectType::gate), false, {}, 48000.0, 0.0f, nullptr, 0, {}, false, &view).chop);
+
+    // The picture: the gain over a bar, DEPTH deep, off steps low.
+    s.params.values[C::pattern] = 1.0f;
+    s.params.values[C::depth] = 0.6f;
+    const auto pic = u::track_fx_picture(s, 120, 120.0);
+    CHECK(pic.caption == "GAIN \xc2\xb7 1 BAR");
+    CHECK(pic.grid_x.size() == 3);
+    REQUIRE(pic.solid.size() > 16);
+    CHECK(pic.solid.front()[0] == 0.0f);
+    CHECK(pic.solid.back()[0] == Approx(1.0f));
+    float low = 1.0f;
+    float high = 0.0f;
+    for (std::size_t i = 0; i < pic.solid.size(); ++i) {
+        low = std::min(low, pic.solid[i][1]);
+        high = std::max(high, pic.solid[i][1]);
+        CHECK((i == 0 || pic.solid[i][0] >= pic.solid[i - 1][0]));
+    }
+    CHECK(low == Approx(0.4f));
+    CHECK(high == Approx(1.0f));
+    s.params.values[C::rate] = 0.0f; // 1/8: 16 steps are 2 bars
+    CHECK(u::track_fx_picture(s, 120, 120.0).caption == "GAIN \xc2\xb7 2 BARS");
 }
 
 TEST_CASE("track fx: edits through the view model reach the engine; slots stay where they are", "[ui][track_fx]")

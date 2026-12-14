@@ -34,6 +34,7 @@
 #include <pun/engine/fx_chain.hpp>
 #include <pun/engine/mod_matrix.hpp>
 #include <pun/engine/track_compressor.hpp>
+#include <pun/ui/chop_steps.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/view_state.hpp>
@@ -68,17 +69,17 @@ static_assert(track_fx_slots == engine::fx_slot_count);
 [[nodiscard]] std::string track_fx_page_name(std::size_t page);
 
 // The types + ADD offers, in order (the test effect is the utility window's).
-inline constexpr std::array<engine::EffectType, 11> track_fx_addable{
+inline constexpr std::array<engine::EffectType, 12> track_fx_addable{
     engine::EffectType::tremolo, engine::EffectType::distortion, engine::EffectType::bitcrusher,
     engine::EffectType::filter,  engine::EffectType::lofi,       engine::EffectType::autopan,
     engine::EffectType::delay,   engine::EffectType::reverb,     engine::EffectType::eq,
-    engine::EffectType::comp,    engine::EffectType::gate};
-// LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220; EQ: #228; COMP: #257; GATE: #336
+    engine::EffectType::comp,    engine::EffectType::gate,       engine::EffectType::chop};
+// LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220; EQ: #228; COMP: #257; GATE: #336; CHOP: #338
 
-// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "AUTOPAN", "DELAY", "REVERB", "EQ", "COMP", "GATE", "TEST"; "" for none.
+// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "AUTOPAN", "DELAY", "REVERB", "EQ", "COMP", "GATE", "CHOP", "TEST"; "" for none.
 [[nodiscard]] std::string track_fx_name(engine::EffectType type);
 // The three letters of a narrow head (under 110 px; ADR 0248): "TRM", "DST",
-// "CRS", "FLT", "LOF", "PAN", "DLY", "RVB", "EQ", "CMP", "GTE"; "" for none.
+// "CRS", "FLT", "LOF", "PAN", "DLY", "RVB", "EQ", "CMP", "GTE", "CHP"; "" for none.
 [[nodiscard]] std::string track_fx_code(engine::EffectType type);
 // Issue #257 (ADR 0300), #336: a dynamics effect (COMP, GATE), drawn in the dynamics
 // colour (the GR bars' grey) in + ADD and for its GR.
@@ -185,6 +186,10 @@ inline constexpr std::size_t rate_source_index = mix_index + 1;      // 9: the s
 using TfxWrites = std::vector<std::pair<std::size_t, float>>;
 [[nodiscard]] TfxWrites track_fx_set_choice(const engine::FxSlotStatus& slot, std::size_t ctl, int index);
 [[nodiscard]] TfxWrites track_fx_set_value(const engine::FxSlotStatus& slot, std::size_t ctl, float value);
+// Issue #338 (ADR 0387): CHOP's 16 steps, bit k = step k + 1: USER's, and
+// PATTERN to USER after them (a preset edited becomes the player's own).
+// None when the player's pattern is that one already, or it isn't a CHOP.
+[[nodiscard]] TfxWrites track_fx_set_steps(const engine::FxSlotStatus& slot, std::uint16_t steps);
 
 class TrackList; // tracks_row.hpp
 
@@ -231,7 +236,8 @@ struct FxKeyOption {
 // "1/8D · FB 35% · ST" / "375 MS · FB 35% · PING", "2.0 S · PRE 10 MS" /
 // "FROZEN · 2.0 S · PRE 10 MS"; COMP (issue #257) "4.0:1 · -18.0 DB · KEY
 // T03" (no KEY while SELF; `row` names the key track); GATE (issue #336)
-// "-30.0 DB · KEY DRY"; TREMOLO and AUTOPAN
+// "-30.0 DB · KEY DRY"; CHOP (issue #338) "1/16 · TRANCE · 62%" (no DEPTH at
+// 100%); TREMOLO and AUTOPAN
 // on MOD "M9 STEP · 62%" (issue #305); "OFF · ..." when off.
 [[nodiscard]] std::string track_fx_summary(const engine::FxSlotStatus& slot, double sample_rate,
                                            const TrackList* row = nullptr, std::size_t own_track = max_tracks,
@@ -257,13 +263,15 @@ struct TrackFxSlotLook {
     int gr_tenths = 0;
     GateLight gate = GateLight::none;
     float gate_fill = 0.0f;
+    // Issue #338: a CHOP's steps, small on the head (its full slot has them big).
+    std::optional<ChopView> chop;
     friend bool operator==(const TrackFxSlotLook&, const TrackFxSlotLook&) = default;
 };
 [[nodiscard]] TrackFxSlotLook track_fx_slot_look(std::size_t slot, const engine::FxSlotStatus& status, bool bypass,
                                                  const std::array<float, 2>& peak, double sample_rate,
                                                  float gr_db = 0.0f, const TrackList* row = nullptr,
                                                  std::size_t own_track = max_tracks, ModSettingsSpan modulators = {},
-                                                 bool gate_open = false);
+                                                 bool gate_open = false, const ChopView* chop = nullptr);
 
 // LO-FI (issue #193, ADR 0222 / 0225): a band knob's readout from its 0..1
 // value: "OPEN" at 0, else the corner, "640HZ" / "4.2K" (LOW-PASS 20 kHz
@@ -306,7 +314,9 @@ struct TrackFxSlotLook {
 // the 1:1 line; captioned "IN > OUT · KNEE 6.0 DB" plus " · MIX 50%" below
 // 100%. GATE (issue #336): its gain (0 to -80 dB) over time round one hit,
 // ATTACK, HOLD and RELEASE to scale; captioned with the time from the hit's
-// end until it is shut, "GAIN · SHUT 190 MS AFTER".
+// end until it is shut, "GAIN · SHUT 190 MS AFTER". CHOP (issue #338): its
+// gain over the pattern's loop, DEPTH, SWING and SMOOTH to scale, the beats as
+// faint lines; "GAIN · 1 BAR".
 struct FxPicture {
     std::vector<float> a;
     std::vector<float> b;
@@ -328,7 +338,8 @@ struct FxPicture {
 };
 // `sample_rate`: the engine's, for EQ's curve (issue #228).
 [[nodiscard]] FxPicture track_fx_picture(const engine::FxSlotStatus& slot, std::size_t points, double tempo_bpm = 120.0,
-                                         double sample_rate = 48000.0, ModSettingsSpan modulators = {});
+                                         double sample_rate = 48000.0, ModSettingsSpan modulators = {},
+                                         std::uint32_t beats_per_bar = 4);
 // DELAY's repeat time in ms (synced at `tempo_bpm`, or FREE), 1..2000.
 [[nodiscard]] double delay_time_ms(const engine::FxSlotStatus& slot, double tempo_bpm) noexcept;
 // The log axis's x (0..1) of a frequency, 20 Hz .. 20 kHz, clamped; and back.
@@ -387,6 +398,9 @@ inline constexpr int slot_max = 256;   // 0060
 inline constexpr int chain_w = 56;
 inline constexpr int head_h = 44;
 inline constexpr int gate_h = 32;      // a GATE's light and reduction, over its tiles (issue #336)
+// CHOP's steps over its tiles (issue #338): two rows, a step 44 px high at 220 and 57 at 400, its beat marks under it.
+inline constexpr int chop_h = 2 * (44 + chop::tick_room);
+inline constexpr int chop_h_grown = 2 * (57 + chop::tick_room);
 inline constexpr int label_h = 18;     // the label line (0102)
 inline constexpr int tile_min = 44;
 inline constexpr int tile_max = 112;
@@ -434,6 +448,7 @@ struct TrackFxSlotLayout {
     std::vector<Rect> controls; // in track_fx_controls() order; empty where not shown
     Rect picture;               // 400
     Rect gate;                  // a GATE's light and reduction, between the head and the tiles (not folded)
+    Rect steps;                 // a CHOP's steps there (issue #338): layout_chop_grid(steps, 2)
 };
 [[nodiscard]] TrackFxSlotLayout layout_track_fx_slot(Rect slot, engine::EffectType type, BottomHeight height);
 
@@ -524,6 +539,22 @@ struct TrackFxKeyLayout {
 };
 [[nodiscard]] TrackFxKeyLayout layout_track_fx_key(const TrackFxStripLayout& strip);
 
+// A CHOP's big steps (issue #338): across the slots, the peek and the channel
+// end, the whole height. On top the title, the 9 patterns (USER, the presets)
+// and DONE, 44 px wide or more; under them the 16 steps in one row, each 44 px
+// wide or more at 1280; at the bottom all the slot's other tiles in one row
+// (at 1280 x 800, without the 400 px height, the only place for SWING, SMOOTH
+// and Mix). Folded: empty (folding closes it).
+inline constexpr std::size_t chop_pattern_count = static_cast<std::size_t>(engine::ChopEffect::pattern_count);
+struct TrackFxStepsLayout {
+    Rect title;
+    std::array<Rect, chop_pattern_count> patterns{};
+    Rect done;
+    Rect steps; // layout_chop_grid(steps, 1)
+    std::array<Rect, 6> controls{}; // by the control's index; PATTERN's empty (the row on top)
+};
+[[nodiscard]] TrackFxStepsLayout layout_track_fx_steps(const TrackFxLayout& tab);
+
 // VIEW = SPECTRUM (issue #225, ADR 0255): the spectrum in the place of the
 // slots and the peek (about 1236 px at 1920, 690 at 1280), all 8 heads in a
 // row above it (44 px tall at 220, 52 at 400; 82 px wide at 1280, so there
@@ -551,7 +582,9 @@ inline constexpr int spec_tap_w = 56;       // PRE, POST
 class TrackFxUi {
 public:
     // key (issue #257): a COMP's KEY list, opened by a tap on its KEY tile.
-    enum class Mode : std::uint8_t { slots, add, replace, edit, key };
+    // steps (issue #338): a CHOP's big steps and its patterns, opened by a tap on
+    // its PATTERN tile (and on its steps where they are too narrow to paint).
+    enum class Mode : std::uint8_t { slots, add, replace, edit, key, steps };
 
     [[nodiscard]] Mode mode() const noexcept { return mode_; }
     [[nodiscard]] std::size_t strip_slot() const noexcept { return strip_; }
@@ -562,6 +595,7 @@ public:
     void long_press(std::size_t slot) noexcept; // a filled slot: its edit strip
     void replace() noexcept;                    // REPLACE in the edit strip
     void open_key(std::size_t slot) noexcept;   // a COMP's KEY tile: its KEY list (issue #257)
+    void open_steps(std::size_t slot) noexcept; // a CHOP's PATTERN tile: its big steps (issue #338)
     void back() noexcept;                       // CANCEL / DONE
     // After the engine took the change (the page follows the slot):
     void added() noexcept { close_on(strip_); }
@@ -801,11 +835,13 @@ struct TrackFxAction {
         // touched. The tab's, never pinned. move_undo takes back a paste too
         // (its learn name kept; the button reads UNDO).
         copy, paste,
+        fx_step, // issue #338: a press turns CHOP's step `step` over, as a tap on it
     };
     Kind kind = Kind::bypass;
     std::size_t slot = 0;             // fx_on, fx_control
     std::string key;                  // fx_control: track_fx_controls()' key
     EndCtl knob = EndCtl::level;      // end_knob
+    std::size_t step = 0;             // fx_step: 0..15
     std::optional<std::size_t> track; // pinned to this engine track; none: the selected one
     friend bool operator==(const TrackFxAction&, const TrackFxAction&) = default;
 };
@@ -815,7 +851,7 @@ struct TrackFxAction {
 // "trackfx_cue", "trackfx_clip", "trackfx_page", "trackfx_view",
 // "trackfx_spectrum_pre", "trackfx_fx3_pick", "trackfx_move_left",
 // "trackfx_move_right", "trackfx_move_undo", "trackfx_copy",
-// "trackfx_paste"; pinned: "trackfx_t03_fx1_on" (engine track 3, 1-based).
+// "trackfx_paste", "trackfx_fx2_step_05" (1-based); pinned: "trackfx_t03_fx1_on" (engine track 3, 1-based).
 // PAGE, VIEW, PRE / POST, the picks, the moves, UNDO, COPY and PASTE are the
 // tab's, never pinned.
 [[nodiscard]] std::string track_fx_action_name(const TrackFxAction& action);
@@ -866,6 +902,14 @@ struct TrackFxDemo {
     // Issue #257: COMP slots' GR in the view state (slot, dB).
     std::vector<std::pair<std::size_t, float>> fx_gr;
     std::vector<std::size_t> gates_open; // issue #336
+    // Issue #338: CHOP slots' step sounding now, and the pattern a modulator has
+    // PATTERN on (-1: not modulated), made up.
+    struct ChopStep {
+        std::size_t slot = 0;
+        int step = 0;
+        int pattern = -1;
+    };
+    std::vector<ChopStep> chops;
     // Issue #257: the TRACKS row for the demo, named in order (empty: as it is).
     std::vector<std::string> row;
     // Issue #305: modulators in the bank (modulator, settings), their outputs
@@ -891,7 +935,10 @@ struct TrackFxDemo {
 // slot 3's TREMOLO: the note and UNDO); issue #257: compfx (a COMP keyed
 // from engine track 5, KICK_4 on the demo's row of 5, reducing 6.5 dB; a
 // parallel COMP on SELF at Mix 50% with KEY HPF 120 Hz, 3 dB; an EQ),
-// compkey (compfx with slot 1's KEY list open).
+// compkey (compfx with slot 1's KEY list open); issue #338: chopfx (a CHOP on
+// TRANCE, one drawn by hand at 1/8 with swing, one whose PATTERN a modulator
+// moves, one OFF), chopsteps (the second one's big steps), chopmod (the
+// third's).
 [[nodiscard]] std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name);
 // The meters for the demo: slot peaks, the channel's, the last 8 bars, GR, CLIP.
 void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms);

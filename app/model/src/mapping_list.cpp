@@ -139,7 +139,7 @@ constexpr Word parts[] = {
     {"keyhpf", "KEY HPF"}, // issue #257: COMP
     {"rr", "ROUND ROBIN"}, // issue #201: the keymap editor
     {"lo", "LO"}, {"hi", "HI"}, {"key", "KEY"}, {"axis", "AXIS"}, {"zone", "ZONE"}, {"audition", "AUDITION"},
-    {"range", "RANGE"}, {"replace", "REPLACE"}, {"done", "DONE"}, {"view", "VIEW"},
+    {"range", "RANGE"}, {"pattern", "PATTERN"}, {"replace", "REPLACE"}, {"done", "DONE"}, {"view", "VIEW"},
     {"pick", "PICK"}, {"split", "SPLIT"}, {"merge", "MERGE"}, {"delete", "DELETE"}, // issue #202
     {"list", "LIST"}, {"close", "CLOSE"}, {"turn", "TURN"}, {"tracks", "TRACKS"}, // issue #328: a cell's clip list
     {"hear", "HEAR"}, // issue #330: HEAR in the clip list

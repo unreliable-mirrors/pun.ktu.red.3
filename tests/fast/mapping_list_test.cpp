@@ -70,7 +70,7 @@ std::vector<std::string> every_app_action()
     // TRACK FX: every kind, every effect's controls, pinned too.
     {
         using K = u::TrackFxAction::Kind;
-        for (int k = 0; k <= static_cast<int>(K::paste); ++k) { // PAGE, VIEW, PRE / POST (#219, #225), the picks and moves (#230), COPY / PASTE (#231)
+        for (int k = 0; k <= static_cast<int>(K::fx_step); ++k) { // PAGE, VIEW, PRE / POST (#219, #225), the picks and moves (#230), COPY / PASTE (#231), CHOP's steps (#338)
             u::TrackFxAction a;
             a.kind = static_cast<K>(k);
             a.slot = 1;
@@ -85,7 +85,7 @@ std::vector<std::string> every_app_action()
             a.knob = static_cast<u::EndCtl>(c);
             add(u::track_fx_action_name(a));
         }
-        for (int t = 0; t <= static_cast<int>(e::EffectType::gate); ++t) { // LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220; EQ: #228; COMP: #257; GATE: #336
+        for (int t = 0; t <= static_cast<int>(e::EffectType::chop); ++t) { // LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220; EQ: #228; COMP: #257; GATE: #336; CHOP: #338
             for (const auto& spec : u::track_fx_controls(static_cast<e::EffectType>(t))) {
                 u::TrackFxAction a;
                 a.kind = K::fx_control;

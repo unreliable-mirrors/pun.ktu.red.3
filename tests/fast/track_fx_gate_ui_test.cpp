@@ -111,10 +111,10 @@ TEST_CASE("track fx ui: GATE from + ADD, its tiles, the KEY list with DRY first,
         return tab.slot_control(slot, *pun::ui::track_fx_control_index(EffectType::gate, key));
     };
 
-    // + ADD: GATE is the last type.
+    // + ADD: GATE is the last type but CHOP (issue #338).
     tap(tab.part(K::slot, 0));
     REQUIRE(tab.tab_ui().mode() == Mode::add);
-    tap(tab.part(K::pick, static_cast<int>(pun::ui::track_fx_addable.size()) - 1));
+    tap(tab.part(K::pick, static_cast<int>(pun::ui::track_fx_addable.size()) - 2));
     REQUIRE(engine.track_fx(0).slots[0].type == EffectType::gate);
     CHECK(value(0, GateEffect::key) == static_cast<float>(e::fx_key_dry));
 

@@ -3,6 +3,8 @@
 
 #include <pun/ui/mod_brackets.hpp>
 
+#include <pun/engine/chop_effect.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -167,6 +169,13 @@ ModBrackets mod_brackets_of(const ViewModel::ModulatorsView& view, const engine:
                 entries = engine::mod_display_value(address, r.kind, 1.0f);
                 const int playing = view.length[address.slot];
                 length = playing >= 0 ? playing : static_cast<int>(std::lround(t * entries));
+                t = static_cast<float>(*length) / entries;
+            } else if (address.domain == engine::ModDomain::track_fx &&
+                       static_cast<engine::EffectType>(r.kind) == engine::EffectType::chop &&
+                       (address.param == engine::ChopEffect::rate || address.param == engine::ChopEffect::pattern)) {
+                // Issue #338: CHOP's RATE and PATTERN are choices, rounded as the engine rounds them.
+                entries = engine::mod_display_value(address, r.kind, 1.0f);
+                length = static_cast<int>(std::lround(t * entries));
                 t = static_cast<float>(*length) / entries;
             }
             value = mod_control_normal(address, r.kind, spec, *map, t);

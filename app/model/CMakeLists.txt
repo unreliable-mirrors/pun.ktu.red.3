@@ -9,6 +9,7 @@
 
 add_library(ui_model STATIC
     src/assign_mode.cpp
+    src/chop_steps.cpp
     src/clip_bar.cpp
     src/controls.cpp
     src/cpu_monitor.cpp

@@ -7,7 +7,9 @@
 #include "TextCache.h"
 #include "Theme.h"
 
+#include <pun/engine/chop_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
+#include <pun/ui/mod_brackets.hpp>
 #include <pun/ui/rate_source.hpp>
 
 #include <algorithm>
@@ -224,8 +226,8 @@ void draw_picture(juce::Graphics& g, const ui::FxPicture& pic, juce::Rectangle<i
             }
         }
     }
-    if (pic.log_axis) {
-        // EQ (issue #228): the log axis's 100 Hz / 1 kHz / 10 kHz lines. The
+    if (!pic.grid_x.empty()) {
+        // EQ (issue #228): the log axis's 100 Hz / 1 kHz / 10 kHz lines (and CHOP's beats, issue #338). The
         // track's POST spectrum goes here, faint behind the curve (#225).
         g.setColour(theme::dim(c).withMultipliedAlpha(0.6f));
         for (const float x : pic.grid_x) {
@@ -333,6 +335,28 @@ juce::String head_readout(const ui::TrackFxSlotLook& l)
 {
     return str(l.gate != ui::GateLight::none ? ui::gate_light_text(l.gate)
                                              : ui::fx_gr_text(static_cast<float>(l.gr_tenths) / 10.0f));
+}
+
+// CHOP's steps on a head (issue #338): the pattern playing, small, with a
+// mark under the step sounding.
+void mini_steps(juce::Graphics& g, juce::Rectangle<int> r, const ui::ChopView& v, juce::Colour ink)
+{
+    const int n = static_cast<int>(ui::chop_steps);
+    const int pitch = r.getWidth() / n;
+    if (pitch < 2 || r.getHeight() < 4) {
+        return;
+    }
+    const auto bars = r.withTrimmedBottom(3);
+    for (int i = 0; i < n; ++i) {
+        const auto k = static_cast<std::size_t>(i);
+        const int x = r.getX() + i * pitch;
+        g.setColour(ink.withMultipliedAlpha(!v.used(k) ? 0.15f : v.plays(k) ? 1.0f : 0.3f));
+        g.fillRect(x, v.plays(k) ? bars.getY() : bars.getBottom() - 2, pitch - 1, v.plays(k) ? bars.getHeight() : 2);
+        if (i == v.step) {
+            g.setColour(ink);
+            g.fillRect(x - 1, r.getBottom() - 2, pitch + 1, 2);
+        }
+    }
 }
 
 juce::String dot_j()
@@ -468,6 +492,119 @@ void KeyTile::paint(juce::Graphics& g)
 }
 
 // ---------------------------------------------------------------------------
+// ChopGrid (issue #338)
+
+ChopGrid::ChopGrid(int rows) : rows_(rows)
+{
+    setOpaque(true);
+}
+
+void ChopGrid::resized()
+{
+    grid_ = ui::layout_chop_grid({0, 0, getWidth(), getHeight()}, rows_);
+    repaint();
+}
+
+void ChopGrid::show(const ui::ChopView& view, bool live)
+{
+    if (view == view_ && live == live_) {
+        return;
+    }
+    const auto was = view_;
+    const bool all = live != live_ || was.modulated != view.modulated || was.loop != view.loop ||
+                     was.beat_steps != view.beat_steps;
+    view_ = view;
+    live_ = live;
+    if (all) {
+        repaint();
+        return;
+    }
+    for (std::size_t k = 0; k < ui::chop_steps; ++k) {
+        const int i = static_cast<int>(k);
+        if (was.owns(k) != view.owns(k) || was.plays(k) != view.plays(k) || (was.step == i) != (view.step == i)) {
+            repaint(to_juce(grid_.cell[k]));
+        }
+    }
+}
+
+void ChopGrid::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    if (grid_.empty()) {
+        return;
+    }
+    const auto clip = g.getClipBounds();
+    for (std::size_t k = 0; k < ui::chop_steps; ++k) {
+        const auto cell = to_juce(grid_.cell[k]);
+        if (!clip.intersects(cell.getUnion(to_juce(grid_.tick[k])))) {
+            continue;
+        }
+        const bool used = view_.used(k);
+        // A step that is on, one that is off; faint past the loop's end.
+        const auto fill = [&](juce::Rectangle<int> r, juce::Colour c, bool on) {
+            if (on) {
+                g.setColour(c.withMultipliedAlpha(!used ? 0.22f : live_ ? 1.0f : 0.4f));
+                g.fillRect(r);
+            } else {
+                g.setColour(c.withMultipliedAlpha(!used ? 0.15f : live_ ? 0.45f : 0.25f));
+                g.drawRect(r, 1);
+            }
+        };
+        auto body = cell;
+        if (view_.modulated) {
+            // The player's own along the top, the one playing under it.
+            fill(body.removeFromTop(std::max(10, cell.getHeight() / 4)), colour(), view_.owns(k));
+            body.removeFromTop(2);
+        }
+        fill(body, view_.modulated ? theme::lavender : colour(), view_.plays(k));
+        if (view_.step == static_cast<int>(k)) {
+            g.setColour(theme::green);
+            if (view_.plays(k)) {
+                g.fillRect(body);
+            } else {
+                g.drawRect(body, 3);
+            }
+        }
+        if (view_.on_beat(k)) {
+            g.setColour(colour().withMultipliedAlpha(!used ? 0.22f : live_ ? 1.0f : 0.4f));
+            g.fillRect(to_juce(grid_.tick[k]));
+        }
+        if (cell.getWidth() >= ui::chop::wide_w) {
+            g.setFont(theme::font(12.0f));
+            const auto ink = view_.plays(k) && used && live_ ? theme::background : theme::dim(colour());
+            text_cache::draw(g, juce::String(static_cast<int>(k) + 1), body.reduced(5, 4).removeFromTop(14),
+                             juce::Justification::centredLeft, false, ink);
+        }
+    }
+}
+
+void ChopGrid::pointer_down(const juce::MouseEvent& e)
+{
+    if (grid_.paint && on_steps) {
+        on_steps(painter_.press(grid_, view_.own, e.getPosition().x, e.getPosition().y));
+    }
+}
+
+void ChopGrid::pointer_drag(const juce::MouseEvent& e)
+{
+    if (painter_.down() && on_steps) {
+        on_steps(painter_.drag(grid_, view_.own, e.getPosition().x, e.getPosition().y));
+    }
+}
+
+void ChopGrid::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
+{
+    if (painter_.down()) {
+        if (release == ui::PressGesture::Release::drag) {
+            pointer_drag(e); // where it was let go
+        }
+        painter_.release();
+    } else if (release == ui::PressGesture::Release::tap && on_open) {
+        on_open();
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The tab
 
 TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour_(theme::green)
@@ -489,6 +626,11 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
         pictures_[i]->setInterceptsMouseClicks(false, false);
         gates_[i] = make(Kind::gate, static_cast<int>(i)); // issue #336
         gates_[i]->setInterceptsMouseClicks(false, false);
+        chop_grids_[i] = std::make_unique<ChopGrid>(2); // issue #338
+        chop_grids_[i]->set_colour(colour_);
+        chop_grids_[i]->on_steps = [this, i](std::uint16_t steps) { set_steps(i, steps); };
+        chop_grids_[i]->on_open = [this, i] { open_steps(i); };
+        addChildComponent(*chop_grids_[i]);
     }
     page_tile_ = make(Kind::page);
     peek_title_ = make(Kind::peek_title);
@@ -542,6 +684,16 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
     for (std::size_t k = 0; k < key_options_.size(); ++k) {
         key_options_[k] = make(Kind::key_option, static_cast<int>(k));
     }
+    // Issue #338: a CHOP's big steps, the patterns over them.
+    steps_title_ = make(Kind::steps_title);
+    steps_title_->setInterceptsMouseClicks(false, false);
+    for (std::size_t k = 0; k < steps_patterns_.size(); ++k) {
+        steps_patterns_[k] = make(Kind::steps_pattern, static_cast<int>(k));
+    }
+    big_steps_ = std::make_unique<ChopGrid>(1);
+    big_steps_->set_colour(colour_);
+    big_steps_->on_steps = [this](std::uint16_t steps) { set_steps(ui_.strip_slot(), steps); };
+    addChildComponent(*big_steps_);
 
     // The channel end's knobs.
     for (std::size_t c = 0; c < ui::end_ctl_count; ++c) {
@@ -648,6 +800,8 @@ TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
     case Kind::pick_paste: return *pick_paste_;
     case Kind::key_title: return *key_title_; // issue #257
     case Kind::key_option: return *key_options_[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(key_options_.size()) - 1))];
+    case Kind::steps_title: return *steps_title_; // issue #338
+    case Kind::steps_pattern: return *steps_patterns_[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(steps_patterns_.size()) - 1))];
     case Kind::master: break;
     }
     return *master_;
@@ -695,6 +849,10 @@ void TrackFxComponent::set_colour(juce::Colour colour)
     for (auto& k : end_) {
         k->set_colour(colour);
     }
+    for (auto& c : chop_grids_) {
+        c->set_colour(colour); // issue #338
+    }
+    big_steps_->set_colour(colour);
     for (Control* c : std::initializer_list<Control*>{level_folded_.get(), comp_auto_.get(), &strip_.done_button(),
                                                        &strip_.delete_button()}) {
         c->set_colour(colour);
@@ -739,7 +897,10 @@ void TrackFxComponent::show_demo(const ui::TrackFxDemo& demo)
         clipboard_ = ui::TrackFxClip{s, {}};
         demo_paste_ = demo.paste_at;
     }
-    if (demo.mode == Mode::key) {
+    demo_chops_ = demo.chops; // issue #338
+    if (demo.mode == Mode::steps) {
+        ui_.open_steps(demo.strip);
+    } else if (demo.mode == Mode::key) {
         ui_.open_key(demo.strip); // issue #257: a COMP's KEY list
     } else if (demo.mode == Mode::add) {
         ui_.tap_add(demo.strip);
@@ -1028,10 +1189,10 @@ engine::FxSlotStatus TrackFxComponent::picture_slot(std::size_t slot) const
 {
     auto s = view().chain.slots[slot % ui::track_fx_slots];
     const auto& sc = slot_controls_[slot % ui::track_fx_slots];
-    if (s.type != EffectType::eq || sc.type != s.type) {
+    if ((s.type != EffectType::eq && s.type != EffectType::chop) || sc.type != s.type) {
         return s;
     }
-    // EQ (issue #228): the curve follows modulation, each tile's value after
+    // EQ (issue #228), CHOP (issue #338): the curve follows modulation, each tile's value after
     // it as its brackets show it (the bracket driver, ~30 Hz).
     const auto specs = ui::track_fx_controls(s.type);
     for (std::size_t k = 0; k < sc.controls.size() && k < specs.size(); ++k) {
@@ -1139,13 +1300,20 @@ void TrackFxComponent::rebuild_slot(std::size_t slot)
             };
             c = std::move(tile);
         } else {
+            const bool pattern = sc.type == EffectType::chop && s.key == "pattern";
             auto knob = std::make_unique<TileKnob>(str(s.label), ui::track_fx_ctl_value_spec(view().chain.slots[slot], i), 0.0f);
             knob->on_change = [this, slot, i](float value) {
                 write(track(), slot, ui::track_fx_set_value(view().chain.slots[slot], i, value));
                 after_change();
             };
-            knob->set_format([this, slot, i, k = knob.get()](float value) {
+            if (pattern) {
+                knob->on_tap = [this, slot] { open_steps(slot); }; // issue #338
+            }
+            knob->set_format([this, slot, i, pattern, k = knob.get()](float value) {
                 const auto& st = view().chain.slots[slot];
+                if (pattern && k->getWidth() < 56) {
+                    return str(ui::chop_pattern_short(juce::roundToInt(value))); // "TRESI" at 44 px
+                }
                 if (const auto t = ui::track_fx_value_text(st, i, value, view().sample_rate, model_.modulators().settings)) {
                     return str(ui::fit_tile_text(*t, k->getWidth())); // EQ's "+4.5 DB" reads "+4.5" at 44 px
                 }
@@ -1174,14 +1342,15 @@ void TrackFxComponent::apply_layout()
     strip_layout_ = ui::layout_track_fx_strip(layout_);
     const bool folded = height_ == ui::BottomHeight::folded;
     const bool grown = height_ == ui::BottomHeight::grown;
-    if (folded && ui_.mode() == Mode::key) {
-        ui_.back(); // issue #257: no KEY list folded (its tile is not shown)
+    if (folded && (ui_.mode() == Mode::key || ui_.mode() == Mode::steps)) {
+        ui_.back(); // issue #257: no KEY list folded (its tile is not shown), nor big steps (issue #338)
     }
     const auto mode = ui_.mode();
     const bool slots = mode == Mode::slots;
     const bool add = mode == Mode::add || mode == Mode::replace;
     const bool edit = mode == Mode::edit;
     const bool key = mode == Mode::key; // issue #257: a COMP's KEY list
+    const bool steps = mode == Mode::steps; // issue #338: a CHOP's big steps
     // Issue #225: SPECTRUM in the slots' and the peek's place; the end stays.
     const bool spec = slots && !folded && ui_.view() == ui::TrackFxUi::View::spectrum;
     const bool slot_view = slots && !spec;
@@ -1200,6 +1369,8 @@ void TrackFxComponent::apply_layout()
         place(*spec_heads_[i], spec_layout_.heads[i], spec);
     }
 
+    // Issue #338: a CHOP's big steps, the whole height.
+    steps_layout_ = ui::layout_track_fx_steps(layout_);
     for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
         const auto type = v.chain.slots[i].type;
         if (type != slot_controls_[i].type) {
@@ -1217,10 +1388,13 @@ void TrackFxComponent::apply_layout()
         place(*slots_[i], head, slot_view && shown);
         const auto specs = ui::track_fx_controls(type);
         for (std::size_t k = 0; k < sc.controls.size() && k < specs.size(); ++k) {
-            place(*sc.controls[k], sc.layout.controls[k], slot_view && !folded && shown);
+            // Issue #338: a CHOP's tiles under its big steps while they are open.
+            const bool under = steps && i == ui_.strip_slot() && k < steps_layout_.controls.size();
+            const auto& at = under ? steps_layout_.controls[k] : sc.layout.controls[k];
+            place(*sc.controls[k], at, under || (slot_view && !folded && shown));
             // DELAY's and REVERB's tiles (issue #220) go compact only where the
             // label doesn't fit ("Freeze" in a 44 px tile, not in an 81 px one).
-            const int lw = sc.layout.controls[k].w;
+            const int lw = at.w;
             const bool compact =
                 !specs[k].compact.empty() &&
                 (ui::track_fx_grid_columns(type) > 0
@@ -1230,9 +1404,10 @@ void TrackFxComponent::apply_layout()
         }
         place(*pictures_[i], sc.layout.picture, slot_view && grown && filled && shown);
         place(*gates_[i], sc.layout.gate, slot_view && !folded && filled && shown); // issue #336: a GATE's light
+        place(*chop_grids_[i], sc.layout.steps, slot_view && !folded && filled && shown); // issue #338
         // The peek: the hidden page's heads (issue #219).
         place(*peeks_[i], layout_.peek_heads[i], slot_view && !folded);
-        place(*strip_heads_[i], strip_layout_.heads[i], !slots && !key && !folded);
+        place(*strip_heads_[i], strip_layout_.heads[i], !slots && !key && !steps && !folded);
     }
     place(*peek_title_, layout_.peek_title, slot_view && !folded);
     // Issue #231 (ADR 0271): COPY and PASTE over the picked slot's dimmed tiles.
@@ -1264,9 +1439,15 @@ void TrackFxComponent::apply_layout()
     for (std::size_t k = 0; k < key_options_.size(); ++k) {
         place(*key_options_[k], key_layout_.options[k], k < options);
     }
-    place(*cancel_, key ? key_layout_.cancel : add_layout_.cancel, add || key);
-    place(*strip_text_[0], key ? key_layout_.hint : strip_layout_.hint, !slots && !folded);
-    place(*strip_text_[1], strip_layout_.note, !slots && !key && !folded);
+    // Issue #338: CANCEL's button says DONE over the big steps.
+    place(*steps_title_, steps_layout_.title, steps);
+    for (std::size_t k = 0; k < steps_patterns_.size(); ++k) {
+        place(*steps_patterns_[k], steps_layout_.patterns[k], steps);
+    }
+    place(*big_steps_, steps_layout_.steps, steps);
+    place(*cancel_, steps ? steps_layout_.done : key ? key_layout_.cancel : add_layout_.cancel, add || key || steps);
+    place(*strip_text_[0], key ? key_layout_.hint : strip_layout_.hint, !slots && !steps && !folded);
+    place(*strip_text_[1], strip_layout_.note, !slots && !key && !steps && !folded);
     if (edit) {
         const auto slot = ui_.strip_slot();
         strip_.set_target(slot_label(slot, v.chain.slots[slot].type), colour_);
@@ -1331,6 +1512,9 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         if (l.gr) {
             k << "|gr" << l.gr_tenths << static_cast<int>(l.gate); // issue #257: COMP's GR, live; #336: GATE's light
         }
+        if (l.chop) { // issue #338: the steps on the head
+            k << "|st" << static_cast<int>(l.chop->playing) << "," << l.chop->step << "," << l.chop->loop;
+        }
         if (part.kind() == Kind::peek) {
             k << "|" << flash_[i];
         } else if (part.kind() == Kind::slot) {
@@ -1363,6 +1547,10 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         if (s.type == EffectType::delay) {
             k << "|" << model_.state().transport.tempo_bpm; // issue #220: the caption's synced ms
         }
+        if (s.type == EffectType::chop) { // issue #338: the steps exactly; the edges' length, the bars
+            k << "|" << static_cast<int>(engine::ChopEffect::user_steps_of(s.params)) << "|"
+              << model_.state().transport.tempo_bpm << "|" << static_cast<int>(model_.state().transport.beats_per_bar);
+        }
         if (s.type == EffectType::eq) {
             k << "|" << track_label_; // issue #225: "T03 SPECTRUM" in the caption
         }
@@ -1381,8 +1569,18 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
           << "|" << part.index();
         break;
     }
-    case Kind::pick:
-    case Kind::cancel: break;
+    case Kind::steps_title: // issue #338: the slot, its patterns, the one a modulator has it on
+    case Kind::steps_pattern: {
+        const auto slot = ui_.strip_slot() % ui::track_fx_slots;
+        const auto c = chop_view(slot);
+        const auto& params = v.chain.slots[slot].params;
+        k << static_cast<int>(slot) << "|" << part.index() << "|" << c.pattern << (c.modulated ? "m" : "") << "|"
+          << c.loop << "|" << engine::ChopEffect::pattern_of(params) << "|"
+          << static_cast<int>(engine::ChopEffect::user_steps_of(params));
+        break;
+    }
+    case Kind::pick: break;
+    case Kind::cancel: k << (ui_.mode() == Mode::steps ? "done" : "cancel"); break;
     case Kind::add_title: k << static_cast<int>(ui_.mode()) << static_cast<int>(ui_.strip_slot())
                             << static_cast<int>(v.chain.slots[ui_.strip_slot()].type); break;
     case Kind::comp_on: k << (v.comp.on ? 1 : 0) << static_cast<int>(height_); break;
@@ -1432,9 +1630,24 @@ void TrackFxComponent::refresh(bool force)
         // Issue #257: COMP's GR and its KEY by the row's number. GATE's GR
         // (issue #336) is the one now, the moment its light is read.
         const bool gate = v.chain.slots[i].type == EffectType::gate;
+        const auto chop = chop_view(i); // issue #338
         looks_[i] = ui::track_fx_slot_look(i, v.chain.slots[i], v.chain.bypass, tv.fx_peak[i], v.sample_rate,
                                            gate ? tv.fx_gr_now_db[i] : tv.fx_gr_db[i], &tracks, t,
-                                           model_.modulators().settings, tv.fx_gate_open[i]);
+                                           model_.modulators().settings, tv.fx_gate_open[i], &chop);
+        if (chop_grids_[i]->isVisible() && looks_[i].chop) {
+            chop_grids_[i]->show(*looks_[i].chop, looks_[i].on && !looks_[i].bypassed && shown_pick() != i);
+        }
+    }
+    if (const auto& l = looks_[ui_.strip_slot() % ui::track_fx_slots]; big_steps_->isVisible() && l.chop) {
+        big_steps_->show(*l.chop, l.on && !l.bypassed);
+    }
+    for (auto& p : steps_patterns_) {
+        if (p->isVisible()) {
+            p->set_look(look_of(*p));
+        }
+    }
+    if (steps_title_->isVisible()) {
+        steps_title_->set_look(look_of(*steps_title_));
     }
     for (auto& p : key_options_) {
         if (p->isVisible()) {
@@ -1730,6 +1943,11 @@ void TrackFxComponent::part_released(const TfxPart& part, ui::PressGesture::Rele
         }
         break;
     }
+    case Kind::steps_pattern: // issue #338: the pattern; the steps stay open
+        if (ui_.mode() == Mode::steps) {
+            write(t, ui_.strip_slot(), {{engine::ChopEffect::pattern, static_cast<float>(part.index())}});
+        }
+        break;
     case Kind::comp_on: (void)model_.set_track_comp_on(t, !v.comp.on); break;
     case Kind::meter:
     case Kind::clip: model_.clear_track_clip(t); break;
@@ -1901,6 +2119,21 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
             ui::track_fx_page_of(action.slot) != ui_.page()) {
             flash_[action.slot] = str(ui::track_fx_flash_text(view().chain.slots[action.slot], *ctl, view().sample_rate,
                                                                   model_.modulators().settings));
+            flash_until_[action.slot] = std::max(0.0, last_tick_ms_) + 1500.0;
+        }
+        break;
+    }
+    case K::fx_step: {
+        // Issue #338: a learned step turns over, as a tap on it.
+        if (!press || !filled || action.step >= ui::chop_steps || v.chain.slots[action.slot].type != EffectType::chop) {
+            break;
+        }
+        const auto& s = v.chain.slots[action.slot];
+        const unsigned bit = 1u << action.step;
+        const unsigned steps = engine::ChopEffect::steps_of(s.params) ^ bit;
+        write(t, action.slot, ui::track_fx_set_steps(s, static_cast<std::uint16_t>(steps)));
+        if (t == selected && ui::track_fx_page_of(action.slot) != ui_.page()) {
+            flash_[action.slot] = "STEP " + juce::String(static_cast<int>(action.step) + 1) + ((steps & bit) != 0 ? " ON" : " OFF");
             flash_until_[action.slot] = std::max(0.0, last_tick_ms_) + 1500.0;
         }
         break;
@@ -2090,9 +2323,11 @@ std::vector<ui::KnobPanel> TrackFxComponent::knob_panels() const
         return out;
     }
     const bool slot_view = ui_.mode() == Mode::slots && !folded() && !spectrum_shown();
-    const auto height = folded() ? ui::BottomHeight::normal : height_;
     for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
         const auto type = v.chain.slots[i].type;
+        // Issue #338: a CHOP's big steps show all its tiles at every height, as 400 does.
+        const bool steps = ui_.mode() == Mode::steps && !folded() && ui_.strip_slot() == i;
+        const auto height = folded() ? ui::BottomHeight::normal : steps ? ui::BottomHeight::grown : height_;
         if (type == EffectType::none) {
             continue;
         }
@@ -2127,12 +2362,14 @@ std::vector<ui::KnobPanel> TrackFxComponent::knob_panels() const
                       : cache.kinds[k]);
         }
         const auto& r = layout_.slots[i];
-        if (slot_view && !r.empty()) {
-            p.areas.push_back(ui::Rect{r.x - 2, r.y - 2, r.w + 4, r.h + 4}); // in the gap round the slot
+        if (steps || (slot_view && !r.empty())) {
+            const auto& first = steps_layout_.controls.front();
+            p.areas.push_back(steps ? ui::Rect{first.x - 2, first.y - 2, steps_layout_.steps.w + 4, first.h + 4}
+                                    : ui::Rect{r.x - 2, r.y - 2, r.w + 4, r.h + 4}); // in the gap round the slot
             const auto& sc = slot_controls_[i];
             p.control_rects.reserve(cache.ctls.size() + 1);
             // The ON square; not while picked (its arrows are there, issue #230).
-            p.control_rects.push_back(shown_pick() == i ? ui::Rect{} : sc.layout.on);
+            p.control_rects.push_back(steps || shown_pick() == i ? ui::Rect{} : sc.layout.on);
             for (const auto c : cache.ctls) {
                 const auto* ctl = c < sc.controls.size() && sc.type == type ? sc.controls[c].get() : nullptr;
                 const auto b = ctl != nullptr && ctl->isVisible() ? ctl->getBounds() : juce::Rectangle<int>();
@@ -2150,10 +2387,38 @@ std::vector<ui::KnobPanel> TrackFxComponent::knob_panels() const
 void TrackFxComponent::build_hits()
 {
     hits_.clear();
+    using K = ui::TrackFxAction::Kind;
+    // Issue #338: a CHOP's steps as learn targets, and what opens and closes
+    // the big ones while learning.
+    const auto add_steps = [&](const ChopGrid& c, std::size_t slot) {
+        for (std::size_t k = 0; k < ui::chop_steps; ++k) {
+            ui::TrackFxAction a{K::fx_step};
+            a.slot = slot;
+            a.step = k;
+            const auto& r = c.grid().cell[k];
+            hits_.push_back({ui::Rect{r.x + c.getX(), r.y + c.getY(), r.w, r.h}, ui::track_fx_action_name(a)});
+        }
+    };
+    if (ui_.mode() == Mode::steps) {
+        add_steps(*big_steps_, ui_.strip_slot());
+        const auto specs = ui::track_fx_controls(EffectType::chop);
+        for (std::size_t k = 0; k < specs.size() && k < steps_layout_.controls.size(); ++k) {
+            if (!steps_layout_.controls[k].empty()) {
+                ui::TrackFxAction a{K::fx_control};
+                a.slot = ui_.strip_slot();
+                a.key = std::string(specs[k].key);
+                hits_.push_back({steps_layout_.controls[k], ui::track_fx_action_name(a)});
+            }
+        }
+        hits_.push_back({steps_layout_.done, {}, -1, [this] {
+                             ui_.back();
+                             after_change();
+                         }});
+        return;
+    }
     if (ui_.mode() != Mode::slots) {
         return;
     }
-    using K = ui::TrackFxAction::Kind;
     const auto& v = view();
     const auto add = [&](const ui::Rect& r, ui::TrackFxAction a) {
         if (!r.empty()) {
@@ -2209,6 +2474,13 @@ void TrackFxComponent::build_hits()
             add(folded ? ui::track_fx_head_on(layout_.slots[i]) : sl.on, on);
         }
         const auto specs = ui::track_fx_controls(s.type);
+        if (!folded && s.type == EffectType::chop && !picked) { // issue #338
+            if (chop_grids_[i]->grid().paint) {
+                add_steps(*chop_grids_[i], i);
+            } else {
+                hits_.push_back({sl.steps, {}, -1, [this, i] { open_steps(i); }});
+            }
+        }
         if (!folded) {
             for (std::size_t k = 0; k < specs.size() && k < sl.controls.size(); ++k) {
                 ui::TrackFxAction a{K::fx_control};
@@ -2287,11 +2559,13 @@ void TrackFxComponent::apply_learn_mode()
     }
     move_note_->setInterceptsMouseClicks(false, false); // issue #230
     key_title_->setInterceptsMouseClicks(false, false);  // issue #257
+    steps_title_->setInterceptsMouseClicks(false, false); // issue #338
     // Issue #230: the picked slot's tiles take no touches.
     if (const auto p = shown_pick()) {
         for (auto& c : slot_controls_[*p].controls) {
             c->setInterceptsMouseClicks(false, false);
         }
+        chop_grids_[*p]->setInterceptsMouseClicks(false, false); // issue #338
     }
 }
 
@@ -2303,6 +2577,11 @@ void TrackFxComponent::mouseDown(const juce::MouseEvent& e)
     const auto p = e.getPosition();
     for (const auto& h : hits_) {
         if (to_juce(h.rect).contains(p)) {
+            if (h.open) { // issue #338: hits_ is laid out again in it
+                const auto open = h.open;
+                open();
+                return;
+            }
             learn_->select(h.action);
             learn_key_.clear(); // the target frame moves
             if (h.pick >= 0 && !assigning_) {
@@ -2350,6 +2629,9 @@ void TrackFxComponent::paintOverChildren(juce::Graphics& g)
         return;
     }
     for (const auto& h : hits_) {
+        if (h.open) {
+            continue; // issue #338: not a target
+        }
         learn_box(g, to_juce(h.rect), learn_tag(h.action), learn_->marked() == h.action);
     }
 }
@@ -2576,7 +2858,8 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
         const auto ink = s.on && !v.chain.bypass && !picked ? colour_ : theme::dim(colour_);
         // EQ's curve (issue #228) more finely: drawn once per look, as every picture.
         auto pic = ui::track_fx_picture(s, s.type == EffectType::eq ? 192 : 120, model_.state().transport.tempo_bpm,
-                                        v.sample_rate, model_.modulators().settings);
+                                        v.sample_rate, model_.modulators().settings,
+                                        model_.state().transport.beats_per_bar);
         if (s.type == EffectType::eq) {
             pic.caption += " \xc2\xb7 " + track_label_.toStdString() + " SPECTRUM"; // issue #225: faint behind the curve
         }
@@ -2681,7 +2964,53 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
     case Kind::cancel: {
         theme::draw_frame(g, r, colour_);
         g.setFont(theme::font(15.0f));
-        text_cache::draw(g, "CANCEL", r, juce::Justification::centred, false, colour_);
+        text_cache::draw(g, ui_.mode() == Mode::steps ? "DONE" : "CANCEL", r, juce::Justification::centred, false, colour_);
+        break;
+    }
+    case Kind::steps_title: {
+        // Issue #338: the slot, and what the steps show.
+        const auto slot = ui_.strip_slot() % ui::track_fx_slots;
+        const auto c = chop_view(slot);
+        auto a = r.reduced(0, 2);
+        g.setFont(theme::font(16.0f));
+        text_cache::draw_fitted(g, slot_label(slot, v.chain.slots[slot].type), a.removeFromTop(22),
+                                juce::Justification::centredLeft, 1, 0.7f, colour_);
+        const auto text = c.modulated ? "PLAYS " + juce::String(engine::ChopEffect::pattern_name(c.pattern)) +
+                                            ", MODULATED. YOURS ON TOP"
+                          : c.loop < static_cast<int>(ui::chop_steps)
+                              ? "STEPS 1-" + juce::String(c.loop) + " PLAY IN THIS METER AND RATE"
+                              : juce::String("TAP OR DRAG THE STEPS");
+        g.setFont(theme::font(11.0f));
+        text_cache::draw_fitted(g, text, a, juce::Justification::topLeft, 3, 0.7f, c.modulated ? theme::lavender : colour_);
+        break;
+    }
+    case Kind::steps_pattern: {
+        // Issue #338: a pattern's name over its steps; the player's filled,
+        // the one a modulator has it on framed in lavender.
+        const auto slot = ui_.strip_slot() % ui::track_fx_slots;
+        const auto& params = v.chain.slots[slot].params;
+        const bool on = engine::ChopEffect::pattern_of(params) == part.index();
+        if (on) {
+            g.setColour(colour_);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, colour_);
+        }
+        const auto ink = on ? theme::background : colour_;
+        auto c = chop_view(slot);
+        if (c.modulated && c.pattern == part.index()) {
+            g.setColour(theme::lavender);
+            g.drawRect(r, 3);
+        }
+        c.playing = part.index() == engine::ChopEffect::pattern_user ? engine::ChopEffect::user_steps_of(params)
+                                                                      : engine::ChopEffect::preset_steps(part.index());
+        c.step = -1;
+        auto a = r.reduced(5, 8);
+        const int n = static_cast<int>(ui::chop_steps);
+        const auto steps = a.removeFromBottom(std::min(20, a.getHeight() / 3 + 2));
+        mini_steps(g, steps.withSizeKeepingCentre(a.getWidth() / n * n, steps.getHeight()), c, ink);
+        g.setFont(theme::font(15.0f));
+        text_cache::draw_fitted(g, engine::ChopEffect::pattern_name(part.index()), a, juce::Justification::centred, 1, 0.6f, ink);
         break;
     }
     case Kind::gate: paint_gate(g, r, static_cast<std::size_t>(part.index())); break; // issue #336
@@ -2885,8 +3214,13 @@ void TrackFxComponent::paint_head(juce::Graphics& g, juce::Rectangle<int> r, std
         }
         auto body = r.withTrimmedLeft(48).reduced(0, 1);
         g.setFont(theme::font(r.getHeight() >= 80 ? 18.0f : 15.0f));
-        text_cache::draw_fitted(g, str(l.name), body.removeFromTop(r.getHeight() >= 80 ? 21 : 17),
-                                juce::Justification::centredLeft, 1, 0.6f, ink);
+        auto name_row = body.removeFromTop(r.getHeight() >= 80 ? 21 : 17);
+        if (l.chop && !chop_grids_[slot]->isVisible()) {
+            // Issue #338: CHOP's steps beside its name, where its slot isn't shown.
+            mini_steps(g, name_row.removeFromRight(name_row.getWidth() >= 132 ? 64 : 48).withTrimmedBottom(2), *l.chop, ink);
+            name_row.removeFromRight(4);
+        }
+        text_cache::draw_fitted(g, str(l.name), name_row, juce::Justification::centredLeft, 1, 0.6f, ink);
         g.setFont(theme::font(11.0f));
         auto line = body.removeFromTop(14);
         // A GATE's light (issue #336) has its own place over the slot's tiles;
@@ -2928,7 +3262,11 @@ void TrackFxComponent::paint_head(juce::Graphics& g, juce::Rectangle<int> r, std
                                     a.withTrimmedBottom(8), juce::Justification::centredLeft, 1, 0.6f,
                                     l.on ? theme::background : theme::dim(theme::master));
         }
-        meter(a.removeFromBottom(7), text_ink, l.on ? theme::background.withAlpha(0.5f) : theme::dim(colour_).withMultipliedAlpha(0.6f));
+        const auto level = a.removeFromBottom(7);
+        if (l.chop) { // issue #338: its steps between the code and the meter
+            mini_steps(g, a.withTrimmedTop(1).withTrimmedBottom(2), *l.chop, text_ink);
+        }
+        meter(level, text_ink, l.on ? theme::background.withAlpha(0.5f) : theme::dim(colour_).withMultipliedAlpha(0.6f));
     }
     if (flash.isNotEmpty()) {
         g.setColour(theme::lavender);
@@ -3280,8 +3618,8 @@ void TrackFxComponent::learned_pick(std::size_t slot)
 
 bool TrackFxComponent::escape()
 {
-    if (ui_.mode() == Mode::key) {
-        ui_.back(); // issue #257: Esc closes a COMP's KEY list, as CANCEL
+    if (ui_.mode() == Mode::key || ui_.mode() == Mode::steps) {
+        ui_.back(); // issue #257: Esc closes a COMP's KEY list, as CANCEL; a CHOP's big steps (issue #338)
         if (isVisible()) {
             after_change();
         }
@@ -3306,6 +3644,50 @@ void TrackFxComponent::set_assigning(bool on)
         }
     }
     assigning_ = on;
+}
+
+// ---------------------------------------------------------------------------
+// CHOP's steps (issue #338; ADR 0369, 0387)
+
+ui::ChopView TrackFxComponent::chop_view(std::size_t slot) const
+{
+    const auto& v = view();
+    if (slot >= ui::track_fx_slots || v.chain.slots[slot].type != EffectType::chop) {
+        return {};
+    }
+    const auto& s = v.chain.slots[slot];
+    const auto beats = model_.state().transport.beats_per_bar;
+    for (const auto& d : demo_chops_) {
+        if (d.slot == slot) { // made up: no device needed
+            const auto steps = d.pattern >= 0 ? engine::ChopEffect::preset_steps(d.pattern) : engine::ChopEffect::steps_of(s.params);
+            return ui::chop_view(s, {static_cast<std::int8_t>(d.step), steps}, beats,
+                                 d.pattern >= 0 ? std::optional<int>(d.pattern) : std::nullopt);
+        }
+    }
+    // The choice a modulator has RATE and PATTERN on, as their tiles show it.
+    const auto& mods = model_.modulators();
+    const auto playing = [&](std::size_t param, const char* key) -> std::optional<int> {
+        if (mods.readouts.empty()) {
+            return std::nullopt;
+        }
+        const auto spec = ui::track_fx_ctl_value_spec(s, *ui::track_fx_control_index(EffectType::chop, key));
+        return ui::mod_brackets_of(mods, engine::track_fx_address(track(), slot, param), spec).length;
+    };
+    return ui::chop_view(s, model_.track_fx_step(track(), slot), beats, playing(engine::ChopEffect::pattern, "pattern"),
+                         playing(engine::ChopEffect::rate, "rate"));
+}
+
+void TrackFxComponent::set_steps(std::size_t slot, std::uint16_t steps)
+{
+    write(track(), slot, ui::track_fx_set_steps(view().chain.slots[slot % ui::track_fx_slots], steps));
+    after_change();
+}
+
+void TrackFxComponent::open_steps(std::size_t slot)
+{
+    ui_.touched(slot);
+    ui_.open_steps(slot);
+    after_change();
 }
 
 // ---------------------------------------------------------------------------
