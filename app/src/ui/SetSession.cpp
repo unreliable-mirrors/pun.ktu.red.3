@@ -558,17 +558,18 @@ void SetSession::request_quit(std::function<void()> quit)
     handle(flow_.request(ui::SetAction::quit, dirty()));
 }
 
-void SetSession::open_path(const std::filesystem::path& path)
+void SetSession::open_path(const std::filesystem::path& path, std::string note)
 {
     if (opening() || flow_.busy() || choosing_) {
         return;
     }
     open_after_ = path;
+    open_after_note_ = std::move(note);
     recover_next_ = false;
     handle(flow_.request(ui::SetAction::open_recent, dirty()));
 }
 
-bool SetSession::open_from_outside(const std::filesystem::path& path)
+bool SetSession::open_from_outside(const std::filesystem::path& path, std::string note)
 {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) {
@@ -579,7 +580,7 @@ bool SetSession::open_from_outside(const std::filesystem::path& path)
         message("CAN'T OPEN: BUSY", ui::MessageKind::failure);
         return false;
     }
-    open_path(path);
+    open_path(path, std::move(note));
     return true;
 }
 
@@ -664,6 +665,7 @@ void SetSession::run_action(ui::SetAction action)
             start_recover();
         } else {
             start_open(open_after_);
+            open_.extra = std::exchange(open_after_note_, {});
         }
         break;
     case ui::SetAction::quit:
@@ -757,8 +759,10 @@ void SetSession::open_read(platform::SetIo::Done done)
         message("CAN'T OPEN: " + str(done.read.reason), ui::MessageKind::failure); // nothing changed
         return;
     }
+    std::string extra = std::move(open_.extra); // a drop's ignored files (#342)
     start_replace(std::move(*done.read.state), std::move(done.path));
     open_.note = platform::legacy_sends_note(done.read.migrated); // issue #222
+    open_.extra = std::move(extra);
 }
 
 void SetSession::start_replace(engine::SetState state, std::filesystem::path path)
@@ -826,7 +830,11 @@ void SetSession::replace()
     dirty_.mark_clean(mark()); // after the restore: its own changes are the opened set
     const bool recovered = open_.recovered;
     // Issue #222: a 3.0.1 set's sends moved into slots, said after the name.
-    const juce::String note = open_.note.empty() ? juce::String() : str(" \xc2\xb7 " + open_.note);
+    // Issue #342: then a drop's ignored files.
+    juce::String note = open_.note.empty() ? juce::String() : str(" \xc2\xb7 " + open_.note);
+    if (!open_.extra.empty()) {
+        note += str(" \xc2\xb7 " + open_.extra);
+    }
     open_ = Open{};
     if (recovered) {
         // Recovered (#142): unsaved, whatever the mark; the recovery file

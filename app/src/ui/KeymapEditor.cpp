@@ -10,6 +10,7 @@
 #include <pun/engine/trim_snap.hpp>
 #include <pun/platform/app_folders.hpp>
 #include <pun/ui/note_name.hpp>
+#include <pun/ui/set_session.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -958,7 +959,12 @@ void KeymapEditorComponent::poll_load()
 
 bool KeymapEditorComponent::isInterestedInFileDrag(const juce::StringArray& files)
 {
-    return open_ && !files.isEmpty();
+    // Issue #342 (ADR 0371): a drop holding a set is the frame's, which opens
+    // it: JUCE offers the drop to the parents once this says no.
+    const bool set = std::any_of(files.begin(), files.end(), [](const juce::String& f) {
+        return ui::is_set_file(std::filesystem::path(f.toWideCharPointer()));
+    });
+    return open_ && !files.isEmpty() && !set;
 }
 
 void KeymapEditorComponent::filesDropped(const juce::StringArray& files, int x, int y)

@@ -90,6 +90,36 @@ std::filesystem::path default_set_folder(const std::filesystem::path& documents)
 }
 
 // ---------------------------------------------------------------------------
+// Files dropped on the frame
+
+bool is_set_file(const std::filesystem::path& path)
+{
+    const std::string name = filename_of(path);
+    // A name that is only the extension (".punk3") is not a set's.
+    const std::size_t ext = extension_length(name);
+    return ext > 0 && name.size() > ext;
+}
+
+DropRoute route_drop(const std::vector<std::filesystem::path>& files)
+{
+    DropRoute route;
+    const auto set = std::find_if(files.begin(), files.end(), [](const auto& p) { return is_set_file(p); });
+    if (set != files.end()) {
+        route.set = *set;
+        route.ignored = files.size() - 1;
+    }
+    return route;
+}
+
+std::string drop_ignored_note(std::size_t ignored)
+{
+    if (ignored == 0) {
+        return {};
+    }
+    return std::to_string(ignored) + (ignored == 1 ? " OTHER FILE IGNORED" : " OTHER FILES IGNORED");
+}
+
+// ---------------------------------------------------------------------------
 // The set menu and its keys
 
 std::optional<SetCommand> set_shortcut(int key, bool shortcut, bool shift, bool alt) noexcept

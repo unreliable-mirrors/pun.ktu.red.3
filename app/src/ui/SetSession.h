@@ -172,16 +172,18 @@ public:
     void request_quit(std::function<void()> quit);
 
     // Without a chooser (OPEN RECENT #141, tests): through the unsaved box.
-    void open_path(const std::filesystem::path& path);
+    // `note`: said after OPENED <NAME> ("OPENED GIG · <note>") if it opens.
+    void open_path(const std::filesystem::path& path, std::string note = {});
     // A set from outside the app (issue #341, ADR 0371): the command line, a
-    // second start handing its file over; later a drop (#342) and the OS's
-    // file association (#343-#345). As OPEN... from the menu: through the
-    // unsaved box, then OPENED <NAME>, or CAN'T OPEN: <reason> in red with
-    // the set as it was. A file that isn't there says CAN'T OPEN: SET NOT
-    // FOUND without asking; while another open, the box or a chooser is
-    // under way it says CAN'T OPEN: BUSY and nothing else happens. True when
-    // the open (or the box) started.
-    bool open_from_outside(const std::filesystem::path& path);
+    // second start handing its file over, a drop on the frame (#342); later
+    // the OS's file association (#343-#345). As OPEN... from the menu:
+    // through the unsaved box, then OPENED <NAME>, or CAN'T OPEN: <reason>
+    // in red with the set as it was. A file that isn't there says CAN'T
+    // OPEN: SET NOT FOUND without asking; while another open, the box or a
+    // chooser is under way it says CAN'T OPEN: BUSY and nothing else
+    // happens. True when the open (or the box) started. `note` as open_path's
+    // (a drop's ignored files, ui::drop_ignored_note).
+    bool open_from_outside(const std::filesystem::path& path, std::string note = {});
     // A save to `path` (with .punk3 added unless it ends in .punk3 or
     // .punset); it becomes the set's file once written.
     void save_to(const std::filesystem::path& path);
@@ -245,6 +247,7 @@ private:
         int idle_ticks = 0;
         bool recovered = false; // RECOVER: the recovery file's set
         std::string note;       // issue #222: what moving a 3.0.1 set's sends did ("": nothing)
+        std::string extra;      // issue #342: open_path's note ("": none)
     };
     struct Writing {
         std::uint64_t ticket = 0;
@@ -308,6 +311,7 @@ private:
     std::uint64_t generation_ = 0; // counts the sets opened (a save of an older one doesn't clean this)
     ui::UnsavedFlow flow_;
     std::filesystem::path open_after_; // OPEN RECENT's file, while the box asks
+    std::string open_after_note_;      // and open_path's note
     std::function<void()> quit_;
     Open open_;
     double now_ms_ = 0.0;

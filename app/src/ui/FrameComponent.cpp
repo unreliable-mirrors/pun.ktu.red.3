@@ -1337,8 +1337,18 @@ void FrameComponent::paint(juce::Graphics& g)
     g.fillAll(theme::background); // under the blocks (the frame has no gutters, 0048 as amended)
 }
 
-void FrameComponent::paintOverChildren(juce::Graphics&)
+void FrameComponent::paintOverChildren(juce::Graphics& g)
 {
+    if (drop_set_) {
+        // Issue #342: a drop holding a set is over the frame; inverted, as a
+        // track's DROP TO LOAD.
+        const auto r = drop_set_banner();
+        g.setColour(theme::lavender);
+        g.fillRect(r);
+        g.setColour(theme::background);
+        g.setFont(theme::font(24.0f));
+        g.drawText(juce::String(std::string(ui::drop_set_text)), r.reduced(12, 0), juce::Justification::centred, true);
+    }
     if (!probes_.empty()) {
         // The top child when it has no probe above it (an overlay moved to the front).
         auto* top = getNumChildComponents() > 0 ? getChildComponent(getNumChildComponents() - 1) : nullptr;
@@ -2948,14 +2958,55 @@ void FrameComponent::show_drop(std::optional<std::size_t> track)
     sound_in_.set_drop(track.has_value() && *track == model_.state().selected);
 }
 
+namespace {
+
+std::vector<std::filesystem::path> drop_paths(const juce::StringArray& files)
+{
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(static_cast<std::size_t>(files.size()));
+    for (const auto& f : files) {
+        paths.emplace_back(juce::File{f}.getFullPathName().toWideCharPointer());
+    }
+    return paths;
+}
+
+} // namespace
+
 bool FrameComponent::isInterestedInFileDrag(const juce::StringArray& files)
 {
     // Any file: one we cannot read is refused with its reason, on the red line.
-    return recent_sounds_ != nullptr && !files.isEmpty();
+    // Issue #342: a set, whenever the sets are there.
+    if (files.isEmpty()) {
+        return false;
+    }
+    return recent_sounds_ != nullptr || (sets_ != nullptr && ui::route_drop(drop_paths(files)).opens_set());
+}
+
+void FrameComponent::show_drop_set(bool on)
+{
+    if (drop_set_ != on) {
+        drop_set_ = on;
+        repaint(drop_set_banner());
+    }
+}
+
+juce::Rectangle<int> FrameComponent::drop_set_banner() const
+{
+    // Issue #342: across the middle of the frame, over the blocks.
+    const int w = std::min(getWidth() - 32, 640);
+    return getLocalBounds().withSizeKeepingCentre(std::max(w, 0), 72);
 }
 
 void FrameComponent::fileDragEnter(const juce::StringArray& files, int x, int y)
 {
+    // Issue #342 (ADR 0371): a set opens, whatever else is in the drop: no
+    // track inverts, the banner says what happens.
+    if (sets_ != nullptr && ui::route_drop(drop_paths(files)).opens_set()) {
+        show_drop(std::nullopt);
+        show_drop_set(true);
+        return;
+    }
+    show_drop_set(false);
     // Issue #245: a pack goes to no track.
     const bool pack = !files.isEmpty() && ui::is_pack_file(std::filesystem::path(files[0].toWideCharPointer()));
     show_drop(pack ? std::nullopt : drop_target(x, y));
@@ -2969,10 +3020,24 @@ void FrameComponent::fileDragMove(const juce::StringArray& files, int x, int y)
 void FrameComponent::fileDragExit(const juce::StringArray&)
 {
     show_drop(std::nullopt);
+    show_drop_set(false);
 }
 
 void FrameComponent::filesDropped(const juce::StringArray& files, int x, int y)
 {
+    show_drop_set(false);
+    // Issue #342 (ADR 0371): a set opens as OPEN... does (the unsaved box
+    // first), wherever it lands; the rest of the drop is ignored, and said.
+    if (sets_ != nullptr) {
+        if (const auto route = ui::route_drop(drop_paths(files)); route.opens_set()) {
+            show_drop(std::nullopt);
+            (void)sets_->open_from_outside(route.set, ui::drop_ignored_note(route.ignored));
+            return;
+        }
+    }
+    if (recent_sounds_ == nullptr) {
+        return;
+    }
     const auto target = drop_target(x, y);
     show_drop(std::nullopt);
     // A GIF is for the visuals (issue #89), wherever it lands.

@@ -16,6 +16,7 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 namespace u = pun::ui;
@@ -59,6 +60,57 @@ TEST_CASE("sets: .punk3 is added when missing, either extension kept when there 
     CHECK(u::with_set_extension({}).empty());
     CHECK(u::default_set_folder(fs::path("C:/Users/me/Documents")) ==
           fs::path("C:/Users/me/Documents") / "pun.ktu.red.3" / "sets");
+}
+
+TEST_CASE("sets: a drop holding a set opens the first set only; without one the files go as before", "[sets][drop]")
+{
+    // Issue #342 (ADR 0371).
+    CHECK(u::is_set_file(fs::path("C:/sets/gig.punk3")));
+    CHECK(u::is_set_file(fs::path("C:/sets/gig.PUNK3")));
+    CHECK(u::is_set_file(fs::path("C:/sets/old.punset")));
+    CHECK(u::is_set_file(fs::path("C:/sets/old.PunSet")));
+    CHECK(u::is_set_file(fs::path("C:/my sets/v1.2 final.punk3")));
+    CHECK_FALSE(u::is_set_file(fs::path("C:/sets/.punk3")));
+    CHECK_FALSE(u::is_set_file(fs::path("C:/packs/basic.punk3pack"))); // an instruments pack
+    CHECK_FALSE(u::is_set_file(fs::path("C:/sets/gig.punk3.wav")));
+    CHECK_FALSE(u::is_set_file(fs::path("C:/sounds/kick.wav")));
+    CHECK_FALSE(u::is_set_file(fs::path("C:/sets/punk3")));
+    CHECK_FALSE(u::is_set_file({}));
+
+    // Sounds, a pack, an instrument, a GIF: no set, the frame's own routing.
+    for (const auto& files : std::vector<std::vector<fs::path>>{
+             {},
+             {"C:/sounds/kick.wav"},
+             {"C:/sounds/kick.wav", "C:/sounds/snare.flac"},
+             {"C:/packs/basic.punk3pack"},
+             {"C:/inst/piano.sfz"},
+             {"C:/gifs/loop.gif"},
+         }) {
+        const auto r = u::route_drop(files);
+        CHECK_FALSE(r.opens_set());
+        CHECK(r.ignored == 0);
+    }
+
+    // A set alone.
+    auto r = u::route_drop({"C:/sets/gig.punk3"});
+    CHECK(r.opens_set());
+    CHECK(r.set == fs::path("C:/sets/gig.punk3"));
+    CHECK(r.ignored == 0);
+    CHECK(u::drop_ignored_note(r.ignored).empty());
+
+    // A set among sounds: the set only, wherever it is in the drop.
+    r = u::route_drop({"C:/sounds/kick.wav", "C:/sets/OLD.PUNSET", "C:/sounds/snare.wav"});
+    CHECK(r.set == fs::path("C:/sets/OLD.PUNSET"));
+    CHECK(r.ignored == 2);
+    CHECK(u::drop_ignored_note(r.ignored) == "2 OTHER FILES IGNORED");
+
+    // Several sets: the first; the other set is ignored too.
+    r = u::route_drop({"C:/sets/a.punk3", "C:/sets/b.punk3"});
+    CHECK(r.set == fs::path("C:/sets/a.punk3"));
+    CHECK(r.ignored == 1);
+    CHECK(u::drop_ignored_note(1) == "1 OTHER FILE IGNORED");
+
+    CHECK(u::drop_set_text == "DROP TO OPEN THE SET");
 }
 
 TEST_CASE("sets: Ctrl+N, Ctrl+O, Ctrl+S and Ctrl+Shift+S", "[sets]")

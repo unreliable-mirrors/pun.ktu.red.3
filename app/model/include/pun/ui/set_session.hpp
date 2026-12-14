@@ -30,11 +30,13 @@
 #include <pun/ui/tracks_row.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace pun::ui {
 
@@ -58,6 +60,32 @@ inline constexpr std::string_view untitled_set = "UNTITLED";
 inline constexpr std::string_view open_set_filter = "*.punk3;*.punset";
 // Documents\pun.ktu.red.3\sets.
 [[nodiscard]] std::filesystem::path default_set_folder(const std::filesystem::path& documents);
+
+// ---------------------------------------------------------------------------
+// Files dropped on the frame (issue #342, ADR 0371)
+
+// A set file by its name: .punk3 or .punset, any case.
+[[nodiscard]] bool is_set_file(const std::filesystem::path& path);
+
+// What a drop does: a drop holding a set opens the set only (the first, in
+// the drop's order); the other files, sets or sounds, are ignored and the
+// red line says how many. Without a set the files go where they did
+// (sounds, instruments, packs, a GIF: the frame's own routing).
+struct DropRoute {
+    std::filesystem::path set; // empty: no set in the drop
+    std::size_t ignored = 0;   // the other files, when a set opens
+
+    [[nodiscard]] bool opens_set() const noexcept { return !set.empty(); }
+};
+[[nodiscard]] DropRoute route_drop(const std::vector<std::filesystem::path>& files);
+
+// Said after OPENED <NAME> when a drop's other files were ignored: "" for
+// none, "1 OTHER FILE IGNORED", "3 OTHER FILES IGNORED".
+[[nodiscard]] std::string drop_ignored_note(std::size_t ignored);
+
+// The frame's banner while a drop holding a set is over it (sounds show
+// DROP TO LOAD on their track).
+inline constexpr std::string_view drop_set_text = "DROP TO OPEN THE SET";
 
 // ---------------------------------------------------------------------------
 // The set menu and its keys

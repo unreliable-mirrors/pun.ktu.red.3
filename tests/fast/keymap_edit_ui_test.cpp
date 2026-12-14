@@ -98,6 +98,12 @@ TEST_CASE("keymap edit ui: EDIT KEYMAP, select a zone, change Gain, DONE", "[ui]
     CHECK(editor.tiles().size() == 120);
     CHECK(editor.overlaps().empty());
 
+    // A file dropped here is a sample, unless the drop holds a set: that one is
+    // the frame's, which opens it (issue #342).
+    CHECK(editor.isInterestedInFileDrag({"C:/sounds/kick.wav"}));
+    CHECK_FALSE(editor.isInterestedInFileDrag({"C:/sets/gig.punk3"}));
+    CHECK_FALSE(editor.isInterestedInFileDrag({"C:/sounds/kick.wav", "C:/sets/OLD.PUNSET"}));
+
     // A tap on a tile selects its zone.
     const std::size_t target = 4 * 10 + 2; // range 10, the third velocity layer
     const auto t = u::tile_of_zone(editor.tiles(), target);

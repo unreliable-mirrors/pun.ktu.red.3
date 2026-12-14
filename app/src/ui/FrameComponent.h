@@ -282,7 +282,10 @@ public:
     // juce::FileDragAndDropTarget (issue #81): a file over a TRACKS cell loads
     // into that track, anywhere else into the selected one; the target
     // inverts while the file is over it (DROP TO LOAD). Issue #245: a
-    // .punk3pack anywhere installs (no track targeted).
+    // .punk3pack anywhere installs (no track targeted). Issue #342 (ADR
+    // 0371): a drop holding a .punk3 or .punset opens that set (the first;
+    // ui::route_drop), whatever else is in it; DROP TO OPEN THE SET shows
+    // across the frame while it is over.
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
     void fileDragEnter(const juce::StringArray& files, int x, int y) override;
     void fileDragMove(const juce::StringArray& files, int x, int y) override;
@@ -365,6 +368,10 @@ private:
     void poll_recent();
     [[nodiscard]] std::optional<std::size_t> drop_target(int x, int y) const;
     void show_drop(std::optional<std::size_t> track);
+    // Issue #342: the DROP TO OPEN THE SET banner, on or off, and where it shows.
+    void show_drop_set(bool on);
+    [[nodiscard]] juce::Rectangle<int> drop_set_banner() const;
+    bool drop_set_ = false;
 
     platform::RecentSounds* recent_sounds_ = nullptr;
     std::vector<platform::RecentSound> recent_entries_;

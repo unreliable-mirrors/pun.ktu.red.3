@@ -861,3 +861,59 @@ TEST_CASE("set session: a set from outside the app opens as OPEN... does, after 
     CHECK(r.last() == "CAN'T OPEN: NOT A ZIP");
     CHECK(s.path() == gig);
 }
+
+TEST_CASE("set session: a set dropped on the frame opens it, the rest of the drop ignored and said", "[ui][sets][drop]")
+{
+    // Issue #342 (ADR 0371): the frame's filesDropped routes the drop
+    // (ui::route_drop) and opens the set through open_from_outside, with the
+    // ignored files said after OPENED <NAME>.
+    Rig r;
+    auto& s = *r.session;
+    REQUIRE(r.model.set_tempo(124.0));
+    r.next_choice = r.temp.dir / "Friday Gig";
+    s.command(u::SetCommand::save_as);
+    REQUIRE(r.settle());
+    const fs::path gig = r.temp.dir / "Friday Gig.punk3";
+    REQUIRE(fs::is_regular_file(gig));
+    s.command(u::SetCommand::new_set);
+    REQUIRE(r.settle());
+
+    const auto drop = [&s](const std::vector<fs::path>& files) {
+        const auto route = u::route_drop(files);
+        REQUIRE(route.opens_set());
+        return s.open_from_outside(route.set, u::drop_ignored_note(route.ignored));
+    };
+
+    // The set alone: it opens.
+    CHECK(drop({gig}));
+    REQUIRE(r.settle());
+    CHECK(r.last() == "OPENED FRIDAY GIG");
+    CHECK(s.path() == gig);
+    CHECK(r.tempo() == 124.0);
+
+    // With sounds: the set only, and the red line says the rest was ignored.
+    s.command(u::SetCommand::new_set);
+    REQUIRE(r.settle());
+    CHECK(drop({r.temp.dir / "kick.wav", gig, r.temp.dir / "snare.wav"}));
+    REQUIRE(r.settle());
+    CHECK(r.last() == "OPENED FRIDAY GIG \xc2\xb7 2 OTHER FILES IGNORED");
+    CHECK(s.path() == gig);
+
+    // Unsaved changes: the box first; the note survives it.
+    REQUIRE(r.model.set_tempo(90.0));
+    CHECK(drop({gig, r.temp.dir / "other.punk3"}));
+    REQUIRE(s.prompt().asking());
+    s.prompt().press(2); // CANCEL: nothing opens
+    REQUIRE(r.settle());
+    CHECK(r.tempo() == 90.0);
+    CHECK(drop({gig, r.temp.dir / "other.punk3"}));
+    s.prompt().press(1); // DON'T SAVE
+    REQUIRE(r.settle());
+    CHECK(r.last() == "OPENED FRIDAY GIG \xc2\xb7 1 OTHER FILE IGNORED");
+    CHECK(r.tempo() == 124.0);
+
+    // OPEN RECENT afterwards carries no note.
+    s.open_recent(gig);
+    REQUIRE(r.settle());
+    CHECK(r.last() == "OPENED FRIDAY GIG");
+}
