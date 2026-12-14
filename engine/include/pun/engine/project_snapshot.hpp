@@ -160,6 +160,7 @@ struct SamplerSound {
     // Issue #350 (speech_sound.hpp): set (and the oscillator off), B is SPEECH:
     // the sample fields and the keymap are ignored.
     std::shared_ptr<const SpeechSound> speech;
+    SpeechControls speech_controls; // issue #351
 };
 
 // A read-only view of one of a zone's sounds, for the audio thread (no
@@ -278,9 +279,13 @@ struct SamplerZone {
     std::shared_ptr<const Keymap> keymap;
     // SPEECH (issue #350, ADR 0374, speech_sound.hpp): set (and the oscillator
     // off), sound A says words and A's sample fields and keymap are ignored.
-    // B's is b.speech. C3 plays the speech as rendered; the direction, the
-    // tape, the loop and S/E don't apply, GLIDE plays fresh notes.
+    // B's is b.speech. The direction, the tape, the loop and S/E don't apply;
+    // GLIDE plays fresh notes, in TUNE sliding from the last one's pitch.
+    // TUNE (issue #351) sings the key, moved by osc.oct and osc.cents (b.osc's
+    // for B) as an oscillator is, modulated too.
     std::shared_ptr<const SpeechSound> speech;
+    // Read by the voices every block (issue #351): CORRECT.
+    SpeechControls speech_controls;
 };
 
 // The SPEECH the zone's sound in `slot` says, or nullptr (none, or the

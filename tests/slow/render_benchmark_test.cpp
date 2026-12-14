@@ -73,7 +73,9 @@
 // into constant reduction. Every other row runs with both OFF. Gated.
 // Oscillator rows (issue #168; "osc"): cache with every voice a SAW
 // oscillator (ADR 0191) instead of the sample: no resampler, no cache. Gated.
-// SPEECH rows (issue #350; "speech"): cache with every voice a syllable of a
+// SPEECH rows (issue #350, #351; "speech"), two per layout: "speech-tune",
+// MODE TUNE (grains, two octaves up: notes 52-83), and "speech-tape",
+// MODE ROBOT until it has its vocoder (plain reads). Both: cache with every voice a syllable of a
 // SPEECH sound (ADR 0374), its vowel held, instead of the sample: no cache,
 // moved reads, the hold's crossfades. Gated.
 // FM rows (issue #170; "fm"): cache with FM on every voice (ADR 0192: RATIO
@@ -284,6 +286,7 @@ struct Row {
     bool mod = false;         // issue #119: t16-fx with 16 LFOs x 16 targets over the 16 tracks ("mod16")
     bool osc = false;         // issue #168: every voice a SAW oscillator, no sample ("osc")
     bool speech = false;      // issue #350: every voice a held syllable of a SPEECH sound ("speech")
+    bool tune = false;        // issue #351: with speech: MODE TUNE, else ROBOT
     bool fm = false;          // issue #170: cache with FM on every voice ("fm")
     bool glide = false;       // issue #179: c+8 with the live voices GLIDE's, on tracks 1-8 ("glide")
     bool stretch = false;     // issue #188: cache on a BARS sound with KEEP PITCH, its stretched copy playing ("stretch")
@@ -322,7 +325,7 @@ struct Row {
             return "fm";
         }
         if (speech) {
-            return "speech";
+            return tune ? "speech-tune" : "speech-tape";
         }
         if (osc) {
             return "osc";
@@ -397,7 +400,7 @@ struct Row {
         if (rate != 48000.0) {
             return "rates";
         }
-        return keys_label();
+        return speech ? "speech" : keys_label(); // both modes
     }
 };
 
@@ -458,8 +461,9 @@ struct Samples {
                                          pun::test::sine_wave(333.3, rate, frames, 0.02));
     }
 
-    // Four syllables of 0.5 s, mostly vowel, at the speech library's rate (issue #350).
-    [[nodiscard]] std::shared_ptr<const pun::engine::SpeechSound> speech() const
+    // Four syllables of 0.5 s, mostly vowel, at the speech library's rate (issue
+    // #350); a voice of 110 Hz, as the library's.
+    [[nodiscard]] std::shared_ptr<const pun::engine::SpeechSound> speech(bool tune) const
     {
         constexpr double rate = 22050.0;
         constexpr std::int64_t syllable = 11025;
@@ -470,8 +474,9 @@ struct Samples {
         pun::engine::SpeechSettings settings;
         settings.on = true;
         settings.text = "speech";
+        settings.mode = tune ? pun::engine::SpeechMode::tune : pun::engine::SpeechMode::robot;
         return pun::engine::SpeechSound::make(
-            settings, {{settings.text, pun::engine::SpeechAudio::make(pun::test::sine_sample(220.0, rate, 2.0, 0.02), marks)}});
+            settings, {{settings.text, pun::engine::SpeechAudio::make(pun::test::sine_sample(110.0, rate, 2.0, 0.02), marks)}});
     }
 };
 
@@ -607,7 +612,8 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
         s->zone.osc.wave = pun::engine::OscWave::saw;
     }
     if (row.speech) { // issue #350: instead of the sample, no cache
-        s->zone.speech = samples.speech();
+        s->zone.speech = samples.speech(row.tune);
+        s->zone.osc.oct = row.tune ? 2 : 0; // TUNE: notes 52-83, the range that is sung
     }
     if (row.fm) { // issue #170: FM on every voice, the default FM envelope (S 0.3)
         s->zone.fm.ratio = 2.0;
@@ -642,7 +648,7 @@ struct Engines {
     std::unique_ptr<Engine> tracks[2][2];
     // Oscillators (issue #168): one engine per layout, nothing to cache.
     std::unique_ptr<Engine> osc[2];
-    std::unique_ptr<Engine> speech[2]; // issue #350: the same
+    std::unique_ptr<Engine> speech[2][2]; // issue #350: the same; ROBOT, TUNE (issue #351)
     // GLIDE (issue #179): as `pool`, with GLIDE on tracks 1-8.
     std::unique_ptr<Engine> glide[2];
     // KEEP PITCH (issue #188): the stretched copy rendered first, then cached.
@@ -702,7 +708,7 @@ struct Engines {
             return *slot;
         }
         if (row.osc || row.speech) {
-            auto& slot = row.speech ? speech[s] : osc[s];
+            auto& slot = row.speech ? speech[row.tune ? 1 : 0][s] : osc[s];
             if (!slot) {
                 EngineConfig config = pun::test::manual_pitch_cache({}, 0);
                 config.command_capacity = 4096;
@@ -1441,9 +1447,12 @@ std::vector<Row> benchmark_rows()
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().osc = true;
             // SPEECH (issue #350): 64 held syllables, every layout (the sample is
-            // ignored). Gated.
-            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
-            rows.back().speech = true;
+            // ignored), read plain and in TUNE (issue #351). Gated.
+            for (const bool tune : {false, true}) {
+                add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+                rows.back().speech = true;
+                rows.back().tune = tune;
+            }
             // FM (issue #170): cache with FM on every voice, every layout. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().fm = true;
@@ -1728,8 +1737,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "pitch cache (issue #29)\n");
     std::printf("keys:     osc = cache with every voice a SAW oscillator instead of the sample (no cache, no "
                 "resampler; issue #168)\n");
-    std::printf("keys:     speech = cache with every voice a held syllable of a SPEECH sound instead of the sample (no "
-                "cache; issue #350)\n");
+    std::printf("keys:     speech-tape, speech-tune = cache with every voice a held syllable of a SPEECH sound instead of "
+                "the sample (no cache): plain reads (ROBOT until its vocoder), MODE TUNE (issues #350, #351)\n");
     std::printf("keys:     fm = cache with FM on every voice: RATIO 2, AMOUNT 2, FEEDBACK 0.3, the default FM "
                 "envelope (issue #170)\n");
     std::printf("keys:     t16-fx = t16-c with 4 pass-through effects on every track's TRACK FX chain (issue #42)\n");

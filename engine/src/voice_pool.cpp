@@ -34,6 +34,7 @@ VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t liv
     filter_stereo_ = std::make_unique<bool[]>(slots_);
     filter_envs_ = std::make_unique<FilterEnvelope[]>(slots_);
     fm_ = std::make_unique<FmVoice[]>(slots_);
+    speech_grains_ = std::make_unique<SpeechGrains[]>(slots_ * 2);
     for (std::vector<float>& f : fade_in_) {
         f.assign(declick_frames_, 0.0f);
     }
@@ -91,6 +92,8 @@ void VoicePool::reset_zone(Zone& z) noexcept
     z.rewind_per_frame = 0.0;
     z.osc_semitones[0] = z.osc_semitones[1] = 0.0;
     z.base_osc[0] = z.base_osc[1] = 0.0;
+    z.correct_ms[0] = z.correct_ms[1] = 0.0; // issue #351
+    z.correct[0] = z.correct[1] = 1.0;
     z.fm_settings = FmSettings{};
     z.fm_targets = fm_targets(z.fm_settings, sample_rate_);
     z.pitch_env_settings = PitchEnvSettings{}; // issue #333
@@ -232,7 +235,8 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
             p.sample = &speech->sample();
             p.channels = SoundChannels::left; // one signal
             p.shift = static_cast<double>(note) - 60.0; // the root: C3
-            p.rate_scale = std::exp2(p.shift / 12.0);
+            p.tuned = sound.speech->settings().mode == SpeechMode::tune;
+            p.rate_scale = p.tuned ? 1.0 : std::exp2(p.shift / 12.0);
         }
         return p; // not rendered yet, or nothing to say: silent
     }
@@ -441,6 +445,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     set_envelope(zi, zone);
     set_filter(zi, zone);
     set_osc(zi, zone);
+    set_speech(zi, zone); // issue #351
     set_fm(zi, zone);
     set_pitch_env(zi, zone); // issue #333
     // RESUME: where each layer's path is at the key's tape time. The path
@@ -702,6 +707,7 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
     set_envelope(zi, zone);
     set_filter(zi, zone);
     set_osc(zi, zone);
+    set_speech(zi, zone); // issue #351
     set_fm(zi, zone);
     set_pitch_env(zi, zone); // issue #333
     const float level = std::clamp(velocity, 0.0f, 1.0f);
@@ -785,6 +791,13 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         v.shift = p.shift;
         v.source = KeySource::speech;
         v.speech = p.speech;
+        v.tuned = p.tuned;
+        if (v.tuned) {
+            grains_of(v) = SpeechGrains{};
+            if (speech_slide_[layer] > 0) { // issue #351: GLIDE, from legato()
+                start_glide(v, speech_from_[layer] - v.shift, speech_slide_[layer]);
+            }
+        }
         v.position = v.speech.position();
         v.mix = z.mix_target[layer];
         v.velocity = std::min(velocity, 1.0f);
@@ -1076,6 +1089,7 @@ bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owne
                        std::int64_t now) noexcept
 {
     legato_uncached_[0] = legato_uncached_[1] = -1;
+    speech_slide_[0] = speech_slide_[1] = 0;
     if (note > 127 || from > 127 || zi >= zone_count_) {
         return false;
     }
@@ -1084,7 +1098,23 @@ bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owne
         return false;
     }
     // Issue #350: in SPEECH each note says its own syllable: a fresh note.
+    // Issue #351: it slides from the pitch the old one sings now (TUNE).
     if (speech_of(zone, SoundSlot::a) != nullptr || speech_of(zone, SoundSlot::b) != nullptr) {
+        for (std::size_t l = 0; l < 2; ++l) {
+            const Voice* layer = l == 0 ? slots_array_.get() : b_array_.get();
+            const Voice* old = nullptr;
+            for (std::size_t i = 0; i < voices_; ++i) {
+                const Voice& v = layer[i];
+                if (v.source == KeySource::speech && v.tuned && v.note == from && v.zone == zi && v.envelope.held() &&
+                    (old == nullptr || v.start_time >= old->start_time)) {
+                    old = &v;
+                }
+            }
+            if (old != nullptr) {
+                speech_from_[l] = old->shift + glide_offset(*old, old->frames_played);
+                speech_slide_[l] = glide_frames;
+            }
+        }
         return false;
     }
     // Issue #196: a keymap's note may be several zones, each its own slot: a
@@ -1652,6 +1682,23 @@ void VoicePool::set_filter(std::size_t zi, const FilterSettings& filter) noexcep
     z.filter_targets = VoiceFilter::targets(filter, sample_rate_); // the slots glide to it from their next chunk
 }
 
+void VoicePool::set_speech(std::size_t zi, const SamplerZone& zone) noexcept
+{
+    Zone& z = zones_[zi];
+    const double ms[2] = {zone.speech_controls.correct_ms, zone.b.speech_controls.correct_ms};
+    for (std::size_t l = 0; l < 2; ++l) {
+        if (ms[l] == z.correct_ms[l]) {
+            continue;
+        }
+        z.correct_ms[l] = ms[l];
+        // A one-pole; 0 ms: all of it at once; at the maximum: never.
+        z.correct[l] = !(ms[l] > 0.0)                            ? 1.0
+                       : ms[l] >= SpeechControls::max_correct_ms ? 0.0
+                                                                 : 1.0 - std::exp(-static_cast<double>(SpeechGrains::control_frames) /
+                                                                                  (ms[l] * 0.001 * sample_rate_));
+    }
+}
+
 void VoicePool::set_fm(std::size_t zi, const FmSettings& fm) noexcept
 {
     Zone& z = zones_[zi];
@@ -2204,7 +2251,8 @@ void VoicePool::fm_run(std::size_t s, const Zone& z, std::uint32_t frames) noexc
     // The note's frequency: the key, plus A's OCT and cents when A is an
     // oscillator (read per render, as the oscillator's).
     const Voice& a = slots_array_[s];
-    const double note = static_cast<double>(a.note) + (a.source == KeySource::osc ? z.osc_semitones[0] : 0.0);
+    const double note = static_cast<double>(a.note) +
+                        (a.source == KeySource::osc || (a.source == KeySource::speech && a.tuned) ? z.osc_semitones[0] : 0.0);
     const double unit_step = z.fm_targets.ratio * osc_frequency(note) / sample_rate_;
     // GLIDE (ADR 0205): the operator follows the note's slide frame by frame.
     const Voice& g = !a.envelope.idle() ? a : b_array_[s];
@@ -3154,16 +3202,31 @@ std::uint32_t VoicePool::render_source(Voice& v, float* left, float* right, std:
     return render_sample(v, left, right, frames);
 }
 
-// Issue #350. The place of TUNE (issue #351: the reader's pitch from v.note and
-// its glide, its time from the speech's own rate) and, on the result, of ROBOT
-// (issue #352: the vocoder, per slot, with the other layer as its carrier).
+// Issue #350, #351. The place of ROBOT (issue #352): the vocoder on the result,
+// per slot, with the other layer as its carrier.
 std::uint32_t VoicePool::render_speech(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
-    // unit_rate is the whole pitch until TUNE: VARI and the pitch envelope
-    // come with it (apply_vari).
-    const double step = v.rate;
+    return v.tuned ? render_speech_mode<true>(v, left, right, frames) : render_speech_mode<false>(v, left, right, frames);
+}
+
+template <bool Tuned>
+std::uint32_t VoicePool::render_speech_mode(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+{
+    // TUNE: the speech's own speed; VARI and the pitch envelope move the note
+    // sung. ROBOT, for now: rate is the whole pitch, with them (apply_vari).
+    const double step = Tuned ? v.unit_rate : v.rate;
+    [[maybe_unused]] SpeechGrains& grains = grains_of(v);
     const float* fm = fm_mod_ != nullptr ? fm_mod_ + (v.frames_played - fm_base_[v.layer]) : nullptr;
     for (std::uint32_t i = 0; i < frames; ++i) {
+        if constexpr (Tuned) {
+            // Counted from the note on, so it doesn't depend on the blocks.
+            if (const std::int64_t played = v.frames_played + i; played % SpeechGrains::control_frames == 0) {
+                const Zone& z = zones_[v.zone];
+                const double note = 60.0 + v.shift + glide_offset(v, played) + z.osc_semitones[v.layer];
+                v.speech.sing(grains, note, v.vari, z.correct[v.layer], sample_rate_);
+                v.fm_scale = v.sample->sample_rate() / (osc_frequency(note) * v.vari * 2.0 * std::numbers::pi);
+            }
+        }
         const float env = v.speech.done() ? 0.0f : v.envelope.next();
         if (v.speech.done() || v.envelope.idle()) { // said, or released to 0: this frame is silent
             v.envelope.reset();
@@ -3171,12 +3234,16 @@ std::uint32_t VoicePool::render_speech(Voice& v, float* left, float* right, std:
             return i;
         }
         const double offset = fm != nullptr ? static_cast<double>(fm[i]) * v.fm_scale : 0.0;
-        const float s = v.speech.next(sinc_, step, offset) * (env * v.velocity * next_mix(v));
+        const float raw = Tuned ? v.speech.next_tuned(sinc_, grains, step, offset) : v.speech.next(sinc_, step, offset);
+        const float s = raw * (env * v.velocity * next_mix(v));
         left[i] += s;
         right[i] += s;
     }
     v.frames_played += frames;
     v.position = v.speech.position();
+    if (v.glide_len > 0 && v.frames_played >= v.glide_at + static_cast<std::int64_t>(v.glide_len)) {
+        v.glide_len = 0; // on its note now
+    }
     return still_sounding;
 }
 

@@ -428,12 +428,18 @@ juce::DynamicObject* object() { return new juce::DynamicObject(); }
 
 constexpr std::array<const char*, 2> speech_words{"syllables", "phrase"};
 static_assert(static_cast<int>(engine::SpeechWords::phrase) == 1);
+constexpr std::array<const char*, 2> speech_modes{"tune", "robot"}; // issue #351
+static_assert(static_cast<int>(engine::SpeechMode::robot) == 1);
 
 juce::var speech_to_json(const engine::SetSound& s, const std::vector<NamedSample>& names)
 {
     auto* o = object();
     const juce::var keep(o);
     o->setProperty("words", enum_name(s.speech.words, speech_words));
+    o->setProperty("mode", enum_name(s.speech.mode, speech_modes)); // issue #351
+    o->setProperty("correct_ms", s.speech_controls.correct_ms);
+    o->setProperty("oct", s.osc.oct);
+    o->setProperty("cents", s.osc.cents);
     o->setProperty("voice", juce::String::fromUTF8(s.speech.voice.c_str()));
     o->setProperty("language", juce::String::fromUTF8(s.speech.language.c_str()));
     o->setProperty("words_per_minute", s.speech.words_per_minute);
@@ -465,10 +471,15 @@ juce::var speech_to_json(const engine::SetSound& s, const std::vector<NamedSampl
     return keep;
 }
 
-void speech_from_json(const juce::var& o, engine::SpeechSettings& s)
+void speech_from_json(const juce::var& o, engine::SetSound& sound)
 {
+    engine::SpeechSettings& s = sound.speech;
     s.on = true;
     s.words = enum_or(o, "words", speech_words, s.words);
+    s.mode = enum_or(o, "mode", speech_modes, s.mode); // issue #351
+    sound.speech_controls.correct_ms = number_or(o, "correct_ms", sound.speech_controls.correct_ms);
+    sound.osc.oct = static_cast<int>(std::clamp<std::int64_t>(int_or(o, "oct", sound.osc.oct), -100, 100));
+    sound.osc.cents = number_or(o, "cents", sound.osc.cents);
     const auto string = [&o](const char* name, std::string& out) {
         if (o[name].isString()) {
             out = o[name].toString().toStdString();
@@ -645,7 +656,7 @@ void sound_from_json(const juce::var& o, engine::SetSound& s)
         s.osc.free = bool_or(osc, "free", s.osc.free);
     }
     if (const juce::var& speech = o["speech"]; speech.isObject()) { // issue #350: the renders come from the refs
-        speech_from_json(speech, s.speech);
+        speech_from_json(speech, s);
     }
     if (const auto* zones = o["keymap"].getArray()) { // issue #196: the samples come from the refs
         s.keymap.clear();

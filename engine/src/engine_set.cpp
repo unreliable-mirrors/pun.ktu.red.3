@@ -47,11 +47,17 @@ void clamp_sound(SetSound& s) noexcept
     }
     // Issue #350: SPEECH holds only its settings and renders, as the engine does.
     if (const auto speech = SpeechSound::make(s.speech, std::move(s.speech_renders)); speech != nullptr) {
+        const SetSound given = std::move(s);
         s = defaults;
         s.speech = speech->settings();
         s.speech_renders.assign(speech->renders().begin(), speech->renders().end());
+        s.speech_controls = given.speech_controls; // issue #351
+        clamp_speech_controls(s.speech_controls);
+        s.osc.oct = given.osc.oct;
+        s.osc.cents = given.osc.cents;
         return;
     }
+    s.speech_controls = defaults.speech_controls;
     s.speech = defaults.speech;
     s.speech_renders.clear();
     // Issue #196: a keymap holds only its zones, each clamped; zones without
@@ -606,6 +612,8 @@ SamplerZone zone_of(const SetTrack& t)
     z.b.keymap = t.b.keymap.empty() ? nullptr : Keymap::make(t.b.keymap);
     z.speech = SpeechSound::make(t.a.speech, t.a.speech_renders); // issue #350
     z.b.speech = SpeechSound::make(t.b.speech, t.b.speech_renders);
+    z.speech_controls = t.a.speech_controls; // issue #351
+    z.b.speech_controls = t.b.speech_controls;
     z.amp = t.amp;
     z.filter = t.filter;
     z.fm = t.fm; // issue #170
@@ -636,9 +644,13 @@ SetTrack set_track_of(const SamplerZone& z)
         }
         if (const SpeechSound* speech = speech_of(z, slot); speech != nullptr) { // issue #350
             SetSound& s = slot == SoundSlot::a ? t.a : t.b;
+            const OscSettings osc = s.osc;
             s = SetSound{};
             s.speech = speech->settings();
             s.speech_renders.assign(speech->renders().begin(), speech->renders().end());
+            s.speech_controls = slot == SoundSlot::a ? z.speech_controls : z.b.speech_controls; // issue #351
+            s.osc.oct = osc.oct;
+            s.osc.cents = osc.cents;
         }
     }
     t.amp = z.amp;

@@ -19,14 +19,30 @@
 // depend on how a render is split.
 //
 // Time and pitch. next() reads the speech at `step` frames of speech per
-// frame: pitch, formants and speed move together, as a tape's. TUNE (issue
-// #351) plugs in here: keep the same two heads, the hold and the fades as the
-// place in time, moved by `step` without the note's pitch, and take the sound
-// at a head from pitch-synchronous grains at the note's pitch instead of
-// value()'s plain read (pitch marks belong in SpeechAudio, made with the
-// holds). ROBOT (issue #352) uses next() as it is, at the speech's own speed,
-// as the vocoder's modulator (VoicePool::render_speech).
+// frame: pitch, formants and speed move together, as a tape's. ROBOT (issue
+// #352) uses it as it is, at the speech's own speed, as the vocoder's
+// modulator (VoicePool::render_speech).
+//
+// TUNE (issue #351): next_tuned(). The same two heads, hold and fades are the
+// place in time, at the speech's own speed. Where the speech has no pitch
+// (SpeechPitch) it is next()'s plain read. In a voiced part, pitch-synchronous
+// grains (PSOLA) take its place, over a 5 ms crossfade at the part's edges:
+// one starts every period of the note, each a window round a pulse of the
+// voice, read at the speech's own speed, so the pitch is the note's and the
+// formants are the voice's. A grain is a mix of the two marks round its place,
+// so the voice changes smoothly however many grains a period of it gives.
+//
+//   a grain's half-length  the note's period, at least 5 ms, at most the
+//                          voice's own period (a second pulse in it would be
+//                          heard) and 4 of the note's: at most 8 sound at once
+//   its level              what makes the sum of the grains as loud as the voice
+//                          was there, whichever part of it the note's harmonics
+//                          fall on (up to 12 dB more); and a grain adds no DC
+//
+// The grains (SpeechGrains) are kept beside the voice by whoever owns the
+// reader. The cost has a bound: max_grains, each of at most 8 short reads.
 
+#include <pun/engine/oscillator.hpp>
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/speech_sound.hpp>
 
@@ -36,6 +52,36 @@
 
 namespace pun::engine {
 
+// One note's grains (TUNE, see above), and its CORRECT.
+class SpeechGrains {
+public:
+    static constexpr std::uint32_t control_frames = 16; // the pitch is worked out this often
+
+private:
+    friend class SpeechReader;
+    static constexpr std::size_t max_grains = 20; // 8, and the longer ones of a lower pitch a moment ago
+    static constexpr std::size_t max_reads = 8;   // two heads, either side of the hold's end, two marks
+    struct Grain {
+        double age = 0.0;    // frames since it began
+        double middle = 0.0; // its half-length
+        float over_middle = 0.0f;
+        float dc = 0.0f;
+        std::uint32_t reads = 0;
+        std::int64_t at[max_reads] = {}; // marks
+        float gain[max_reads] = {};
+    };
+    Grain grains_[max_grains];
+    std::uint32_t count_ = 0;
+    bool started_ = false;
+    double phase_ = 0.0;     // of the note's period; a grain at 1
+    double increment_ = 0.0; // its frequency / the engine's rate
+    double own_ = 0.0;       // the voice's intonation now, semitones from its middle
+    double corrected_ = 0.0; // how much of it CORRECT has taken off
+    double levelled_ = -1.0; // frames since the level was worked out; < 0: never
+    float level_ = 1.0f;
+    float dc_ = 0.0f; // taken off every read, at level 1
+};
+
 class SpeechReader {
 public:
     // Audio thread. False: nothing to say (no syllables; an empty one).
@@ -44,7 +90,10 @@ public:
     {
         *this = SpeechReader{};
         const Sample& sample = speech.sample();
+        pitch_ = &speech.pitch();
         audio_ = sample.channel(0);
+        audio_rate_ = sample.sample_rate();
+        edge_ = audio_rate_ * edge_seconds;
         frames_ = static_cast<double>(sample.frames());
         fade_frames_ = static_cast<std::uint32_t>(std::max(1.0, std::round(rate * jump_seconds)));
         end_ = frames_;
@@ -100,18 +149,55 @@ public:
     // by `offset` (FM). Not once done().
     float next(const SincResampler& r, double step, double offset = 0.0) noexcept
     {
-        step_ = step;
-        float s = value(r, now_, step, offset);
-        advance(now_, step);
-        if (fade_left_ > 0) {
-            const double t = static_cast<double>(fade_left_) / static_cast<double>(fade_frames_);
-            const auto g = static_cast<float>(t * t * (3.0 - 2.0 * t));
-            s = s * (1.0f - g) + value(r, old_, step, offset) * g;
-            advance(old_, step);
-            --fade_left_;
-        }
-        return s;
+        return read_heads<false>(r, step, offset);
     }
+
+    // TUNE. Every SpeechGrains::control_frames frames from the note's start,
+    // before its frame: the pitch from here on. `note`: the note sung, with
+    // everything that moves it, in semitones (as a MIDI note), `ratio`: times
+    // this (VARI, the pitch envelope). `correct`: the part of the voice's
+    // intonation still heard that CORRECT takes off now (1: all of it).
+    void sing(SpeechGrains& g, double note, double ratio, double correct, double rate) const noexcept
+    {
+        // Going round the hold, the intonation stays where it was at its end:
+        // the hold's own contour, over and over, would be a siren.
+        if (!now_.went_round) {
+            double own = g.own_;
+            if (intonation(now_.position, own)) {
+                g.own_ = std::clamp(own - pitch_->middle(syllable_), -24.0, 24.0);
+            }
+        }
+        g.corrected_ += (g.own_ - g.corrected_) * correct;
+        const double hz = osc_frequency(note + g.own_ - g.corrected_) * ratio;
+        g.increment_ = std::clamp(hz, lowest_sung_hz, highest_sung_hz) / rate;
+    }
+    // TUNE: the next frame, as next() (`step`: the speech's own speed).
+    float next_tuned(const SincResampler& r, SpeechGrains& g, double step, double offset = 0.0) noexcept
+    {
+        if (pitch_->empty()) {
+            return next(r, step, offset);
+        }
+        if (!g.started_) {
+            start_grains(g, step);
+        }
+        g.phase_ += g.increment_;
+        if (g.phase_ >= 1.0) {
+            g.phase_ -= 1.0;
+            begin_grain(g, g.phase_ / g.increment_, step);
+        }
+        // Sung, they follow the syllable's own fades, as the plain read does.
+        const double into = now_.position - start_;
+        const double left = now_.holds ? end_fade_ : end_ - now_.position;
+        float fade = into < start_fade_ ? static_cast<float>(into / start_fade_) : 1.0f;
+        if (left < end_fade_) {
+            fade *= static_cast<float>(std::max(left, 0.0) / end_fade_);
+        }
+        const float sung = read_grains(g, step * pitch_->scale(), offset * pitch_->scale()) * fade;
+        return sung + read_heads<true>(r, step, offset);
+    }
+    // TUNE: the lowest and the highest pitch; a note beyond is sung at it.
+    static constexpr double lowest_sung_hz = 20.0;
+    static constexpr double highest_sung_hz = 4200.0;
     [[nodiscard]] bool done() const noexcept { return now_.position >= end_; }
 
     [[nodiscard]] double position() const noexcept { return now_.position; }
@@ -131,9 +217,39 @@ private:
         bool went_round = false;
     };
 
+    // The two heads' plain reads. Unsung: only what the grains don't sing.
+    template <bool Unsung>
+    float read_heads(const SincResampler& r, double step, double offset) noexcept
+    {
+        step_ = step;
+        float s = value<Unsung>(r, now_, step, offset);
+        advance(now_, step);
+        if (fade_left_ > 0) {
+            const float g = old_gain();
+            s = s * (1.0f - g) + value<Unsung>(r, old_, step, offset) * g;
+            advance(old_, step);
+            --fade_left_;
+        }
+        return s;
+    }
+    [[nodiscard]] float old_gain() const noexcept
+    {
+        const double t = static_cast<double>(fade_left_) / static_cast<double>(fade_frames_);
+        return static_cast<float>(t * t * (3.0 - 2.0 * t));
+    }
+    template <bool Unsung>
     float value(const SincResampler& r, const Head& h, double step, double offset) const noexcept
     {
-        const auto read = [&](double at) noexcept { return r.read(audio_, std::clamp(at + offset, 0.0, frames_), step); };
+        const auto read = [&](double at) noexcept {
+            float plain = 1.0f;
+            if constexpr (Unsung) {
+                plain -= voiced(at);
+                if (plain <= 0.0f) {
+                    return 0.0f;
+                }
+            }
+            return plain * r.read(audio_, std::clamp(at + offset, 0.0, frames_), step);
+        };
         float s = read(h.position);
         if (const double into = h.position - start_; into < start_fade_) {
             s *= static_cast<float>(into / start_fade_);
@@ -158,7 +274,258 @@ private:
         }
     }
 
+    // ---- TUNE ----
+    static constexpr double edge_seconds = 0.005;       // of a voiced part, crossfaded
+    static constexpr double level_seconds = 0.002;
+    static constexpr double least_half_seconds = 0.005; // a grain's half-length, if the voice's period allows
+
+    // The last voiced part that begins at or before `at`, or nullptr.
+    [[nodiscard]] const SpeechPitch::Voiced* part_at(double at) const noexcept
+    {
+        if (at >= part_from_ && at < part_to_) {
+            return part_;
+        }
+        const auto parts = pitch_->voiced();
+        const auto next = std::upper_bound(parts.begin(), parts.end(), at,
+                                           [](double p, const SpeechPitch::Voiced& v) { return p < v.from; });
+        part_ = next == parts.begin() ? nullptr : &*(next - 1);
+        part_from_ = part_ != nullptr ? part_->from : -1.0e300;
+        part_to_ = next == parts.end() ? 1.0e300 : next->from;
+        return part_;
+    }
+    // How much of the speech at `at` is sung: 0 to 1.
+    [[nodiscard]] float voiced(double at) const noexcept
+    {
+        const SpeechPitch::Voiced* v = part_at(at);
+        if (v == nullptr || at >= v->to) {
+            return 0.0f;
+        }
+        const double edge = std::min(at - v->from, v->to - at) / edge_;
+        return edge >= 1.0 ? 1.0f : static_cast<float>(edge * edge * (3.0 - 2.0 * edge));
+    }
+    // The mark at or before `at` (the part's first if none is) and the part
+    // of the way to the next (0 at the part's last).
+    [[nodiscard]] std::uint32_t mark_at(const SpeechPitch::Voiced& v, double at, double& way) const noexcept
+    {
+        const double fine = at * pitch_->scale();
+        const SpeechPitch::Mark* first = pitch_->marks().data() + v.first;
+        const SpeechPitch::Mark* last = first + v.count - 1;
+        const SpeechPitch::Mark* next =
+            std::upper_bound(first, last + 1, fine,
+                             [](double p, const SpeechPitch::Mark& m) { return p < static_cast<double>(m.at); });
+        const SpeechPitch::Mark* m = next == first ? first : next - 1;
+        way = 0.0;
+        if (next != first && m < last) {
+            const auto from = static_cast<double>(m->at);
+            way = (fine - from) / std::max(static_cast<double>((m + 1)->at) - from, 1.0);
+        }
+        return static_cast<std::uint32_t>(m - pitch_->marks().data());
+    }
+    // The voice's own pitch at `at`; false, `semitones` as it was: none there.
+    bool intonation(double at, double& semitones) const noexcept
+    {
+        const SpeechPitch::Voiced* v = part_at(at);
+        if (v == nullptr || at >= v->to) {
+            return false;
+        }
+        double way = 0.0;
+        const SpeechPitch::Mark* m = pitch_->marks().data() + mark_at(*v, at, way);
+        semitones = static_cast<double>(m->semitones);
+        if (way > 0.0) {
+            semitones += (static_cast<double>((m + 1)->semitones) - semitones) * way;
+        }
+        return true;
+    }
+
+    void start_grains(SpeechGrains& g, double step) noexcept
+    {
+        g.started_ = true;
+        // As if the note had been sung before: the grains whose middle lies up
+        // to a half-length either side of now.
+        const double period = 1.0 / g.increment_;
+        const double half = half_length(now_.position, period, step);
+        const double before = std::floor(half / period);
+        for (double k = -before; k * period < half; k += 1.0) {
+            begin_grain(g, half - k * period, step);
+        }
+        // The next one's middle is the first whole period from there on.
+        g.phase_ = 1.0 - g.increment_ - (std::ceil(half / period) - half / period);
+    }
+    // A grain's half-length in frames where the speech is at `at`.
+    [[nodiscard]] double half_length(double at, double period, double step) const noexcept
+    {
+        double own = least_half_seconds * audio_rate_ / step;
+        const double least = own;
+        if (const SpeechPitch::Voiced* v = part_at(at); v != nullptr && at < v->to) {
+            double way = 0.0;
+            own = static_cast<double>(pitch_->marks()[mark_at(*v, at, way)].period) / step;
+        }
+        return std::max(std::min({std::max(period, least), own, 4.0 * period}), 2.0);
+    }
+    // The grain's level: the RMS of it repeated every `period` against the
+    // voice's. And the DC it would add. Worked out every 2 ms at most, so its
+    // cost has a bound; `step` in frames of SpeechPitch::fine().
+    void set_level(SpeechGrains& g, const SpeechGrains::Grain& grain, double wanted, double period, double step) const noexcept
+    {
+        const float* x = pitch_->fine();
+        const std::int64_t frames = pitch_->fine_frames();
+        const auto window = [&](double from_middle) noexcept {
+            const double u = from_middle / grain.middle;
+            return std::max(1.0 - u * u, 0.0) * std::max(1.0 - u * u, 0.0);
+        };
+        const auto read = [&](double fine) noexcept { // nearest is enough
+            const std::int64_t i = detail::floor_frame(fine + 0.5);
+            double s = 0.0;
+            for (std::uint32_t n = 0; n < grain.reads; ++n) {
+                s += static_cast<double>(grain.gain[n] * x[std::clamp<std::int64_t>(grain.at[n] + i, -2, frames + 1)]);
+            }
+            return s;
+        };
+        double sum = 0.0;
+        double windows = 0.0;
+        const double half = grain.middle * step;
+        for (double at = -half; at < half; at += pitch_->scale()) {
+            const double w = window(at / step);
+            sum += w * read(at);
+            windows += w;
+        }
+        const double dc = sum / windows;
+        constexpr int points = 32; // of one period
+        double power = 0.0;
+        for (int p = 0; p < points; ++p) {
+            double s = 0.0;
+            for (double at = -grain.middle + period * p / points; at < grain.middle; at += period) {
+                s += window(at) * (read(at * step) - dc);
+            }
+            power += s * s;
+        }
+        const double rms = std::sqrt(power / points);
+        const double level = std::clamp(wanted / std::max(rms, 1.0e-9), 0.25, 4.0);
+        // Halfway each time: a change of the voice, not of the arithmetic.
+        const auto by = g.levelled_ < 0.0 || g.count_ == 0 ? 1.0f : 0.5f;
+        g.level_ += (static_cast<float>(level) - g.level_) * by;
+        g.dc_ += (static_cast<float>(dc) - g.dc_) * by;
+        g.levelled_ = 0.0;
+    }
+    // One that began `age` frames ago.
+    void begin_grain(SpeechGrains& g, double age, double step) noexcept
+    {
+        const double period = 1.0 / g.increment_;
+        const double half = half_length(now_.position, period, step);
+        SpeechGrains::Grain grain;
+        grain.age = age;
+        grain.middle = half;
+        grain.over_middle = static_cast<float>(1.0 / half);
+        const double ahead = (half - age) * step; // where the speech will be at its middle
+        const float old = fade_left_ > 0 ? old_gain() : 0.0f;
+        double wanted = 0.0;
+        add_head(grain, now_, ahead, 1.0f - old, wanted);
+        if (old > 0.0f) {
+            add_head(grain, old_, ahead, old, wanted);
+        }
+        if (grain.reads == 0) {
+            return; // nothing to sing here
+        }
+        if (g.levelled_ < 0.0 || (g.levelled_ += period) >= level_seconds * audio_rate_ / step) {
+            set_level(g, grain, wanted, period, step * pitch_->scale());
+        }
+        grain.dc = g.dc_ * g.level_;
+        for (std::uint32_t n = 0; n < grain.reads; ++n) {
+            grain.gain[n] *= g.level_;
+        }
+        if (g.count_ == SpeechGrains::max_grains) { // the oldest makes room
+            std::move(g.grains_ + 1, g.grains_ + g.count_, g.grains_);
+            --g.count_;
+        }
+        g.grains_[g.count_++] = grain;
+    }
+    void add_head(SpeechGrains::Grain& grain, const Head& h, double ahead, float gain, double& wanted) const noexcept
+    {
+        double at = std::max(h.position + ahead, start_);
+        if (h.holds) {
+            if (at >= hold_.end) {
+                at = hold_.start + std::fmod(at - hold_.end, hold_.length());
+            }
+            if (const double into = at - (hold_.end - hold_.fade); into > 0.0) {
+                const auto over = static_cast<float>(into / hold_.fade);
+                add_marks(grain, at - hold_.length(), gain * over, wanted);
+                gain *= 1.0f - over;
+            }
+        } else if (at >= end_) {
+            return;
+        }
+        add_marks(grain, at, gain, wanted);
+    }
+    // Adds the marks round `at`, and to `wanted` the level they have there.
+    void add_marks(SpeechGrains::Grain& grain, double at, float gain, double& wanted) const noexcept
+    {
+        gain *= voiced(at);
+        if (gain <= 0.0f) {
+            return;
+        }
+        double way = 0.0;
+        const std::uint32_t i = mark_at(*part_at(at), at, way);
+        const SpeechPitch::Mark* m = pitch_->marks().data() + i;
+        const auto add = [&](const SpeechPitch::Mark& mark, float amount) noexcept {
+            if (amount > 0.0f && grain.reads < SpeechGrains::max_reads) {
+                grain.at[grain.reads] = mark.at;
+                grain.gain[grain.reads++] = amount;
+                wanted += static_cast<double>(amount * mark.level);
+            }
+        };
+        const auto to_next = static_cast<float>(way);
+        add(*m, gain * (1.0f - to_next));
+        if (way > 0.0) {
+            add(*(m + 1), gain * to_next);
+        }
+    }
+    // The sum of the grains now; `step` in frames of SpeechPitch::fine().
+    float read_grains(SpeechGrains& g, double step, double offset) const noexcept
+    {
+        const float* x = pitch_->fine();
+        const std::int64_t frames = pitch_->fine_frames();
+        float out = 0.0f;
+        std::uint32_t kept = 0;
+        for (std::uint32_t k = 0; k < g.count_; ++k) {
+            SpeechGrains::Grain& grain = g.grains_[k];
+            const double from_middle = grain.age - grain.middle;
+            if (from_middle >= grain.middle) {
+                continue; // over
+            }
+            const float u = static_cast<float>(from_middle) * grain.over_middle;
+            const float bell = 1.0f - u * u;
+            const double at = from_middle * step + offset;
+            const std::int64_t i = detail::floor_frame(at);
+            // Cubic (Catmull-Rom), the same weights for every read.
+            const auto f = static_cast<float>(at - static_cast<double>(i));
+            const float w0 = f * (-0.5f + f * (1.0f - 0.5f * f));
+            const float w1 = 1.0f + f * f * (-2.5f + 1.5f * f);
+            const float w2 = f * (0.5f + f * (2.0f - 1.5f * f));
+            const float w3 = f * f * (-0.5f + 0.5f * f);
+            float s = 0.0f;
+            for (std::uint32_t n = 0; n < grain.reads; ++n) {
+                const float* p = x + std::clamp<std::int64_t>(grain.at[n] + i, -2, frames + 1);
+                s += grain.gain[n] * (p[-1] * w0 + p[0] * w1 + p[1] * w2 + p[2] * w3);
+            }
+            out += (s - grain.dc) * bell * bell;
+            grain.age += 1.0;
+            if (kept != k) {
+                g.grains_[kept] = grain;
+            }
+            ++kept;
+        }
+        g.count_ = kept;
+        return out;
+    }
+
     const float* audio_ = nullptr;
+    const SpeechPitch* pitch_ = nullptr;
+    // part_at()'s last answer, good in [part_from_, part_to_).
+    mutable const SpeechPitch::Voiced* part_ = nullptr;
+    mutable double part_from_ = 0.0;
+    mutable double part_to_ = 0.0;
+    double audio_rate_ = 0.0;
+    double edge_ = 1.0;
     Head now_;
     Head old_; // fading out, fade_left_ frames more
     SpeechHold hold_;

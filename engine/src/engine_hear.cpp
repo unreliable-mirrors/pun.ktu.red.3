@@ -141,6 +141,7 @@ void Engine::hear_begin_block(std::uint32_t frames) noexcept
             hear_pool_.set_envelope(0, zone);
             hear_pool_.set_filter(0, zone);
             hear_pool_.set_osc(0, zone);
+            hear_pool_.set_speech(0, zone); // issue #351
             hear_pool_.set_fm(0, zone);
             hear_pool_.set_pitch_env(0, zone); // issue #333
         }

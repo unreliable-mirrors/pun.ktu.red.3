@@ -44,10 +44,15 @@ SetState speech_set()
     s.tracks.resize(2);
     s.tracks[0].a.speech = pun::test::speech_settings("the default");
     s.tracks[0].a.speech.words_per_minute = 140;
+    s.tracks[0].a.speech_controls.correct_ms = 120.0; // issue #351
+    s.tracks[0].a.osc.oct = -1;
+    s.tracks[0].a.osc.cents = 12.5;
     s.tracks[0].a.speech_renders = {{"the default", pun::test::tone_speech(3)}, {spanish, pun::test::tone_speech(2, 700.0)}};
     s.tracks[0].b.osc.wave = OscWave::saw;
     s.tracks[1].b.speech = pun::test::speech_settings(spanish, SpeechWords::phrase);
     s.tracks[1].b.speech.language = "es";
+    s.tracks[1].b.speech.mode = SpeechMode::robot;
+    s.tracks[1].b.speech_renders = {{"sung", pun::test::sung_speech(120.0)}};
     ClipContents c;
     c.name = "SUNG";
     c.text = spanish;
@@ -79,6 +84,20 @@ TEST_CASE("speech set: sounds, texts, audio and marks round-trip through a file"
     CHECK((*read.state == s));
     CHECK(read.state->tracks[0].a.speech_renders == s.tracks[0].a.speech_renders);
     CHECK(read.state->tracks[0].a.speech_renders[0].speech->syllables().size() > 0);
+    CHECK(read.state->tracks[0].a.speech_controls.correct_ms == 120.0);
+    CHECK(read.state->tracks[0].a.osc.oct == -1);
+    CHECK(read.state->tracks[0].a.osc.cents == 12.5);
+    CHECK(read.state->tracks[0].a.speech.mode == SpeechMode::tune);
+    CHECK(read.state->tracks[1].b.speech.mode == SpeechMode::robot);
+    // The pitch isn't in the file: found again, the same.
+    REQUIRE(read.state->tracks[1].b.speech_renders.size() == 1);
+    const SpeechPitch& found = read.state->tracks[1].b.speech_renders[0].speech->pitch();
+    const SpeechPitch& before = s.tracks[1].b.speech_renders[0].speech->pitch();
+    REQUIRE(found.marks().size() > 10);
+    REQUIRE(found.marks().size() == before.marks().size());
+    for (std::size_t i = 0; i < found.marks().size(); ++i) {
+        CHECK(found.marks()[i].at == before.marks()[i].at);
+    }
     CHECK(read.state->clips[0].contents.text == spanish);
     CHECK(SetFile::to_json(*read.state) == SetFile::to_json(s));
     // It plays without the speech library: nothing it has is asked for again.
@@ -107,9 +126,17 @@ TEST_CASE("speech set: a set without SPEECH or TEXTs says nothing of them; a dam
     const auto at = spoken.find("\"words_per_minute\": 140");
     REQUIRE(at != std::string::npos);
     spoken.replace(at, 23, "\"words_per_minute\": \"x\"");
+    const auto mode = spoken.find("\"mode\": \"tune\"");
+    REQUIRE(mode != std::string::npos);
+    spoken.replace(mode, 14, "\"mode\": \"sing\"");
+    const auto correct = spoken.find("\"correct_ms\": 120");
+    REQUIRE(correct != std::string::npos);
+    spoken.replace(correct, 17, "\"correct_ms\": 1e9");
     const auto damaged = SetFile::from_json(spoken);
     REQUIRE(damaged.state);
     CHECK(damaged.state->tracks[0].a.speech.words_per_minute == SpeechSettings::default_words_per_minute);
+    CHECK(damaged.state->tracks[0].a.speech.mode == SpeechMode::tune);
+    CHECK(damaged.state->tracks[0].a.speech_controls.correct_ms == SpeechControls::max_correct_ms);
 }
 
 TEST_CASE("speech set: a saved sound and a kept clip carry it", "[speech][set]")

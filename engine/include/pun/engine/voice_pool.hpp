@@ -285,8 +285,15 @@
 // may say the syllable's last consonants before the voice ends. The amp and
 // filter envelopes, the balance, FM (the read moved, as a root voice's) and
 // stealing are a sample layer's. No direction, loop or S/E; the tape is
-// ignored (as by a slice); a legato plays a fresh note. TUNE and ROBOT (issues
-// #351, #352) go into render_speech() and SpeechReader (see speech_voice.hpp).
+// ignored (as by a slice); a legato plays a fresh note. That is MODE ROBOT's
+// until the vocoder (issue #352), which goes into render_speech().
+// MODE TUNE (issue #351): the speech runs at its own speed whatever the note
+// (SpeechReader::next_tuned), and the pitch sung is
+//   key + the zone's OCT and cents (set_osc) + the slide,  x VARI x the pitch
+//   envelope,
+// plus what CORRECT (set_speech) leaves of the voice's intonation. A legato is
+// a fresh note with its own syllable that slides from the pitch of the one it
+// follows (GLIDE). FM moves the grains' reads, one period of the note sung.
 //
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
@@ -698,6 +705,11 @@ public:
             zn.osc_semitones[1] = zn.base_osc[1];
         }
     }
+    // Audio thread (issue #351). Sets the CORRECT (speech_controls of A and B)
+    // the zone's SPEECH voices follow at once; a note on sets it to its
+    // zone's too. The engine calls it once per block.
+    void set_speech(const SamplerZone& zone) noexcept { set_speech(0, zone); }
+    void set_speech(std::size_t z, const SamplerZone& zone) noexcept;
     [[nodiscard]] double osc_offset(std::size_t z, SoundSlot sound) const noexcept
     {
         return zones_[z].osc_semitones[static_cast<std::size_t>(sound)];
@@ -1008,6 +1020,7 @@ private:
         double xf_fm_scale = 0.0;
         std::uint32_t xf = 0;
         SpeechReader speech; // issue #350 (source speech)
+        bool tuned = false;  // issue #351: MODE TUNE, its grains in speech_grains_
     };
     using Landing = Voice::Landing;
     // The layer's slide at its frames_played `played`, in semitones.
@@ -1140,6 +1153,10 @@ private:
         // and the last set_osc() (osc_semitones while not modulated).
         double osc_semitones[2] = {0.0, 0.0};
         double base_osc[2] = {0.0, 0.0};
+        // Issue #351: the last set_speech()'s CORRECT, and what it takes off
+        // the voice's intonation every SpeechGrains::control_frames frames.
+        double correct_ms[2] = {0.0, 0.0};
+        double correct[2] = {1.0, 1.0};
         // Issue #170: the FM the voices read (fm_settings' targets, or the
         // sub-block's while modulated), and the last set_fm().
         FmSettings fm_settings;
@@ -1252,6 +1269,13 @@ private:
     std::uint32_t render_osc_waves(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // A SPEECH layer (issue #350): the frame it ended at, or still_sounding.
     std::uint32_t render_speech(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    template <bool Tuned>
+    std::uint32_t render_speech_mode(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    [[nodiscard]] SpeechGrains& grains_of(const Voice& v) const noexcept
+    {
+        const Voice* first = v.layer == 0 ? slots_array_.get() : b_array_.get();
+        return speech_grains_[static_cast<std::size_t>(&v - first) * 2 + v.layer];
+    }
     // One layer for a block, with its tape and a resumed start's fade-in:
     // the frame it ended at, or still_sounding.
     std::uint32_t render_layer(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;
@@ -1397,6 +1421,7 @@ private:
         double rate_scale = 1.0;
         SoundChannels channels = SoundChannels::stereo; // issue #294: the sound's CHANNELS
         SpeechReader speech; // issue #350 (source speech), at its start
+        bool tuned = false;  // issue #351: MODE TUNE
         // The tape doesn't hold it: a slice, or SPEECH.
         [[nodiscard]] bool off_tape() const noexcept { return slice || source == KeySource::speech; }
     };
@@ -1546,6 +1571,9 @@ private:
     std::int64_t fm_base_[2] = {0, 0};
     double fm_coeff_ = 1.0; // the AMOUNT and FEEDBACK glide per frame (~5 ms)
     SpeechNote words_; // the note being started (issue #350)
+    std::unique_ptr<SpeechGrains[]> speech_grains_; // issue #351: per slot, A and B
+    double speech_from_[2] = {0.0, 0.0};  // legato(): the shift A and B of the next note on slide from,
+    std::uint32_t speech_slide_[2] = {0, 0}; // over this many frames (0: none)
     KeySource last_b_source_ = KeySource::none;
     std::uint8_t last_b_note_ = 0;
     std::uint32_t active_ = 0;

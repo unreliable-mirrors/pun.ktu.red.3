@@ -26,6 +26,7 @@ SamplerSound sound_of(const SamplerZone& zone, SoundSlot slot)
     s.slices = zone.slices; // issue #183
     s.keymap = zone.keymap; // issue #196
     s.speech = zone.speech; // issue #350
+    s.speech_controls = zone.speech_controls;
     return s;
 }
 
@@ -46,6 +47,7 @@ void set_sound(SamplerZone& zone, SoundSlot slot, const SamplerSound& sound)
     zone.slices = sound.slices; // issue #183
     zone.keymap = sound.keymap; // issue #196
     zone.speech = sound.speech; // issue #350
+    zone.speech_controls = sound.speech_controls;
 }
 
 BalanceGains balance_gains(float balance, bool has_a, bool has_b) noexcept

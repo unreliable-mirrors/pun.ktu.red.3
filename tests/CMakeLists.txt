@@ -188,6 +188,7 @@ pun_add_test_suite(tests_fast fast
     fast/keymap_test.cpp
     fast/keymap_varispeed_test.cpp
     fast/speech_sound_test.cpp
+    fast/speech_tune_test.cpp
     fast/speech_engine_test.cpp
     fast/snapshot_exchange_test.cpp
     fast/sound_shape_test.cpp

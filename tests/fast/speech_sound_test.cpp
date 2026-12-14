@@ -177,12 +177,11 @@ TEST_CASE("speech sound: a clip note's syllable goes by its place; notes togethe
     CHECK(normalize(c).text.size() == SpeechSettings::max_text_bytes - 1);
 }
 
-TEST_CASE("speech sound: a held note stretches the vowel at its pitch, without clicks", "[speech][voice-pool]")
+TEST_CASE("speech sound: a held note stretches the vowel, without clicks", "[speech][voice-pool]")
 {
-    for (const int key : {60, 67, 48}) {
+    for (const int key : {60, 67, 48}) { // these tones have no voice to sing: any key says them as they are
         CAPTURE(key);
-        const double ratio = std::exp2((key - 60) / 12.0);
-        const double hz = syllable_hz(1) * ratio;
+        const double hz = syllable_hz(1);
         Pool p(speech_zone());
         REQUIRE(p.on(static_cast<std::uint8_t>(key), 1) == KeySource::speech);
         p.render(96000); // 2 s of a 250 ms syllable
@@ -201,7 +200,7 @@ TEST_CASE("speech sound: a held note stretches the vowel at its pitch, without c
         CHECK(p.voice().speech_leaving);
         p.render(48000);
         CHECK_FALSE(p.sounding());
-        const auto tail = static_cast<std::size_t>(0.050 * rate / ratio);
+        const auto tail = static_cast<std::size_t>(0.050 * rate);
         CHECK(pun::test::peak(part(p.out, off + 1100, off + tail - 100)) ==
               Approx(pun::test::consonant_level).epsilon(0.25));
         CHECK(pun::test::all_zero(part(p.out, off + tail + 1000, p.out.size())));
@@ -240,8 +239,12 @@ TEST_CASE("speech sound: the syllable wraps past the last, PHRASE says it all on
     CHECK_FALSE(q.sounding());
     CHECK(pun::test::all_zero(part(q.out, 48001, 60000)));
 
-    // An octave up: twice as fast, until TUNE (#351). The key up cuts it.
-    Pool r(speech_zone(SpeechWords::phrase));
+    // ROBOT, until the vocoder (#352): an octave up is twice as fast. The key up cuts it.
+    SamplerZone robot = speech_zone(SpeechWords::phrase);
+    SpeechSettings settings = robot.speech->settings();
+    settings.mode = SpeechMode::robot;
+    robot.speech = SpeechSound::with_settings(robot.speech, settings);
+    Pool r(robot);
     REQUIRE(r.on(72, 0) == KeySource::speech);
     r.render(8000);
     CHECK(tone_of(part(r.out, 1500, 4500)) == Approx(600.0).margin(10.0));

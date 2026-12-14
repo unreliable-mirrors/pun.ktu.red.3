@@ -6,6 +6,8 @@
 // Synthetic speech for SPEECH tests (issue #350): one tone per syllable, so
 // the pitch heard tells which syllable is said. Each syllable is a quiet
 // "consonant", a loud vowel and a quiet closing consonant, all the same tone.
+// The tones are marked as having no pitch, so TUNE says them as they are,
+// whatever the note. sung_speech() has one, for TUNE (issue #351).
 
 #include <pun/engine/speech_sound.hpp>
 
@@ -15,6 +17,7 @@
 #include <memory>
 #include <numbers>
 #include <string>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -51,6 +54,76 @@ inline constexpr double consonant_level = 0.1;
         m.end = at + syllable_frames;
         m.vowel_start = at + vowel_from;
         m.vowel_end = at + vowel_to;
+        marks.push_back(m);
+    }
+    return engine::SpeechAudio::make(engine::Sample::make_mono(speech_rate, v), marks, engine::SpeechAudio::Pitch::none);
+}
+
+// A voice's formants, in Hz: an "a" and an "i".
+struct Formants {
+    double hz[3];
+};
+inline constexpr Formants vowel_a{{750.0, 1250.0, 2600.0}};
+inline constexpr Formants vowel_i{{300.0, 2250.0, 2950.0}};
+
+// A synthetic voice: syllables of 600 ms, a hiss (100 ms), a vowel (420 ms:
+// pulses at the voice's pitch through three resonators) and a closing hiss
+// (50 ms), 15 ms of silence round the vowel. The pitch falls from `high` to
+// `low` semitones off `hz` along each vowel, exactly: a ramp of the pitch.
+inline constexpr std::int64_t sung_frames = 14400; // at speech_rate
+inline constexpr std::int64_t sung_vowel_from = 2760;
+inline constexpr std::int64_t sung_vowel_to = 12840;
+[[nodiscard]] inline std::shared_ptr<const engine::SpeechAudio> sung_speech(double hz, double high = 0.0, double low = 0.0,
+                                                                            std::span<const Formants> vowels = {&vowel_a, 1})
+{
+    std::vector<float> v;
+    std::vector<engine::SpeechSyllable> marks;
+    std::uint32_t seed = 1;
+    const auto noise = [&seed] {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<double>(seed >> 8) / 8388608.0 - 1.0;
+    };
+    for (std::size_t s = 0; s < vowels.size(); ++s) {
+        const auto at = static_cast<std::int64_t>(v.size());
+        double y[3][2] = {};
+        double phase = 0.999;
+        double before = 0.0;
+        for (std::int64_t i = 0; i < sung_frames; ++i) {
+            double out = 0.0;
+            if (i < 2400 || i >= 13200) {
+                const double edge = static_cast<double>(std::min(i < 2400 ? std::min(i, 2400 - i) : sung_frames - i, std::int64_t{240}));
+                const double white = noise();
+                out = 0.06 * (white - before) * edge / 240.0; // high frequencies
+                before = white;
+            } else if (i >= sung_vowel_from && i < sung_vowel_to) {
+                const double along = static_cast<double>(i - sung_vowel_from) / static_cast<double>(sung_vowel_to - sung_vowel_from);
+                const double f0 = hz * std::exp2((high + (low - high) * along) / 12.0);
+                phase += f0 / speech_rate;
+                double pulse = 0.0;
+                if (phase >= 1.0) { // between two frames, where it falls
+                    phase -= 1.0;
+                    pulse = 1.0;
+                }
+                const double split = pulse > 0.0 ? phase / (f0 / speech_rate) : 0.0;
+                for (int f = 0; f < 3; ++f) {
+                    const double width = 60.0 + 40.0 * f;
+                    const double r = std::exp(-std::numbers::pi * width / speech_rate);
+                    const double w = 2.0 * std::numbers::pi * vowels[s].hz[f] / speech_rate;
+                    const double next = pulse * std::sin(w * (split + 1.0)) / (1.0 + f) + 2.0 * r * std::cos(w) * y[f][0] - r * r * y[f][1];
+                    y[f][1] = y[f][0];
+                    y[f][0] = next;
+                    out += 0.2 * next;
+                }
+                out *= std::min(static_cast<double>(std::min(i - sung_vowel_from, sung_vowel_to - i)) / 240.0, 1.0);
+            }
+            v.push_back(static_cast<float>(out));
+        }
+        engine::SpeechSyllable m;
+        m.text = "v" + std::to_string(s);
+        m.start = at;
+        m.end = at + sung_frames;
+        m.vowel_start = at + sung_vowel_from;
+        m.vowel_end = at + sung_vowel_to;
         marks.push_back(m);
     }
     return engine::SpeechAudio::make(engine::Sample::make_mono(speech_rate, v), marks);

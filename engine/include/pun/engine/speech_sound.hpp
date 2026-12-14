@@ -35,6 +35,12 @@ enum class SpeechWords : std::uint8_t {
     phrase,    // each note says the whole text
 };
 
+// How the notes sing (ADR 0374). Taken at each note on.
+enum class SpeechMode : std::uint8_t {
+    tune,  // issue #351: the voice pitched to the note, at its own speed, its formants kept
+    robot, // issue #352, the vocoder: until then it follows the note as a tape (pitch, formants and speed together)
+};
+
 // What a SPEECH sound is set to. Two sounds with the same voice, language and
 // rate need the same renders.
 struct SpeechSettings {
@@ -46,6 +52,7 @@ struct SpeechSettings {
 
     bool on = false; // off: the sound is not SPEECH
     SpeechWords words = SpeechWords::syllables;
+    SpeechMode mode = SpeechMode::tune;
     std::string voice = "classic"; // names a voice for whoever renders; the engine only compares it
     std::string language = "en-us";
     int words_per_minute = default_words_per_minute;
@@ -54,8 +61,24 @@ struct SpeechSettings {
     friend bool operator==(const SpeechSettings&, const SpeechSettings&) = default;
 };
 
-// Pulled into range (an unknown WORDS: SYLLABLES; texts cut at a character).
+// Pulled into range (an unknown WORDS: SYLLABLES, MODE: TUNE; texts cut at a character).
 void clamp_speech(SpeechSettings& s);
+
+// A SPEECH sound's settings that sounding notes follow (issue #351): in the
+// zone beside the sound (SamplerZone::speech_controls, SamplerSound's), not in
+// SpeechSettings. Its OCT and cents are the zone's osc.oct and osc.cents.
+struct SpeechControls {
+    static constexpr double max_correct_ms = 1000.0;
+
+    // CORRECT, TUNE: how fast the voice's own intonation is pulled onto the
+    // note, the time constant in ms. 0: at once, flat on the note (hard
+    // autotune); at the maximum never: the voice's own intonation, moved so
+    // that its middle (its vowel's, PHRASE: the text's) is on the note.
+    double correct_ms = 0.0;
+
+    friend bool operator==(const SpeechControls&, const SpeechControls&) = default;
+};
+void clamp_speech_controls(SpeechControls& c) noexcept;
 // `text` cut to `max_bytes`, not inside a UTF-8 character.
 void cut_text(std::string& text, std::size_t max_bytes);
 
@@ -102,24 +125,79 @@ struct SpeechHold {
     [[nodiscard]] double length() const noexcept { return end - start; }
 };
 
+// The pitch of a speech (issue #351), for TUNE: found when the SpeechAudio is
+// made, like the holds, so a set stores none of it. Immutable.
+//
+// A mark is one period of the voice, at the same place in each (by likeness to
+// the one before, beginning at a loud one). A voiced part is a run of marks;
+// outside them the speech has no pitch (silence, s, t, a whisper).
+class SpeechPitch {
+public:
+    struct Mark {
+        std::int64_t at = 0;    // a frame of fine()
+        float period = 0.0f;    // in frames of the audio
+        float semitones = 0.0f; // the voice's own pitch, as a MIDI note
+        float level = 0.0f;     // RMS of the period round it
+    };
+    struct Voiced {
+        double from = 0.0; // in frames of the audio; the marks lie inside
+        double to = 0.0;
+        std::uint32_t first = 0;
+        std::uint32_t count = 0; // at least 2
+    };
+
+    SpeechPitch() = default; // no pitch anywhere
+    SpeechPitch(const Sample& audio, std::span<const SpeechSyllable> syllables);
+
+    [[nodiscard]] bool empty() const noexcept { return voiced_.empty(); }
+    [[nodiscard]] std::span<const Mark> marks() const noexcept { return marks_; }
+    [[nodiscard]] std::span<const Voiced> voiced() const noexcept { return voiced_; } // in order, apart
+    // The middle of the voice's own pitch, in a syllable's vowel; -1: of it all.
+    [[nodiscard]] double middle(std::int32_t syllable) const noexcept
+    {
+        return syllable < 0 ? middle_ : middles_[static_cast<std::size_t>(syllable)];
+    }
+    // The audio at scale() times its rate (at least 40 kHz), so that a short
+    // interpolation reads it well; readable in [-fine_guard, fine_frames() + fine_guard).
+    static constexpr std::int64_t fine_guard = 4;
+    [[nodiscard]] const float* fine() const noexcept { return fine_.data() + fine_guard; }
+    [[nodiscard]] std::int64_t fine_frames() const noexcept { return fine_frames_; }
+    [[nodiscard]] int scale() const noexcept { return scale_; }
+
+private:
+    std::vector<Mark> marks_;
+    std::vector<Voiced> voiced_;
+    std::vector<double> middles_; // one per syllable
+    double middle_ = 60.0;
+    std::vector<float> fine_;
+    std::int64_t fine_frames_ = 0;
+    int scale_ = 1;
+};
+
 class SpeechAudio {
 public:
+    // none: the audio isn't a voice with a pitch to find; TUNE plays it as it is.
+    enum class Pitch : std::uint8_t { find, none };
+
     // `audio` mono (a stereo sample's left is read), not nullptr
     // (std::invalid_argument). Marks out of range or order are pulled in.
-    // Finds each syllable's hold: some milliseconds for a long text.
-    SpeechAudio(std::shared_ptr<const Sample> audio, std::vector<SpeechSyllable> syllables);
+    // Finds each syllable's hold and the pitch: some milliseconds per second of speech.
+    SpeechAudio(std::shared_ptr<const Sample> audio, std::vector<SpeechSyllable> syllables, Pitch pitch = Pitch::find);
     [[nodiscard]] static std::shared_ptr<const SpeechAudio> make(std::shared_ptr<const Sample> audio,
-                                                                 std::vector<SpeechSyllable> syllables);
+                                                                 std::vector<SpeechSyllable> syllables,
+                                                                 Pitch pitch = Pitch::find);
 
     [[nodiscard]] const std::shared_ptr<const Sample>& audio() const noexcept { return audio_; }
     [[nodiscard]] const Sample& sample() const noexcept { return *audio_; }
     [[nodiscard]] std::span<const SpeechSyllable> syllables() const noexcept { return syllables_; }
     [[nodiscard]] const SpeechHold& hold(std::size_t syllable) const noexcept { return holds_[syllable]; }
+    [[nodiscard]] const SpeechPitch& pitch() const noexcept { return pitch_; }
 
 private:
     std::shared_ptr<const Sample> audio_;
     std::vector<SpeechSyllable> syllables_;
     std::vector<SpeechHold> holds_; // one per syllable
+    SpeechPitch pitch_;
 };
 
 // The same marks and the same audio, by content.

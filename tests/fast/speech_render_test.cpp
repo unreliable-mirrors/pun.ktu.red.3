@@ -6,10 +6,12 @@
 // exported: each note sounds, held notes too.
 
 #include "support/signal_analysis.hpp"
+#include "support/test_samples.hpp"
 #include "support/test_speech.hpp"
 
 #include <pun/engine/engine.hpp>
 #include <pun/engine/export_render.hpp>
+#include <pun/engine/voice_pool.hpp>
 #include <pun/speech/render_set.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -86,6 +88,58 @@ TEST_CASE("speech render: a set's missing speech, rendered by the library, sings
         CAPTURE(i);
         const auto held = std::span<const float>(sink.left).subspan(i * 24000 + 12000, 9600);
         CHECK(pun::test::rms(held) > 0.01); // its vowel goes on, long after the syllable's own length
+    }
+}
+
+TEST_CASE("speech render: TUNE sings the library's voice on the note, from C2 to C5", "[speech][tune]")
+{
+    const auto r = pun::speech::render({"classic", "en-us", 175, "mirrors sing of silver and the quiet water"});
+    REQUIRE(r.ok());
+    REQUIRE_FALSE(r.speech->pitch().empty());
+    SamplerZone zone;
+    zone.speech = SpeechSound::make(pun::test::speech_settings("x"), {{"x", r.speech}});
+    zone.amp = AmpEnvelopeSettings{0.0, 0.0, 1.0f, 0.0};
+    VoicePool pool{4, 4, 1};
+    pool.prepare(48000.0);
+    pool.set_balance(zone);
+    pool.set_envelope(zone);
+    std::vector<float> left(64);
+    std::vector<float> right(64);
+    for (std::size_t s = 0; s < r.speech->syllables().size(); ++s) {
+        for (const int key : {48, 55, 62, 69, 76, 84}) {
+            CAPTURE(r.speech->syllables()[s].text, s, key);
+            std::vector<float> out;
+            REQUIRE(pool.note_on(0, zone, false, nullptr, nullptr, nullptr, static_cast<std::uint8_t>(key), 1.0f, 0,
+                                 SpeechNote{0, static_cast<std::uint32_t>(s)}) == KeySource::speech);
+            for (std::int64_t at = 0; at < 52800; at += 64) { // held, 1.1 s
+                std::fill(left.begin(), left.end(), 0.0f);
+                pool.render(left.data(), right.data(), 64, at);
+                out.insert(out.end(), left.begin(), left.end());
+            }
+            pool.reset();
+            pool.set_balance(zone);
+            pool.set_envelope(zone);
+            const auto v = std::span<const float>(out).subspan(28800, 24000);
+            // The strongest of the first harmonics is where it should be, and
+            // nothing sounds an octave down.
+            const double hz = osc_frequency(key);
+            int strongest = 1;
+            double on = 0.0;
+            double between = 0.0;
+            for (int h = 1; h * hz < 6000.0; ++h) {
+                const double m = pun::test::dft_magnitude(v, 48000.0, h * hz);
+                const double off = pun::test::dft_magnitude(v, 48000.0, (h - 0.5) * hz);
+                on += m * m;
+                between += off * off;
+                if (h <= 4 && m > pun::test::dft_magnitude(v, 48000.0, strongest * hz)) {
+                    strongest = h;
+                }
+            }
+            const double heard = pun::test::peak_frequency(v, 48000.0, strongest * hz * 0.97, strongest * hz * 1.03);
+            CHECK(std::abs(pun::test::cents_between(heard, strongest * hz)) < 3.0);
+            CHECK(between < on * 0.02);
+            CHECK(pun::test::rms(v) > 0.02);
+        }
     }
 }
 

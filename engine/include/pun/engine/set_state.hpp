@@ -140,6 +140,8 @@ struct SetSound {
     // so it sounds the same without the speech library.
     SpeechSettings speech;
     std::vector<SpeechRender> speech_renders;
+    // Its CORRECT (issue #351); its OCT and cents are osc.oct and osc.cents.
+    SpeechControls speech_controls;
 
     // The audio compares by content (same_audio), the rest by value.
     friend bool operator==(const SetSound& x, const SetSound& y) noexcept
@@ -148,7 +150,8 @@ struct SetSound {
                x.root_key == y.root_key && x.fine_tune_cents == y.fine_tune_cents &&
                x.root_by_hand == y.root_by_hand && x.hand_pitch == y.hand_pitch &&
                x.hand_semitones == y.hand_semitones && x.osc == y.osc && x.slices == y.slices &&
-               same_keymap(x.keymap, y.keymap) && x.speech == y.speech && x.speech_renders == y.speech_renders;
+               same_keymap(x.keymap, y.keymap) && x.speech == y.speech && x.speech_renders == y.speech_renders &&
+               x.speech_controls == y.speech_controls;
     }
 
 private:

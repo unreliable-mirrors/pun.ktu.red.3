@@ -208,16 +208,13 @@ TEST_CASE("speech clips: a chord sings one syllable; MIDI FX notes don't count",
     chords.beats = 4;
     for (int b = 0; b < 4; ++b) {
         chords.notes.push_back(note(static_cast<ClipTick>(960 * b), 480));
-        chords.notes.push_back(note(static_cast<ClipTick>(960 * b + 12), 480, 72));
+        chords.notes.push_back(note(static_cast<ClipTick>(960 * b + 4), 480, 72));
     }
     std::size_t start = r.start(r.engine.clip_store().create(chords));
     r.render(bar);
     for (int b = 0; b < 4; ++b) {
         CAPTURE(b);
-        const std::size_t at = start + static_cast<std::size_t>(b) * beat + 3000;
-        const auto v = part(r.out, at, at + 2400);
-        CHECK(pun::test::dft_magnitude(v, rate, syllable_hz(b)) > 0.05);
-        CHECK(pun::test::dft_magnitude(v, rate, 2.0 * syllable_hz(b)) > 0.05);
+        CHECK(r.said(start + static_cast<std::size_t>(b) * beat) == b);
     }
 
     // An ARP over one long note per beat: every step says the beat's syllable.
@@ -329,9 +326,7 @@ TEST_CASE("speech live: the next syllable per note, chords together, from the fi
     r.render(480);
     r.press(72);
     r.render(8000);
-    const auto both = part(r.out, at + 4000, at + 6400);
-    CHECK(pun::test::dft_magnitude(both, rate, syllable_hz(2)) > 0.1);
-    CHECK(pun::test::dft_magnitude(both, rate, 2.0 * syllable_hz(2)) > 0.1);
+    CHECK(r.said(at) == 2);
     r.let_go(60);
     r.let_go(72);
     r.render(8000);

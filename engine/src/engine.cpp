@@ -1645,6 +1645,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             pool_.set_envelope(in.track, zone);            // sounding notes follow a changed ADSR (issue #18)
             pool_.set_filter(in.track, zone);              // sounding notes glide to a moved filter (issue #24)
             pool_.set_osc(in.track, zone);                 // sounding oscillators follow OCT and cents (issue #168)
+            pool_.set_speech(in.track, zone);              // and SPEECH its CORRECT (issue #351)
             pool_.set_fm(in.track, zone);                  // sounding notes follow the FM (issue #170)
             pool_.set_pitch_env(in.track, zone);           // and the pitch envelope (issue #333)
         }

@@ -30,6 +30,9 @@ void clamp_speech(SpeechSettings& s)
     if (s.words != SpeechWords::syllables && s.words != SpeechWords::phrase) {
         s.words = d.words;
     }
+    if (s.mode != SpeechMode::tune && s.mode != SpeechMode::robot) {
+        s.mode = d.mode;
+    }
     cut_text(s.voice, SpeechSettings::max_name_bytes);
     cut_text(s.language, SpeechSettings::max_name_bytes);
     if (s.voice.empty()) {
@@ -41,6 +44,11 @@ void clamp_speech(SpeechSettings& s)
     s.words_per_minute = std::clamp(s.words_per_minute, SpeechSettings::min_words_per_minute,
                                     SpeechSettings::max_words_per_minute);
     cut_text(s.text, SpeechSettings::max_text_bytes);
+}
+
+void clamp_speech_controls(SpeechControls& c) noexcept
+{
+    c.correct_ms = std::isfinite(c.correct_ms) ? std::clamp(c.correct_ms, 0.0, SpeechControls::max_correct_ms) : 0.0;
 }
 
 SpeechRequest speech_request(const SpeechSettings& s, std::string text)
@@ -141,7 +149,7 @@ SpeechHold find_hold(const Sample& sample, const SpeechSyllable& s) noexcept
 
 } // namespace
 
-SpeechAudio::SpeechAudio(std::shared_ptr<const Sample> audio, std::vector<SpeechSyllable> syllables)
+SpeechAudio::SpeechAudio(std::shared_ptr<const Sample> audio, std::vector<SpeechSyllable> syllables, Pitch pitch)
     : audio_(std::move(audio)), syllables_(std::move(syllables))
 {
     if (audio_ == nullptr) {
@@ -157,12 +165,15 @@ SpeechAudio::SpeechAudio(std::shared_ptr<const Sample> audio, std::vector<Speech
         at = s.end;
         holds_.push_back(find_hold(*audio_, s));
     }
+    if (pitch == Pitch::find) {
+        pitch_ = SpeechPitch(*audio_, syllables_);
+    }
 }
 
 std::shared_ptr<const SpeechAudio> SpeechAudio::make(std::shared_ptr<const Sample> audio,
-                                                     std::vector<SpeechSyllable> syllables)
+                                                     std::vector<SpeechSyllable> syllables, Pitch pitch)
 {
-    return std::make_shared<const SpeechAudio>(std::move(audio), std::move(syllables));
+    return std::make_shared<const SpeechAudio>(std::move(audio), std::move(syllables), pitch);
 }
 
 bool same_speech(const std::shared_ptr<const SpeechAudio>& a, const std::shared_ptr<const SpeechAudio>& b) noexcept
