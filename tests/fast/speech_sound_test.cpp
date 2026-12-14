@@ -156,6 +156,40 @@ TEST_CASE("speech sound: texts, marks and holds", "[speech]")
     CHECK(SpeechSound::with_settings(sound, other)->renders().empty());
 }
 
+// Issue #364: a vowel's marks can take in the silence before the next
+// consonant, and the quiet after the last one.
+TEST_CASE("speech sound: a hold lies where the vowel sounds, whatever its marks take in", "[speech][hold]")
+{
+    constexpr double voice = 200.0; // Hz
+    for (const std::int64_t sounds : {600, 960, 2400, 4000}) { // 25 to 167 ms, of a vowel marked 200 ms
+        for (const std::int64_t from : {std::int64_t{0}, std::int64_t{480}}) {
+            CAPTURE(sounds, from);
+            std::vector<float> v(4800, 0.0f);
+            for (std::int64_t i = from; i < from + sounds && i < 4800; ++i) {
+                double s = 0.0;
+                for (int h = 1; h <= 10; ++h) {
+                    s += 0.1 * std::cos(2.0 * std::numbers::pi * voice * h * static_cast<double>(i) / pun::test::speech_rate);
+                }
+                v[static_cast<std::size_t>(i)] = static_cast<float>(s);
+            }
+            for (const auto pitch : {SpeechAudio::Pitch::find, SpeechAudio::Pitch::none}) {
+                const auto speech = SpeechAudio::make(Sample::make_mono(pun::test::speech_rate, v), {{"a", 0, 0, 4800, 0, 4800}}, pitch);
+                const SpeechHold& h = speech->hold(0);
+                REQUIRE(h.on());
+                CAPTURE(h.start, h.end, h.fade);
+                CHECK(h.start - h.fade >= static_cast<double>(from) - 24.0); // 1 ms
+                CHECK(h.end <= static_cast<double>(std::min<std::int64_t>(from + sounds, 4800)) + 24.0);
+                const double periods = h.length() * voice / pun::test::speech_rate;
+                CHECK(std::abs(periods - std::round(periods)) < 0.03);
+                CHECK(periods > 1.5);
+            }
+        }
+    }
+    // A silent vowel still has one: its syllable lasts as long as the note.
+    const auto silent = SpeechAudio::make(Sample::make_mono(pun::test::speech_rate, std::vector<float>(4800, 0.0f)), {{"a", 0, 0, 4800, 0, 4800}});
+    CHECK(silent->hold(0).on());
+}
+
 TEST_CASE("speech sound: a clip note's syllable goes by its place; notes together share one", "[speech][clips]")
 {
     const auto note = [](ClipTick start, std::uint8_t pitch = 60) {

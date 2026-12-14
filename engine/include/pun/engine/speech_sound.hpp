@@ -127,8 +127,9 @@ struct SpeechSyllable {
 
 // Where a held syllable goes round: from `end` back to `start`, crossfaded
 // over the `fade` frames before `end` (with those before `start`). Found in
-// the vowel when the SpeechAudio is made: two places that sound alike, whole
-// periods apart, so the pitch holds. end == start: the vowel is too short.
+// the part of the vowel that sounds (issue #364) when the SpeechAudio is made:
+// two places that sound alike, whole periods apart, so the pitch holds.
+// end == start: the vowel is too short.
 struct SpeechHold {
     double start = 0.0;
     double end = 0.0;

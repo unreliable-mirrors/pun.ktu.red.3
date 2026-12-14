@@ -101,30 +101,139 @@ double likeness(const float* x, std::int64_t a, std::int64_t b, std::int64_t n, 
     return e > 1e-12 ? ab / e : 0.0;
 }
 
-SpeechHold find_hold(const Sample& sample, const SpeechSyllable& s) noexcept
+// The part of a vowel that sounds (issue #364): the stretch round its loudest
+// place where the level stays within 6 dB of the vowel's own (9 dB where that
+// is very short). The marks of a vowel can hold more: the silence before a k
+// or t, the breath after one, a fade.
+struct Sounding {
+    std::int64_t from = 0;
+    std::int64_t to = 0;
+    std::vector<double> energy; // summed up to each frame from the vowel's start: one more than its frames
+    double loudest = 0.0;       // the mean square at the loudest place
+    double usual = 0.0;         // that of all that sounds
+    double period = 0.0;        // of the voice there, in frames; 0: no pitch found
+};
+
+Sounding find_sounding(const Sample& sample, const SpeechSyllable& s, const SpeechPitch& pitch)
 {
-    const std::int64_t from = s.vowel_start;
+    Sounding out;
     const std::int64_t length = s.vowel_end - s.vowel_start;
+    const float* x = sample.channel(0) + s.vowel_start;
+    out.energy.reserve(static_cast<std::size_t>(length) + 1);
+    out.energy.push_back(0.0);
+    for (std::int64_t i = 0; i < length; ++i) {
+        out.energy.push_back(out.energy.back() + static_cast<double>(x[i]) * static_cast<double>(x[i]));
+    }
+    // The vowel's longest voiced part, where there is a useful one.
+    std::int64_t lo = 0;
+    std::int64_t hi = length;
+    const double rate = sample.sample_rate();
+    double longest = std::min(rate * 0.020, static_cast<double>(length) * 0.5);
+    for (const SpeechPitch::Voiced& v : pitch.voiced()) {
+        const double from = std::max(v.from - static_cast<double>(s.vowel_start), 0.0);
+        const double to = std::min(v.to - static_cast<double>(s.vowel_start), static_cast<double>(length));
+        if (to - from > longest) {
+            longest = to - from;
+            lo = static_cast<std::int64_t>(std::ceil(from));
+            hi = static_cast<std::int64_t>(to);
+            const std::span<const SpeechPitch::Mark> marks = pitch.marks().subspan(v.first, v.count);
+            const auto middle = static_cast<double>(s.vowel_start) + 0.5 * (from + to);
+            const auto m = std::lower_bound(marks.begin(), marks.end(), middle * pitch.scale(),
+                                            [](const SpeechPitch::Mark& a, double at) { return static_cast<double>(a.at) < at; });
+            out.period = static_cast<double>(m != marks.end() ? m->period : marks.back().period);
+        }
+    }
+    // The level over 12 ms, at least a period of a low voice.
+    const std::int64_t window = std::clamp<std::int64_t>(std::llround(rate * 0.012), 1, hi - lo);
+    const auto level = [&](std::int64_t from) {
+        return (out.energy[static_cast<std::size_t>(from + window)] - out.energy[static_cast<std::size_t>(from)]) /
+               static_cast<double>(window);
+    };
+    std::int64_t loudest = lo;
+    for (std::int64_t i = lo; i + window <= hi; ++i) {
+        if (const double l = level(i); l > out.loudest) {
+            out.loudest = l;
+            loudest = i;
+        }
+    }
+    // The vowel's own level: that of all that sounds. The loudest place can
+    // stand far over it, where a harmonic meets a formant.
+    double sum = 0.0;
+    std::int64_t count = 0;
+    for (std::int64_t i = lo; i + window <= hi; ++i) {
+        if (const double l = level(i); l >= out.loudest / 16.0) {
+            sum += l;
+            ++count;
+        }
+    }
+    out.usual = sum / static_cast<double>(std::max<std::int64_t>(count, 1));
+    // Room for a loop of two periods and what lies either side of it.
+    const std::int64_t wanted = std::llround(std::max(rate * 0.020, 3.0 * out.period));
+    std::int64_t from = loudest;
+    std::int64_t to = loudest;
+    for (const double part : {0.25, 0.125}) { // of its energy: 6 dB, 9 dB
+        while (from > lo && level(from - 1) >= out.usual * part) {
+            --from;
+        }
+        while (to + window < hi && level(to + 1) >= out.usual * part) {
+            ++to;
+        }
+        if (to + window - from >= wanted + window / 2) {
+            break;
+        }
+    }
+    // A window at the limit lies a quarter in the sound and the rest past its
+    // edge, where that is sharp.
+    const std::int64_t past = window * 3 / 4;
+    out.from = s.vowel_start + (from > lo ? std::min(from + past, loudest) : from);
+    out.to = s.vowel_start + (to + window < hi ? std::max(to + window - past, loudest + window) : to + window);
+    return out;
+}
+
+SpeechHold find_hold(const Sample& sample, const SpeechSyllable& s, const SpeechPitch& pitch)
+{
     constexpr std::int64_t shortest = 64;
-    if (length < shortest) {
+    if (s.vowel_end - s.vowel_start < shortest) {
         return {};
     }
+    const Sounding sounding = find_sounding(sample, s, pitch);
+    const std::int64_t from = sounding.from;
+    const std::int64_t length = sounding.to - sounding.from;
     const float* x = sample.channel(0);
     const double rate = sample.sample_rate();
     const auto ms = [rate](double m) { return static_cast<std::int64_t>(std::round(rate * m / 1000.0)); };
     const std::int64_t fade = std::max<std::int64_t>(std::min(ms(10.0), length / 6), 4);
     const std::int64_t window = std::max(fade, std::min(ms(12.0), length / 5));
-    // The loop lies past the vowel's beginning (the consonant before still
-    // colours it) and ends before the next one does.
+    // The loop lies past the beginning (the consonant before still colours it)
+    // and, where there is room, ends before the next one does.
     const std::int64_t first = from + std::max(window, length / 5);
     const std::int64_t longest = ms(350.0);
-    const std::int64_t least = std::max<std::int64_t>(std::min(length / 4, ms(100.0)), 8);
-    double best = -2.0;
+    // Half of what is there, so that it isn't one sound over and over; whole
+    // periods of the voice, two if they fit: less would be a tone of its own.
+    const std::int64_t room = length - (first - from);
+    const double period = sounding.period;
+    std::int64_t least = std::max<std::int64_t>(std::min(room / 2, ms(100.0)), 8);
+    for (const double periods : {1.9, 0.9}) {
+        if (const auto l = static_cast<std::int64_t>(std::ceil(period * periods)); l <= room * 9 / 10) {
+            least = std::max(least, l);
+            break;
+        }
+    }
+    const bool roomy = length > ms(60.0);
+    const int last = roomy ? 85 : 100;
+    double best = -1.0e9;
     std::int64_t best_start = 0;
     std::int64_t best_end = 0;
     const auto score = [&](std::int64_t start, std::int64_t end, std::int64_t stride) {
-        // A longer loop sounds less like a buzz.
-        return likeness(x, start, end, window, stride) + 0.05 * static_cast<double>(end - start) / static_cast<double>(length);
+        const double level = (sounding.energy[static_cast<std::size_t>(end - s.vowel_start)] -
+                              sounding.energy[static_cast<std::size_t>(start - s.vowel_start)]) /
+                             static_cast<double>(end - start);
+        const double quiet = 10.0 * std::log10((sounding.loudest + 1.0e-12) / (level + 1.0e-12)); // dB
+        const double loud = 10.0 * std::log10((level + 1.0e-12) / (sounding.usual + 1.0e-12));
+        // A longer loop sounds less like a buzz. One quieter than the loud part
+        // of the vowel is its end; one far louder than the vowel is a shout.
+        return likeness(x, start, end, window, stride) + 0.05 * static_cast<double>(end - start) / static_cast<double>(length) -
+               0.03 * (std::max(quiet - 3.0, 0.0) + std::max(loud - 2.0, 0.0));
     };
     const auto consider = [&](std::int64_t start, std::int64_t end, std::int64_t stride) {
         if (const double v = score(start, end, stride); v > best) {
@@ -133,7 +242,7 @@ SpeechHold find_hold(const Sample& sample, const SpeechSyllable& s) noexcept
             best_end = end;
         }
     };
-    for (const int percent : {60, 65, 70, 75, 80, 85}) {
+    for (int percent = roomy ? 60 : 40; percent <= last; percent += 5) {
         const std::int64_t end = from + length * percent / 100;
         for (std::int64_t l = least; l <= longest && end - l >= first; l += 2) {
             consider(end - l, end, 3);
@@ -166,10 +275,12 @@ SpeechAudio::SpeechAudio(std::shared_ptr<const Sample> audio, std::vector<Speech
         s.vowel_start = std::clamp(s.vowel_start, s.start, s.end);
         s.vowel_end = std::clamp(s.vowel_end, s.vowel_start, s.end);
         at = s.end;
-        holds_.push_back(find_hold(*audio_, s));
     }
     if (pitch == Pitch::find) {
         pitch_ = SpeechPitch(*audio_, syllables_);
+    }
+    for (const SpeechSyllable& s : syllables_) {
+        holds_.push_back(find_hold(*audio_, s, pitch_));
     }
     bands_ = SpeechBands(*audio_, pitch_);
 }

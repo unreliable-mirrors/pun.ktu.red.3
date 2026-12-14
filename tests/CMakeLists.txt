@@ -325,6 +325,7 @@ if(TARGET speech)
     add_executable(tests_speech_fast
         fast/speech_test.cpp
         fast/speech_syllables_test.cpp
+        fast/speech_hold_test.cpp # issue #364
         fast/speech_render_test.cpp) # issue #350: with the engine
     target_link_libraries(tests_speech_fast PRIVATE speech speech_render Catch2::Catch2WithMain)
     # syllables.hpp, the split without the voice.
