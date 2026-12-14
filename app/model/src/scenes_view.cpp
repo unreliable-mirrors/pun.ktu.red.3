@@ -551,13 +551,13 @@ SceneStripLayout layout_scene_strip(int width) noexcept
     SceneStripLayout l;
     constexpr int h = scenes::line_h;
     constexpr int y2 = scenes::row_h - h;
-    // Line 1: the name 100..240 (148 at 1280's 960 px), the length, TEMPO and
+    // Line 1: the name 100..240 (132 at 1280's 960 px), the length, TEMPO and
     // RAMP (issue #340), 12 px more between the three.
     constexpr int group = 12;
     constexpr int length_w = 44 + 72 + 44 + 64 + 4 * 4;
     constexpr int tempo_w = 44 + 108 + 44 + 88 + 52 + 5 * 4;
     constexpr int ramp_w = 44 + 108 + 44 + 2 * 4;
-    const int name_w = std::clamp(width - length_w - tempo_w - ramp_w - 2 * group, 100, 240);
+    const int name_w = std::clamp(width - 4 - length_w - tempo_w - ramp_w - 2 * group, 100, 240);
     int x = lay({{&l.name, name_w}, {&l.len_minus, 44}, {&l.len, 72}, {&l.len_plus, 44}, {&l.auto_len, 64}}, 0, 0, h);
     x = lay({{&l.tempo_minus, 44}, {&l.tempo, 108}, {&l.tempo_plus, 44}, {&l.tempo_now, 88}, {&l.tempo_off, 52}},
             x + group, 0, h);

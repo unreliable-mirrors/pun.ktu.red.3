@@ -1262,7 +1262,7 @@ void TopBarComponent::paint_tempo(juce::Graphics& g, juce::Rectangle<int> r) con
         g.setColour(theme::lavender);
         g.fillPath(slope);
     }
-    text(g, str(look.label), line, look.kind == ui::TempoTile::own ? theme::dim(theme::green) : theme::lavender, 10.0f);
+    text(g, str(look.label), line, look.kind == ui::TempoTile::own ? theme::dim(theme::green) : theme::lavender, ramp ? 12.0f : look.kind == ui::TempoTile::scene ? 11.0f : 10.0f);
     text(g, str(look.value).paddedLeft(' ', 6), in, theme::green, 20.0f);
 }
 
