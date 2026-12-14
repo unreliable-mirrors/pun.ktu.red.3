@@ -127,6 +127,9 @@ std::uint32_t ViewModel::update(double now_ms)
     // A tempo per scene (issue #340): where the tempo is going, and the set's own.
     if (const double song = engine_.song_tempo_bpm(), own = engine_.set_tempo_bpm();
         song != state_.transport.song_tempo_bpm || own != state_.transport.own_tempo_bpm) {
+        if (own != state_.transport.own_tempo_bpm && own == song) {
+            state_.transport.tempo_bpm = own; // a set opened: shown at once, as by hand; not a ramp to it
+        }
         state_.transport.song_tempo_bpm = song;
         state_.transport.own_tempo_bpm = own;
         dirty |= dirty_transport;

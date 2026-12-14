@@ -245,6 +245,22 @@ TEST_CASE("top bar: the tempo tile in each state, against the engine", "[ui][top
     CHECK(rig.look().label == "SET'S 101");
 }
 
+TEST_CASE("top bar: a set opened shows its tempo at once, not as a ramp", "[ui][topbar][tempo]")
+{
+    Rig rig;
+    auto set = rig.engine.capture_set();
+    set.transport.tempo_bpm = 111.0;
+    REQUIRE(rig.engine.restore_set(set));
+    (void)rig.model.update(rig.now); // no block rendered: no device
+    CHECK(rig.look() == pun::ui::TempoLook{TempoTile::pending, "ON NEXT BEAT", "111.00", false});
+    CHECK_FALSE(rig.model.state().transport.tempo_from_scene());
+    for (int k = 0; k < 200; ++k) {
+        rig.block();
+        REQUIRE_FALSE(rig.model.state().transport.tempo_from_scene());
+    }
+    CHECK(rig.look() == pun::ui::TempoLook{TempoTile::own, "BPM  INT", "111.00", false});
+}
+
 TEST_CASE("scene tempo: the demo states", "[ui][scenes][tempo]")
 {
     for (const char* name : {"tempo", "tempodown", "temposcene", "tempostrip", "tempostripoff"}) {
