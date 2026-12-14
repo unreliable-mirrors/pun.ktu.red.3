@@ -111,6 +111,8 @@
 //   --demo-export=<s>    debug: the EXPORT panel open over the chain (open), or with an export running
 //                        throughout (render: started again when one ends); implies --demo-chain=playing
 //                        (issue #160)
+//   --demo-hum=<s>       debug: HUM TO CLIP's preview open on a made-up melody (notes; minor: A MINOR, OCT +1,
+//                        STRENGTH 60%; none: breath only, no notes found; finding: always looking; issue #356)
 //   --export-folder=<p>  debug, tests: exports go to this folder instead of the set's exports folder
 //   --demo-visuals=<s>   debug: music in the view state, KEYS held and the VISUALS in a state (playing, idle,
 //                        sixteen (16 tracks), in, out, calm, crt, block, mono, palette, strip, picker, nogif, slowed, frozen,
@@ -761,6 +763,12 @@ public:
                 frame_options.demo_chain = ui::parse_chain_demo("playing");
             }
         }
+        if (args.containsOption("--demo-hum")) { // issue #356
+            frame_options.demo_hum = ui::parse_hum_demo(args.getValueForOption("--demo-hum").toStdString());
+            if (!frame_options.demo_hum) {
+                log("--demo-hum: unknown state \"" + args.getValueForOption("--demo-hum") + "\"");
+            }
+        }
         if (const auto folder = args.getValueForOption("--export-folder"); folder.isNotEmpty()) {
             frame_options.export_folder = std::filesystem::path(
                 juce::File::getCurrentWorkingDirectory().getChildFile(folder).getFullPathName().toWideCharPointer());
@@ -932,6 +940,9 @@ public:
         // EXPORT (issue #160): the panel's choices next to the device settings.
         main_window_->content().attach_export(std::filesystem::path(
             settings_->file().getSiblingFile("export-settings.txt").getFullPathName().toWideCharPointer()));
+        // HUM TO CLIP (issue #356): the preview's choices, the same.
+        main_window_->content().attach_hum(std::filesystem::path(
+            settings_->file().getSiblingFile("hum-settings.txt").getFullPathName().toWideCharPointer()));
         // Issue #341: the set named on the command line opens now (a
         // recovery offer then waits for the next start, as when OPEN...
         // comes first); one that can't be read says so on the red line.

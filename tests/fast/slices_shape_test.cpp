@@ -67,8 +67,8 @@ const pun::ui::ShapeCtlState& at(const pun::ui::ShapeCtlStates& s, ShapeCtl c)
 constexpr std::array slice_ctls{ShapeCtl::slice_to_clip,  ShapeCtl::slice_undo, ShapeCtl::slice_mode,
                                 ShapeCtl::slice_sens,  ShapeCtl::slice_parts, ShapeCtl::slice_grid,
                                 ShapeCtl::slice_run,   ShapeCtl::slice_choke, ShapeCtl::slice_one_shot};
-constexpr std::array freed{ShapeCtl::time_readout, ShapeCtl::root_down, ShapeCtl::root_up, ShapeCtl::root_fine,
-                           ShapeCtl::set_root,     ShapeCtl::loop_on,   ShapeCtl::crossfade};
+constexpr std::array freed{ShapeCtl::hum_to_clip, ShapeCtl::root_down, ShapeCtl::root_up, ShapeCtl::root_fine,
+                           ShapeCtl::set_root,    ShapeCtl::loop_on,   ShapeCtl::crossfade};
 
 ShapeSoundView slices_view(SliceMode mode = SliceMode::transients)
 {

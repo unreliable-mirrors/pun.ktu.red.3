@@ -103,6 +103,8 @@ public:
     std::function<void()> on_sounds;
     // SAVE SOUND (issue #194): the frame asks for the name and category.
     std::function<void()> on_save_sound;
+    // TO CLIP in KEYS (issue #356): ShapeControls::on_hum_to_clip.
+    std::function<void(const engine::SamplerZone& zone, engine::SoundSlot slot)> on_hum_to_clip;
     // Issue #201 (ADR 0233): EDIT KEYMAP (a keymap sound): the frame opens
     // the keymap editor on that sound.
     std::function<void(engine::SoundSlot slot)> on_edit_keymap;
@@ -287,6 +289,7 @@ private:
     juce::Colour colour_;
     juce::String header_key_;
     juce::String readout_key_;
+    juce::String time_key_; // TIME's readouts, at the line's right (issue #356)
     juce::String hearing_; // "HEARING ON CUE / ON MAIN" while a marker is heard (issue #106)
 };
 

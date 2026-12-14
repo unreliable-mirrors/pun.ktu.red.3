@@ -378,6 +378,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       scenes_(model),
       chain_(model),
       export_panel_(model),
+      hum_panel_(model),
       bottom_content_("CONTEXT", theme::green)
 {
     setOpaque(true);
@@ -403,6 +404,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(sound_picker_); // SOUNDS... (issue #182), over the SOUND block
     addChildComponent(save_sound_);   // SAVE SOUND (issue #194), over it
     addChildComponent(keymap_editor_); // the keymap editor (issue #201), over the SOUND block
+    addChildComponent(hum_panel_); // HUM TO CLIP's preview (issue #356), under the TRACKS row
     addChildComponent(mappings_); // MAPPINGS... (issue #181), over the blocks under the bar
     addChildComponent(licence_);  // LICENCE... (issue #210), over the blocks under the bar
     bottom_.set(options_.bottom);
@@ -503,6 +505,14 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // SAVE SOUND (issue #194, ADR 0223): in SHAPE and the picker's header; the
     // box over the SOUND block asks for the name and the category.
     sound_in_.shape().on_save_sound = [this] { open_save_sound(); };
+    // HUM TO CLIP (issue #356, ADR 0375): TO CLIP in SHAPE opens the preview
+    // on that sound, under the TRACKS row.
+    sound_in_.shape().on_hum_to_clip = [this](const engine::SamplerZone& zone, engine::SoundSlot slot) {
+        open_hum_to_clip(zone, slot);
+    };
+    hum_panel_.set_learn(&top_bar_.learn());
+    hum_panel_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+    hum_panel_.on_open_changed = [this](bool) { raise_hum(); };
     // The keymap editor (issue #201, ADR 0233): EDIT KEYMAP in SHAPE opens it
     // over the SOUND block; open, the bottom row folds on a short window.
     sound_in_.shape().on_edit_keymap = [this](engine::SoundSlot slot) { open_keymap_editor(slot); };
@@ -1297,6 +1307,7 @@ void FrameComponent::apply_layout()
             export_panel_.setBounds(b.x, layout_.bottom_row.y - h, b.w, h);
         }
         place(switcher_tiles_, layout_.switcher);
+        hum_panel_.setBounds(to_juce(ui::hum_panel_bounds(layout_, o.height))); // issue #356
         // RECENT CLIPS (issue #85, 0056): opens upward from the bottom row
         // over the column; nothing under it moves.
         {
@@ -1308,6 +1319,9 @@ void FrameComponent::apply_layout()
         force_bottom_ = true; // update_blocks shows one of the two
     }
     update_blocks(~0u, now_ms());
+    if (hum_panel_.is_open()) {
+        raise_hum(); // issue #356: hidden in the full-screen visuals
+    }
 }
 
 void FrameComponent::paint(juce::Graphics& g)
@@ -1396,6 +1410,11 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
         if (on_toggle_fullscreen_window) {
             on_toggle_fullscreen_window();
         }
+        return true;
+    }
+    // HUM TO CLIP's preview (issue #356): Esc closes it, nothing is written.
+    if (key.getKeyCode() == juce::KeyPress::escapeKey && !top_bar_.learn().on() && hum_panel_.isVisible()) {
+        hum_panel_.close();
         return true;
     }
     // SETS (issue #140): Ctrl+N / O / S / Shift+S, wherever the frame has the keys.
@@ -1660,6 +1679,31 @@ void FrameComponent::tick()
         }
     }
     sound_in_.tick(dirty, start);
+    // HUM TO CLIP's preview (issue #356): KEEP's track is the selected one.
+    {
+        const auto sel = model_.state().selected;
+        const auto& list = tracks_row_.track_list();
+        if (const auto pos = list.position_of(sel)) {
+            const auto& custom = list.custom_name(sel);
+            hum_panel_.set_destination(track_label(sel) + (custom.empty() ? juce::String() : " " + juce::String(juce::CharPointer_UTF8(custom.c_str()))),
+                                       theme::track_colour(list.colour_at(*pos)));
+        }
+        if (options_.demo_hum && !demo_hum_opened_ && isShowing()) {
+            demo_hum_opened_ = true;
+            hum_panel_.set_choices(ui::demo_hum_choices(*options_.demo_hum));
+            hum_panel_.hold_finding(options_.demo_hum->state == ui::HumDemo::State::finding);
+            open_hum(ui::demo_hum_source(*options_.demo_hum)); // debug: --demo-hum
+        }
+        hum_panel_.tick();
+        if (hum_panel_.isVisible()) { // a clip list opened meanwhile goes over it
+            for (juce::Component* c : {static_cast<juce::Component*>(&clip_bar_.recent()),
+                                       static_cast<juce::Component*>(&scenes_.clip_list())}) {
+                if (c->isVisible() && getIndexOfChildComponent(c) < getIndexOfChildComponent(&hum_panel_)) {
+                    c->toFront(false);
+                }
+            }
+        }
+    }
     // The keymap editor (issue #201): the played keys, then its frame.
     {
         if (inputs_ != nullptr && keymap_editor_.is_open()) {
@@ -2208,6 +2252,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     scenes_.set_mapping(&inputs.mapper().mapping());
     chain_.set_mapping(&inputs.mapper().mapping()); // issue #149
     export_panel_.set_mapping(&inputs.mapper().mapping()); // issue #160
+    hum_panel_.set_mapping(&inputs.mapper().mapping());    // issue #356
     clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
     sound_picker_.set_mapping(&inputs.mapper().mapping());
@@ -2445,6 +2490,8 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
             }
         } else if (const auto v = ui::visuals::parse_action(a.name)) {
             visuals_->perform(*v, a.pressed, a.value, now_ms()); // the VIS strip's parts (issue #89)
+        } else if (const auto hum = ui::parse_hum_action(a.name)) {
+            hum_panel_.perform(*hum, a); // the hum preview, while it is open (issue #356)
         } else if (a.name == ui::licence_action) {
             if (a.pressed && licence_.is_open()) {
                 licence_.close(); // LICENCE... (issue #210): the action opens and closes it
@@ -2474,6 +2521,7 @@ void FrameComponent::detach_inputs()
     scenes_.set_mapping(nullptr);
     chain_.set_mapping(nullptr);
     export_panel_.set_mapping(nullptr);
+    hum_panel_.set_mapping(nullptr);
     clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
     sound_picker_.set_mapping(nullptr);
@@ -2496,7 +2544,8 @@ void FrameComponent::apply_learned(const std::string& control, const std::string
                        ui::is_master_value_action(app) ||   // issue #87
                        ui::visuals::is_value_action(app) ||  // issue #89: intensity
                        ui::is_mod_value_action(app) ||       // issue #121: the modulator editor's knobs
-                       ui::is_clip_list_value_action(app);   // issue #328: the clip list's encoder
+                       ui::is_clip_list_value_action(app) ||  // issue #328: the clip list's encoder
+                       ui::is_hum_value_action(app);          // issue #356: the hum preview's choices
     // ADR 0206: the line in words; a MIDI note that played notes says so,
     // with UNDO (the mapping as it was) for 5 s.
     const auto utf8 = [](const std::string& s) { return juce::String(juce::CharPointer_UTF8(s.c_str())); };
@@ -2575,6 +2624,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     scenes_.set_mapping(&inputs_->mapper().mapping());
     chain_.set_mapping(&inputs_->mapper().mapping());
     export_panel_.set_mapping(&inputs_->mapper().mapping());
+    hum_panel_.set_mapping(&inputs_->mapper().mapping());
     clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     sound_picker_.set_mapping(&inputs_->mapper().mapping());
@@ -2669,6 +2719,46 @@ void FrameComponent::attach_export(std::filesystem::path settings_file)
     export_panel_.set_settings_file(std::move(settings_file));
 }
 
+// HUM TO CLIP (issue #356, ADR 0375)
+
+void FrameComponent::open_hum(ui::HumSource source, std::function<void()> on_again)
+{
+    hum_panel_.open(std::move(source), std::move(on_again));
+}
+
+void FrameComponent::open_hum_to_clip(const engine::SamplerZone& zone, engine::SoundSlot slot)
+{
+    auto from = ui::hum_source_of(zone, slot, take_clip_name(model_.state().selected));
+    if (!from.source) {
+        post_message("NO TO CLIP: " + juce::String(from.reason), ui::MessageKind::info);
+        return;
+    }
+    open_hum(std::move(*from.source));
+}
+
+std::string FrameComponent::take_clip_name(std::size_t engine_track) const
+{
+    // The name the track has from its sound or the player; a take on an
+    // unnamed track is "T01 TAKE".
+    const auto& custom = tracks_row_.track_list().custom_name(engine_track);
+    return custom.empty() ? track_label(engine_track).toStdString() + " TAKE" : custom;
+}
+
+void FrameComponent::raise_hum()
+{
+    hum_panel_.setVisible(hum_panel_.is_open() && !options_.fullscreen);
+    if (!hum_panel_.isVisible()) {
+        return;
+    }
+    hum_panel_.toFront(false);
+    // What opens over everything stays over it.
+    for (auto* c : std::initializer_list<juce::Component*>{&visuals_->strip(), &visuals_->picker(), &mappings_, &licence_}) {
+        if (c->isVisible()) {
+            c->toFront(false);
+        }
+    }
+}
+
 void FrameComponent::set_export_open(bool open)
 {
     if (open == export_open_) {
@@ -2723,6 +2813,7 @@ void FrameComponent::set_opened(ui::TrackList row)
     scenes_.set_opened();
     chain_.set_opened(); // issue #147: no selection
     export_panel_.set_opened(); // issue #160
+    hum_panel_.close();         // issue #356: nothing is written into the new set
     undo_focus_.reset();
     tracks_row_.set_row(std::move(row));
     update_blocks(~0u, now_ms());

@@ -815,6 +815,11 @@ void ShapeControls::tapped(ShapeCtl ctl)
     case ShapeCtl::slice_run: run_slice(); return;
     case ShapeCtl::slice_undo: undo_slices(); return;
     case ShapeCtl::slice_to_clip: (void)slice_to_clip(); return; // issue #186
+    case ShapeCtl::hum_to_clip: // issue #356
+        if (has_zone_ && on_hum_to_clip) {
+            on_hum_to_clip(zone_, sound_view_.target);
+        }
+        return;
     // Issue #191: WARP's view, AUTO WARP, CLEAR and UNDO.
     case ShapeCtl::warp: set_warp_edit(!sound_view_.warp_edit); return;
     case ShapeCtl::warp_auto: run_auto_warp(); return;
@@ -863,6 +868,12 @@ void ShapeControls::perform(const ui::ShapeAction& action, const engine::AppActi
         return;
     }
     const auto c = *action.ctl;
+    if (c == ShapeCtl::hum_to_clip) { // issue #356: where it can't run, the press says why
+        if (app.pressed && !app.continuous) {
+            tapped(c);
+        }
+        return;
+    }
     const auto& spec = ui::shape_ctl_spec(c);
     auto* control = controls_[idx(c)].get();
     if (control == nullptr || control->unavailable()) {
@@ -1044,13 +1055,9 @@ void ShapeControls::paint(juce::Graphics& g)
         text_cache::draw(g, "Page", to_juce(layout_.page_button).withHeight(ui::shape_ctl::label_h),
                          juce::Justification::centredLeft, true, theme::green);
     }
-    // TIME's readouts: speed, duration, pitch change (0025, 0026); an
-    // oscillator's in their place (issue #169): the wave, C3's pitch, the shift.
-    for (const auto c : {ShapeCtl::time_readout, ShapeCtl::osc_readout}) {
-        const auto i = idx(c);
-        if (!layout_.shown[i] || covered(i)) {
-            continue;
-        }
+    // An oscillator's readouts (issue #169): the wave, C3's pitch, the shift.
+    // (A sample's are on the wave's line: issue #356, ShapeComponent.)
+    if (const auto i = idx(ShapeCtl::osc_readout); layout_.shown[i] && !covered(i)) {
         const auto r = to_juce(layout_.rects[i]).reduced(4, 0);
         const auto& s = states_[i];
         const auto lines = juce::StringArray::fromLines(str(s.text));

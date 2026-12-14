@@ -22,6 +22,7 @@
 #include "AssignMode.h"
 #include "Chain.h"
 #include "ExportPanel.h"
+#include "HumPanel.h"
 #include "FrameCapture.h"
 #include "MappingsPanel.h"
 #include "ClipBar.h"
@@ -153,6 +154,9 @@ public:
         // running, started again when one ends (--demo-export=open|render,
         // issue #160; implies --demo-chain=playing)
         std::string demo_export;
+        // debug: the hum preview open on a made-up melody (--demo-hum=notes|
+        // minor|none|finding, issue #356)
+        std::optional<ui::HumDemo> demo_hum;
         // debug, tests: exports go to this folder instead of the set's
         // exports folder (--export-folder=<path>)
         std::filesystem::path export_folder;
@@ -206,6 +210,13 @@ public:
     // in memory only).
     void attach_export(std::filesystem::path settings_file);
     [[nodiscard]] ExportPanel& export_panel() noexcept { return export_panel_; }
+    // Issue #356 (ADR 0375): the hum preview's SCALE, ROOT, OCT and STRENGTH
+    // kept in `settings_file` (empty: in memory only).
+    void attach_hum(std::filesystem::path settings_file) { hum_panel_.set_settings_file(std::move(settings_file)); }
+    // Opens the preview on a recording (the live HUM, issue #357: `on_again`
+    // records once more). TO CLIP in SHAPE comes through open_hum_to_clip.
+    void open_hum(ui::HumSource source, std::function<void()> on_again = {});
+    [[nodiscard]] HumPanel& hum_panel() noexcept { return hum_panel_; }
     [[nodiscard]] bool export_open() const noexcept { return export_open_; }
     void set_export_open(bool open);
     // The window's close or Alt+F4: `quit` runs once the set is saved or let
@@ -323,6 +334,9 @@ private:
     void what_is_mapped(const engine::ControlEvent& e);
     void open_mappings();
     void open_licence(); // LICENCE... (issue #210)
+    void open_hum_to_clip(const engine::SamplerZone& zone, engine::SoundSlot slot); // issue #356
+    void raise_hum();
+    [[nodiscard]] std::string take_clip_name(std::size_t engine_track) const;
     std::string shown_control_; // WHAT'S MAPPED?'s control, while its line is fresh
     double shown_until_ms_ = 0.0;
     // An app action from the mapping (a learned control), to its block.
@@ -421,9 +435,11 @@ private:
     bool chain_shown_ = false;
     bool demo_chain_shown_ = false;
     ExportPanel export_panel_; // EXPORT, above the chain (issue #160)
+    HumPanel hum_panel_;       // HUM TO CLIP's preview (issue #356)
     MappingsPanel mappings_;   // MAPPINGS... (issue #181)
     LicencePanel licence_;     // LICENCE... (issue #210, ADR 0241)
     bool demo_licence_opened_ = false;
+    bool demo_hum_opened_ = false;
     bool export_open_ = false;
     bool demo_export_started_ = false;
     ui::ScenesUndoFocus undo_focus_; // Ctrl+Z in SCENES: the scenes or the chain (issue #147)

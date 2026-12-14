@@ -90,6 +90,11 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
             on_save_sound();
         }
     };
+    controls_->on_hum_to_clip = [this](const engine::SamplerZone& zone, engine::SoundSlot slot) { // issue #356
+        if (on_hum_to_clip) {
+            on_hum_to_clip(zone, slot);
+        }
+    };
     controls_->post_message = [this](const juce::String& text, ui::MessageKind kind) {
         if (post_message) {
             post_message(text, kind);
@@ -567,8 +572,16 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
     } else {
         readout = str(ui::shape_readout(zone_, sounds_, drag_, snapping(), env()));
     }
-    if (readout != readout_key_) {
+    // Issue #356: TIME's readouts of the sound the controls edit, at the
+    // line's right (an oscillator and a keymap have none).
+    juce::String time;
+    if (const auto& edited = sounds_[target == engine::SoundSlot::b && sounds_[1].present ? 1 : 0];
+        edited.has_wave() && edited.shapeable) {
+        time = str(controls_->states()[static_cast<std::size_t>(ui::ShapeCtl::time_readout)].text);
+    }
+    if (readout != readout_key_ || time != time_key_) {
         readout_key_ = readout;
+        time_key_ = time;
         repaint(to_juce(layout_.readout));
     }
     // MIDI learn: the handles' tags.
@@ -1265,7 +1278,20 @@ void ShapeComponent::paint(juce::Graphics& g)
     for (std::size_t i = 0; i < layout_.strip_count; ++i) {
         paint_strip(g, i);
     }
-    text(g, readout_key_, to_juce(layout_.readout), theme::green, 15.0f);
+    const auto line = to_juce(layout_.readout);
+    text(g, readout_key_, line, theme::green, 15.0f);
+    // Issue #356: TIME's readouts at the right, whole or without the length;
+    // not at all where the line at the left needs the room.
+    if (time_key_.isNotEmpty()) {
+        const int room = line.getWidth() - text_width(readout_key_, 15.0f) - 24;
+        for (const bool brief : {false, true}) {
+            const auto t = str(ui::time_line_text(time_key_.toStdString(), brief));
+            if (text_width(t, 14.0f) <= room) {
+                text(g, t, line, theme::lavender, 14.0f, juce::Justification::centredRight);
+                break;
+            }
+        }
+    }
 }
 
 void ShapeComponent::paint_header(juce::Graphics& g) const

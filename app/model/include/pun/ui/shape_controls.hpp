@@ -63,7 +63,7 @@ enum class ShapeCtl : std::uint8_t {
     // engine's, not the zone's; the same for A and B). Shown for every kind
     // of sound: a sample (KEYS and SLICES), a keymap, an oscillator.
     vari,         // tile: x0.25..x4, "1.00X", x1 in the centre
-    time_readout, // display: speed, duration (S and BARS), pitch change
+    time_readout, // speed, duration (S and BARS), pitch change: its text is on the wave's line (issue #356), its place TO CLIP's
     root_down,    // tap -
     root_up,      // tap +
     root_fine,    // tile: the sound's cents above the root
@@ -187,6 +187,11 @@ enum class ShapeCtl : std::uint8_t {
     // envelope switch's PITCH view, in Attack's and Decay's places.
     pitch_env,    // tile: PITCH -48..+48 semitones, whole; 0 reads OFF
     pitch_decay,  // tile: P.DECAY 1 ms..2 s, "100 MS", "1.20 S"
+    // Issue #356 (ADR 0375): TO CLIP on a sample in KEYS ("Hum" over "TO
+    // CLIP"), where SLICES has its TO CLIP: the melody sung or hummed in it as
+    // a new clip, with a preview. TIME's readouts moved to the wave's line
+    // (time_line_text).
+    hum_to_clip,
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -406,6 +411,11 @@ using ShapeKeys = std::array<ViewModel::ShapeKey, 2>;
 // plays tape-style: "STRETCHING… 42%", "STRETCH ×0.800", "TAPE UNTIL DONE".
 [[nodiscard]] std::array<std::string, 3> time_readouts(const ShapeSound& sound, bool stretching = false,
                                                        double progress = 0.0);
+
+// Issue #356: the readouts (time_readout's text, three lines) as one line, at
+// the right of the wave's readout line. Where it doesn't fit, without the
+// length (`brief`; the line has it in bars at its left).
+[[nodiscard]] std::string time_line_text(std::string_view readout, bool brief = false);
 
 // ---------------------------------------------------------------------------
 // TEMPO FROM LOOP (issue #174, ADR 0200)

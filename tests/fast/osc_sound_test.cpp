@@ -206,7 +206,8 @@ TEST_CASE("osc sound: SHAPE hides the sample's controls and shows the oscillator
         for (const auto& [o, s] : places) {
             CHECK(pun::ui::shape_ctl_place_of(o) == s);
             CHECK(osc.rects[i(o)] == sample.rects[i(s)]);
-            CHECK(osc.shown[i(o)] == sample.shown[i(s)]);
+            // The readouts' place has TO CLIP for a sample (issue #356).
+            CHECK(osc.shown[i(o)] == sample.shown[i(s == ShapeCtl::time_readout ? ShapeCtl::hum_to_clip : s)]);
             CHECK_FALSE(sample.shown[i(o)]);
         }
         CHECK(osc_b.rects[i(ShapeCtl::b_oct)] == sample.rects[i(ShapeCtl::time_value)]);

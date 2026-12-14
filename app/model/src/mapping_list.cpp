@@ -79,7 +79,7 @@ constexpr std::array<Word, 12> whole_names{{
 }};
 
 // The families: a name's first part(s) (longest first where they overlap).
-constexpr std::array<Word, 15> families{{
+constexpr std::array<Word, 16> families{{
     {"trackfx_", "TRACK FX"},
     {"track_", "TRACK"},
     {"midifx_", "MIDI FX"},
@@ -95,6 +95,7 @@ constexpr std::array<Word, 15> families{{
     {"clip_", "CLIP"},
     {"vis_", "VIS"},
     {"tab_", "TAB"},
+    {"hum_", "HUM"}, // issue #356: the hum preview
 }};
 
 // The parts that are not plain words, and the plain words in use. A part
@@ -142,6 +143,7 @@ constexpr Word parts[] = {
     {"pick", "PICK"}, {"split", "SPLIT"}, {"merge", "MERGE"}, {"delete", "DELETE"}, // issue #202
     {"list", "LIST"}, {"close", "CLOSE"}, {"turn", "TURN"}, {"tracks", "TRACKS"}, // issue #328: a cell's clip list
     {"hear", "HEAR"}, // issue #330: HEAR in the clip list
+    {"hum", "HUM"}, {"scale", "SCALE"}, {"strength", "STRENGTH"}, {"again", "AGAIN"}, // issue #356: HUM TO CLIP
     {"move", "MOVE"}, // issue #230: TRACK FX MOVE LEFT / RIGHT / UNDO
     {"duplicate", "DUPLICATE"}, // issue #233: TRACK DUPLICATE
     {"copy", "COPY"}, {"paste", "PASTE"}, // issue #231: TRACK FX COPY / PASTE
