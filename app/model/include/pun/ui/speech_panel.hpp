@@ -119,8 +119,18 @@ struct SyllableRow {
 // (its text's and its padding), `words`: the word each is in.
 [[nodiscard]] SyllableRow layout_syllables(const Rect& area, std::span<const int> widths,
                                            std::span<const std::uint32_t> words, std::size_t show);
-// What a box says: the syllable's letters, "-" where the spelling has none.
-[[nodiscard]] std::string syllable_text(const engine::SpeechSyllable& syllable);
+// What the boxes say, one per syllable (issue #354): its letters, "-" where
+// the spelling has none. Japanese in kana is cut
+// anew, by split_kana(): the renderer's cut there is a guess.
+[[nodiscard]] std::vector<std::string> syllable_labels(std::span<const engine::SpeechSyllable> syllables,
+                                                       std::string_view language);
+// A word in kana cut into `count` syllables as they are said (ADR 0392):
+// small kana, a small tsu and the long mark go with the kana before; the n
+// too at the word's end and before k, g, t, d, n, m and r. Where that gives
+// another count, the likeliest cuts are added or taken away. Empty: not kana
+// all through.
+[[nodiscard]] std::vector<std::string> split_kana(std::string_view word, std::size_t count);
+[[nodiscard]] bool is_japanese(std::string_view language) noexcept;
 // The syllable at `position` of the audio (a playhead's); none without syllables.
 [[nodiscard]] std::optional<std::size_t> syllable_at(std::span<const engine::SpeechSyllable> syllables,
                                                      double position) noexcept;

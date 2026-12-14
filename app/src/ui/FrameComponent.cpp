@@ -601,6 +601,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         apply_layout();
     };
     clip_bar_.on_recent_changed = [this] { apply_layout(); };
+    // The clip's TEXT (issue #354).
+    clip_bar_.return_focus = [this] { grabKeyboardFocus(); };
+    clip_bar_.set_speech(&speech_work_);
     chain_.on_height = clip_bar_.on_height; // the SONG CHAIN's HEIGHT (issue #146)
     // Issue #147: + STEP, a long press (400) and â–¶ CHAIN (64) set the height;
     // + CHAIN on a scene shows the chain (CONTEXT) at 400 with the new step
@@ -886,7 +889,16 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     if (options_.demo_clip_bar) {
         const auto& d = *options_.demo_clip_bar;
         const auto sel = model_.state().selected;
-        (void)model_.publish_zone(sel, ui::demo_shape_zone(ui::ShapeDemo{}, 48000.0));
+        auto zone = ui::demo_shape_zone(ui::ShapeDemo{}, 48000.0);
+        if (d.speech) { // issue #354
+            zone = ui::with_speech(zone, engine::SoundSlot::a);
+            auto settings = zone.speech->settings();
+            settings.text = d.sound_text;
+            settings.language = d.japanese ? "ja" : settings.language;
+            settings.words = d.phrase ? engine::SpeechWords::phrase : engine::SpeechWords::syllables;
+            zone.speech = engine::SpeechSound::make(settings);
+        }
+        (void)model_.publish_zone(sel, zone);
         if (d.empty) {
             demo_contents.beats = engine::clip_beats_per_bar;
             demo_contents.name = "CLIP_013";
@@ -894,6 +906,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             demo_contents = ui::demo_clip_contents();
             demo_contents.name = d.copy ? "CLIP_012 2" : "CLIP_012";
             demo_contents.step = d.step; // the STEP is only the view (ADR 0152)
+            demo_contents.text = d.text;
         }
         demo_clip = model_.add_clip(demo_contents);
         if (d.linked) {

@@ -642,6 +642,14 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
         shape_.zone = zone;
         shape_.has_zone = true;
         shape_.serial = engine_.track_zone_serial(track);
+        if (zone.speech != nullptr || zone.b.speech != nullptr) {
+            // Issue #354: the engine gave it the renders it had; without
+            // them here the words would wait for ever.
+            if (const auto given = engine_.track_zone(track)) {
+                shape_.zone.speech = given->speech;
+                shape_.zone.b.speech = given->b.speech;
+            }
+        }
         pending_dirty_ |= dirty_shape;
         pending_dirty_ |= given_root();
     }
@@ -715,7 +723,21 @@ std::string ViewModel::clip_speech(std::size_t track) const
 
 std::vector<engine::SpeechRequest> ViewModel::missing_speech() const
 {
-    return engine_.missing_speech();
+    auto out = engine_.missing_speech();
+    if (clip_bar_.shown && shape_.has_zone && shape_.track == state_.selected) {
+        const std::string& text = clip_bar_.shown->contents().text;
+        for (const auto slot : {engine::SoundSlot::a, engine::SoundSlot::b}) {
+            const auto* s = engine::speech_of(shape_.zone, slot);
+            if (s == nullptr || engine::speech_text_id(text) == 0 || s->render_of(text) != nullptr) {
+                continue;
+            }
+            auto request = engine::speech_request(s->settings(), text);
+            if (std::find(out.begin(), out.end(), request) == out.end()) {
+                out.insert(out.begin(), std::move(request)); // looked at: the first
+            }
+        }
+    }
+    return out;
 }
 
 void ViewModel::add_speech(const engine::SpeechRequest& request,
@@ -1801,6 +1823,24 @@ engine::ClipEditResult ViewModel::edit_clip_contents(engine::ClipContents conten
     }
     auto r = engine_.edit_clip_contents(clip_bar_.clip, std::move(contents), continues_gesture, state_.selected);
     after_clip_edit(r);
+    return r;
+}
+
+engine::ClipEditResult ViewModel::set_clip_text(std::size_t track, engine::ClipId clip, std::string text,
+                                                bool continues_gesture)
+{
+    const auto now = engine_.clip_store().get(clip);
+    if (!now) {
+        return {};
+    }
+    auto contents = now->contents();
+    contents.text = std::move(text);
+    const auto r = engine_.edit_clip_contents(clip, std::move(contents), continues_gesture, track);
+    if (track == state_.selected && clip == clip_bar_.clip) {
+        after_clip_edit(r);
+    } else {
+        pending_dirty_ |= dirty_clip_bar;
+    }
     return r;
 }
 

@@ -101,9 +101,136 @@ SyllableRow layout_syllables(const Rect& area, std::span<const int> widths, std:
     return out;
 }
 
-std::string syllable_text(const engine::SpeechSyllable& syllable)
+bool is_japanese(std::string_view language) noexcept
 {
-    return syllable.text.empty() ? "-" : syllable.text;
+    return language == "ja" || language.starts_with("ja-");
+}
+
+namespace {
+
+// A kana's place in the hiragana block (a katakana's one too); 0: not kana.
+unsigned hiragana(unsigned code) noexcept
+{
+    if ((code >= 0x3041 && code <= 0x3096) || code == 0x3099 || code == 0x309a || code == 0x30fc) {
+        return code;
+    }
+    return code >= 0x30a1 && code <= 0x30f6 ? code - 0x60 : 0;
+}
+
+constexpr unsigned kana_n = 0x3093;
+constexpr unsigned kana_small_tsu = 0x3063;
+constexpr unsigned kana_long = 0x30fc;
+
+bool small_vowel(unsigned k) noexcept // ya, yu, yo, wa and the vowels
+{
+    return k == 0x3041 || k == 0x3043 || k == 0x3045 || k == 0x3047 || k == 0x3049 || k == 0x3083 || k == 0x3085 ||
+           k == 0x3087 || k == 0x308e;
+}
+
+bool closes_with_n(unsigned next) noexcept // k g, t d n, m, r; 0: the word's end
+{
+    return next == 0 || (next >= 0x304b && next <= 0x3054) || (next >= 0x305f && next <= 0x306e) ||
+           (next >= 0x307e && next <= 0x3082) || (next >= 0x3089 && next <= 0x308d);
+}
+
+} // namespace
+
+std::vector<std::string> split_kana(std::string_view word, std::size_t count)
+{
+    struct Kana {
+        unsigned code = 0;
+        std::size_t at = 0; // its bytes: three from here
+    };
+    std::vector<Kana> kana;
+    for (std::size_t i = 0; i < word.size(); i += 3) {
+        const auto byte = [&](std::size_t k) { return i + k < word.size() ? static_cast<unsigned char>(word[i + k]) : 0u; };
+        const unsigned code =
+            byte(0) == 0xe3 ? hiragana(0x3000u | (byte(1) & 0x3fu) << 6 | (byte(2) & 0x3fu)) : 0u;
+        if (code == 0) {
+            return {};
+        }
+        kana.push_back({code, i});
+    }
+    if (kana.empty() || count == 0) {
+        return {};
+    }
+    // Where syllables begin, in kana.
+    std::vector<std::size_t> starts{0};
+    for (std::size_t i = 1; i < kana.size(); ++i) {
+        const unsigned k = kana[i].code;
+        const bool first_of_it = i == 1 && kana[0].code == kana_small_tsu; // nothing said yet
+        const bool joins = first_of_it || k == 0x3099 || k == 0x309a || k == kana_long || k == kana_small_tsu ||
+                           small_vowel(k) || (k == kana_n && closes_with_n(i + 1 < kana.size() ? kana[i + 1].code : 0));
+        if (!joins) {
+            starts.push_back(i);
+        }
+    }
+    const auto is_start = [&](std::size_t i) { return std::find(starts.begin(), starts.end(), i) != starts.end(); };
+    const auto cut = [&](const auto& here) {
+        for (std::size_t i = 1; i < kana.size() && starts.size() < count; ++i) {
+            if (!is_start(i) && here(i)) {
+                starts.insert(std::lower_bound(starts.begin(), starts.end(), i), i);
+            }
+        }
+    };
+    // More are said: rya, ryu and ryo are two (a slip of the dictionary's),
+    // then the n, the small kana, whatever is left.
+    cut([&](std::size_t i) { return small_vowel(kana[i].code) && kana[i - 1].code == 0x308a; });
+    cut([&](std::size_t i) { return kana[i].code == kana_n; });
+    cut([&](std::size_t i) { return small_vowel(kana[i].code); });
+    cut([](std::size_t) { return true; });
+    // Fewer are said: the n goes with the one before, then the last ones.
+    for (std::size_t s = starts.size(); s-- > 1 && starts.size() > count;) {
+        if (kana[starts[s]].code == kana_n) {
+            starts.erase(starts.begin() + static_cast<std::ptrdiff_t>(s));
+        }
+    }
+    if (starts.size() > count) {
+        starts.resize(count);
+    }
+    std::vector<std::string> out;
+    for (std::size_t s = 0; s < starts.size(); ++s) {
+        const std::size_t from = kana[starts[s]].at;
+        const std::size_t to = s + 1 < starts.size() ? kana[starts[s + 1]].at : word.size();
+        out.emplace_back(word.substr(from, to - from));
+    }
+    out.resize(count); // more than there are kana: nothing is written for them
+    return out;
+}
+
+std::vector<std::string> syllable_labels(std::span<const engine::SpeechSyllable> syllables, std::string_view language)
+{
+    std::vector<std::string> out;
+    out.reserve(syllables.size());
+    for (const auto& s : syllables) {
+        out.push_back(s.text);
+    }
+    for (std::size_t from = 0, to = 0; is_japanese(language) && from < syllables.size(); from = to) {
+        std::string word;
+        for (to = from; to < syllables.size() && syllables[to].word == syllables[from].word; ++to) {
+            word += syllables[to].text;
+        }
+        // A word with nothing to sing in it stands before or after this one.
+        std::size_t begin = 0;
+        std::vector<std::string> parts;
+        std::size_t end = 0;
+        for (; begin <= word.size() && parts.empty(); begin = end + 1) {
+            end = std::min(word.find(' ', begin), word.size());
+            parts = split_kana(std::string_view(word).substr(begin, end - begin), to - from);
+            if (!parts.empty()) {
+                parts.front().insert(0, word, 0, begin);
+                parts.back().append(word, end);
+                std::move(parts.begin(), parts.end(), out.begin() + static_cast<std::ptrdiff_t>(from));
+                break;
+            }
+        }
+    }
+    for (auto& label : out) {
+        if (label.empty()) {
+            label = "-";
+        }
+    }
+    return out;
 }
 
 std::optional<std::size_t> syllable_at(std::span<const engine::SpeechSyllable> syllables, double position) noexcept
@@ -136,7 +263,7 @@ std::vector<std::size_t> sounding_syllables(std::span<const engine::SpeechSyllab
 
 bool needs_kana(std::string_view language, std::string_view text) noexcept
 {
-    if (language != "ja" && !language.starts_with("ja-")) {
+    if (!is_japanese(language)) {
         return false;
     }
     const auto byte = [&](std::size_t i) { return i < text.size() ? static_cast<unsigned char>(text[i]) : 0u; };

@@ -37,7 +37,8 @@ SyllablesView::SyllablesView()
     setInterceptsMouseClicks(false, false);
 }
 
-void SyllablesView::show(std::shared_ptr<const engine::SpeechAudio> speech, std::vector<std::size_t> sounding, bool old)
+void SyllablesView::show(std::shared_ptr<const engine::SpeechAudio> speech, std::vector<std::size_t> sounding, bool old,
+                         std::string_view language)
 {
     const bool other = speech != speech_;
     if (!other && sounding == sounding_ && old == old_) {
@@ -51,10 +52,10 @@ void SyllablesView::show(std::shared_ptr<const engine::SpeechAudio> speech, std:
         show_ = 0;
         if (speech_ != nullptr) {
             const auto font = theme::font(syllable_font);
-            for (const auto& s : speech_->syllables()) {
-                texts_.push_back(str(ui::syllable_text(s)));
+            for (const auto& label : ui::syllable_labels(speech_->syllables(), language)) {
+                texts_.push_back(str(label));
                 widths_.push_back(juce::roundToInt(text_cache::width(font, texts_.back())) + 14);
-                words_.push_back(s.word);
+                words_.push_back(speech_->syllables()[words_.size()].word);
             }
         }
     }
@@ -598,7 +599,7 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
                            render != nullptr && !in.clip_text
                                ? ui::sounding_syllables(render->speech->syllables(), heads[i])
                                : std::vector<std::size_t>(),
-                           render == nullptr);
+                           render == nullptr, s.language);
         SpeechPanel::View v;
         v.name = engine::has_sound(zone_, engine::SoundSlot::b) ? (i == 0 ? "A" : "B") : "";
         v.voice = str(ui::item_name(voices_, s.voice));

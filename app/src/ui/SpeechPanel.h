@@ -37,7 +37,10 @@ public:
     SyllablesView();
     // `old`: the speech is still the text's before the last edit (dim).
     // `sounding`: in order; the page follows the last of them.
-    void show(std::shared_ptr<const engine::SpeechAudio> speech, std::vector<std::size_t> sounding, bool old);
+    // `language`: the speech's, for the boxes' letters.
+    void show(std::shared_ptr<const engine::SpeechAudio> speech, std::vector<std::size_t> sounding, bool old,
+              std::string_view language = {});
+    [[nodiscard]] const std::vector<juce::String>& texts() const noexcept { return texts_; }
     [[nodiscard]] const ui::SyllableRow& row() const noexcept { return row_; }
     [[nodiscard]] const std::vector<std::size_t>& sounding() const noexcept { return sounding_; }
     [[nodiscard]] std::size_t count() const noexcept { return texts_.size(); }

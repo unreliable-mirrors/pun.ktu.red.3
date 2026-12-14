@@ -6,6 +6,7 @@
 #include "Shortcut.h"
 #include "TextCache.h"
 #include "Theme.h"
+#include "UiClock.h"
 
 #include <pun/ui/note_name.hpp>
 
@@ -189,7 +190,7 @@ ClipPart::ClipPart(ClipBarComponent& owner, Kind kind, int index, int row)
 {
     setOpaque(true);
     const bool passive = kind == Kind::info || kind == Kind::ruler || kind == Kind::lane_label || kind == Kind::hint ||
-                         kind == Kind::undo_line;
+                         kind == Kind::undo_line || kind == Kind::text_line;
     setInterceptsMouseClicks(!passive, false);
 }
 
@@ -354,6 +355,55 @@ void RecentClipsOverlay::mouseWheelMove(const juce::MouseEvent&, const juce::Mou
 }
 
 // ---------------------------------------------------------------------------
+// The clip's TEXT (issue #354)
+
+namespace {
+
+juce::Colour line_ink(const ui::SpeechLine& line)
+{
+    using LineKind = ui::SpeechLine::Kind;
+    return line.kind == LineKind::error  ? theme::alarm
+           : line.kind == LineKind::info ? theme::dim(theme::lavender)
+                                         : theme::lavender;
+}
+
+} // namespace
+
+ClipTextStrip::ClipTextStrip()
+{
+    no_focus(*this);
+    setOpaque(true);
+    addAndMakeVisible(field_);
+    done_.set_colour(theme::green);
+    done_.set_detail("ENTER");
+    addAndMakeVisible(done_);
+}
+
+void ClipTextStrip::place(const ui::ClipBarLayout& layout)
+{
+    setBounds(to_juce(layout.text_field).getUnion(to_juce(layout.text_done)));
+    field_.setBounds(to_juce(layout.text_field) - getPosition());
+    done_.setBounds(to_juce(layout.text_done) - getPosition());
+    line_area_ = to_juce(layout.text_field_line) - getPosition();
+}
+
+void ClipTextStrip::show(const ui::SpeechLine& line)
+{
+    if (!(line == line_)) {
+        line_ = line;
+        repaint(line_area_);
+    }
+}
+
+void ClipTextStrip::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    g.setFont(theme::font(14.0f));
+    text_cache::draw_fitted(g, str(line_.text), line_area_.reduced(4, 0), juce::Justification::centredLeft, 2, 0.7f,
+                            line_ink(line_));
+}
+
+// ---------------------------------------------------------------------------
 // The bar
 
 ClipBarComponent::ClipBarComponent(ui::ViewModel& model) : model_(model), colour_(theme::track_colour(0))
@@ -368,7 +418,7 @@ ClipBarComponent::ClipBarComponent(ui::ViewModel& model) : model_(model), colour
     for (const Kind k : {Kind::name, Kind::info, Kind::share, Kind::launch_q, Kind::hum, Kind::new_clip, Kind::keep, Kind::recent,
                          Kind::ruler, Kind::rec, Kind::add_last, Kind::undo_line,
                          Kind::mode, Kind::input_q, Kind::undo, Kind::redo, Kind::lane_toggle, Kind::height,
-                         Kind::overview}) {
+                         Kind::overview, Kind::text, Kind::text_line}) {
         (void)add(k);
     }
     for (std::size_t i = 0; i < ui::clip_header_tiles; ++i) {
@@ -381,6 +431,20 @@ ClipBarComponent::ClipBarComponent(ui::ViewModel& model) : model_(model), colour
     lane_part_ = add(Kind::lane);
     recent_.on_pick = [this](std::size_t row) { load_recent(row); };
     recent_.on_close = [this] { open_recent(false); };
+    addChildComponent(text_strip_);
+    auto& field = text_strip_.field();
+    field.on_typed = [this] { typed_text(); };
+    field.on_leave = [this] { close_text(); };
+    field.on_left = [this] {
+        typed_text();
+        publish_text();
+        // Elsewhere in the window; not when the window itself lost it: it
+        // gives it back to the field.
+        if (juce::Component::getCurrentlyFocusedComponent() != nullptr) {
+            close_text();
+        }
+    };
+    text_strip_.done().on_tap = [this] { close_text(); };
 }
 
 ClipBarComponent::~ClipBarComponent() = default;
@@ -474,7 +538,8 @@ void ClipBarComponent::apply_layout()
 {
     const auto* c = contents();
     const std::size_t cells = c != nullptr ? ui::cells_per_page(c->step) : 16;
-    layout_ = ui::layout_clip_bar(getWidth(), height_, cells, ui_.lane());
+    layout_ = ui::layout_clip_bar(getWidth(), height_, cells, ui_.lane(), text_.on);
+    laid_text_ = text_.on;
     laid_cells_ = cells;
     laid_lane_ = ui_.lane();
     const bool folded = height_ == ui::BottomHeight::folded;
@@ -519,7 +584,14 @@ void ClipBarComponent::apply_layout()
         case Kind::lane_toggle: place(p.get(), layout_.lane_toggle, !folded); break;
         case Kind::height: place(p.get(), layout_.height_tile, folded); break;
         case Kind::overview: place(p.get(), layout_.overview, folded); break;
+        case Kind::text: place(p.get(), layout_.text, !folded); break;
+        case Kind::text_line: place(p.get(), layout_.text_line, !folded); break;
         }
+    }
+    if (layout_.text_field.empty()) {
+        close_text(); // folded, or no SPEECH any more
+    } else {
+        text_strip_.place(layout_);
     }
     // Laid out again: the parts repaint whole; their elements' looks start over.
     for (auto& row : cell_looks_) {
@@ -597,9 +669,11 @@ void ClipBarComponent::tick(std::uint32_t dirty, double now_ms)
             ui_.pushed(r.clip, what);
         }
     }
+    tick_text();
+    const bool text_changed = update_text(); // after the edits it published
     const auto* c = contents();
     const std::size_t cells = c != nullptr ? ui::cells_per_page(c->step) : 16;
-    if (cells != laid_cells_ || ui_.lane() != laid_lane_) {
+    if (cells != laid_cells_ || ui_.lane() != laid_lane_ || text_.on != laid_text_) {
         apply_layout();
         return;
     }
@@ -622,7 +696,7 @@ void ClipBarComponent::tick(std::uint32_t dirty, double now_ms)
     const bool timed = t.rec_armed || t.launch_pending || ui_.plus_row_armed() || ui_.clear_armed() ||
                        now_ms < added_until_ms_ + 300.0;
     const auto phase = static_cast<std::int64_t>(now_ms / 250.0);
-    if ((dirty & mine) != 0 || (timed && phase != blink_phase_) || timed != was_timed_) {
+    if ((dirty & mine) != 0 || (timed && phase != blink_phase_) || timed != was_timed_ || text_changed) {
         blink_phase_ = phase;
         was_timed_ = timed;
         refresh(now_ms);
@@ -650,6 +724,17 @@ void ClipBarComponent::refresh(double now_ms)
         const auto& row = rows_[offset + r];
         cells_.push_back(ui::row_cells(contents_now, row, ui_.first_step(contents_now.step), layout_.cells, heard(), ph,
                                        !row.plus && row_sounding(row.pitch)));
+    }
+    // What the notes sing (issue #354).
+    cell_syllables_.assign(cells_.size(), {});
+    if (c != nullptr && text_clip_ == view().clip && text_track_ == s.selected) {
+        for (std::size_t r = 0; r < cells_.size(); ++r) {
+            const auto& row = rows_[offset + r];
+            if (!row.plus && !row.heard) {
+                cell_syllables_[r] = ui::row_syllables(contents_now, row.pitch, ui_.first_step(contents_now.step),
+                                                       layout_.cells, labels_.size());
+            }
+        }
     }
     if (height_ == ui::BottomHeight::folded) {
         overview_ = c != nullptr ? ui::overview_lane(contents_now) : std::vector<std::uint8_t>{};
@@ -877,13 +962,20 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
             return "none";
         }
         const auto& cl = cells_[r][i];
+        const auto syllable = cell_syllable(r, i);
         return colour + "|" + juce::String(static_cast<int>(cl.kind)) + "," + juce::String(static_cast<int>(cl.velocity)) +
                "," + juce::String(static_cast<int>(cl.accent)) + juce::String(static_cast<int>(cl.on_grid)) +
                juce::String(static_cast<int>(cl.playhead)) + juce::String(static_cast<int>(cl.sounding)) +
                juce::String(static_cast<int>(cl.dashed_row)) + juce::String(static_cast<int>(cl.run)) +
                juce::String(static_cast<int>(cl.open_left)) + juce::String(static_cast<int>(cl.open_right)) + "|" +
-               (cl.sounding ? juce::String(static_cast<int>(rows_[ui_.row_offset() + r].pitch)) : juce::String());
+               (cl.sounding ? juce::String(static_cast<int>(rows_[ui_.row_offset() + r].pitch)) : juce::String()) + "|" +
+               syllable.text + (text_.old ? "~" : "") + juce::String(syllable.area.getWidth());
     }
+    case Kind::text:
+        return colour + "|" + str(text_.words) + "|" + str(text_.line.line.text) + "|" +
+               juce::String(static_cast<int>(text_.own)) + juce::String(static_cast<int>(text_open_)) +
+               juce::String(static_cast<int>(c == nullptr));
+    case Kind::text_line: return c == nullptr ? juce::String() : str(text_.line.line.text);
     case Kind::lane_label: return colour + "|" + juce::String(static_cast<int>(lane_has_row_)) + juce::String(static_cast<int>(lane_pitch_));
     case Kind::lane_cell: {
         const auto i = static_cast<std::size_t>(index);
@@ -965,6 +1057,25 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
     }
     case Kind::info: {
         auto a = r.reduced(2, 2);
+        if (r.getHeight() < 30 && v.clip != engine::no_clip) {
+            // Issue #354: one line, over the clip's TEXT: what matters most.
+            juce::String text = tracks_line() + utf8(" \xc2\xb7 ") + (v.usage.linked ? "LINKED" : "COPY");
+            juce::Colour ink = theme::lavender;
+            if (v.locked) {
+                text = "REC PASS INTO IT: EDITS WAIT";
+            } else if (track.launch_pending && track.stop_pending) {
+                text = "STOPS AT THE QUANTIZE";
+            } else if (track.launch_pending && track.pending_clip == v.clip) {
+                text = s.transport.playing ? "LAUNCHES AT THE QUANTIZE" : "STARTS WITH PLAY";
+            } else if (const auto copy = ui_.copy_line(v.clip); !copy.empty()) {
+                text = str(copy);
+            } else {
+                ink = tc;
+            }
+            g.setFont(theme::font(12.0f));
+            text_cache::draw_fitted(g, text, r.reduced(2, 0), juce::Justification::centredLeft, 1, 0.7f, ink);
+            break;
+        }
         const auto line = [&](const juce::String& text, juce::Colour ink) {
             if (text.isEmpty() || a.getHeight() < 14) {
                 return;
@@ -1185,12 +1296,58 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
             break;
         }
         }
+        // What the note sings (issue #354), on its own ground over the
+        // velocity; lit with the note while it sounds.
+        if (const auto syllable = cell_syllable(row, i); syllable.text.isNotEmpty()) {
+            g.setFont(theme::font(16.0f));
+            const int w = juce::roundToInt(text_cache::width(theme::font(16.0f), syllable.text)) + 6;
+            const auto plate = syllable.area.withWidth(std::min(w, syllable.area.getWidth()));
+            if (!cl.sounding) {
+                g.setColour(theme::background);
+                g.fillRect(plate);
+            }
+            text_cache::draw_fitted(g, syllable.text, plate.reduced(1, 0), juce::Justification::centred, 1, 0.6f,
+                                    cl.sounding ? theme::background : text_.old ? theme::dim(theme::lavender) : theme::lavender);
+        }
         if (cl.playhead) {
             g.setColour(theme::green);
             g.drawRect(r, 2);
         }
         break;
     }
+    case Kind::text: {
+        const bool none = c == nullptr;
+        const auto ink = none ? theme::dim(theme::green) : theme::green;
+        if (text_open_) {
+            g.setColour(ink);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, ink);
+        }
+        auto a = r.reduced(6, 3);
+        auto top = a.removeFromTop(13);
+        g.setFont(theme::font(10.0f));
+        const auto ground = [&](juce::Colour colour) { return text_open_ ? theme::background : colour; };
+        text_cache::draw(g, "Text", top.removeFromLeft(30), juce::Justification::centredLeft, false, ground(theme::lavender));
+        if (!none) {
+            const auto whole = str(text_.line.line.text);
+            const bool fits = text_cache::width(theme::font(10.0f), whole) * 0.8f <= static_cast<float>(top.getWidth());
+            text_cache::draw_fitted(g, fits ? whole : str(text_.line.brief), top, juce::Justification::centredRight, 1, 0.75f,
+                                    ground(line_ink(text_.line.line)));
+        }
+        g.setFont(theme::font(17.0f));
+        const auto words = none ? juce::String("NO CLIP") : text_.words.empty() ? juce::String("TAP AND TYPE") : str(text_.words);
+        text_cache::draw(g, words, a, juce::Justification::centredLeft, true,
+                         ground(text_.own && !none ? theme::lavender : theme::dim(theme::lavender)));
+        break;
+    }
+    case Kind::text_line:
+        if (c != nullptr) {
+            g.setFont(theme::font(14.0f));
+            text_cache::draw_fitted(g, str(text_.line.line.text), r.reduced(2, 0), juce::Justification::bottomLeft, 3, 0.8f,
+                                    line_ink(text_.line.line));
+        }
+        break;
     case Kind::lane_label: {
         theme::draw_frame(g, r, theme::dim(tc));
         auto a = r.reduced(6, 4);
@@ -1396,6 +1553,7 @@ std::optional<ClipBarAction> ClipBarComponent::action_of(const ClipPart& p) cons
     case Kind::redo: return ClipBarAction::redo;
     case Kind::lane_toggle: return ClipBarAction::lane;
     case Kind::height: return ClipBarAction::height;
+    case Kind::text: return ClipBarAction::text;
     default: return std::nullopt;
     }
 }
@@ -1415,7 +1573,7 @@ void ClipBarComponent::apply_learn_mode()
     const bool learn = learning();
     for (auto& p : parts_) {
         const bool passive = p->kind() == Kind::info || p->kind() == Kind::ruler || p->kind() == Kind::lane_label ||
-                             p->kind() == Kind::hint || p->kind() == Kind::undo_line;
+                             p->kind() == Kind::hint || p->kind() == Kind::undo_line || p->kind() == Kind::text_line;
         p->setInterceptsMouseClicks(!learn && !passive, false);
     }
 }
@@ -1800,7 +1958,233 @@ void ClipBarComponent::set_opened()
         open_recent(false);
     }
     ui_.forget_set();
+    text_next_ = false;
+    close_text(false); // the old set's words
+    (void)typed_.flush(); // a REC pass held them back
     repaint();
+}
+
+// ---------------------------------------------------------------------------
+// TEXT (issue #354)
+
+void ClipBarComponent::visibilityChanged()
+{
+    if (!isVisible()) {
+        text_next_ = false;
+        close_text();
+    }
+}
+
+void ClipBarComponent::open_text()
+{
+    if (!text_.on || contents() == nullptr || text_open_ || !isVisible()) {
+        return;
+    }
+    if (layout_.text_field.empty()) { // 64: the notes first
+        text_next_ = true;
+        if (on_unfold) {
+            on_unfold();
+        }
+        return;
+    }
+    publish_text(); // a REC pass held it back, or it would be another clip's
+    const auto& text = contents()->text;
+    visit_ = {model_.state().selected, view().clip, 0, text};
+    auto& field = text_strip_.field();
+    field.show(str(text));
+    field.moveCaretToEnd();
+    text_open_ = true;
+    text_strip_.setVisible(true);
+    text_strip_.toFront(false);
+    if (field.isShowing()) {
+        field.grabKeyboardFocus();
+    }
+    refresh(now_ms_);
+}
+
+void ClipBarComponent::close_text(bool keep)
+{
+    if (!text_open_) {
+        return;
+    }
+    if (keep) {
+        typed_text();
+        publish_text();
+    } else {
+        (void)typed_.flush();
+    }
+    text_open_ = false;
+    if (text_strip_.field().hasKeyboardFocus(true) && return_focus) {
+        return_focus();
+    }
+    text_strip_.setVisible(false);
+    refresh(now_ms_);
+}
+
+void ClipBarComponent::typed_text()
+{
+    if (!text_open_) {
+        return;
+    }
+    std::string text = text_strip_.field().getText().toStdString();
+    if (text != (typed_.pending() ? typed_.value()->text : visit_.text)) {
+        typed_.set({visit_.track, visit_.clip, std::move(text)}, ui_clock::now_ms());
+    }
+}
+
+void ClipBarComponent::publish_text()
+{
+    if (auto t = typed_.flush()) {
+        publish_text(std::move(*t));
+    }
+}
+
+void ClipBarComponent::publish_text(TypedText typed)
+{
+    const auto now = model_.clip(typed.clip);
+    if (!now) {
+        return;
+    }
+    const bool of_visit = typed.clip == visit_.clip && typed.track == visit_.track;
+    const bool continues = of_visit && visit_.version != 0 && now->version() == visit_.version;
+    const bool shown = typed.clip == view().clip && typed.track == model_.state().selected;
+    const auto r = model_.set_clip_text(typed.track, typed.clip, typed.text, continues);
+    if (r.status == engine::ClipEditStatus::recording || r.status == engine::ClipEditStatus::busy) {
+        typed_.set(std::move(typed), ui_clock::now_ms()); // after the pass
+        return;
+    }
+    if (of_visit) {
+        visit_.clip = r.clip;
+        if (const auto after = model_.clip(r.clip)) {
+            visit_.text = after->contents().text;
+        }
+    }
+    if (!r) {
+        return; // as it was
+    }
+    if (of_visit) {
+        visit_.version = r.version;
+    }
+    if (shown) {
+        report(r, "TEXT", continues);
+    } else if (!continues && !r.copied) {
+        ui_.pushed(r.clip, "TEXT");
+    }
+}
+
+void ClipBarComponent::tick_text()
+{
+    auto& field = text_strip_.field();
+    if (text_open_ && (model_.state().selected != visit_.track || view().clip != visit_.clip || learning())) {
+        close_text(); // another track or clip: the words go to theirs
+    }
+    typed_.hold(text_open_ && field.composing());
+    if (auto t = typed_.take(ui_clock::now_ms())) {
+        publish_text(std::move(*t));
+    }
+    // UNDO, REDO or a REC pass changed it under the field.
+    if (const auto* c = contents(); text_open_ && c != nullptr && !typed_.pending() && !field.composing() && c->text != visit_.text) {
+        visit_.text = c->text;
+        field.show(str(c->text));
+    }
+    if (text_next_ && !layout_.text_field.empty()) {
+        text_next_ = false;
+        open_text();
+    }
+}
+
+bool ClipBarComponent::update_text()
+{
+    const auto& v = view();
+    const auto* c = contents();
+    const auto& shape = model_.shape();
+    const std::size_t track = model_.state().selected;
+    const bool here = shape.has_zone && shape.track == track;
+    TextView next;
+    const auto words = here ? ui::clip_words(shape.zone, c != nullptr ? std::string_view(c->text) : std::string_view())
+                            : ui::ClipWords{};
+    next.on = words.sound != nullptr;
+    if (next.on && c != nullptr) {
+        const bool waits = typed_.pending() && typed_.value()->clip == v.clip;
+        const auto sung = waits ? ui::clip_words(shape.zone, typed_.value()->text) : words;
+        const auto& settings = words.sound->settings();
+        next.own = sung.own;
+        next.words = sung.text;
+        const auto* render = waits ? nullptr : words.sound->render_of(sung.text);
+        const bool sings = engine::speech_text_id(sung.text) != 0;
+        ui::SpeechLineInput in;
+        in.settings = &settings;
+        in.text = sung.text;
+        std::string error;
+        if (sings && render == nullptr) {
+            const auto request = engine::speech_request(settings, sung.text);
+            in.wait = work_ != nullptr ? work_->wait_of(request) : ui::SpeechWait::cannot;
+            in.behind = work_ != nullptr ? work_->behind() : 0;
+            if (in.wait == ui::SpeechWait::failed) {
+                error = work_->error_of(request);
+            }
+        }
+        in.error = error;
+        in.syllables = render != nullptr ? render->speech->syllables().size() : 0;
+        const std::pair of(v.clip, v.shown->version());
+        if (of != places_of_) {
+            places_of_ = of;
+            places_ = ui::sung_places(c->notes);
+        }
+        next.line = ui::clip_text_line(in, places_, v.locked && waits);
+        const bool same = text_clip_ == v.clip && text_track_ == track;
+        if (settings.words == engine::SpeechWords::syllables) {
+            next.speech = render != nullptr ? render->speech : sings && (same || v.clip == visit_.clip) ? text_.speech : nullptr;
+            next.old = render == nullptr;
+        }
+        if (next.speech != text_.speech || settings.language != labels_language_) {
+            labels_.clear();
+            labels_language_ = settings.language;
+            if (next.speech != nullptr) {
+                for (const auto& label : ui::syllable_labels(next.speech->syllables(), settings.language)) {
+                    labels_.push_back(str(label));
+                }
+            }
+        }
+        text_clip_ = v.clip;
+        text_track_ = track;
+        text_strip_.show(next.line.line);
+        text_strip_.field().set_hint(settings.text.empty() ? juce::String("TYPE THE WORDS TO SING") : str(settings.text));
+    } else {
+        labels_.clear();
+    }
+    if (next == text_) {
+        return false;
+    }
+    text_ = std::move(next);
+    return true;
+}
+
+ClipBarComponent::CellSyllable ClipBarComponent::cell_syllable(std::size_t row, std::size_t cell) const
+{
+    if (labels_.empty() || row >= cells_.size() || row >= cell_syllables_.size() || cell >= cells_[row].size()) {
+        return {};
+    }
+    const auto& looks = cells_[row];
+    // The note's first and last cell in view.
+    std::size_t first = cell;
+    while (first > 0 && ui::joined_left(looks[first].run)) {
+        --first;
+    }
+    std::size_t last = cell;
+    while (last + 1 < looks.size() && ui::joined_right(looks[last].run)) {
+        ++last;
+    }
+    const int i = first < cell_syllables_[row].size() ? cell_syllables_[row][first] : -1;
+    if (i < 0 || static_cast<std::size_t>(i) >= labels_.size()) {
+        return {};
+    }
+    const auto from = to_juce(layout_.cell(row, first));
+    const auto to = to_juce(layout_.cell(row, last));
+    const int h = ui::clip_bar::text_syllable_h;
+    const int x = from.getX() + 6; // after the mark where it begins
+    return {labels_[static_cast<std::size_t>(i)],
+            juce::Rectangle<int>(x, from.getBottom() - 5 - h, to.getRight() - 4 - x, h) - grid_->getPosition()};
 }
 
 void ClipBarComponent::open_recent(bool open)
@@ -1827,6 +2211,9 @@ void ClipBarComponent::act(ClipBarAction a)
     using A = ClipBarAction;
     if (a != A::clear_all) {
         ui_.disarm_clear();
+    }
+    if (a == A::undo || a == A::redo) {
+        publish_text(); // what is typed is the last step
     }
     switch (a) {
     case A::rec: rec_press(); break;
@@ -1941,6 +2328,13 @@ void ClipBarComponent::act(ClipBarAction a)
     case A::hum:
         if (on_hum) {
             on_hum();
+        }
+        break;
+    case A::text:
+        if (text_open_) {
+            close_text();
+        } else {
+            open_text();
         }
         break;
     case A::lane: ui_.toggle_lane(); apply_layout(); break;
@@ -2163,6 +2557,9 @@ void ClipBarComponent::show_demo(const ui::ClipBarDemo& demo)
     }
     if (demo.recent) {
         open_recent(true);
+    }
+    if (demo.typing) {
+        open_text(); // issue #354
     }
     if (demo.vel_drag) {
         // ADR 0365: a velocity drag held down on a note mid-grid (the second

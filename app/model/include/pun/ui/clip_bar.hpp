@@ -61,6 +61,11 @@ inline constexpr int undo_line_height = 16;
 inline constexpr std::size_t max_rows = 6;
 inline constexpr std::size_t max_cells = 16;
 inline constexpr std::uint32_t max_undo_labels = 50; // the engine's history depth (0072)
+// The clip's TEXT (issue #354).
+inline constexpr int text_info_h = 14;      // the info lines' least, over its tile
+inline constexpr int text_line_h = 44;      // what the line takes at 400
+inline constexpr int text_done_w = 72;
+inline constexpr int text_syllable_h = 20;  // a note's syllable, at its cell's bottom
 } // namespace clip_bar
 
 // Steps per page: 16, or 12 wider cells for the triplet step lengths (0056).
@@ -123,6 +128,15 @@ struct ClipBarLayout {
     Rect new_clip;
     Rect keep;
     Rect recent;
+    // The clip's TEXT (issue #354), on a track with a SPEECH sound: its tile
+    // between the info lines and SHARE; at 400 the line about its syllables
+    // over it. While it is typed the field, its line and DONE lie over the
+    // header's tools.
+    Rect text;
+    Rect text_line;
+    Rect text_field;
+    Rect text_field_line;
+    Rect text_done;
     // The grid (220, 400).
     Rect grid;                          // the whole grid area (header to the lane)
     std::array<Rect, clip_header_tiles> header{};
@@ -159,9 +173,9 @@ struct ClipBarLayout {
 };
 
 // `width` x the height's content. `cells`: steps per page; `lane`: the
-// velocity lane at 400.
+// velocity lane at 400. `text`: room for the clip's TEXT.
 [[nodiscard]] ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells = 16,
-                                            bool lane = true) noexcept;
+                                            bool lane = true, bool text = false) noexcept;
 // The gap before cell i (0: none): beats wider than steps.
 [[nodiscard]] int cell_gap(std::size_t i, std::size_t cells, bool compact) noexcept;
 
@@ -536,8 +550,9 @@ enum class ClipBarAction : std::uint8_t {
     double_len, shift_left, shift_right, trans_down, trans_up, clear_all,
     mode, input_q, height, lane, recent_prev, recent_next, recent_load,
     hum, // issue #360: opens and closes the HUM panel (ADR 0385)
+    text, // issue #354: the cursor in the clip's TEXT, and out of it
 };
-inline constexpr std::size_t clip_bar_action_count = 32;
+inline constexpr std::size_t clip_bar_action_count = 33;
 [[nodiscard]] std::string_view clip_bar_action_name(ClipBarAction action) noexcept;
 [[nodiscard]] std::optional<ClipBarAction> parse_clip_bar_action(std::string_view name) noexcept;
 // The action of a header tile.
@@ -582,6 +597,16 @@ struct ClipBarDemo {
     // "veldrag" on a grid cell, "veldrag-lane" on the lane (with --bottom=400).
     bool vel_drag = false;
     bool vel_drag_lane = false;
+    // Issue #354: a SPEECH sound, its words on the notes. "text" playing,
+    // "textdefault" the sound's own, "textmany" / "textfew" more / fewer
+    // syllables than notes, "textja" kana, "textphrase" PHRASE, "textedit"
+    // and "textjaedit" the field open.
+    bool speech = false;
+    bool phrase = false;
+    bool typing = false;
+    bool japanese = false;
+    std::string text;       // the clip's
+    std::string sound_text; // the sound's own
     // The demo clip's STEP: "quarter", "half" and "bar" show "steps" at
     // 1/4, 1/2 and 1 BAR (ADR 0152).
     engine::StepLength step = engine::StepLength::sixteenth;

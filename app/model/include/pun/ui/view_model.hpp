@@ -226,7 +226,9 @@ public:
     // The TEXT of the clip playing on the track, when it has words to sing
     // (its notes sing that); "" when they sing the sound's.
     [[nodiscard]] std::string clip_speech(std::size_t track) const;
-    // What the engine still needs rendered, and taking it (SpeechWork).
+    // What the engine still needs rendered, and the words of the clip the
+    // CLIP BAR shows (issue #354: one stopped plays nowhere); and taking it
+    // (SpeechWork).
     [[nodiscard]] std::vector<engine::SpeechRequest> missing_speech() const;
     void add_speech(const engine::SpeechRequest& request, const std::shared_ptr<const engine::SpeechAudio>& speech);
     // Issue #182 (ADR 0208): what a factory sound sets on a track, as the
@@ -489,6 +491,10 @@ public:
     // used elsewhere and not LINKED; the bar follows the result's clip).
     engine::ClipEditResult edit_clip(const engine::ClipEdit& edit, bool continues_gesture = false);
     engine::ClipEditResult edit_clip_contents(engine::ClipContents contents, bool continues_gesture = false);
+    // Issue #354: a clip's TEXT, as edited from `track`. The bar follows when
+    // it shows that clip; another track or clip may be there by now.
+    engine::ClipEditResult set_clip_text(std::size_t track, engine::ClipId clip, std::string text,
+                                         bool continues_gesture = false);
     engine::ClipEditResult undo_clip();
     engine::ClipEditResult redo_clip();
     // + ADD LAST on the selected track; a clip it makes is launched there

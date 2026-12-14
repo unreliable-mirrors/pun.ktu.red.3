@@ -23,16 +23,22 @@
 //   ODUB / REPL, INPUT Q, UNDO, REDO, and at 400 the LANE switch.
 // - 64: the name, one overview lane of the whole clip (a tap unfolds to
 //   220), HUM, ● REC, + ADD LAST and HEIGHT.
+// - TEXT (issue #354, ADR 0374), on a track with a SPEECH sound: the clip's
+//   words, or dim the sound's own that it sings without any; a tap opens a
+//   field over the header's tools. Each note shows its syllable; a line says
+//   when there are more or fewer of them than notes.
 // - MIDI learn: every tile is an app action following the selected track
 //   (ui::ClipBarAction); while learning a tap picks one and the tags show.
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/clip_bar.hpp, unit tested; edits go through the view model.
 
 #include "Controls.h"
+#include "TextField.h"
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/platform/clip_library.hpp>
 #include <pun/ui/clip_bar.hpp>
+#include <pun/ui/clip_text.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -55,6 +61,7 @@ public:
     enum class Kind {
         name, info, share, launch_q, hum, new_clip, keep, recent, header, ruler, rec, add_last, undo_line, mode, input_q,
         undo, redo, lane_toggle, height, overview,
+        text, text_line, // issue #354
         grid, lane, // the rows and the lane: one part each, painting their elements
         label, cell, lane_label, lane_cell, hint // elements of grid and lane (not parts)
     };
@@ -104,6 +111,24 @@ private:
     ui::RecentClipsLayout layout_;
 };
 
+// The clip's TEXT being typed (issue #354), over the header's tools.
+class ClipTextStrip final : public juce::Component {
+public:
+    ClipTextStrip();
+    void place(const ui::ClipBarLayout& layout);
+    void show(const ui::SpeechLine& line); // beside the field
+    [[nodiscard]] TextField& field() noexcept { return field_; }
+    [[nodiscard]] TapButton& done() noexcept { return done_; }
+    void paint(juce::Graphics& g) override;
+    void mouseDown(const juce::MouseEvent&) override {} // not the tools under it
+
+private:
+    TextField field_;
+    TapButton done_{"DONE"};
+    ui::SpeechLine line_;
+    juce::Rectangle<int> line_area_;
+};
+
 class ClipBarComponent final : public juce::Component {
 public:
     explicit ClipBarComponent(ui::ViewModel& model);
@@ -127,6 +152,32 @@ public:
     // and tells the key whether it is open (lit).
     std::function<void()> on_hum;
     void set_hum_open(bool open);
+    // The clip's TEXT (issue #354): the frame has the keyboard again after
+    // it; what makes the words (the frame's; outlives this).
+    std::function<void()> return_focus;
+    void set_speech(const ui::SpeechWork* work) noexcept { work_ = work; }
+    struct TextView {
+        bool on = false;    // the track has a SPEECH sound
+        bool own = false;   // the clip has words; else the sound's own
+        bool old = false;   // the syllables are still those before the last edit
+        std::string words;  // what is sung, or will be
+        ui::ClipTextLine line;
+        std::shared_ptr<const engine::SpeechAudio> speech; // whose syllables show (nullptr: none, PHRASE)
+        friend bool operator==(const TextView&, const TextView&) = default;
+    };
+    [[nodiscard]] const TextView& text_view() const noexcept { return text_; }
+    [[nodiscard]] ClipTextStrip& text_strip() noexcept { return text_strip_; }
+    [[nodiscard]] bool text_open() const noexcept { return text_open_; }
+    void open_text();
+    void close_text(bool keep = true); // `keep`: what was typed last too
+    // What the note in a cell of the grid sings, and where that stands in the
+    // grid; empty: nothing.
+    struct CellSyllable {
+        juce::String text;
+        juce::Rectangle<int> area;
+    };
+    [[nodiscard]] CellSyllable cell_syllable(std::size_t row, std::size_t cell) const;
+
     // The notes held at the input now (+ ROW takes the next one).
     void set_keys(std::vector<std::uint8_t> held);
     std::function<void(const juce::String&, ui::MessageKind)> post_message;
@@ -163,6 +214,7 @@ public:
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void visibilityChanged() override;
 
     // ClipPart's callbacks.
     void paint_part(juce::Graphics& g, const ClipPart& part) const;
@@ -270,6 +322,40 @@ private:
     void element_down(const Element& el);
     void element_drag(const Element& el, const juce::MouseEvent& e);
     void element_up(const Element& el, const juce::MouseEvent& e, ui::PressGesture::Release release);
+    // TEXT (issue #354). A visit is the time the field is open: what it
+    // publishes is one undo step, but for other edits of the clip between.
+    struct TypedText {
+        std::size_t track = 0;
+        engine::ClipId clip = engine::no_clip;
+        std::string text;
+    };
+    struct TextVisit {
+        std::size_t track = 0;
+        engine::ClipId clip = engine::no_clip;
+        std::uint64_t version = 0; // the clip's after the visit's last publish (0: none yet)
+        std::string text;          // the clip's, as the field last knew it
+    };
+    bool update_text();  // true: what shows changed
+    void tick_text();
+    void typed_text();
+    void publish_text(); // what was typed, now
+    void publish_text(TypedText typed);
+    const ui::SpeechWork* work_ = nullptr;
+    ClipTextStrip text_strip_;
+    bool text_open_ = false;
+    bool text_next_ = false; // once there is room (64 unfolds first)
+    TextVisit visit_;
+    ui::Pause<TypedText> typed_{ui::text_pause_ms};
+    TextView text_;
+    std::vector<juce::String> labels_; // text_.speech's syllables
+    std::string labels_language_;
+    std::size_t text_track_ = ~std::size_t{0}; // whose text_.speech is
+    engine::ClipId text_clip_ = engine::no_clip;
+    ui::SungPlaces places_; // of this version of the clip:
+    std::pair<engine::ClipId, std::uint64_t> places_of_{};
+    std::vector<std::vector<int>> cell_syllables_; // per visible row
+    bool laid_text_ = false;
+
     RecentClipsOverlay recent_;
     bool recent_open_ = false;
     bool hum_open_ = false;

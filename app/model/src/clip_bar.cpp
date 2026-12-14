@@ -177,7 +177,7 @@ std::optional<std::pair<std::size_t, std::size_t>> ClipBarLayout::cell_at(int x,
     return std::nullopt;
 }
 
-ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells, bool lane) noexcept
+ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells, bool lane, bool text) noexcept
 {
     using namespace clip_bar;
     ClipBarLayout l;
@@ -224,6 +224,16 @@ ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells,
     l.recent = {x0 + 2 * (third + tile_gap), row_b, left - 2 * (third + tile_gap), min_target_px};
     l.info = {x0, l.name.bottom() + tile_gap, left, std::max(0, row_a - tile_gap - (l.name.bottom() + tile_gap))};
 
+    if (text) { // issue #354
+        l.text = {x0, row_a - tile_gap - min_target_px, left, min_target_px};
+        int info_end = l.text.y - 2;
+        if (height == BottomHeight::grown) {
+            l.text_line = {x0, l.text.y - tile_gap - text_line_h, left, text_line_h};
+            info_end = l.text_line.y - tile_gap;
+        }
+        l.info.h = std::max(text_info_h, info_end - l.info.y);
+    }
+
     // The right panel, from the bottom: LANE (400), UNDO | REDO, MODE |
     // INPUT Q, the undo line, then REC | + ADD LAST.
     const int rx = width - pad - right;
@@ -258,6 +268,12 @@ ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells,
         const int tw = i + 1 == clip_header_tiles ? gx + gw - tx : w;
         l.header[i] = {tx, y0, tw, header_height};
         tx += w + tile_gap;
+    }
+    if (text) {
+        const int line_w = std::clamp(gw * 3 / 10, 220, 320);
+        l.text_done = {gx + gw - text_done_w, y0, text_done_w, header_height};
+        l.text_field_line = {l.text_done.x - tile_gap - line_w, y0, line_w, header_height};
+        l.text_field = {gx, y0, l.text_field_line.x - tile_gap - gx, header_height};
     }
     const GridMetrics* m = &full_metrics;
     const int cmax = l.cells == 12 ? triplet_cell_max : cell_max;
@@ -928,7 +944,7 @@ constexpr std::array<std::string_view, clip_bar_action_count> action_names{
     "clip_follow",     "clip_step",       "clip_length",     "clip_double",      "clip_shift_left",
     "clip_shift_right", "clip_trans_down", "clip_trans_up",  "clip_clear_all",   "clip_mode",
     "clip_input_q",    "clip_height",     "clip_lane",       "clip_recent_prev", "clip_recent_next",
-    "clip_recent_load", "clip_hum"};
+    "clip_recent_load", "clip_hum",        "clip_text"};
 } // namespace
 
 std::string_view clip_bar_action_name(ClipBarAction action) noexcept
@@ -1045,6 +1061,31 @@ std::optional<ClipBarDemo> parse_clip_bar_demo(std::string_view name)
     } else if (name == "veldrag-lane") {
         d.vel_drag = true;
         d.vel_drag_lane = true;
+    } else if (name.starts_with("text")) { // issue #354
+        const auto what = name.substr(4);
+        d.speech = true;
+        d.playing = what.empty() || what == "ja" || what == "phrase";
+        d.typing = what == "edit" || what == "jaedit";
+        d.japanese = what == "ja" || what == "jaedit";
+        d.phrase = what == "phrase";
+        // The demo clip's 24 notes: 24 syllables, 28 and 9.
+        const std::string even = "Silver rain, quiet water, carry me over the river tonight, over the silent, sleeping hill";
+        d.sound_text = "Hello world, this is the machine singing tonight";
+        if (what.empty() || d.phrase || what == "edit") {
+            d.text = even;
+        } else if (what == "many") {
+            d.text = even + ", and then we go";
+        } else if (what == "few") {
+            d.text = "Over the river, we go home";
+        } else if (d.japanese) { // kyou no yoru wa / kirei na hoshi ga / zutto hikaru yo / konnichiwa
+            d.sound_text = "\xe3\x81\x93\xe3\x82\x93\xe3\x81\xab\xe3\x81\xa1\xe3\x82\x8f";
+            d.text = "\xe3\x81\x8d\xe3\x82\x87\xe3\x81\x86\xe3\x81\xae \xe3\x82\x88\xe3\x82\x8b\xe3\x82\x8f "
+                     "\xe3\x81\x8d\xe3\x82\x8c\xe3\x81\x84\xe3\x81\xaa \xe3\x81\xbb\xe3\x81\x97\xe3\x81\x8c "
+                     "\xe3\x81\x9a\xe3\x81\xa3\xe3\x81\xa8 \xe3\x81\xb2\xe3\x81\x8b\xe3\x82\x8b\xe3\x82\x88 "
+                     "\xe3\x82\xb3\xe3\x83\xbc\xe3\x83\x92\xe3\x83\xbc";
+        } else if (what != "default") {
+            return std::nullopt;
+        }
     } else {
         return std::nullopt;
     }

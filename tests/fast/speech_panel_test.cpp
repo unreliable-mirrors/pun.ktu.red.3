@@ -348,7 +348,7 @@ TEST_CASE("speech panel: syllables: a word's side by side, rows, pages that foll
     heads[1].position = 100.0;
     heads[2].position = 12500.0;
     CHECK(sounding_syllables(marks, heads) == std::vector<std::size_t>{0, 2});
-    CHECK(syllable_text({}) == "-");
+    CHECK(syllable_labels(std::vector<pun::engine::SpeechSyllable>(1), "en-us") == std::vector<std::string>{"-"});
 }
 
 TEST_CASE("speech panel: the line: to type, made, failed, done, the clip's own text", "[speech]")
