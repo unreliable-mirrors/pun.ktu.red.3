@@ -185,6 +185,12 @@ struct TransportView {
     std::uint32_t beat = 0;
     double song_beats = 0.0;          // transport position in beats (playhead events)
     float grid_tempo_bpm = 120.0f;    // the grid's tempo from its last beat (beat events)
+    // A tempo per scene (issue #340, ADR 0370, 0394), polled: the tempo the
+    // song is going to (`tempo_bpm` is the tempo now, moving on every beat of
+    // a scene's RAMP), and the set's own: the last one set by hand, what a
+    // save keeps. A launched scene's TEMPO changes only the first.
+    double song_tempo_bpm = 120.0;
+    double own_tempo_bpm = 120.0;
     // The meter (ADR 0323): the set's, as asked for (Engine::set_meter; shown
     // at once, what lengths in bars read in), while `beats_per_bar` is the
     // bar in progress's. They differ until the grid's next bar line.
@@ -210,6 +216,18 @@ struct TransportView {
     {
         const double d = tempo_bpm - static_cast<double>(grid_tempo_bpm);
         return d > 0.005 || d < -0.005;
+    }
+    // Issue #340: a scene's RAMP is moving the tempo; a scene's TEMPO plays
+    // (or moves), not the set's own.
+    [[nodiscard]] bool tempo_ramping() const noexcept
+    {
+        const double d = song_tempo_bpm - tempo_bpm;
+        return !tempo_pending() && (d > 0.005 || d < -0.005);
+    }
+    [[nodiscard]] bool tempo_from_scene() const noexcept
+    {
+        const double d = own_tempo_bpm - tempo_bpm;
+        return !tempo_pending() && (tempo_ramping() || d > 0.005 || d < -0.005);
     }
     // ADR 0323: a new meter waits for the grid's next bar line ("→3/4").
     [[nodiscard]] bool meter_pending() const noexcept { return set_beats_per_bar != beats_per_bar; }

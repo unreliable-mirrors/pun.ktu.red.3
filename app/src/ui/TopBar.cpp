@@ -581,7 +581,8 @@ juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
         break;
     }
     case BarPart::tempo:
-        k << juce::String(tr.tempo_bpm, 2) << b(tr.tempo_pending()) << b(typing_.active()) << str(typing_.text())
+        // Issue #340: and where a scene's ramp goes, or the set's own tempo.
+        k << juce::String(tr.tempo_bpm, 2) << str(ui::tempo_look(tr, false).label) << b(typing_.active()) << str(typing_.text())
           << b(typing_.fresh()) << b(fullscreen_);
         break;
     case BarPart::click: k << b(s.click.on) << static_cast<int>(s.click.count_in_left); break;
@@ -935,6 +936,10 @@ void TopBarComponent::show_set_menu()
     juce::PopupMenu menu;
     menu.setLookAndFeel(menu_look_.get());
     menu.addSectionHeader("SET  " + set_name_ + (set_dirty_ ? "  (UNSAVED)" : ""));
+    if (const auto& tr = model_.state().transport; tr.tempo_from_scene()) {
+        // Issue #340: a scene's tempo plays; a save keeps the set's own.
+        menu.addSectionHeader("THE SET'S TEMPO: " + str(ui::tempo_text(tr.own_tempo_bpm)) + " BPM");
+    }
     // SETS (issue #140): above SETTINGS, each with its shortcut.
     const auto entries = ui::set_menu_entries(set_menu_state ? set_menu_state() : ui::SetMenuState{});
     // OPEN RECENT (issue #141): taken now; a choice opens the path shown.
@@ -1236,22 +1241,29 @@ void TopBarComponent::paint_tempo(juce::Graphics& g, juce::Rectangle<int> r) con
         text(g, typed + "_", in, typing_.fresh() ? theme::dim(theme::green) : theme::green, 20.0f);
         return;
     }
-    const bool pending = tr.tempo_pending();
-    if (pending) {
+    // SYNC folds into the tempo label (0070 at 1366; below 2560 with the meter tile, ADR 0323).
+    const auto look = ui::tempo_look(tr, layout_.width_class < BarWidth::wide && !fullscreen_);
+    const bool ramp = look.kind == ui::TempoTile::ramp;
+    if (look.kind == ui::TempoTile::pending) {
         // ON NEXT BEAT (0061, 0070): dashed until the grid takes it.
         g.setColour(theme::green);
         dashed_rect(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
     } else if (fullscreen_) {
         // Read-only in the full-screen strip: unframed.
     } else {
-        theme::draw_frame(g, r, theme::green);
+        theme::draw_frame(g, r, ramp ? theme::lavender : theme::green);
     }
-    juce::String label = pending ? "ON NEXT BEAT" : "BPM";
-    if (!pending && layout_.width_class < BarWidth::wide && !fullscreen_) {
-        label << "  INT"; // SYNC folds into the tempo label (0070 at 1366; below 2560 with the meter tile, ADR 0323)
+    auto line = in.removeFromTop(13);
+    if (ramp) {
+        // A scene's RAMP (issue #340): a slope up or down, and where it ends.
+        const auto s = line.removeFromLeft(12).toFloat().withSizeKeepingCentre(9.0f, 8.0f);
+        juce::Path slope;
+        slope.addTriangle(s.getX(), s.getBottom(), s.getRight(), s.getBottom(), look.rising ? s.getRight() : s.getX(), s.getY());
+        g.setColour(theme::lavender);
+        g.fillPath(slope);
     }
-    text(g, label, in.removeFromTop(13), pending ? theme::lavender : theme::dim(theme::green), 10.0f);
-    text(g, juce::String(tr.tempo_bpm, 2).paddedLeft(' ', 6), in, theme::green, 20.0f);
+    text(g, str(look.label), line, look.kind == ui::TempoTile::own ? theme::dim(theme::green) : theme::lavender, 10.0f);
+    text(g, str(look.value).paddedLeft(' ', 6), in, theme::green, 20.0f);
 }
 
 void TopBarComponent::paint_meter(juce::Graphics& g, juce::Rectangle<int> r) const

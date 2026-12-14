@@ -150,6 +150,7 @@ constexpr Word parts[] = {
     {"move", "MOVE"}, // issue #230: TRACK FX MOVE LEFT / RIGHT / UNDO
     {"duplicate", "DUPLICATE"}, // issue #233: TRACK DUPLICATE
     {"copy", "COPY"}, {"paste", "PASTE"}, // issue #231: TRACK FX COPY / PASTE
+    {"now", "NOW"}, {"off", "OFF"}, {"ramp", "RAMP"}, // issue #340: a scene's TEMPO and RAMP
     // Plain words.
     {"slice", "SLICE"}, {"parts", "PARTS"}, {"grid", "GRID"}, {"choke", "CHOKE"}, {"info", "INFO"},
     {"age", "AGE"}, {"wow", "WOW"}, {"flutter", "FLUTTER"}, {"hiss", "HISS"}, {"crackle", "CRACKLE"},

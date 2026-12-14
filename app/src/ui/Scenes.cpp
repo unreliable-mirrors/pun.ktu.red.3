@@ -193,7 +193,7 @@ public:
 
     void focusLost(FocusChangeType) override
     {
-        if (owner_.typing_.active()) {
+        if (owner_.typing()) {
             owner_.end_typing(false);
         }
     }
@@ -596,7 +596,7 @@ void ScenesComponent::refresh_looks()
             k << pinned_inset(r);
             play.set_look(k);
             juce::String ki;
-            ki << str(l.name) << "|" << str(l.follow) << "|" << str(l.status) << (l.status_dashed ? "D" : "")
+            ki << str(l.name) << "|" << str(l.follow) << "|" << str(l.tempo) << (l.tempo_moves ? "F" : "") << "|" << str(l.status) << (l.status_dashed ? "D" : "")
                << (l.status_dim ? "M" : "") << "|"
                << static_cast<int>(l.play) << "|" << juce::String(l.progress, 3);
             ki << pinned_inset(r);
@@ -651,7 +651,8 @@ TapButton* ScenesComponent::strip_button(const std::string& name) noexcept
 }
 
 namespace {
-const std::array<const char*, 19> strip_names{"name", "len-", "len",  "len+", "auto", "q",    "chain", "dup", "up",
+const std::array<const char*, 27> strip_names{"tempo-", "tempo", "tempo+", "now", "off", "ramp-", "ramp", "ramp+", // issue #340
+                                              "name", "len-", "len",  "len+", "auto", "q",    "chain", "dup", "up",
                                               "down", "undo", "redo", "done", "put",  "share", "copy", "paste",
                                               "in_chain", "change"};
 } // namespace
@@ -674,7 +675,7 @@ void ScenesComponent::make_strip_buttons()
 
 void ScenesComponent::open_strip(StripKind kind, engine::SceneId scene, std::size_t engine_track)
 {
-    if (typing_.active()) {
+    if (typing()) {
         end_typing(false);
     }
     close_strip();
@@ -721,7 +722,7 @@ void ScenesComponent::open_cell_strip(engine::SceneId scene, std::size_t engine_
 
 void ScenesComponent::close_strip()
 {
-    if (typing_.active()) {
+    if (typing()) {
         end_typing(false);
     }
     for (auto& [name, b] : strip_buttons_) {
@@ -781,9 +782,16 @@ void ScenesComponent::layout_strip()
         place("done", l.done);
         place("in_chain", ui::chain_uses(model_.chain(), strip_scene_) > 0 ? l.in_chain : ui::Rect{});
         delete_.setBounds(at(l.del));
-        strip_text_->setBounds(at(l.reads));
-        strip_text_->setVisible(!l.reads.empty());
-        capture_key_->setBounds(at(l.name));
+        place("tempo-", l.tempo_minus); // issue #340
+        place("tempo", l.tempo);
+        place("tempo+", l.tempo_plus);
+        place("now", l.tempo_now);
+        place("off", l.tempo_off);
+        place("ramp-", l.ramp_minus);
+        place("ramp", l.ramp);
+        place("ramp+", l.ramp_plus);
+        strip_text_->setVisible(false);
+        capture_key_->setBounds(at(tempo_typing_.active() ? l.tempo : l.name));
     } else {
         const auto l = ui::layout_cell_strip(rr.w);
         place("change", l.change);
@@ -859,7 +867,28 @@ void ScenesComponent::refresh_strip()
                 layout_strip();
             }
         }
-        strip_text_->set_look("READS AS " + str(ui::follow_text(*scene, v)));
+        // TEMPO and RAMP (issue #340): RAMP is dimmed while TEMPO is OFF.
+        const auto tempo = ui::scene_tempo_look(c);
+        set("tempo-", "-");
+        set("tempo+", "+");
+        set("tempo", tempo_typing_.active() ? str(tempo_typing_.text()) + "_" : str(tempo.tempo));
+        set("now", "USE NOW");
+        set("off", "OFF");
+        set("ramp-", "-");
+        set("ramp+", "+");
+        set("ramp", str(tempo.ramp));
+        if (auto* b = strip_button("tempo")) {
+            b->set_selected(tempo_typing_.active());
+        }
+        if (auto* b = strip_button("off")) {
+            b->set_selected(!tempo.on);
+        }
+        for (const char* n : {"ramp-", "ramp", "ramp+"}) {
+            if (auto* b = strip_button(n)) {
+                const bool end = std::string_view(n) == "ramp-" ? tempo.ramp_min : std::string_view(n) == "ramp+" && tempo.ramp_max;
+                b->set_unavailable(!tempo.on ? "TEMPO OFF" : end ? "END" : "");
+            }
+        }
     } else {
         const auto slot = strip_track_ < c.slots.size() ? c.slots[strip_track_] : engine::no_clip;
         const auto* clip = v.clip(slot);
@@ -925,6 +954,20 @@ void ScenesComponent::strip_action(const std::string& name)
             edit(id, ui::with_length(c, scene->length_bars, +1, model_.state().transport.set_beats_per_bar));
         } else if (name == "auto") {
             edit(id, ui::with_auto(c, scene->length_bars, model_.state().transport.set_beats_per_bar));
+        } else if (name == "tempo") { // issue #340
+            if (!tempo_typing_.active()) {
+                begin_tempo_typing();
+            }
+        } else if (name == "tempo-" || name == "tempo+") {
+            perform_tempo(name == "tempo-" ? ui::SceneActionKind::tempo_down : ui::SceneActionKind::tempo_up);
+        } else if (name == "now") {
+            perform_tempo(ui::SceneActionKind::tempo_now);
+        } else if (name == "off") {
+            perform_tempo(ui::SceneActionKind::tempo_off);
+        } else if (name == "ramp-" || name == "ramp+") {
+            perform_tempo(name == "ramp-" ? ui::SceneActionKind::ramp_down : ui::SceneActionKind::ramp_up);
+        } else if (name == "ramp") {
+            edit(id, ui::with_next_ramp(c)); // OFF, 1, 2, 4, 8, 16
         } else if (name == "q") {
             edit(id, ui::with_next_quantize(c));
         } else if (name == "dup") {
@@ -957,6 +1000,11 @@ void ScenesComponent::strip_action(const std::string& name)
             edited(id);
             if (!r) {
                 message(name == "undo" ? "NOTHING TO UNDO" : "NOTHING TO REDO");
+            } else if (const auto* now = view().find(id); now != nullptr) {
+                if (const auto what = ui::scene_tempo_change(c, now->contents); !what.empty()) { // issue #340
+                    message((name == "undo" ? "UNDO " : "REDO ") + str(ui::scene_title(view(), id)) +
+                            juce::String::fromUTF8(" \xc2\xb7 ") + str(what));
+                }
             }
         }
     } else {
@@ -1000,10 +1048,84 @@ void ScenesComponent::begin_typing()
     if (strip_ != StripKind::scene || scene == nullptr) {
         return;
     }
+    if (tempo_typing_.active()) {
+        end_typing(false);
+    }
     typing_.begin(scene->contents.name);
+    start_capture();
+}
+
+void ScenesComponent::start_capture()
+{
+    layout_strip(); // the capture over the part typed into
     capture_key_->setVisible(true);
     capture_key_->grabKeyboardFocus();
     refresh_looks();
+}
+
+void ScenesComponent::begin_tempo_typing()
+{
+    const auto* scene = view().find(strip_scene_);
+    if (strip_ != StripKind::scene || scene == nullptr) {
+        return;
+    }
+    if (typing_.active()) {
+        end_typing(false);
+    }
+    tempo_typing_.begin(scene->contents.has_tempo() ? scene->contents.tempo_bpm : model_.state().transport.tempo_bpm);
+    start_capture();
+}
+
+void ScenesComponent::perform_tempo(ui::SceneActionKind kind)
+{
+    using K = ui::SceneActionKind;
+    const bool strip = strip_ == StripKind::scene && isShowing(); // not one left open behind INSTRUMENT
+    const auto& v = view();
+    const auto id = strip ? strip_scene_ : (v.launch.playing != engine::no_scene ? v.launch.playing : model_.state().scene.playing);
+    const auto* scene = v.find(id);
+    if (scene == nullptr) {
+        message("NO SCENE PLAYING", ui::MessageKind::failure);
+        return;
+    }
+    if (tempo_typing_.active()) {
+        end_typing(false);
+    }
+    const auto c = scene->contents;
+    const double now = model_.state().transport.tempo_bpm; // in a ramp: where it is
+    const bool fine = juce::ModifierKeys::getCurrentModifiers().isShiftDown(); // as the top bar's - / +
+    auto next = c;
+    switch (kind) {
+    case K::tempo_down: next = ui::with_tempo_step(c, now, -1, fine); break;
+    case K::tempo_up: next = ui::with_tempo_step(c, now, 1, fine); break;
+    case K::tempo_now: next = ui::with_tempo(c, now); break;
+    case K::tempo_off: next = ui::without_tempo(c); break;
+    case K::ramp_down:
+    case K::ramp_up:
+        if (!c.has_tempo()) {
+            message(str(ui::scene_title(v, id)) + juce::String::fromUTF8(" \xc2\xb7 ") + "RAMP NEEDS A TEMPO",
+                    ui::MessageKind::failure);
+            return;
+        }
+        next = ui::with_ramp_step(c, kind == K::ramp_down ? -1 : 1);
+        break;
+    case K::launch:
+    case K::slot:
+    case K::cell:
+    case K::stop:
+    case K::stop_all:
+    case K::put:
+    case K::up:
+    case K::down:
+    case K::add: return;
+    }
+    const auto what = ui::scene_tempo_change(c, next);
+    if (what.empty()) {
+        return; // as it was: no undo step
+    }
+    edit(id, next);
+    if (!strip) { // a learned control without the strip: say what it did
+        message(str(ui::scene_title(view(), id)) + juce::String::fromUTF8(" \xc2\xb7 ") + str(what));
+    }
 }
 
 void ScenesComponent::typing_key(const juce::KeyPress& key)
@@ -1017,12 +1139,13 @@ void ScenesComponent::typing_key(const juce::KeyPress& key)
         end_typing(false);
         return;
     }
+    const bool tempo = tempo_typing_.active(); // issue #340
     if (code == juce::KeyPress::backspaceKey) {
-        typing_.backspace();
+        tempo ? tempo_typing_.backspace() : typing_.backspace();
     } else {
         const auto ch = key.getTextCharacter();
         if (ch > 0 && ch < 128) {
-            (void)typing_.key(static_cast<char>(ch));
+            (void)(tempo ? tempo_typing_.key(static_cast<char>(ch)) : typing_.key(static_cast<char>(ch)));
         }
     }
     refresh_looks();
@@ -1030,10 +1153,29 @@ void ScenesComponent::typing_key(const juce::KeyPress& key)
 
 void ScenesComponent::end_typing(bool commit)
 {
-    if (!typing_.active()) {
+    if (!typing()) {
         return;
     }
-    if (commit) {
+    if (tempo_typing_.active()) { // issue #340
+        const auto* scene = view().find(strip_scene_);
+        // Enter on the tempo shown: a scene without one takes it.
+        const bool shown = tempo_typing_.fresh() && scene != nullptr && !scene->contents.has_tempo();
+        const bool typed = !tempo_typing_.fresh();
+        const double now = model_.state().transport.tempo_bpm;
+        auto bpm = commit ? tempo_typing_.commit() : std::nullopt;
+        tempo_typing_.cancel();
+        if (commit && shown) {
+            bpm = now;
+        }
+        if (bpm && scene != nullptr) {
+            const auto next = ui::with_tempo(scene->contents, *bpm);
+            if (next.tempo_bpm != scene->contents.tempo_bpm) {
+                edit(strip_scene_, next);
+            }
+        } else if (commit && typed) {
+            message("TEMPO 20 - 300", ui::MessageKind::failure);
+        }
+    } else if (commit) {
         const auto name = typing_.commit();
         if (const auto* scene = view().find(strip_scene_); scene != nullptr && !name.empty()) {
             auto c = scene->contents;
@@ -1444,8 +1586,13 @@ void ScenesComponent::undo_last(bool redo)
         message(redo ? "NOTHING TO REDO" : "NOTHING TO UNDO");
         return;
     }
+    const auto before = view().find(last_edited_)->contents;
     const auto r = redo ? model_.redo_scene(last_edited_) : model_.undo_scene(last_edited_);
-    message(r ? (redo ? "REDO " : "UNDO ") + str(ui::scene_title(view(), last_edited_))
+    // Issue #340: "UNDO 04 DROP · TEMPO OFF".
+    const auto* now = view().find(last_edited_);
+    const auto what = now != nullptr ? ui::scene_tempo_change(before, now->contents) : std::string();
+    message(r ? (redo ? "REDO " : "UNDO ") + str(ui::scene_title(view(), last_edited_)) +
+                    (what.empty() ? juce::String() : juce::String::fromUTF8(" \xc2\xb7 ") + str(what))
               : juce::String(redo ? "NOTHING TO REDO" : "NOTHING TO UNDO"));
     refresh_looks();
 }
@@ -1476,6 +1623,12 @@ void ScenesComponent::perform(const ui::SceneAction& action, bool pressed)
     case K::up: scroll_rows(-1); break;
     case K::down: scroll_rows(1); break;
     case K::add: add_scene(false); break;
+    case K::tempo_down: // issue #340
+    case K::tempo_up:
+    case K::tempo_now:
+    case K::tempo_off:
+    case K::ramp_down:
+    case K::ramp_up: perform_tempo(action.kind); break;
     }
     refresh_looks();
 }
@@ -1822,6 +1975,18 @@ void ScenesComponent::build_hits()
     for (int r = 0; r < layout_.rows; ++r) {
         const auto i = scene_in(r);
         if (!i) {
+            continue;
+        }
+        if (strip_ == StripKind::scene && view().scenes[*i].id == strip_scene_) {
+            // The open scene strip (issue #340): its TEMPO and RAMP.
+            const auto l = ui::layout_scene_strip(ui::scene_row_rect(layout_, r).w);
+            const auto rr = ui::scene_row_rect(layout_, r);
+            const std::pair<const ui::Rect*, K> parts[] = {
+                {&l.tempo_minus, K::tempo_down}, {&l.tempo_plus, K::tempo_up}, {&l.tempo_now, K::tempo_now},
+                {&l.tempo_off, K::tempo_off},    {&l.ramp_minus, K::ramp_down}, {&l.ramp_plus, K::ramp_up}};
+            for (const auto& [p, kind] : parts) {
+                add({rr.x + p->x, rr.y + p->y, p->w, p->h}, {kind});
+            }
             continue;
         }
         add(ui::launch_rect(layout_, r), {K::launch, static_cast<int>(*i) + 1});
@@ -2197,7 +2362,23 @@ void ScenesComponent::paint_info(juce::Graphics& g, juce::Rectangle<int> full, i
     auto in = r.reduced(2, 4);
     text(g, str(l.name), in.removeFromTop(18), G, 14.0f);
     in.removeFromTop(tight ? 1 : 4);
-    text(g, str(l.follow), in.removeFromTop(16), theme::lavender, 11.0f);
+    auto follow = in.removeFromTop(16);
+    if (!l.tempo.empty()) {
+        // Its TEMPO (issue #340), at the right: filled when a launch would
+        // change the tempo, framed when it is the one playing.
+        const auto tempo = str(l.tempo);
+        const int w = 8 + static_cast<int>(std::ceil(text_cache::width(theme::font(10.0f), tempo)));
+        const auto box = follow.removeFromRight(w).withSizeKeepingCentre(w, 15);
+        follow.removeFromRight(4);
+        if (l.tempo_moves) {
+            g.setColour(theme::lavender);
+            g.fillRect(box);
+        } else {
+            theme::draw_frame(g, box, theme::lavender);
+        }
+        text(g, tempo, box, l.tempo_moves ? theme::background : theme::lavender, 10.0f, juce::Justification::centred);
+    }
+    text(g, str(l.follow), follow, theme::lavender, 11.0f);
     in.removeFromTop(tight ? 1 : 6);
     auto status = in.removeFromTop(18);
     const auto status_ink = (l.play == ui::ScenePlay::idle && !l.status_dashed) || l.status_dim ? theme::dim(G) : G;

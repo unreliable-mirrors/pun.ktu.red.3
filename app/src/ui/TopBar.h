@@ -63,6 +63,7 @@ public:
     void set_look(const juce::String& look); // repaints only on a change
     [[nodiscard]] ui::BarPart part() const noexcept { return part_; }
     [[nodiscard]] bool down() const noexcept { return down_; }
+    [[nodiscard]] const juce::String& look() const noexcept { return look_; } // for tests
 
 private:
     void pointer_down(const juce::MouseEvent& e) override;

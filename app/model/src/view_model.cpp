@@ -124,6 +124,13 @@ std::uint32_t ViewModel::update(double now_ms)
         state_.transport.set_beats_per_bar = meter;
         dirty |= dirty_transport | dirty_clip_bar;
     }
+    // A tempo per scene (issue #340): where the tempo is going, and the set's own.
+    if (const double song = engine_.song_tempo_bpm(), own = engine_.set_tempo_bpm();
+        song != state_.transport.song_tempo_bpm || own != state_.transport.own_tempo_bpm) {
+        state_.transport.song_tempo_bpm = song;
+        state_.transport.own_tempo_bpm = own;
+        dirty |= dirty_transport;
+    }
     // CLICK (issue #78).
     {
         ClickView c;
@@ -416,6 +423,8 @@ bool ViewModel::set_tempo(double bpm)
     }
     // Shown at once (0070), before the engine's transport event confirms it.
     state_.transport.tempo_bpm = clamped;
+    state_.transport.song_tempo_bpm = clamped; // a tempo by hand ends a scene's ramp (ADR 0394)
+    state_.transport.own_tempo_bpm = clamped;
     pending_dirty_ |= dirty_transport;
     return true;
 }

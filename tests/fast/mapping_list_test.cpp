@@ -137,7 +137,7 @@ std::vector<std::string> every_app_action()
         }
     }
     // SCENES.
-    for (int k = 0; k <= static_cast<int>(u::SceneActionKind::add); ++k) {
+    for (int k = 0; k < static_cast<int>(u::scene_action_kinds); ++k) {
         add(u::scene_action_name({static_cast<u::SceneActionKind>(k), 3, 2}));
     }
     // A cell's clip list (issue #328).

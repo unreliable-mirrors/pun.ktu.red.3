@@ -203,6 +203,8 @@ struct ChainTileLook {
     std::string number; // "03"
     std::string name;   // the scene's
     std::string meta;   // "8 BARS × 2"
+    std::string tempo;  // its scene's TEMPO (issue #340): "140 BPM", "TO 140 BPM" (a ramp); empty: none
+    std::string tempo_short; // "140", where that doesn't fit
     bool diamond = false;
     ChainTileState state = ChainTileState::idle;
     std::string status;      // "BAR 3/8 · 1/2", "HELD", "CUED · NEXT BAR", "NEXT", "END" ...

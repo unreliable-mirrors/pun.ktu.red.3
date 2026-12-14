@@ -4,6 +4,7 @@
 #include <pun/ui/song_chain.hpp>
 
 #include <pun/ui/scenes_view.hpp>
+#include <pun/ui/top_bar.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -226,6 +227,9 @@ ChainNowNext chain_now_next(const ViewModel::ChainView& chain, const ViewModel::
     case Next::step:
         if (position.next < chain.steps.size()) {
             n.next = std::string(head) + dot + titled(chain, scenes, position.next);
+            if (const auto* scene = scenes.find(chain.steps[position.next].step.scene); scene != nullptr && scene->contents.has_tempo()) {
+                n.next += dot + scene_tempo_mark(scene->contents); // the jump coming (issue #340)
+            }
             n.glyph = ChainNextGlyph::step;
         }
         break;
@@ -425,6 +429,10 @@ ChainTileLook chain_tile_look(const ViewModel::ChainView& chain, const ViewModel
     l.number = chain_step_number(index);
     l.name = chain_step_name(chain, scenes, index);
     l.diamond = chain_step_overridden(row, scene_bars_of(scenes, row.step.scene));
+    if (const auto* scene = scenes.find(row.step.scene); scene != nullptr && scene->contents.has_tempo()) {
+        l.tempo = scene_tempo_mark(scene->contents); // issue #340
+        l.tempo_short = tempo_text(scene->contents.tempo_bpm);
+    }
     std::uint32_t bars = row.bars;
     std::uint32_t repeat = std::max<std::uint32_t>(1, row.step.repeat);
     if (chain_playing_step(chain, position, index)) {

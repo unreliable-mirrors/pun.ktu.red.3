@@ -833,6 +833,8 @@ void demo_sound_in_state(ViewState& state, const SoundInDemo& demo, double now_m
     // A slow tempo, so KEEP 4 BARS is crossed out with its reason (issue #98).
     state.transport.grid_tempo_bpm = 30.0f;
     state.transport.tempo_bpm = 30.0;
+    state.transport.song_tempo_bpm = 30.0;
+    state.transport.own_tempo_bpm = 30.0;
     TakeLengthView lengths;
     lengths.fits = {true, true, false, false};
     lengths.reasons = {"", "", "4 BARS = 32.00 S > 30.00 S BUFFER", "8 BARS = 64.00 S > 30.00 S BUFFER"};

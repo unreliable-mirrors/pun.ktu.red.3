@@ -22,10 +22,11 @@
 //   tags = shared / linked, a double frame = recording, dashed + PUT = a PUT
 //   target. A 5 px playhead along the bottom while it plays.
 // - The launch column: the 60 x 88 play tile, the name, the follow line (the
-//   length: "8 BARS", "AUTO 4 BARS"; ADR 0170), a status line (bars counted,
+//   length: "8 BARS", "AUTO 4 BARS"; ADR 0170; its TEMPO beside it, issue
+//   #340), a status line (bars counted,
 //   WAIT, the SONG CHAIN's STEP n, CHAIN NEXT and IN CHAIN ×N: issue #148).
 // - Strips (a long press, 0052): the scene strip (name, length / AUTO,
-//   quantize, + CHAIN, DUP, MOVE, undo / redo, the two-step
+//   TEMPO and RAMP (issue #340), quantize, + CHAIN, DUP, MOVE, undo / redo, the two-step
 //   delete) and the cell strip (CHANGE CLIP / PICK CLIP, PUT, SHARE, the
 //   clip's launch quantize, COPY, PASTE, the two-step REMOVE: issue #329),
 //   each across the scene's row.
@@ -34,7 +35,8 @@
 // - Actions (MIDI learn, the mapping): scene_launch_<n> (1-based in the
 //   order), scene_slot_<n> (the rows on screen), scene_cell_<row>_<col>,
 //   scene_stop_<n> (a track's ■ by position), scene_stop_all, scene_put,
-//   scene_up, scene_down, scene_add. An empty cell's clip list (issue #328)
+//   scene_up, scene_down, scene_add, scene_tempo_down / up / now / off,
+//   scene_ramp_down / up (issue #340). An empty cell's clip list (issue #328)
 //   has its own: scene_list_<part> (scene_clip_list.hpp).
 //
 // Message thread only.
@@ -107,6 +109,9 @@ struct ScenesLayout {
 [[nodiscard]] std::string quantize_text(engine::LaunchQuantize quantize);
 // The follow line: the length, "8 BARS", "AUTO 4 BARS" (ADR 0170).
 [[nodiscard]] std::string follow_text(const ViewModel::SceneRow& scene, const ViewModel::ScenesView& view);
+// A scene's TEMPO (issue #340, ADR 0370): "140 BPM" (a jump), "TO 140 BPM"
+// (a RAMP), empty without one.
+[[nodiscard]] std::string scene_tempo_mark(const engine::SceneContents& contents);
 // "02 VERSE A".
 [[nodiscard]] std::string scene_title(const ViewModel::ScenesView& view, engine::SceneId scene);
 
@@ -124,6 +129,8 @@ struct SceneRowLook {
     std::string number;       // "02"
     std::string name;
     std::string follow;       // "8 BARS", "AUTO 4 BARS"
+    std::string tempo;        // "140 BPM", "TO 140 BPM" (issue #340); empty: none
+    bool tempo_moves = false; // launching it changes the tempo (filled; else framed)
     std::string status;       // "HAND · BAR 3/8", "STEP 3 · BAR 5/16", "WAIT · NEXT BAR", "CHAIN NEXT", "IN CHAIN ×2"
     std::string status_next;  // playing: the status at the next bar, when it is known (prepared ahead, issue #150)
     bool status_dashed = false; // steady and dashed (nobody pressed it: CHAIN NEXT)
@@ -261,15 +268,41 @@ struct ScenePins {
 [[nodiscard]] engine::SceneContents with_auto(engine::SceneContents contents, std::uint32_t length_now,
                                             std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
 [[nodiscard]] engine::SceneContents with_next_quantize(engine::SceneContents contents);
+// TEMPO (issue #340): a BPM (20-300, to 0.01), none, or a step of 1 (fine:
+// 0.1) from its own, or from the tempo playing now while it has none.
+[[nodiscard]] engine::SceneContents with_tempo(engine::SceneContents contents, double bpm);
+[[nodiscard]] engine::SceneContents without_tempo(engine::SceneContents contents);
+[[nodiscard]] engine::SceneContents with_tempo_step(engine::SceneContents contents, double now_bpm, int direction, bool fine);
+// RAMP: a bar less or more (OFF, 1-16); a tap on the value goes to the next
+// of OFF, 1, 2, 4, 8, 16.
+[[nodiscard]] engine::SceneContents with_ramp_step(engine::SceneContents contents, int delta);
+[[nodiscard]] engine::SceneContents with_next_ramp(engine::SceneContents contents);
+
+// What the scene strip's TEMPO and RAMP say. RAMP is dimmed while TEMPO is
+// OFF (it does nothing then; its value is kept).
+struct SceneTempoLook {
+    std::string tempo; // "TEMPO 140", "TEMPO OFF"
+    std::string ramp;  // "RAMP 4 BARS", "RAMP OFF"
+    bool on = false;
+    bool ramp_min = false, ramp_max = false;
+    friend bool operator==(const SceneTempoLook&, const SceneTempoLook&) = default;
+};
+[[nodiscard]] SceneTempoLook scene_tempo_look(const engine::SceneContents& contents);
+// What an edit, an undo or a redo did to them: "TEMPO 140", "TEMPO OFF",
+// "RAMP 4 BARS", both ("TEMPO 140 · RAMP OFF"); empty: neither.
+[[nodiscard]] std::string scene_tempo_change(const engine::SceneContents& before, const engine::SceneContents& after);
 
 // ---------------------------------------------------------------------------
 // The strips (row coordinates: the row is the scene's, 88 px tall)
 
 struct SceneStripLayout {
     // Line 1
-    Rect name, len_minus, len, len_plus, auto_len, quantize, reads;
+    // Issue #340 (ADR 0370): TEMPO - / value / + / USE NOW / OFF and RAMP - /
+    // value / + on line 1; the launch quantize went to line 2.
+    Rect name, len_minus, len, len_plus, auto_len;
+    Rect tempo_minus, tempo, tempo_plus, tempo_now, tempo_off, ramp_minus, ramp, ramp_plus;
     // Line 2
-    Rect chain, dup, move_up, move_down, undo, redo, del, done;
+    Rect quantize, chain, dup, move_up, move_down, undo, redo, del, done;
     Rect in_chain; // issue #147: "IN CHAIN ×3" beside the delete (when the scene is in the chain)
 };
 [[nodiscard]] SceneStripLayout layout_scene_strip(int width) noexcept;
@@ -314,7 +347,15 @@ enum class SceneActionKind : std::uint8_t {
     up,        // scene_up / scene_down: scroll a row
     down,
     add,       // scene_add: + SCENE (Ctrl+I)
+    // Issue #340: the open scene strip's scene, else the one playing.
+    tempo_down, // scene_tempo_down / scene_tempo_up: 1 BPM
+    tempo_up,
+    tempo_now,  // scene_tempo_now: USE NOW
+    tempo_off,  // scene_tempo_off
+    ramp_down,  // scene_ramp_down / scene_ramp_up: a bar
+    ramp_up,
 };
+inline constexpr std::size_t scene_action_kinds = static_cast<std::size_t>(SceneActionKind::ramp_up) + 1;
 
 struct SceneAction {
     SceneActionKind kind = SceneActionKind::launch;
@@ -352,12 +393,20 @@ struct ScenesDemo {
     // or on MAIN.
     bool pick_hear = false;
     bool hear_on_cue = true;
+    // Issue #340: scenes with TEMPO and RAMP, and the tempo playing.
+    bool tempo = false;        // BUILD, DROP, BREAK, VERSE B, DROP 2 have one
+    double tempo_now = 120.0;  // the scene's that plays
+    double ramp_to = 0.0;      // the tempo moves to this from tempo_now, over and over (0: no ramp)
 };
 // empty, grid, playing, pending, cell, scrolled, put, strip, cellstrip (on
 // DROP's T02: CHANGE CLIP, REMOVE), cellstripempty (on DROP's empty T05:
 // PICK CLIP, REMOVE dimmed; issue #329), pick (the list on the newest scene's T02, opening upward), pickedge (on
 // OUTRO's last empty cell on screen: right-aligned at 1280), hear (pick with
-// HEAR playing on CUE on the cursor's row), hearmain (the same on MAIN).
+// HEAR playing on CUE on the cursor's row), hearmain (the same on MAIN),
+// tempo (issue #340: scenes with a TEMPO, BUILD ramping from 120 to 140),
+// tempodown (BREAK ramping down to 96), temposcene (DROP playing at its 140,
+// the set at 120), tempostrip (the strip open on BREAK, TEMPO and RAMP on),
+// tempostripoff (on VERSE A, TEMPO OFF, while DROP plays).
 [[nodiscard]] std::optional<ScenesDemo> parse_scenes_demo(std::string_view name);
 // Clips and scenes into the engine (through the view model), and the CLIP
 // BAR's clip for PUT: the clip ids made.

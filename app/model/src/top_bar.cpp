@@ -30,6 +30,42 @@ double nudge_tempo(double bpm, int direction, bool fine) noexcept
     return clamp_tempo(bpm + (direction < 0 ? -step : direction > 0 ? step : 0.0));
 }
 
+std::string tempo_text(double bpm)
+{
+    char buffer[24];
+    std::snprintf(buffer, sizeof buffer, "%.2f", bpm);
+    std::string s = buffer;
+    while (s.back() == '0') {
+        s.pop_back();
+    }
+    if (s.back() == '.') {
+        s.pop_back();
+    }
+    return s;
+}
+
+TempoLook tempo_look(const TransportView& transport, bool sync_folded)
+{
+    TempoLook l;
+    char buffer[24];
+    std::snprintf(buffer, sizeof buffer, "%.2f", transport.tempo_bpm);
+    l.value = buffer;
+    if (transport.tempo_pending()) {
+        l.kind = TempoTile::pending;
+        l.label = "ON NEXT BEAT";
+    } else if (transport.tempo_ramping()) {
+        l.kind = TempoTile::ramp;
+        l.label = "TO " + tempo_text(transport.song_tempo_bpm);
+        l.rising = transport.song_tempo_bpm > transport.tempo_bpm;
+    } else if (transport.tempo_from_scene()) {
+        l.kind = TempoTile::scene;
+        l.label = "SET'S " + tempo_text(transport.own_tempo_bpm);
+    } else {
+        l.label = sync_folded ? "BPM  INT" : "BPM";
+    }
+    return l;
+}
+
 void TempoTyping::begin(double current)
 {
     active_ = true;

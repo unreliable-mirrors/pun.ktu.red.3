@@ -162,7 +162,7 @@ public:
     // The strip's buttons by name ("len+", "then", "dup", "put", "paste"...).
     [[nodiscard]] TapButton* strip_button(const std::string& name) noexcept;
     [[nodiscard]] DeleteButton& strip_delete() noexcept { return delete_; }
-    [[nodiscard]] bool typing() const noexcept { return typing_.active(); }
+    [[nodiscard]] bool typing() const noexcept { return typing_.active() || tempo_typing_.active(); }
     [[nodiscard]] engine::ClipId clipboard() const noexcept { return clipboard_; }
     [[nodiscard]] engine::SceneId last_edited() const noexcept { return last_edited_; }
 
@@ -225,6 +225,11 @@ private:
     void undo_last(bool redo);
     void edited(engine::SceneId scene); // the last edited scene; the undo focus on the scenes
     void begin_typing();
+    // Issue #340: a scene's TEMPO typed, as the top bar's; TEMPO and RAMP of
+    // the open scene strip's scene, else the playing one (learned controls).
+    void begin_tempo_typing();
+    void perform_tempo(ui::SceneActionKind kind);
+    void start_capture();
     void typing_key(const juce::KeyPress& key);
     void end_typing(bool commit);
     void message(const juce::String& text, ui::MessageKind kind = ui::MessageKind::info);
@@ -276,6 +281,7 @@ private:
     std::unique_ptr<ScenePart> strip_text_; // the name being typed, "reads as", the cell's info
     DeleteButton delete_;
     ui::NameTyping typing_;
+    ui::TempoTyping tempo_typing_; // issue #340
     std::unique_ptr<KeyCapture> capture_key_;
     engine::ClipId clipboard_ = engine::no_clip;
     engine::SceneId last_edited_ = engine::no_scene;

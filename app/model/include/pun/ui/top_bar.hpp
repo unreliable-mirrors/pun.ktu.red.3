@@ -51,6 +51,26 @@ inline constexpr double tempo_fine_step = 0.1; // Shift with - / +
 // One step down (direction < 0) or up, fine with Shift.
 [[nodiscard]] double nudge_tempo(double bpm, int direction, bool fine) noexcept;
 
+// A tempo in as few digits as it needs: "140", "128.5", "123.45".
+[[nodiscard]] std::string tempo_text(double bpm);
+
+// The tempo tile (issue #340, ADR 0394): the value is always the tempo now;
+// the small line over it says what it is.
+enum class TempoTile : std::uint8_t {
+    own,     // "BPM": the set's own tempo (with "INT" while SYNC is folded into it)
+    pending, // "ON NEXT BEAT": set by hand, waiting for the beat
+    ramp,    // "TO 140" and a slope up or down: a scene's RAMP is moving it there
+    scene,   // "SET'S 120": a scene's TEMPO plays; what a save keeps is the set's
+};
+struct TempoLook {
+    TempoTile kind = TempoTile::own;
+    std::string label;
+    std::string value; // "132.50"
+    bool rising = false; // ramp: up (else down)
+    friend bool operator==(const TempoLook&, const TempoLook&) = default;
+};
+[[nodiscard]] TempoLook tempo_look(const TransportView& transport, bool sync_folded);
+
 // Typing a tempo: begin() shows the current value; the first key replaces
 // it. Digits and one '.', at most three digits before it and two after.
 // commit() (Enter) gives the typed tempo, clamped to the range, or nothing

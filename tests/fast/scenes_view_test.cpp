@@ -384,8 +384,14 @@ TEST_CASE("scenes: the strips fit 44 px targets on one row at 1280, 1920 and 256
         const int w = scene_row_rect(l, 0).w;
         INFO(window << " " << w);
         const auto s = layout_scene_strip(w);
-        const std::vector<Rect> parts{s.name, s.len_minus, s.len,  s.len_plus, s.auto_len, s.quantize, s.chain,
-                                      s.dup,  s.move_up,   s.move_down, s.undo, s.redo,  s.del,  s.done, s.in_chain};
+        // TEMPO and RAMP on line 1, the launch quantize on line 2 (issue #340).
+        const std::vector<Rect> parts{s.name,       s.len_minus, s.len,        s.len_plus,  s.auto_len,  s.tempo_minus,
+                                      s.tempo,      s.tempo_plus, s.tempo_now, s.tempo_off, s.ramp_minus, s.ramp,
+                                      s.ramp_plus,  s.quantize,  s.chain,      s.dup,       s.move_up,   s.move_down,
+                                      s.undo,       s.redo,      s.del,        s.done,      s.in_chain};
+        CHECK(s.name.w >= 100);
+        CHECK(s.ramp_plus.y == s.name.y);
+        CHECK(s.quantize.y > s.name.y);
         for (std::size_t i = 0; i < parts.size(); ++i) {
             INFO(i);
             CHECK(parts[i].w >= 44);
@@ -395,7 +401,6 @@ TEST_CASE("scenes: the strips fit 44 px targets on one row at 1280, 1920 and 256
             for (std::size_t j = i + 1; j < parts.size(); ++j) {
                 CHECK_FALSE(overlaps(parts[i], parts[j]));
             }
-            CHECK_FALSE(overlaps(parts[i], s.reads));
         }
         CHECK(s.del.w == 88); // the two-step delete: two 44 px cells
         const auto c = layout_cell_strip(w);
@@ -634,7 +639,7 @@ TEST_CASE("scenes: the demo states make scenes and clips and set the launches", 
     engine.prepare(48000.0, 512);
     ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
     for (const char* name : {"empty", "grid", "playing", "pending", "cell", "scrolled", "put", "strip", "cellstrip",
-                             "cellstripempty"}) {
+                             "cellstripempty", "tempo", "tempodown", "temposcene", "tempostrip", "tempostripoff"}) {
         INFO(name);
         CHECK(pun::ui::parse_scenes_demo(name));
     }

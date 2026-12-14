@@ -722,6 +722,10 @@ void SetSession::save_done(const platform::SetIo::Done& done)
             out = copied ? juce::String(" AND COPIED OUT")
                          : ", NOT COPIED OUT: " + str(copied.reason);
         }
+        // Issue #340: a scene's tempo plays; the set keeps its own.
+        if (const auto& tr = model_.state().transport; tr.tempo_from_scene()) {
+            out << " " << juce::String::fromUTF8("\xc2\xb7") << " THE SET'S TEMPO: " << str(ui::tempo_text(tr.own_tempo_bpm));
+        }
         message("SAVED " + str(ui::set_display_name(w.request.path)) + out,
                 out.startsWith(",") ? ui::MessageKind::failure : ui::MessageKind::info);
     } else {

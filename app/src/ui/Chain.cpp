@@ -227,7 +227,21 @@ void ChainStrip::paint_tile(juce::Graphics& g, std::size_t index) const
         return;
     }
     // Number and name; the length and ◆; the status; the bar cells.
-    text(g, str(l.number), a.removeFromTop(16), ink, 12.0f);
+    {
+        auto line = a.removeFromTop(16);
+        // The scene's TEMPO at the right (issue #340): "140 BPM", "TO 140 BPM";
+        // in a narrow tile the number alone, or nothing.
+        const auto font = theme::font(11.0f);
+        const int room = line.getWidth() - static_cast<int>(text_cache::width(theme::font(12.0f), str(l.number))) - 6;
+        for (const auto* t : {&l.tempo, &l.tempo_short}) {
+            const int w = t->empty() ? 0 : static_cast<int>(std::ceil(text_cache::width(font, str(*t)))) + 1;
+            if (w > 0 && w <= room) {
+                text(g, str(*t), line.removeFromRight(w), filled ? ink : theme::lavender, 11.0f, juce::Justification::centredRight);
+                break;
+            }
+        }
+        text(g, str(l.number), line, ink, 12.0f);
+    }
     text(g, str(l.name), a.removeFromTop(22), ink, 17.0f);
     {
         auto line = a.removeFromTop(18);

@@ -4,6 +4,7 @@
 #include <pun/ui/scenes_view.hpp>
 
 #include <pun/ui/clip_bar.hpp>
+#include <pun/ui/top_bar.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -129,6 +130,14 @@ std::string follow_text(const ViewModel::SceneRow& scene, const ViewModel::Scene
     return scene.contents.is_auto() ? "AUTO " + bars_text(scene.length_bars) : bars_text(scene.length_bars);
 }
 
+std::string scene_tempo_mark(const engine::SceneContents& contents)
+{
+    if (!contents.has_tempo()) {
+        return {};
+    }
+    return (contents.ramp_bars > 0 ? "TO " : "") + tempo_text(contents.tempo_bpm) + " BPM";
+}
+
 std::string scene_title(const ViewModel::ScenesView& view, engine::SceneId scene)
 {
     const auto i = view.index_of(scene);
@@ -188,6 +197,8 @@ SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index
     l.number = scene_number(index);
     l.name = cut_name(scene.contents.name, scenes::name_max_shown);
     l.follow = follow_text(scene, view);
+    l.tempo = scene_tempo_mark(scene.contents);
+    l.tempo_moves = scene.contents.has_tempo() && std::abs(scene.contents.tempo_bpm - state.transport.song_tempo_bpm) > 0.005;
     const auto playing = playing_scene(view, state);
     const auto& position = state.chain;
     constexpr auto from_chain = static_cast<std::uint8_t>(engine::SceneLaunchSource::chain);
@@ -457,6 +468,63 @@ engine::SceneContents with_next_quantize(engine::SceneContents contents)
     return contents;
 }
 
+engine::SceneContents with_tempo(engine::SceneContents contents, double bpm)
+{
+    contents.tempo_bpm = clamp_tempo(bpm);
+    return contents;
+}
+
+engine::SceneContents without_tempo(engine::SceneContents contents)
+{
+    contents.tempo_bpm = engine::SceneContents::no_tempo; // RAMP is kept (ADR 0394)
+    return contents;
+}
+
+engine::SceneContents with_tempo_step(engine::SceneContents contents, double now_bpm, int direction, bool fine)
+{
+    contents.tempo_bpm = nudge_tempo(contents.has_tempo() ? contents.tempo_bpm : now_bpm, direction, fine);
+    return contents;
+}
+
+engine::SceneContents with_ramp_step(engine::SceneContents contents, int delta)
+{
+    contents.ramp_bars = static_cast<std::uint32_t>(
+        std::clamp(static_cast<int>(std::min(contents.ramp_bars, engine::SceneContents::max_ramp_bars)) + delta, 0,
+                   static_cast<int>(engine::SceneContents::max_ramp_bars)));
+    return contents;
+}
+
+engine::SceneContents with_next_ramp(engine::SceneContents contents)
+{
+    std::uint32_t next = 0; // after the longest: OFF
+    for (std::uint32_t bars = engine::SceneContents::max_ramp_bars; bars > contents.ramp_bars; bars /= 2) {
+        next = bars;
+    }
+    contents.ramp_bars = next;
+    return contents;
+}
+
+SceneTempoLook scene_tempo_look(const engine::SceneContents& contents)
+{
+    SceneTempoLook l;
+    l.on = contents.has_tempo();
+    l.tempo = "TEMPO " + (l.on ? tempo_text(contents.tempo_bpm) : std::string("OFF"));
+    l.ramp = "RAMP " + (contents.ramp_bars > 0 ? bars_text(contents.ramp_bars) : std::string("OFF"));
+    l.ramp_min = contents.ramp_bars == 0;
+    l.ramp_max = contents.ramp_bars >= engine::SceneContents::max_ramp_bars;
+    return l;
+}
+
+std::string scene_tempo_change(const engine::SceneContents& before, const engine::SceneContents& after)
+{
+    const auto l = scene_tempo_look(after);
+    std::string s = before.tempo_bpm != after.tempo_bpm ? l.tempo : std::string();
+    if (before.ramp_bars != after.ramp_bars) {
+        s += (s.empty() ? "" : dot) + l.ramp;
+    }
+    return s;
+}
+
 // ---------------------------------------------------------------------------
 // The strips
 
@@ -483,19 +551,18 @@ SceneStripLayout layout_scene_strip(int width) noexcept
     SceneStripLayout l;
     constexpr int h = scenes::line_h;
     constexpr int y2 = scenes::row_h - h;
-    // Line 1: the fixed parts take 296 px and 6 gaps; the name 100..240, the
-    // "reads as" line the rest (hidden under 60 px).
-    constexpr int fixed = 44 + 72 + 44 + 64 + 72 + 6 * 4;
-    const int avail = std::max(0, width - fixed - 4);
-    const int name_w = std::clamp(avail, 100, 240);
-    int reads_w = avail - name_w;
-    if (reads_w < 60) {
-        reads_w = 0;
-    }
-    lay({{&l.name, name_w}, {&l.len_minus, 44}, {&l.len, 72}, {&l.len_plus, 44}, {&l.auto_len, 64},
-         {&l.quantize, 72}, {&l.reads, reads_w}},
-        0, 0, h);
-    lay({{&l.chain, 96}, {&l.dup, 64}, {&l.move_up, 64}, {&l.move_down, 64}, {&l.undo, 64}, {&l.redo, 64}, {&l.del, 88},
+    // Line 1: the name 100..240 (148 at 1280's 960 px), the length, TEMPO and
+    // RAMP (issue #340), 12 px more between the three.
+    constexpr int group = 12;
+    constexpr int length_w = 44 + 72 + 44 + 64 + 4 * 4;
+    constexpr int tempo_w = 44 + 108 + 44 + 88 + 52 + 5 * 4;
+    constexpr int ramp_w = 44 + 108 + 44 + 2 * 4;
+    const int name_w = std::clamp(width - length_w - tempo_w - ramp_w - 2 * group, 100, 240);
+    int x = lay({{&l.name, name_w}, {&l.len_minus, 44}, {&l.len, 72}, {&l.len_plus, 44}, {&l.auto_len, 64}}, 0, 0, h);
+    x = lay({{&l.tempo_minus, 44}, {&l.tempo, 108}, {&l.tempo_plus, 44}, {&l.tempo_now, 88}, {&l.tempo_off, 52}},
+            x + group, 0, h);
+    lay({{&l.ramp_minus, 44}, {&l.ramp, 108}, {&l.ramp_plus, 44}}, x + group, 0, h);
+    lay({{&l.quantize, 72}, {&l.chain, 96}, {&l.dup, 64}, {&l.move_up, 64}, {&l.move_down, 64}, {&l.undo, 64}, {&l.redo, 64}, {&l.del, 88},
          {&l.in_chain, 136}},
         0, y2, h);
     l.done = {std::max(0, width - 76), y2, 76, h};
@@ -561,6 +628,12 @@ std::string scene_action_name(const SceneAction& a)
     case SceneActionKind::up: return "scene_up";
     case SceneActionKind::down: return "scene_down";
     case SceneActionKind::add: return "scene_add";
+    case SceneActionKind::tempo_down: return "scene_tempo_down";
+    case SceneActionKind::tempo_up: return "scene_tempo_up";
+    case SceneActionKind::tempo_now: return "scene_tempo_now";
+    case SceneActionKind::tempo_off: return "scene_tempo_off";
+    case SceneActionKind::ramp_down: return "scene_ramp_down";
+    case SceneActionKind::ramp_up: return "scene_ramp_up";
     }
     return {};
 }
@@ -586,6 +659,12 @@ std::optional<SceneAction> parse_scene_action(std::string_view name)
     }
     if (rest == "add") {
         return SceneAction{SceneActionKind::add};
+    }
+    for (const auto kind : {SceneActionKind::tempo_down, SceneActionKind::tempo_up, SceneActionKind::tempo_now,
+                            SceneActionKind::tempo_off, SceneActionKind::ramp_down, SceneActionKind::ramp_up}) {
+        if (name == scene_action_name({kind})) {
+            return SceneAction{kind}; // issue #340
+        }
     }
     const auto numbered = [&](std::string_view key, SceneActionKind kind) -> std::optional<SceneAction> {
         if (!rest.starts_with(key)) {
@@ -676,6 +755,25 @@ std::optional<ScenesDemo> parse_scenes_demo(std::string_view name)
         d.pick_cursor = 2;
         d.pick_hear = true;
         d.hear_on_cue = name == "hear";
+    } else if (name == "tempo") { // issue #340
+        d.tempo = true;
+        d.playing = 2; // BUILD
+        d.ramp_to = 140.0;
+    } else if (name == "tempodown") {
+        d.tempo = true;
+        d.playing = 4; // BREAK
+        d.tempo_now = 140.0;
+        d.ramp_to = 96.0;
+    } else if (name == "temposcene" || name == "tempostripoff") {
+        d.tempo = true;
+        d.playing = 3; // DROP
+        d.tempo_now = 140.0;
+        d.strip_scene = name == "tempostripoff" ? 1 : -1; // VERSE A
+    } else if (name == "tempostrip") {
+        d.tempo = true;
+        d.playing = 3;
+        d.tempo_now = 140.0;
+        d.strip_scene = 4; // BREAK
     } else {
         return std::nullopt;
     }
@@ -761,6 +859,11 @@ ScenesDemoSetup demo_scenes_setup(ViewModel& model, const ScenesDemo& demo)
                 c.slots[t] = ids[t][static_cast<std::size_t>(s.slots[t])];
             }
         }
+        if (demo.tempo) { // issue #340: the song's tempos
+            const std::size_t at = setup.scenes.size();
+            c.tempo_bpm = at == 2 || at == 3 ? 140.0 : at == 4 ? 96.0 : at == 5 ? 120.0 : at == 8 ? 142.5 : 0.0;
+            c.ramp_bars = at == 2 ? 4 : at == 4 ? 2 : 0;
+        }
         setup.scenes.push_back(model.create_scene(std::move(c)));
     }
     if (demo.new_scene) {
@@ -819,8 +922,14 @@ void demo_scenes_state(ViewState& state, const ViewModel::ScenesView& view, cons
     const auto beats = static_cast<std::uint64_t>(std::max(0.0, now_ms) / 500.0) % 256; // bars 1-64 over and over
     auto& tr = state.transport;
     tr.playing = true;
-    tr.tempo_bpm = 120.0;
-    tr.grid_tempo_bpm = 120.0f;
+    tr.tempo_bpm = demo.tempo_now;
+    tr.song_tempo_bpm = demo.tempo_now;
+    if (demo.ramp_to > 0.0) { // issue #340: beat by beat over 16 beats, over and over
+        tr.tempo_bpm += (demo.ramp_to - demo.tempo_now) * static_cast<double>(beats % 16) / 16.0;
+        tr.song_tempo_bpm = demo.ramp_to;
+    }
+    tr.own_tempo_bpm = 120.0;
+    tr.grid_tempo_bpm = static_cast<float>(tr.tempo_bpm);
     tr.beats_per_bar = 4;
     tr.bar = static_cast<std::uint32_t>(beats / 4);
     tr.beat = static_cast<std::uint32_t>(beats % 4);
