@@ -116,7 +116,10 @@ public:
     // Audio thread (or the control thread, not while rendering): jumps to
     // the parameters' gains (no ramp) and clears the meter. `ramp_frames`:
     // the smoothing time in frames (>= 1).
-    void prepare(std::uint32_t ramp_frames) noexcept;
+    void prepare(std::uint32_t ramp_frames) noexcept { prepare(ramp_frames, level_db(), pan()); }
+    // The same, settled at this level and pan in place of the parameters
+    // (the master fader: the master level's cut alone, ADR 0376).
+    void prepare(std::uint32_t ramp_frames, float level_db, float pan) noexcept;
 
     // Audio thread, once per block: picks up changed parameters and starts
     // a ramp to their gains from where the gains are now.

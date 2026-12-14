@@ -95,7 +95,7 @@ ValueSpec master_ctl_spec(MasterCtl ctl, const MView&)
     case MasterCtl::limit_ceiling: return ValueSpec{-12.0f, 0.0f, -0.3f, 1, Curve::linear, ""};
     case MasterCtl::limit_release: return ValueSpec{1.0f, 1000.0f, 50.0f, 0, Curve::exponential, "MS"};
     case MasterCtl::limit_lookahead: return ValueSpec{0.0f, 5.0f, 1.0f, 1, Curve::linear, "MS"};
-    case MasterCtl::level: return ValueSpec{-60.0f, 0.0f, 0.0f, 1, Curve::linear, ""};
+    case MasterCtl::level: return ValueSpec{-60.0f, 6.0f, 0.0f, 1, Curve::linear, ""}; // ADR 0372
     case MasterCtl::cue_mix: return ValueSpec{0.0f, 100.0f, 30.0f, 0, Curve::linear, ""};
     case MasterCtl::click_level: return ValueSpec{-60.0f, 0.0f, -6.0f, 1, Curve::linear, ""};
     default: break;
@@ -133,7 +133,7 @@ float master_ctl_value(MasterCtl ctl, const MView& v, const ClickView& click)
     case MasterCtl::limit_ceiling: return lp(v, LimitParam::ceiling);
     case MasterCtl::limit_release: return lp(v, LimitParam::release);
     case MasterCtl::limit_lookahead: return lp(v, LimitParam::lookahead);
-    case MasterCtl::level: return std::min(db_knob(v.level_db), 0.0f);
+    case MasterCtl::level: return std::min(db_knob(v.level_db), 6.0f);
     case MasterCtl::cue_mix: return v.cue_mix * 100.0f;
     case MasterCtl::cue_level: return db_knob(v.cue_level_db);
     case MasterCtl::click_level: return std::min(db_knob(click.level_db), 0.0f);
@@ -167,7 +167,7 @@ bool set_master_ctl(ViewModel& m, MasterCtl ctl, float value)
     case MasterCtl::limit_ceiling: return m.set_master_limit_param(LimitParam::ceiling, value);
     case MasterCtl::limit_release: return m.set_master_limit_param(LimitParam::release, value);
     case MasterCtl::limit_lookahead: return m.set_master_limit_param(LimitParam::lookahead, value);
-    case MasterCtl::level: return m.set_master_level(knob_db(std::min(value, 0.0f)));
+    case MasterCtl::level: return m.set_master_level(knob_db(std::min(value, 6.0f)));
     case MasterCtl::cue_mix: return m.set_cue_mix(value / 100.0f);
     case MasterCtl::cue_level: return m.set_cue_level(knob_db(value));
     case MasterCtl::click_level: return m.set_click_level_db(knob_db(std::min(value, 0.0f)));

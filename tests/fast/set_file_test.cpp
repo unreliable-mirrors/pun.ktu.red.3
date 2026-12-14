@@ -871,11 +871,12 @@ TEST_CASE("a set saved and opened renders as the original does", "[sets][file]")
     REQUIRE(original.set_track_fx(1, 5, pun::engine::EffectType::reverb));
     REQUIRE(original.set_track_fx_param(1, 5, pun::engine::ReverbEffect::size, 0.9f));
     original.set_master_comp_on(true);
-    REQUIRE(original.set_master_level_db(-0.5f));
+    REQUIRE(original.set_master_level_db(4.5f)); // above 0 dB (ADR 0372)
 
     REQUIRE(SetFile::write(path, original.capture_set()).ok);
     const auto read = SetFile::read(path);
     REQUIRE(read.state.has_value());
+    CHECK(read.state->master.level_db == 4.5f);
     Engine restored(manual_config());
     restored.prepare(48000.0, 64);
     REQUIRE(restored.restore_set(*read.state));
@@ -1684,7 +1685,7 @@ TEST_CASE("an effect of a type set.json doesn't know is skipped, the rest of the
         "channels": [ { "pan": 9, "sends": [ { "tap": "sideways" }, { "amount_db": "-inf" } ],
                         "fx": { "slots": [ null, { "type": "tremolo", "params": [ 1, "x" ] } ] } } ],
         "returns": { "level_db": [ "loud" ], "delay": { "feedback": 3 } },
-        "master": { "level_db": 6, "limit": { "true_peak": "yes" } } })");
+        "master": { "level_db": 9, "limit": { "true_peak": "yes" } } })");
     REQUIRE(bare.state.has_value());
     const SetChannel& b = bare.state->channels[0];
     CHECK(b.level_db == 0.0f);
@@ -1703,7 +1704,7 @@ TEST_CASE("an effect of a type set.json doesn't know is skipped, the rest of the
     CHECK(bare.legacy.sends[0][1].amount_db == minus_inf);
     CHECK(bare.legacy.returns.level_db[0] == 0.0f);        // "loud": the default
     CHECK(bare.legacy.returns.delay[4] == 3.0f);           // "feedback" as written (#222 clamps)
-    CHECK(bare.state->master.level_db == 0.0f);
+    CHECK(bare.state->master.level_db == 6.0f); // clamped to +6 (ADR 0372)
     CHECK(bare.state->master.limit_true_peak);
 }
 
@@ -2323,6 +2324,12 @@ TEST_CASE("a set with depths and polarities (before ADR 0188) converts and plays
     const auto mods = pun::test::rich_modulators();
     std::copy(mods.begin(), mods.end(), s.modulators.slots.begin());
     s.modulators.assignments = read.state->modulators.assignments;
+    // The master level's range grew to +6 dB (ADR 0372), so its depth is a
+    // share of 66 dB, not 60, and it swings above 0 dB: an old set that
+    // modulates it plays differently. Every other target plays as before.
+    REQUIRE(std::erase_if(s.modulators.assignments, [](const pun::engine::ModAssignment& a) {
+                return a.target == pun::engine::master_address(pun::engine::master_level_slot, 0);
+            }) == 1);
     REQUIRE(engine.restore_set(s));
     settle(engine);
 
@@ -2338,9 +2345,15 @@ TEST_CASE("a set with depths and polarities (before ADR 0188) converts and plays
         }
         REQUIRE(engine.push_command(Command::make_note_off(static_cast<std::uint8_t>(57 + n), 0, 0)));
     }
-    // The same render, hashed at d22a009, before ADR 0188 (depth and
-    // polarity summed as depth x (2v - 1) / depth x v).
-    CHECK(fnv1a(out) == pun::test::platform_hash(0x30a62426d51a9545ull, 0x30a62426d51a9545ull, 0x0b4e909164764286ull));
+    // Recorded with the old range (0 dB at most), where the full bank still
+    // rendered the hash of d22a009, before ADR 0188 (depth and polarity
+    // summed as depth x (2v - 1) / depth x v). macOS has none yet: it prints
+    // its hash, to be recorded from CI's log.
+#if defined(__APPLE__)
+    WARN("macOS hash to record: " << std::hex << fnv1a(out));
+#else
+    CHECK(fnv1a(out) == pun::test::platform_hash(0xaa1467177e1ed067ull, 0xaa1467177e1ed067ull, 0));
+#endif
 }
 
 TEST_CASE("FROM / TO round-trip through set.json: lopsided, inverted, a TO below 0; 0 / 0 dropped", "[sets][file]")

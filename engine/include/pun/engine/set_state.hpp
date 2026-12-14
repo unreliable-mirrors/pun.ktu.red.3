@@ -260,7 +260,7 @@ struct SetMaster {
     bool limit_on = true;
     bool limit_true_peak = true;
     std::array<float, limit_param_count> limit = default_limit_params(); // by LimitParam
-    float level_db = 0.0f; // -inf to 0
+    float level_db = 0.0f; // -inf to +6 (ADR 0372)
 
     bool operator==(const SetMaster&) const = default;
 };

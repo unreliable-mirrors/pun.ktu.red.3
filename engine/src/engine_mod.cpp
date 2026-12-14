@@ -123,9 +123,43 @@ bool Engine::master_fader_modulated(float* left, float* right, std::uint32_t fra
     const float pan = master_fader_.pan();
     return run_per_sub_block<1>(mod_, mod_.index().master(master_level_slot, 0), frames,
                                 [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
-                                    master_fader_.begin_block(mod_effective(master_level_spec, level_db, sums[0]), pan);
+                                    const float db = mod_effective(master_level_spec, level_db, sums[0]);
+                                    master_fader_.begin_block(std::min(db, 0.0f), pan); // the cut (ADR 0376)
                                     master_fader_.apply(left + offset, right + offset, n);
                                 });
+}
+
+// ADR 0376: the master level's boost, before the LIMIT, from the same sums
+// as the fader's cut (reading them doesn't move the matrix).
+bool Engine::master_boost_modulated(float* left, float* right, std::uint32_t frames) noexcept
+{
+    const float level_db = master_fader_.level_db();
+    return run_per_sub_block<1>(mod_, mod_.index().master(master_level_slot, 0), frames,
+                                [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
+                                    apply_master_boost(left + offset, right + offset, n,
+                                                       mod_effective(master_level_spec, level_db, sums[0]));
+                                });
+}
+
+void Engine::apply_master_boost(float* left, float* right, std::uint32_t frames, float db) noexcept
+{
+    GainRamp& g = master_boost_;
+    g.start(level_gain(std::max(db, 0.0f)), master_ramp_);
+    std::uint32_t i = 0;
+    for (; i < frames && g.left > 0; ++i) {
+        // From the target back, as TrackChannel's ramp: it lands exactly.
+        --g.left;
+        g.gain = g.target - g.step * static_cast<float>(g.left);
+        left[i] *= g.gain;
+        right[i] *= g.gain;
+    }
+    if (g.gain != 1.0f) { // settled: 0 dB leaves MAIN bit-identical
+        const float k = g.gain;
+        for (; i < frames; ++i) {
+            left[i] *= k;
+            right[i] *= k;
+        }
+    }
 }
 
 ModResult Engine::push_mod(const ModRequest& request) noexcept

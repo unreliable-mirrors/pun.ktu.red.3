@@ -107,11 +107,11 @@ PanGains TrackChannel::target_gains() const noexcept
     return {level * pan.left, level * pan.right};
 }
 
-void TrackChannel::prepare(std::uint32_t ramp_frames) noexcept
+void TrackChannel::prepare(std::uint32_t ramp_frames, float level_db, float pan) noexcept
 {
     ramp_frames_ = std::max<std::uint32_t>(ramp_frames, 1);
-    seen_db_ = level_db();
-    seen_pan_ = pan();
+    seen_db_ = level_db;
+    seen_pan_ = pan;
     seen_mute_ = muted();
     seen_solo_cut_ = solo_cut_;
     const PanGains g = target_gains();

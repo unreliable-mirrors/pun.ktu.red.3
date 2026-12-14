@@ -214,8 +214,10 @@ struct ModParamSpec {
 // The LIMIT (by LimitParam): Ceiling -12..0 dB, Release 1..1000 ms (log);
 // nullptr for Lookahead.
 [[nodiscard]] const ModParamSpec* limit_mod_spec(std::size_t param) noexcept;
-// The master Level: the master fader, -60 (-inf)..0 dB (cut only).
-inline constexpr ModParamSpec master_level_spec{-60.0f, 0.0f, ModCurve::db};
+// The master Level: -60 (-inf)..+6 dB (ADR 0372; its cut after the LIMIT,
+// its boost before it, ADR 0376).
+inline constexpr float master_level_max_db = 6.0f;
+inline constexpr ModParamSpec master_level_spec{-60.0f, master_level_max_db, ModCurve::db};
 
 // TRACK FX and MIDI FX addresses (issue #115): the registry's spec is this
 // placeholder (0..1, linear), as the range and curve belong to the type in

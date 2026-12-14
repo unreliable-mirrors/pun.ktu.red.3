@@ -276,7 +276,7 @@ MasterTabComponent::MasterTabComponent(ui::ViewModel& model) : model_(model)
         if (ctl == MasterCtl::level) {
             auto s = std::make_unique<SliderKnob>(str(ui::master_ctl_label(ctl)), spec, spec.def,
                                                   SliderKnob::Orientation::vertical);
-            s->set_notch(ui::to_normal(spec, 0.0f)); // 0 dB (the master fader's top)
+            s->set_notch(ui::to_normal(spec, 0.0f)); // 0 dB (ADR 0372: +6 above it)
             k = std::move(s);
         } else {
             k = std::make_unique<TileKnob>(str(ui::master_ctl_label(ctl)), spec, spec.def);

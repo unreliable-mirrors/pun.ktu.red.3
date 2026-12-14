@@ -110,9 +110,10 @@ TEST_CASE("master ui: heads, knobs, the picker, CUE, PANIC and learn drive the e
     CHECK(engine.master_comp().params[static_cast<std::size_t>(pun::engine::CompParam::threshold)] > -18.0f);
     tap(*tab.choice(MasterSwitch::comp_auto));
     CHECK(engine.master_comp().auto_makeup);
-    // The master fader only cuts.
+    // The master level goes above 0 dB, up to +6 (ADR 0372).
     drag_up(tab.knob(MasterCtl::level), 200);
-    CHECK(engine.master_level_db() == Approx(0.0f));
+    CHECK(engine.master_level_db() > 0.0f);
+    CHECK(engine.master_level_db() <= 6.0f);
 
     // CLIP: lit until tapped (engine latch and state).
     const_cast<pun::ui::ViewState&>(model.state()).master.clip = true;

@@ -768,10 +768,10 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         }
         master_level_.setSliderStyle(juce::Slider::LinearHorizontal);
         master_level_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
-        master_level_.setRange(-60.0, 0.0, 0.1); // cut only; -60 is -inf
+        master_level_.setRange(-60.0, 6.0, 0.1); // ADR 0372; -60 is -inf
         master_level_.setSkewFactorFromMidPoint(-12.0);
         master_level_.setTextValueSuffix(" dB");
-        master_level_.setTooltip("Master fader (after the limiter, cut only); -60 is -inf");
+        master_level_.setTooltip("Master level (boost before the limiter, cut after); -60 is -inf");
         master_level_.setValue(0.0, juce::dontSendNotification);
         master_level_.setDoubleClickReturnValue(true, 0.0);
         master_level_.onValueChange = [this] {

@@ -704,7 +704,7 @@ TEST_CASE("master compressor: the curve, measured on MAIN", "[master][comp]")
     CHECK(engine->master_comp().makeup_applied_db == Catch::Approx(15.0f));
 }
 
-TEST_CASE("master fader: cut only, after the limiter; MAIN's meter after it", "[master]")
+TEST_CASE("master fader: the cut after the limiter; MAIN's meter after it", "[master]")
 {
     // DC 0.8 x Level +6 dB: 1.6 into the limiter, the ceiling out.
     auto engine = dc_engine(0.8f, [](Engine& e) { REQUIRE(e.set_track_level(0, 6.0f)); });
@@ -716,9 +716,10 @@ TEST_CASE("master fader: cut only, after the limiter; MAIN's meter after it", "[
     CHECK(out.main.back().left == Catch::Approx(ceiling).epsilon(1e-5));
     CHECK_FALSE(engine->master_clip());
 
-    CHECK(engine->set_master_level_db(6.0f)); // cut only
-    CHECK(engine->master_level_db() == 0.0f);
+    CHECK(engine->set_master_level_db(9.0f)); // up to +6 (ADR 0372)
+    CHECK(engine->master_level_db() == 6.0f);
     CHECK_FALSE(engine->set_master_level_db(std::numeric_limits<float>::quiet_NaN()));
+    CHECK(engine->master_level_db() == 6.0f);
     REQUIRE(engine->set_master_level_db(-6.0f));
     out = render_blocks(*engine, 30);
     CHECK(out.left.back() == Catch::Approx(ceiling * pun::engine::level_gain(-6.0f)).epsilon(1e-5));
@@ -732,6 +733,78 @@ TEST_CASE("master fader: cut only, after the limiter; MAIN's meter after it", "[
     out = render_blocks(*engine, 30);
     CHECK(out.left.back() == 0.0f);
     CHECK(out.right.back() == 0.0f);
+}
+
+TEST_CASE("master level above 0 dB: +6 dB measured with LIMIT off, settled from prepare", "[master]")
+{
+    // ADR 0372, 0376. DC 0.25 x master +6 dB: 0.25 x 1.995 out, from the
+    // first frame (prepare settles the boost and the fader alike).
+    auto engine = dc_engine(0.25f, [](Engine& e) {
+        e.set_master_limit_on(false);
+        REQUIRE(e.set_master_level_db(6.0f));
+    });
+    const float want = 0.25f * pun::engine::level_gain(6.0f);
+    CHECK(pun::engine::level_gain(6.0f) == Catch::Approx(from_db(6.0)).epsilon(1e-6));
+    Rendered out = render_blocks(*engine, 20);
+    CHECK(sample_peak(out.left) <= want * (1.0f + 1e-6f)); // no burst from the fader settling
+    for (std::size_t i = 64; i < out.left.size(); ++i) {
+        INFO("frame " << i);
+        REQUIRE(out.left[i] == Catch::Approx(want).epsilon(1e-6));
+        REQUIRE(out.right[i] == Catch::Approx(want).epsilon(1e-6));
+    }
+    REQUIRE_FALSE(out.main.empty());
+    CHECK(out.main.back().left == Catch::Approx(want).epsilon(1e-6)); // MAIN's meter sees the boost
+    std::printf("master +6 dB, LIMIT off: DC 0.25 -> %.5f (%.3f dB)\n", static_cast<double>(out.left.back()),
+                db(static_cast<double>(out.left.back()) / 0.25));
+
+    // Down to -6 and back up to +4.5: ramped, no jump, through 0 dB.
+    REQUIRE(engine->set_master_level_db(-6.0f));
+    out = render_blocks(*engine, 30);
+    CHECK(out.left.back() == Catch::Approx(0.25f * pun::engine::level_gain(-6.0f)).epsilon(1e-5));
+    REQUIRE(engine->set_master_level_db(4.5f));
+    Rendered up = render_blocks(*engine, 30);
+    CHECK(up.left.back() == Catch::Approx(0.25f * pun::engine::level_gain(4.5f)).epsilon(1e-5));
+    append(out, up);
+    double largest = 0.0;
+    for (std::size_t i = 1; i < out.left.size(); ++i) {
+        largest = std::max(largest, static_cast<double>(std::fabs(out.left[i] - out.left[i - 1])));
+    }
+    CHECK(largest < 0.005); // ramped over 20 ms
+    CHECK(engine->master_clip() == false);
+}
+
+TEST_CASE("master level above 0 dB: with LIMIT on the ceiling holds at +6", "[master][limit]")
+{
+    // ADR 0376: the boost goes into the LIMIT. DC 0.8 at 0 dB is under the
+    // ceiling; at +6 dB it is 1.6 into it, and the ceiling comes out.
+    auto engine = dc_engine(0.8f, [](Engine&) {});
+    const float ceiling = from_db(-0.3);
+    Rendered out = render_blocks(*engine, 50);
+    CHECK(out.left.back() == Catch::Approx(0.8f).epsilon(1e-5));
+    REQUIRE(engine->set_master_level_db(6.0f));
+    Rendered loud = render_blocks(*engine, 100);
+    CHECK(sample_peak(loud.left) <= ceiling);
+    CHECK(sample_peak(loud.right) <= ceiling);
+    CHECK(loud.left.back() == Catch::Approx(ceiling).epsilon(1e-5));
+    REQUIRE_FALSE(loud.limit_gr.empty());
+    const double gr = db(0.8 * pun::engine::level_gain(6.0f) / ceiling);
+    CHECK(loud.limit_gr.back().left == Catch::Approx(gr).margin(0.01));
+    CHECK_FALSE(engine->master_clip());
+
+    // A loud sine (-3 dBFS at 0 dB, +3 dBFS after the boost): the true peak
+    // stays at the ceiling too.
+    auto sine_engine = std::make_unique<Engine>(manual_config());
+    REQUIRE(sine_engine->set_master_level_db(6.0f));
+    sine_engine->prepare(rate, block);
+    sine_engine->publish(0, pun::test::sampler_snapshot(pun::test::sine_sample(997.0, rate, 10.0, from_db(-3.0)), 60,
+                                                        pun::test::instant_envelope()));
+    REQUIRE(sine_engine->push_command(Command::make_note_on(60, 1.0f, 0, 0)));
+    const Rendered s = render_blocks(*sine_engine, 150);
+    CHECK(sample_peak(s.left) <= ceiling);
+    const double tp = true_peak(s.left);
+    CHECK(db(tp) <= -0.3 + 0.1);
+    CHECK_FALSE(sine_engine->master_clip());
+    std::printf("master +6 dB into LIMIT (ceiling -0.3): DC 0.8 GR %.3f dB, sine true peak %.3f dBTP\n", gr, db(tp));
 }
 
 TEST_CASE("master CLIP latches above 0 dBFS until cleared; never with LIMIT on", "[master][clip]")
@@ -822,7 +895,7 @@ TEST_CASE("master chain: COMP, LIMIT and the fader don't allocate or lock on the
             if (round % 17 == 0) {
                 engine.set_master_limit_on(!engine.master_limit().on);
             }
-            (void)engine.set_master_level_db(-static_cast<float>(k % 30));
+            (void)engine.set_master_level_db(6.0f - static_cast<float>(k % 36)); // the boost too (ADR 0372)
             engine.clear_master_clip();
             for (int b = 0; b < 3; ++b) {
                 const Rendered out = render(engine);

@@ -330,7 +330,7 @@ public:
     struct MasterTabView {
         engine::TrackCompressorStatus comp; // the master COMP
         engine::MasterLimiterStatus limit;
-        float level_db = 0.0f;              // the master fader: -inf..0 dB
+        float level_db = 0.0f;              // the master level: -inf..+6 dB
         bool cue_live = false;              // the cue pair is live (0093)
         float cue_mix = 0.3f;               // MAIN's share of the cue output
         float cue_level_db = 0.0f;

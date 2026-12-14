@@ -56,7 +56,7 @@ enum class MasterCtl : std::uint8_t {
     limit_ceiling,   // -12..0 dBFS
     limit_release,   // 1..1000 ms
     limit_lookahead, // 0..5 ms
-    level,           // the master fader: -60 (-inf)..0 dB, cut only
+    level,           // the master level: -60 (-inf)..+6 dB (ADR 0372)
     cue_mix,         // MAIN's share of the cue output, 0..100 % ("M30/C70")
     cue_level,       // -60 (-inf)..+6 dB
     click_level,     // -60 (-inf)..0 dB

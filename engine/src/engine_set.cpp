@@ -516,7 +516,7 @@ void clamp_set_state(SetState& state)
     SetMaster& m = state.master;
     clamp_comp(m.comp);
     clamp_params<LimitParam>(m.limit, limit_param_info);
-    m.level_db = clamp_db(m.level_db, 0.0f, 0.0f);
+    m.level_db = clamp_db(m.level_db, master_level_max_db, 0.0f); // ADR 0372
     if (t.launch_quantize != LaunchQuantize::beat && t.launch_quantize != LaunchQuantize::immediate) {
         t.launch_quantize = LaunchQuantize::bar;
     }

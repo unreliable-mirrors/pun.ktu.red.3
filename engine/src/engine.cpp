@@ -265,7 +265,11 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     // MASTER (issue #51): settled in the current settings.
     master_comp_.prepare(sample_rate, std::max<std::uint32_t>(ramp, 1));
     limiter_.prepare(sample_rate);
-    master_fader_.prepare(std::max<std::uint32_t>(ramp, 1));
+    // The master level (ADR 0376): its cut on the fader, its boost before
+    // the LIMIT, both settled; the boost ramps in the fader's time.
+    master_ramp_ = std::max<std::uint32_t>(ramp, 1);
+    master_fader_.prepare(master_ramp_, std::min(master_fader_.level_db(), 0.0f), master_fader_.pan());
+    master_boost_.jump(level_gain(std::max(master_fader_.level_db(), 0.0f)));
     clip_post_ = false;
     // CUE (issue #52): its block buffers and the delay that lines it up
     // with MAIN (the longest limiter latency, plus a block). Every track
@@ -793,7 +797,7 @@ bool Engine::set_master_level_db(float db) noexcept
         return false;
     }
     const float before = master_fader_.level_db();
-    if (!master_fader_.set_level_db(std::min(db, 0.0f))) { // cut only
+    if (!master_fader_.set_level_db(std::min(db, master_level_max_db))) { // ADR 0372
         return false;
     }
     note_set_change(before, master_fader_.level_db());
@@ -2032,6 +2036,11 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
     if (hear_used_ && !cue_now_) {
         hear_mix(left, right, frames);
     }
+    // The master level's boost (its part above 0 dB, ADR 0372, 0376): before
+    // the LIMIT, so the ceiling holds; the cut is the fader below.
+    if (!master_boost_modulated(left, right, frames)) {
+        apply_master_boost(left, right, frames, master_fader_.level_db());
+    }
     if (!limiter_modulated(left, right, frames)) {
         limiter_.process(left, right, frames);
     }
@@ -2054,7 +2063,8 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
     if (analysis_main_ > 0) {
         write_analysis_taps(AnalysisPoint::main, left, right, frames);
     }
-    // The master fader (cut only), metering MAIN after it.
+    // The master fader: the master level's cut (its part below 0 dB; the
+    // boost went before the LIMIT), metering MAIN after it.
     // The meter holds this block's peaks alone while the fader runs, then
     // the window's again.
     PeakMeter& m = master_fader_.meter;
@@ -2063,7 +2073,7 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
     m.left = 0.0f;
     m.right = 0.0f;
     if (!master_fader_modulated(left, right, frames)) {
-        master_fader_.begin_block();
+        master_fader_.begin_block(std::min(master_fader_.level_db(), 0.0f), master_fader_.pan());
         master_fader_.apply(left, right, frames);
     }
     // CLIP: a sample of this block over 0 dBFS latches it.

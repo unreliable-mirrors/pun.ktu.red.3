@@ -148,7 +148,8 @@
 // track_channel.hpp) into MAIN in track order (no sends or returns since
 // ADR 0245: DELAY and REVERB are TRACK FX), the master gain is applied,
 // MAIN goes through the master COMP ▸ LIMIT (track_compressor.hpp,
-// master_limiter.hpp; the limiter delays it by output_latency()) and the
+// master_limiter.hpp; the limiter delays it by output_latency(); the
+// master level's boost above 0 dB goes before the LIMIT, ADR 0376) and the
 // master fader, CLIP is checked, and MAIN is the master (meter events at
 // meter_hz). Then every live track
 // writes its source's block to its buffer: input channels as given to render() (a
@@ -1089,8 +1090,11 @@ public:
     bool set_master_limit_param(LimitParam p, float value) noexcept;
     [[nodiscard]] MasterLimiterStatus master_limit() const noexcept { return limiter_.status(); }
     [[nodiscard]] const MasterLimiter& master_limiter() const noexcept { return limiter_; }
-    // The master fader, after the limiter: cut only, -inf to 0 dB (higher
-    // is clamped to 0), ramped like a track's Level. False for NaN.
+    // The master level (ADR 0372): -inf to +6 dB (higher is clamped to
+    // master_level_max_db), ramped like a track's Level. False for NaN.
+    // Its cut (below 0 dB) is the master fader after the limiter; its boost
+    // (above 0 dB) is a gain on MAIN before the LIMIT (after the COMP, CLICK
+    // and HEAR), so the ceiling still holds (ADR 0376).
     bool set_master_level_db(float db) noexcept;
     [[nodiscard]] float master_level_db() const noexcept { return master_fader_.level_db(); }
     // CLIP: latched when a sample of MAIN after the fader exceeds 0 dBFS
@@ -2584,10 +2588,14 @@ private:
     double meter_hz_ = 30.0;
     std::int64_t meter_interval_ = 0;        // frames per meter window (0: no meters)
     std::int64_t meter_next_ = 0;            // engine sample time the next window ends
-    // MASTER (issue #51): COMP ▸ LIMIT ▸ fader (its meter is MAIN's) ▸ CLIP.
+    // MASTER (issue #51): COMP ▸ boost ▸ LIMIT ▸ fader (its meter is MAIN's) ▸ CLIP.
     TrackCompressor master_comp_;
     MasterLimiter limiter_;
-    TrackChannel master_fader_;
+    TrackChannel master_fader_; // holds the master level; applies its cut (<= 0 dB)
+    // The master level's boost (above 0 dB, ADR 0376): a ramped gain before
+    // the LIMIT, over the fader's smoothing time.
+    GainRamp master_boost_{1.0f, 1.0f, 0.0f, 0};
+    std::uint32_t master_ramp_ = 1;
     std::atomic<bool> clip_{false};
     bool clip_post_ = false; // audio thread: latched in this meter window
     // CUE (issue #52).
@@ -2869,6 +2877,10 @@ private:
                         bool has_input) noexcept;
     bool limiter_modulated(float* left, float* right, std::uint32_t frames) noexcept;
     bool master_fader_modulated(float* left, float* right, std::uint32_t frames) noexcept;
+    bool master_boost_modulated(float* left, float* right, std::uint32_t frames) noexcept;
+    // Audio thread: MAIN x the boost of master level `db` (its part above
+    // 0 dB), ramped to it from where the boost is now.
+    void apply_master_boost(float* left, float* right, std::uint32_t frames, float db) noexcept;
     // Audio thread, in mix_tracks: track t's channel under modulation,
     // sub-block by sub-block (false: not modulated, the block goes as one).
     bool mix_track_modulated(std::size_t t, float* left, float* right, std::uint32_t frames, bool to_cue) noexcept;

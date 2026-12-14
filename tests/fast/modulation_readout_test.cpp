@@ -198,7 +198,7 @@ TEST_CASE("modulation readout: a 0..1 value in its units for every domain, with 
                             0, 0.0f) == -12.0f);
     CHECK(std::isnan(mod_display_value(
         master_address(pun::engine::master_limit_slot, static_cast<std::size_t>(LimitParam::lookahead)), 0, 0.5f)));
-    CHECK(mod_display_value(master_address(pun::engine::master_level_slot, 0), 0, 1.0f) == 0.0f);
+    CHECK(mod_display_value(master_address(pun::engine::master_level_slot, 0), 0, 1.0f) == 6.0f);
 
     // TRACK FX: the effect type in the slot; the Mix for any type; an empty slot or a choice has none.
     const auto distortion = static_cast<std::uint8_t>(EffectType::distortion);
@@ -404,10 +404,10 @@ TEST_CASE("modulation readout: base, swing range and clipping by polarity and de
     CHECK_FALSE(r.modulators[2].sounding);
     CHECK_FALSE(r.modulators[2].on);
     CHECK(m->active);
-    CHECK(m->base == 1.0f); // master at 0 dB
-    CHECK(m->lo == Approx(0.5f));
+    CHECK(m->base == Approx(60.0f / 66.0f)); // master at 0 dB of -60..+6 (ADR 0372)
+    CHECK(m->lo == Approx(60.0f / 66.0f - 0.5f));
     CHECK(m->contribution == 0.0f);
-    CHECK(m->value == 1.0f);
+    CHECK(m->value == Approx(60.0f / 66.0f));
     // A modulator's setting: the target's type, its own spec.
     const ModAssignmentReadout* rs = find(r, 0, rate_setting);
     REQUIRE(rs != nullptr);

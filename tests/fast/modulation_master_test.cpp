@@ -332,7 +332,7 @@ TEST_CASE("modulation master: the registry addresses the track compressor and th
         CHECK(limit_mod_spec(p)->max == limit_param_info(static_cast<LimitParam>(p)).max);
     }
     CHECK(limit_mod_spec(idx(LimitParam::lookahead)) == nullptr);
-    CHECK(master_level_spec.max == 0.0f);
+    CHECK(master_level_spec.max == 6.0f); // ADR 0372
     CHECK(mod_from_unit(master_level_spec, 0.0f) == -std::numeric_limits<float>::infinity());
 }
 
@@ -400,10 +400,22 @@ TEST_CASE("modulation master: a macro moves the master Level through the fader, 
 {
     Run run;
     const float level = moved(master_level_spec, 0.0f, -0.5f);
-    CHECK(level == Approx(-30.0f));
+    CHECK(level == Approx(-33.0f)); // half of -60..+6 down from 0 dB (ADR 0372)
     const Pair p = as_set(run, master_address(master_level_slot, 0), -0.5f,
                           [level](Engine& e) { REQUIRE(e.set_master_level_db(level)); });
-    CHECK(rms_of(p.modulated, 4800, 9600) == Approx(rms_of(p.base, 4800, 9600) * std::pow(10.0f, -1.5f)).epsilon(1e-3));
+    CHECK(rms_of(p.modulated, 4800, 9600) == Approx(rms_of(p.base, 4800, 9600) * std::pow(10.0f, -1.65f)).epsilon(1e-3));
+}
+
+TEST_CASE("modulation master: a macro lifts the master Level to +6 dB, as set and heard",
+          "[modulation][master][engine]")
+{
+    // ADR 0372, 0376: the boost goes before the LIMIT (off here: MAIN as is).
+    Run run;
+    const float level = moved(master_level_spec, 0.0f, 1.0f);
+    CHECK(level == 6.0f);
+    const Pair p = as_set(run, master_address(master_level_slot, 0), 1.0f,
+                          [level](Engine& e) { REQUIRE(e.set_master_level_db(level)); });
+    CHECK(rms_of(p.modulated, 4800, 9600) == Approx(rms_of(p.base, 4800, 9600) * std::pow(10.0f, 0.3f)).epsilon(1e-3));
 }
 
 namespace {

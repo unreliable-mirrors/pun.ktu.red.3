@@ -652,7 +652,7 @@ TEST_CASE("restoring a set clamps its mixer and FX values", "[sets]")
     c.fx.slots[2].on = false; // an empty slot holds the defaults
     c.midi_fx.slots[3] = {static_cast<MidiFxType>(42), false, {}};
     s.channels[1].pan = -3.0f;
-    s.master.level_db = 3.0f;
+    s.master.level_db = 9.0f; // over +6 (ADR 0372)
     s.master.limit[static_cast<std::size_t>(LimitParam::ceiling)] = 5.0f;
 
     Engine engine;
@@ -671,7 +671,7 @@ TEST_CASE("restoring a set clamps its mixer and FX values", "[sets]")
     CHECK(c.fx.slots[2] == pun::engine::SetFxSlot{});
     CHECK(c.midi_fx.slots[3] == pun::engine::SetMidiFxSlot{});
     CHECK(s.channels[1].pan == -1.0f);
-    CHECK(s.master.level_db == 0.0f);
+    CHECK(s.master.level_db == 6.0f);
     CHECK(s.master.limit[static_cast<std::size_t>(LimitParam::ceiling)] == 0.0f);
 
     SetState many;

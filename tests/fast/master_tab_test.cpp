@@ -260,8 +260,18 @@ TEST_CASE("master: knobs show and write their ranges; switches cycle", "[ui][mas
     CHECK(f.engine.master_limit().params[static_cast<std::size_t>(LimitParam::release)] == 200.0f);
     CHECK(f.engine.master_limit().params[static_cast<std::size_t>(LimitParam::lookahead)] == 3.0f);
 
-    // The master fader only cuts: its knob tops out at 0 dB.
-    CHECK(pun::ui::master_ctl_spec(MasterCtl::level, f.v()).max == 0.0f);
+    // The master level: -inf..+6 dB (ADR 0372), 0 dB at 60/66 of the way up.
+    const auto level_spec = pun::ui::master_ctl_spec(MasterCtl::level, f.v());
+    CHECK(level_spec.max == 6.0f);
+    CHECK(level_spec.def == 0.0f);
+    CHECK(pun::ui::to_normal(level_spec, 0.0f) == Approx(60.0f / 66.0f));
+    CHECK(pun::ui::from_normal(level_spec, 1.0f) == 6.0f);
+    CHECK(text(MasterCtl::level, 6.0f) == "+6.0");
+    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::level, 4.5f));
+    CHECK(f.engine.master_level_db() == Approx(4.5f));
+    CHECK(pun::ui::master_ctl_value(MasterCtl::level, f.v(), click) == Approx(4.5f));
+    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::level, 9.0f)); // clamped
+    CHECK(f.engine.master_level_db() == 6.0f);
     CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::level, -6.0f));
     CHECK(f.engine.master_level_db() == Approx(-6.0f));
     CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::level, -60.0f));
