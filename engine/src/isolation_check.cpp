@@ -22,6 +22,10 @@
 #error "engine/ must not include app/ (ADR 0001)."
 #endif
 
+#if __has_include(<pun/speech/speech.hpp>) || __has_include(<espeak-ng/espeak_ng.h>)
+#error "engine/ must not see speech/ or eSpeak NG (ADR 0374)."
+#endif
+
 // A TU with no declarations is ill-formed in strict modes; keep one.
 namespace pun::engine::detail {
 [[maybe_unused]] constexpr bool isolation_checked = true;

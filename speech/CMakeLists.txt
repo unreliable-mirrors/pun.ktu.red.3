@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
+# speech: text to speech with syllable marks (issue #347, ADR 0374), beside
+# platform. The engine never links it (PunEngineIsolation.cmake). No JUCE, no
+# files, no network, no audio device: text in, samples and marks out.
+#
+#   espeak_ng         eSpeak NG, compiled here from its sources (its own CMake
+#                     isn't used: it git-clones libsonic and builds programs
+#                     and a hundred languages). Its file access goes to the
+#                     embedded data (espeak/embedded_files.h).
+#   make_speech_data  a build tool: the same sources with real file access.
+#                     Compiles eSpeak NG's phoneme tables and dictionaries and
+#                     writes them as one C file.
+#   speech            the library: include/pun/speech/speech.hpp
+
+set(es "${espeak-ng_SOURCE_DIR}")
+set(es_lib "${es}/src/libespeak-ng")
+
+# --- What ships -------------------------------------------------------------
+
+# Dictionaries, by eSpeak NG's code, and the voices (its lang/ files) that use
+# them. Left out: Mandarin and Cantonese (their word lists hold CC-CEDICT and
+# JyutDict data under CC BY-SA, not the GPL), the very large lists (Faroese,
+# Luxembourgish, Persian, Interlingua), dialects of small use and invented
+# languages. Emoji names and the 23 MB extra Russian stress list are left out
+# of every dictionary.
+set(speech_dictionaries
+    en es fr de it pt nl sv da no fi is
+    pl cs sk hu ro hr bs sr sl bg mk sq el
+    ru uk lt lv et tr ca eu ga gd cy la eo af
+    id ms sw vi hi ko ja ar he)
+set(speech_voices
+    gmw/en gmw/en-US gmw/en-GB-x-rp gmw/en-GB-scotland gmw/en-GB-x-gbclan
+    gmw/en-GB-x-gbcwmd gmw/en-029 gmw/en-US-nyc
+    roa/es roa/es-419 roa/fr roa/fr-BE roa/fr-CH gmw/de roa/it
+    roa/pt roa/pt-BR gmw/nl gmq/sv gmq/da gmq/nb urj/fi gmq/is
+    zlw/pl zlw/cs zlw/sk urj/hu roa/ro zls/hr zls/bs zls/sr zls/sl zls/bg zls/mk
+    ine/sq grk/el zle/ru zle/uk bat/lt bat/lv urj/et trk/tr
+    roa/ca roa/ca-ba roa/ca-nw roa/ca-va eu
+    cel/ga cel/gd cel/cy itc/la art/eo gmw/af
+    poz/id poz/ms bnt/sw aav/vi inc/hi ko jpx/ja sem/ar sem/he)
+
+# --- eSpeak NG --------------------------------------------------------------
+
+# Its public headers mark every function __declspec(dllexport) in a static
+# Windows build, which would make our programs export them; a copy without it
+# comes first on the include path.
+foreach(header espeak_ng.h speak_lib.h)
+    file(READ "${es}/src/include/espeak-ng/${header}" text)
+    string(REPLACE "__declspec(dllexport)" "" text "${text}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/include/espeak-ng/${header}" CONTENT "${text}" @ONLY)
+endforeach()
+
+set(es_sources
+    common.c dictionary.c encoding.c error.c intonation.c langopts.c mnemonics.c
+    numbers.c phoneme.c phonemelist.c readclause.c setlengths.c soundicon.c
+    speech.c ssml.c synthdata.c synthesize.c tr_languages.c translate.c
+    translateword.c voices.c wavegen.c)
+# Only the build tool compiles data.
+set(es_compile_sources compiledata.c compiledict.c ieee80.c spect.c)
+set(es_ucd_sources case.c categories.c ctype.c proplist.c scripts.c tostring.c)
+list(TRANSFORM es_sources PREPEND "${es_lib}/")
+list(TRANSFORM es_compile_sources PREPEND "${es_lib}/")
+list(TRANSFORM es_ucd_sources PREPEND "${es}/src/ucd-tools/src/")
+
+# Compiled with its own language level and no warnings of ours; espeak/config.h
+# turns off everything optional (sonic, pcaudio, mbrola, klatt, speech-player,
+# async).
+function(pun_espeak_options target visibility)
+    target_include_directories(${target} SYSTEM ${visibility}
+        "${CMAKE_CURRENT_BINARY_DIR}/include"
+        "${es}/src/include"
+        "${es}/src/ucd-tools/src/include")
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/espeak"
+        "${es_lib}"
+        "${es}/src/include/compat")
+    target_compile_definitions(${target} ${visibility} LIBESPEAK_NG_EXPORT=1)
+    if(MSVC)
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+        target_compile_options(${target} PRIVATE /w /utf-8
+            "/FI${CMAKE_CURRENT_SOURCE_DIR}/espeak/embedded_files.h")
+    else()
+        target_compile_options(${target} PRIVATE -w -fwrapv
+            -include "${CMAKE_CURRENT_SOURCE_DIR}/espeak/embedded_files.h")
+        target_link_libraries(${target} PRIVATE m)
+    endif()
+    set_target_properties(${target} PROPERTIES
+        C_STANDARD 11 C_EXTENSIONS ON POSITION_INDEPENDENT_CODE ON)
+endfunction()
+
+add_library(espeak_ng_files STATIC ${es_sources} ${es_compile_sources} ${es_ucd_sources}
+    espeak/parameter.c)
+pun_espeak_options(espeak_ng_files PUBLIC)
+target_compile_definitions(espeak_ng_files PRIVATE N_PATH_HOME=1024)
+
+add_executable(make_speech_data tools/make_speech_data.cpp)
+target_link_libraries(make_speech_data PRIVATE espeak_ng_files)
+pun_target_defaults(make_speech_data)
+
+set(speech_data "${CMAKE_CURRENT_BINARY_DIR}/speech_data.c")
+add_custom_command(
+    OUTPUT "${speech_data}"
+    COMMAND make_speech_data "${es}" "${CMAKE_CURRENT_BINARY_DIR}/data" "${speech_data}"
+            --dictionaries ${speech_dictionaries}
+            --voices ${speech_voices}
+    # The sources are a pinned archive: a new one rebuilds the tool as well.
+    DEPENDS make_speech_data
+    COMMENT "Compiling eSpeak NG's phonemes and dictionaries"
+    VERBATIM)
+
+# synthesize.c is compiled through synthesize_events.c, which names its
+# phoneme events with espeak/phoneme_events.c.
+set(es_player_sources ${es_sources})
+list(REMOVE_ITEM es_player_sources "${es_lib}/synthesize.c")
+add_library(espeak_ng STATIC ${es_player_sources} ${es_ucd_sources}
+    espeak/embedded_files.c
+    espeak/parameter.c
+    espeak/phoneme_events.c
+    espeak/synthesize_events.c
+    espeak/trace_stubs.c
+    "${speech_data}")
+pun_espeak_options(espeak_ng PUBLIC)
+target_compile_definitions(espeak_ng PRIVATE PUN_SPEECH_EMBEDDED=1)
+# --- The library ------------------------------------------------------------
+
+add_library(speech STATIC
+    src/speech.cpp
+    src/syllables.cpp)
+add_library(pun::speech ALIAS speech)
+target_include_directories(speech
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/espeak")
+target_link_libraries(speech PRIVATE espeak_ng)
+pun_target_defaults(speech)
+pun_precompile_std(speech)

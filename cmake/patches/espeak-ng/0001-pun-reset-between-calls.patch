@@ -1,0 +1,94 @@
+eSpeak NG 1.52.0: start every call from the same state (issue #347).
+
+The waveform generator keeps its place in the pitch flutter, its gain control
+and more between calls, some of it in static variables inside functions, so
+the same text came out a little different each time. WavegenInit now sets all
+of it back. Our change, under eSpeak NG's licence (GPL-3.0-or-later).
+
+--- a/src/libespeak-ng/wavegen.c
++++ b/src/libespeak-ng/wavegen.c
+@@ -322,8 +322,50 @@ static const unsigned char pk_shape2[PEAKSHAPEW+1] = {
+ 
+ static const unsigned char *pk_shape;
+ 
++// pun.ktu.red.3 (2026): what these functions kept in static variables of their
++// own from one call to the next, moved here so WavegenInit can set it all back.
++static int maxh, maxh2;
++static int agc = 256;
++static int h_switch_sign = 0;
++static int cycle_count = 0;
++static int amplitude2 = 0; // adjusted for pitch
++static int Flutter_ix = 0;
++static bool resume = false;
++static int echo_complete = 0;
++
++static void WavegenReset(void)
++{
++	maxh = maxh2 = 0;
++	agc = 256;
++	h_switch_sign = 0;
++	cycle_count = 0;
++	amplitude2 = 0;
++	Flutter_ix = 0;
++	resume = false;
++	echo_complete = 0;
++
++	memset(peaks, 0, sizeof(peaks));
++	memset(peak_harmonic, 0, sizeof(peak_harmonic));
++	memset(peak_height, 0, sizeof(peak_height));
++	memset(echo_buf, 0, sizeof(echo_buf));
++	echo_head = echo_tail = echo_amp = echo_length = 0;
++	memset(rbreath, 0, sizeof(rbreath));
++	memset(harm_inc, 0, sizeof(harm_inc));
++	memset(hspect, 0, sizeof(hspect));
++	harmspect = NULL;
++	hswitch = 0;
++	modulation_type = glottal_flag = glottal_reduce = 0;
++	memset(&wdata, 0, sizeof(wdata));
++	amp_ix = amp_inc = 0;
++	amplitude_env = NULL;
++	samplecount_start = end_wave = phaseinc = cycle_samples = cbytes = hf_factor = voicing = 0;
++	wcmdq_head = wcmdq_tail = 0;
++}
++
+ void WavegenInit(int rate, int wavemult_fact)
+ {
++	WavegenReset();
++
+ 	int ix;
+ 	double x;
+ 
+@@ -542,7 +584,6 @@ static void AdvanceParameters(void)
+ 
+ 	int x = 0;
+ 	int ix;
+-	static int Flutter_ix = 0;
+ 
+ 	// advance the pitch
+ 	wdata.pitch_ix += wdata.pitch_inc;
+@@ -697,16 +738,11 @@ static int Wavegen(int length, int modulation, bool resume, frame_t *fr1, frame_
+ 	int z, z1, z2;
+ 	int echo;
+ 	int ov;
+-	static int maxh, maxh2;
+ 	int pk;
+ 	signed char c;
+ 	int sample;
+ 	int amp;
+ 	int modn_amp = 1, modn_period;
+-	static int agc = 256;
+-	static int h_switch_sign = 0;
+-	static int cycle_count = 0;
+-	static int amplitude2 = 0; // adjusted for pitch
+ 
+ 	// continue until the output buffer is full, or
+ 	// the required number of samples have been produced
+@@ -1262,8 +1298,6 @@ static int WavegenFill2(void)
+ 	int length;
+ 	int result;
+ 	int marker_type;
+-	static bool resume = false;
+-	static int echo_complete = 0;
+ 
+ 	if (wdata.pitch < 102400)
+ 		wdata.pitch = 102400; // min pitch, 25 Hz  (25 << 12)

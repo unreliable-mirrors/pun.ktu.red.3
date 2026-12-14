@@ -15,6 +15,10 @@
 #error "platform/ headers are reachable from a target that links only engine (ADR 0001)."
 #endif
 
+#if __has_include(<pun/speech/speech.hpp>) || __has_include(<espeak-ng/espeak_ng.h>)
+#error "speech/ headers are reachable from a target that links only engine (ADR 0374)."
+#endif
+
 TEST_CASE("engine does not expose JUCE or platform headers", "[isolation]")
 {
     SUCCEED("checked at compile time");

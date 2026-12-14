@@ -12,7 +12,7 @@
 # - No ASIO SDK (it is never committed or uploaded): Windows builds WASAPI
 #   only, with PUN_ENABLE_ASIO=OFF to say so.
 # - No secrets: the workflow needs none.
-# - The FetchContent downloads (JUCE, Catch2, Signalsmith) are cached per
+# - The FetchContent downloads (JUCE, Catch2, eSpeak NG, ...) are cached per
 #   preset, keyed on the CMake files; the compiled objects are not.
 
 name: CI

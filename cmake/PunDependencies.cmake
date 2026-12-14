@@ -63,6 +63,49 @@ if(PUN_BUILD_TESTS)
     list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 endif()
 
+# eSpeak NG (GPL-3.0-or-later): the CLASSIC voice of speech/ (issue #347, ADR
+# 0374). Only its sources are used: speech/CMakeLists.txt compiles them.
+# SOURCE_SUBDIR names a folder that doesn't exist, so its own CMakeLists, which
+# would git-clone libsonic, never runs. cmake/patches/espeak-ng/ makes the same
+# text give the same audio every time, and fixes reads and writes past its
+# buffers that some typed texts caused.
+if(PUN_BUILD_SPEECH)
+    pun_patch_list("${CMAKE_CURRENT_LIST_DIR}/patches/espeak-ng" pun_espeak_patch_list pun_espeak_patch_hash)
+    string(CONCAT pun_espeak_patched_files
+        "src/libespeak-ng/dictionary.c|"
+        "src/libespeak-ng/dictionary.h|"
+        "src/libespeak-ng/numbers.c|"
+        "src/libespeak-ng/numbers.h|"
+        "src/libespeak-ng/phonemelist.c|"
+        "src/libespeak-ng/readclause.c|"
+        "src/libespeak-ng/setlengths.c|"
+        "src/libespeak-ng/synth_mbrola.c|"
+        "src/libespeak-ng/synthdata.c|"
+        "src/libespeak-ng/synthdata.h|"
+        "src/libespeak-ng/synthesize.c|"
+        "src/libespeak-ng/translate.c|"
+        "src/libespeak-ng/translateword.c|"
+        "src/libespeak-ng/translateword.h|"
+        "src/libespeak-ng/wavegen.c")
+    FetchContent_Declare(espeak-ng
+        URL https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz
+        URL_HASH SHA256=bb4338102ff3b49a81423da8a1a158b420124b055b60fa76cfb4b18677130a23
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        PATCH_COMMAND "${CMAKE_COMMAND}"
+            "-DPATCH_FILES=${pun_espeak_patch_list}"
+            "-DPATCHED_FILES=${pun_espeak_patched_files}"
+            -DPATCH_HASH=${pun_espeak_patch_hash}
+            -P "${CMAKE_CURRENT_LIST_DIR}/PunApplyPatches.cmake"
+        SOURCE_SUBDIR not-its-cmake
+        SYSTEM)
+    FetchContent_MakeAvailable(espeak-ng)
+    file(STRINGS "${espeak-ng_SOURCE_DIR}/src/libespeak-ng/wavegen.c" pun_espeak_patch_1 REGEX "WavegenReset")
+    file(STRINGS "${espeak-ng_SOURCE_DIR}/src/libespeak-ng/numbers.c" pun_espeak_patch_2 REGEX "N_NUMBER_PHONEMES")
+    if(NOT pun_espeak_patch_1 OR NOT pun_espeak_patch_2)
+        message(FATAL_ERROR "eSpeak NG in ${espeak-ng_SOURCE_DIR} is missing cmake/patches/espeak-ng/ (issue #347).")
+    endif()
+endif()
+
 # Signalsmith Stretch (MIT): the pitch shifter (ADR 0002, 0024, 0027; issue
 # #9), for the pitch cache's renders and the live shifters. Header-only; the
 # engine uses it in one source file (engine/src/pitch_shifter.cpp). It needs

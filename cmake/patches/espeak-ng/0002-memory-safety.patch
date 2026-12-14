@@ -1,0 +1,1609 @@
+Memory-safety fixes for eSpeak NG 1.52.0 (issue #347, ADR 0380): some typed
+texts read or wrote past its buffers. Most are upstream's own commits after the
+release, adapted to 1.52.0 where they didn't apply as they were:
+
+  f76af837 IsLetterGroup: Also handle case when *word is already \0
+  91030d28 MatchRule: Also check for \0 in dot backtracking
+  e5b52dbd AppendPhonemes: Skip cleared item in phoneme_tab
+  353debbd DollarRule: Avoid overflow
+  f6ec04a2 RemoveEnding: Watch against looking up before word
+  8afe77ba Avoid underflowing ph_list3
+  17ca9c9c fix: three memory safety issues in text parsing
+  3826153d fix: stop dotted abbreviation scan at string end
+  aeb77c81 fix(synth): guard NULL phoneme deref after mid-clause phoneme-table switch
+  7f132d41 Fix NULL phoneme_tab dereferences after a mid-clause phoneme table switch
+  b4da4496 Fix a NULL phoneme_tab dereference in APPEND_IFNEXTVOWEL
+  a569862c dictionary: substitute NULL phoneme_tab entries in SetWordStress too
+  210dcced Fix a stack buffer overflow when a word stacks many SUFX_M suffixes
+  5b8a7d45 translateword: append the prefix phonemes with snprintf
+  241ab9c6 fix: bound textmode replacement handling for long abbreviations
+  cf7837e6 Fix stack and clause buffer overflows when speaking punctuation names
+  b943edb4 wavegen: bound the peak shape lookup in PeaksToHarmspect
+
+Ours, of 2026 (unreliable-mirrors), under the same licence, GPL-3.0-or-later:
+
+  - numbers.c, translateword.c: room for the phonemes of long numbers and
+    letter names (upstream bounds the same buffers in later commits).
+  - dictionary.c, translate.c: scans along a word stop at the text's ends
+    (also in upstream's later code).
+  - setlengths.c: a phoneme whose length_mod is past its table counts as 0.
+
+Remove a fix when the pinned version has it.
+
+--- a/src/libespeak-ng/dictionary.c
++++ b/src/libespeak-ng/dictionary.c
+@@ -44,7 +44,7 @@
+ #include "translate.h"                     // for Translator, utf8_in, LANGU...
+ 
+ static int LookupFlags(Translator *tr, const char *word, unsigned int flags_out[2]);
+-static void DollarRule(char *word[], char *word_start, int consumed, int group_length, char *word_buf, Translator *tr, int command, int *failed, int *add_points);
++static void DollarRule(char *word[], char *word_start, int consumed, int group_length, char word_buf[N_WORD_BYTES], Translator *tr, int command, int *failed, int *add_points);
+ 
+ typedef struct {
+ 	int points;
+@@ -468,7 +468,7 @@ char *WritePhMnemonic(char *phon_out, PHONEME_TAB *ph, PHONEME_LIST *plist, int
+ 		if (plist == NULL)
+ 			InterpretPhoneme2(ph->code, &phdata);
+ 		else
+-			InterpretPhoneme(NULL, 0, plist, &phdata, NULL);
++			InterpretPhoneme(NULL, 0, plist, plist, &phdata, NULL);
+ 
+ 		p = phdata.ipa_string;
+ 		if (*p == 0x20) {
+@@ -737,6 +737,8 @@ static int IsLetterGroup(Translator *tr, char *word, int group, int pre)
+ 		if (pre) {
+ 			len = strlen(p);
+ 			w = word;
++			if (*w == 0)
++				goto skip;
+ 			for (i = 0; i < len-1; i++)
+ 			{
+ 				w--;
+@@ -972,11 +974,14 @@ void SetWordStress(Translator *tr, char *output, unsigned int *dictionary_flags,
+ 	// copy input string into internal buffer
+ 	for (ix = 0; ix < N_WORD_PHONEMES; ix++) {
+ 		phonetic[ix] = output[ix];
+-		// check for unknown phoneme codes
+-		if (phonetic[ix] >= n_phoneme_tab)
+-			phonetic[ix] = phonSCHWA;
+ 		if (phonetic[ix] == 0)
+ 			break;
++		// check for unknown phoneme codes. A code may be out of range, or it may
++		// fall in a gap of the current table, in which case phoneme_tab holds NULL
++		// for it (see SelectPhonemeTable). The code below dereferences these
++		// entries unconditionally, so both cases must be substituted here.
++		if ((phonetic[ix] >= n_phoneme_tab) || (phoneme_tab[phonetic[ix]] == NULL))
++			phonetic[ix] = phonSCHWA;
+ 	}
+ 	if (ix == 0) return;
+ 	final_ph = phonetic[ix-1];
+@@ -1462,6 +1467,8 @@ void AppendPhonemes(Translator *tr, char *string, int size, const char *ph)
+ 	while ((c = *p++) != 0) {
+ 		if (c >= n_phoneme_tab) continue;
+ 
++		if (!phoneme_tab[c]) continue;
++
+ 		if (phoneme_tab[c]->type == phSTRESS) {
+ 			if (phoneme_tab[c]->std_length < 4)
+ 				unstress_mark = true;
+@@ -1757,7 +1764,7 @@ static void MatchRule(Translator *tr, char *word[], char *word_start, int group_
+ 						syllable_count += 1; // number of syllables to match
+ 					}
+ 					vowel = 0;
+-					while (letter_w != RULE_SPACE) {
++					while (letter_w != RULE_SPACE && letter_w != 0) {
+ 						if ((vowel == 0) && IsLetter(tr, letter_w, LETTERGP_VOWEL2)) {
+ 							// this is counting vowels which are separated by non-vowel letters
+ 							vowel_count++;
+@@ -1774,7 +1781,7 @@ static void MatchRule(Translator *tr, char *word[], char *word_start, int group_
+ 				case RULE_NOVOWELS:
+ 				{
+ 					char *p = post_ptr + letter_xbytes;
+-					while (letter_w != RULE_SPACE) {
++					while (letter_w != RULE_SPACE && letter_w != 0) {
+ 						if (IsLetter(tr, letter_w, LETTERGP_VOWEL2)) {
+ 							failed = 1;
+ 							break;
+@@ -1949,7 +1956,7 @@ static void MatchRule(Translator *tr, char *word[], char *word_start, int group_
+ 				case RULE_NOVOWELS:
+ 				{
+ 					char *p = pre_ptr - letter_xbytes;
+-					while (letter_w != RULE_SPACE) {
++					while (letter_w != RULE_SPACE && letter_w != 0) {
+ 						if (IsLetter(tr, letter_w, LETTERGP_VOWEL2)) {
+ 							failed = 1;
+ 							break;
+@@ -1976,13 +1983,13 @@ static void MatchRule(Translator *tr, char *word[], char *word_start, int group_
+ 					break;
+ 				case '.':
+ 					// dot in pre- section, match on any dot before this point in the word
+-					for (p = pre_ptr; *p != ' '; p--) {
++					for (p = pre_ptr; *p && *p != ' '; p--) {
+ 						if (*p == '.') {
+ 							add_points = 50;
+ 							break;
+ 						}
+ 					}
+-					if (*p == ' ')
++					if (!*p || *p == ' ')
+ 						failed = 1;
+ 					break;
+ 				case '-':
+@@ -2428,7 +2435,7 @@ int TransposeAlphabet(Translator *tr, char *text)
+     end_flags:  indicates whether this is a retranslation after removing a suffix
+  */
+ static const char *LookupDict2(Translator *tr, const char *word, const char *word2,
+-                               char *phonetic, unsigned int *flags, int end_flags, WORD_TAB *wtab)
++                               char *phonetic, unsigned int *flags, int end_flags, WORD_TAB *wtab, int wtab_remaining)
+ {
+ 	char *p;
+ 	char *next;
+@@ -2526,7 +2533,7 @@ static const char *LookupDict2(Translator *tr, const char *word, const char *wor
+ 
+ 				// don't use the contraction if any of the words are emphasized
+ 				//  or has an embedded command, such as MARK
+-				if (wtab != NULL) {
++				if ((wtab != NULL) && (wtab_remaining > skipwords)) {
+ 					for (ix = 0; ix <= skipwords && wtab[ix].length; ix++) {
+ 						if (wtab[ix].flags & FLAG_EMPHASIZED2)
+ 							condition_failed = true;
+@@ -2717,7 +2724,7 @@ static const char *LookupDict2(Translator *tr, const char *word, const char *wor
+ 
+    end_flags:  indicates if a suffix has been removed
+  */
+-int LookupDictList(Translator *tr, char **wordptr, char *ph_out, unsigned int *flags, int end_flags, WORD_TAB *wtab)
++int LookupDictList(Translator *tr, char **wordptr, char *ph_out, unsigned int *flags, int end_flags, WORD_TAB *wtab, int wtab_remaining)
+ {
+ 	int length;
+ 	const char *found;
+@@ -2734,10 +2741,10 @@ int LookupDictList(Translator *tr, char **wordptr, char *ph_out, unsigned int *f
+ 	length = 0;
+ 	word2 = word1 = *wordptr;
+ 
+-	while ((word2[nbytes = utf8_nbytes(word2)] == ' ') && (word2[nbytes+1] == '.')) {
++	while ((*word2 != 0) && (word2[nbytes = utf8_nbytes(word2)] == ' ') && (word2[nbytes+1] == '.')) {
+ 		// look for an abbreviation of the form a.b.c
+ 		// try removing the spaces between the dots and looking for a match
+-		if (length + 1 > sizeof(word)) {
++		if ((nbytes <= 0) || ((size_t)nbytes + 1 > sizeof(word) - (size_t)length)) {
+ 			/* Too long abbreviation, leave as it is */
+ 			length = 0;
+ 			break;
+@@ -2755,7 +2762,7 @@ int LookupDictList(Translator *tr, char **wordptr, char *ph_out, unsigned int *f
+ 		if (length + nbytes + 1 <= sizeof(word)) {
+ 			memcpy(&word[length], word2, nbytes);
+ 			word[length+nbytes] = 0;
+-			found =  LookupDict2(tr, word, word2, ph_out, flags, end_flags, wtab);
++			found =  LookupDict2(tr, word, word2, ph_out, flags, end_flags, wtab, wtab_remaining);
+ 			if (found) {
+ 				// set the skip words flag
+ 				flags[0] |= FLAG_SKIPWORDS;
+@@ -2776,7 +2783,7 @@ int LookupDictList(Translator *tr, char **wordptr, char *ph_out, unsigned int *f
+ 	}
+ 	word[length] = 0;
+ 
+-	found = LookupDict2(tr, word, word1, ph_out, flags, end_flags, wtab);
++	found = LookupDict2(tr, word, word1, ph_out, flags, end_flags, wtab, wtab_remaining);
+ 
+ 	if (flags[0] & FLAG_MAX3) {
+ 		if (strcmp(ph_out, tr->phonemes_repeat) == 0) {
+@@ -2807,11 +2814,11 @@ int LookupDictList(Translator *tr, char **wordptr, char *ph_out, unsigned int *f
+ 		if ((end_flags & FLAG_SUFX_E_ADDED) && (word[length-1] == 'e')) {
+ 			// try removing an 'e' which has been added by RemoveEnding
+ 			word[length-1] = 0;
+-			found = LookupDict2(tr, word, word1, ph_out, flags, end_flags, wtab);
++			found = LookupDict2(tr, word, word1, ph_out, flags, end_flags, wtab, wtab_remaining);
+ 		} else if ((end_flags & SUFX_D) && (word[length-1] == word[length-2])) {
+ 			// try removing a double letter
+ 			word[length-1] = 0;
+-			found = LookupDict2(tr, word, word1, ph_out, flags, end_flags, wtab);
++			found = LookupDict2(tr, word, word1, ph_out, flags, end_flags, wtab, wtab_remaining);
+ 		}
+ 	}
+ 
+@@ -2863,7 +2870,7 @@ int Lookup(Translator *tr, const char *word, char *ph_out)
+ 
+ 	flags[0] = 0;
+ 	flags[1] = FLAG_LOOKUP_SYMBOL;
+-	if ((flags0 = LookupDictList(tr, &word1, ph_out, flags, FLAG_ALLOW_TEXTMODE, NULL)) != 0)
++	if ((flags0 = LookupDictList(tr, &word1, ph_out, flags, FLAG_ALLOW_TEXTMODE, NULL, 0)) != 0)
+ 		flags0 = flags[0];
+ 
+ 	if (flags[0] & FLAG_TEXTMODE) {
+@@ -2892,7 +2899,7 @@ static int LookupFlags(Translator *tr, const char *word, unsigned int flags_out[
+ 	char *word1 = (char *)word;
+ 
+ 	flags[0] = flags[1] = 0;
+-	LookupDictList(tr, &word1, buf, flags, 0, NULL);
++	LookupDictList(tr, &word1, buf, flags, 0, NULL, 0);
+ 	flags_out[0] = flags[0];
+ 	flags_out[1] = flags[1];
+ 	return flags[0];
+@@ -2985,7 +2992,7 @@ int RemoveEnding(Translator *tr, char *word, int end_type, char *word_copy)
+ 				const char *p;
+ 				for (i = 0; (p = add_e_exceptions[i]) != NULL; i++) {
+ 					int len = strlen(p);
+-					if (memcmp(p, &word_end[1-len], len) == 0)
++					if (word_end + 1-len >= word && memcmp(p, &word_end[1-len], len) == 0)
+ 						break;
+ 				}
+ 				if (p == NULL)
+@@ -2994,7 +3001,7 @@ int RemoveEnding(Translator *tr, char *word, int end_type, char *word_copy)
+ 				const char *p;
+ 				for (i = 0; (p = add_e_additions[i]) != NULL; i++) {
+ 					int len = strlen(p);
+-					if (memcmp(p, &word_end[1-len], len) == 0) {
++					if (word_end + 1-len >= word && memcmp(p, &word_end[1-len], len) == 0) {
+ 						end_flags |= FLAG_SUFX_E_ADDED;
+ 						break;
+ 					}
+@@ -3024,10 +3031,16 @@ int RemoveEnding(Translator *tr, char *word, int end_type, char *word_copy)
+ 	return end_flags;
+ }
+ 
+-static void DollarRule(char *word[], char *word_start, int consumed, int group_length, char *word_buf, Translator *tr, int command, int *failed, int *add_points) {
++static void DollarRule(char *word[], char *word_start, int consumed, int group_length, char word_buf[N_WORD_BYTES], Translator *tr, int command, int *failed, int *add_points) {
+ 	// $list or $p_alt
+ 	// make a copy of the word up to the post-match characters
+ 	int ix = *word - word_start + consumed + group_length + 1;
++
++	if (ix+2 > N_WORD_BYTES) {
++		*failed = 1;
++		return;
++	}
++
+ 	memcpy(word_buf, word_start-1, ix);
+ 	word_buf[ix] = ' ';
+ 	word_buf[ix+1] = 0;
+--- a/src/libespeak-ng/dictionary.h
++++ b/src/libespeak-ng/dictionary.h
+@@ -47,7 +47,7 @@ void AppendPhonemes(Translator *tr, char *string, int size, const char *ph);
+ int TranslateRules(Translator *tr, char *p_start, char *phonemes, int ph_size, char *end_phonemes, int word_flags, unsigned int *dict_flags);
+ int TransposeAlphabet(Translator *tr, char *text);
+ int Lookup(Translator *tr, const char *word, char *ph_out);
+-int LookupDictList(Translator *tr, char **wordptr, char *ph_out, unsigned int *flags, int end_flags, WORD_TAB *wtab);
++int LookupDictList(Translator *tr, char **wordptr, char *ph_out, unsigned int *flags, int end_flags, WORD_TAB *wtab, int wtab_remaining);
+ int RemoveEnding(Translator *tr, char *word, int end_type, char *word_copy);
+ 
+ #ifdef __cplusplus
+--- a/src/libespeak-ng/numbers.c
++++ b/src/libespeak-ng/numbers.c
+@@ -410,6 +410,11 @@ static int LookupLetter2(Translator *tr, unsigned int letter, char *ph_buf)
+ 	return ph_buf[0];
+ }
+ 
++// Buffers for phonemes put together from several dictionary entries, each at
++// most N_PHONEME_BYTES, and what a letter's caller has room for.
++#define N_NUMBER_PHONEMES 2048
++#define N_LETTER_PHONEMES 76
++
+ void LookupAccentedLetter(Translator *tr, unsigned int letter, char *ph_buf)
+ {
+ 	// lookup the character in the accents table
+@@ -419,10 +424,10 @@ void LookupAccentedLetter(Translator *tr, unsigned int letter, char *ph_buf)
+ 	int flags1, flags2;
+ 	int basic_letter;
+ 	int letter2 = 0;
+-	char ph_letter1[30];
+-	char ph_letter2[30];
+-	char ph_accent1[30];
+-	char ph_accent2[30];
++	char ph_letter1[N_PHONEME_BYTES];
++	char ph_letter2[N_PHONEME_BYTES];
++	char ph_accent1[N_PHONEME_BYTES];
++	char ph_accent2[N_PHONEME_BYTES];
+ 
+ 	ph_accent2[0] = 0;
+ 
+@@ -484,7 +489,7 @@ void LookupLetter(Translator *tr, unsigned int letter, int next_byte, char *ph_b
+ 	int len;
+ 	char single_letter[10] = { 0, 0 };
+ 	unsigned int dict_flags[2];
+-	char ph_buf3[40];
++	char ph_buf3[N_NUMBER_PHONEMES];
+ 
+ 	ph_buf1[0] = 0;
+ 	len = utf8_out(letter, &single_letter[2]);
+@@ -537,6 +542,7 @@ void LookupLetter(Translator *tr, unsigned int letter, int next_byte, char *ph_b
+ 	if (ph_buf3[0] == 0)
+ 		LookupAccentedLetter(tr, letter, ph_buf3);
+ 
++	ph_buf3[N_LETTER_PHONEMES-1] = 0;
+ 	strcpy(ph_buf1, ph_buf3);
+ 	if ((ph_buf1[0] == 0) || (ph_buf1[0] == phonSWITCH))
+ 		return;
+@@ -687,17 +693,21 @@ void SetSpellingStress(Translator *tr, char *phonemes, int control, int n_chars)
+ 
+ // Numbers
+ 
+-static char ph_ordinal2[12];
+-static char ph_ordinal2x[12];
++static char ph_ordinal2[N_PHONEME_BYTES];
++static char ph_ordinal2x[N_PHONEME_BYTES];
+ 
+-static int CheckDotOrdinal(Translator *tr, char *word, char *word_end, WORD_TAB *wtab, int roman)
++static int CheckDotOrdinal(Translator *tr, char *word, char *word_end, WORD_TAB *wtab, int wtab_remaining, int roman)
+ {
+ 	int ordinal = 0;
+ 	int c2;
+ 	int nextflags;
++	int next_wtab_flags = 0;
++
++	if (wtab_remaining > 1)
++		next_wtab_flags = wtab[1].flags;
+ 
+-	if ((tr->langopts.numbers & NUM_ORDINAL_DOT) && ((word_end[0] == '.') || (wtab[0].flags & FLAG_HAS_DOT)) && !(wtab[1].flags & FLAG_NOSPACE)) {
+-		if (roman || !(wtab[1].flags & FLAG_FIRST_UPPER)) {
++	if ((tr->langopts.numbers & NUM_ORDINAL_DOT) && ((word_end[0] == '.') || (wtab[0].flags & FLAG_HAS_DOT)) && !(next_wtab_flags & FLAG_NOSPACE)) {
++		if (roman || !(next_wtab_flags & FLAG_FIRST_UPPER)) {
+ 			if (word_end[0] == '.')
+ 				utf8_in(&c2, &word_end[2]);
+ 			else
+@@ -753,7 +763,7 @@ static int hu_number_e(const char *word, int thousandplex, int value)
+ 	return 0;
+ }
+ 
+-int TranslateRoman(Translator *tr, char *word, char *ph_out, WORD_TAB *wtab)
++int TranslateRoman(Translator *tr, char *word, char *ph_out, WORD_TAB *wtab, int wtab_remaining)
+ {
+ 	int c;
+ 	char *p;
+@@ -843,7 +853,7 @@ int TranslateRoman(Translator *tr, char *word, char *ph_out, WORD_TAB *wtab)
+ 		return 0;
+ 	}
+ 
+-	if (CheckDotOrdinal(tr, word_start, word, wtab, 1))
++	if (CheckDotOrdinal(tr, word_start, word, wtab, wtab_remaining, 1))
+ 		wtab[0].flags |= FLAG_ORDINAL;
+ 
+ 	if (tr->langopts.numbers & NUM_ROMAN_ORDINAL) {
+@@ -861,7 +871,7 @@ int TranslateRoman(Translator *tr, char *word, char *ph_out, WORD_TAB *wtab)
+ 
+ 	tr->prev_dict_flags[0] = 0;
+ 	tr->prev_dict_flags[1] = 0;
+-	TranslateNumber(tr, &number_chars[2], p, flags, wtab, num_control);
++	TranslateNumber(tr, &number_chars[2], p, flags, wtab, wtab_remaining, num_control);
+ 
+ 	if (tr->langopts.numbers & NUM_ROMAN_AFTER)
+ 		strcat(ph_out, ph_roman);
+@@ -919,10 +929,10 @@ static int LookupThousands(Translator *tr, int value, int thousandplex, int thou
+ 	// thousands_exact:  bit 0  no hundreds,tens,or units,  bit 1  ordinal numberr
+ 	int found;
+ 	int found_value = 0;
+-	char string[14];
+-	char ph_of[12];
+-	char ph_thousands[40];
+-	char ph_buf[40];
++	char string[26];
++	char ph_of[N_PHONEME_BYTES];
++	char ph_thousands[N_PHONEME_BYTES];
++	char ph_buf[N_PHONEME_BYTES];
+ 
+ 	ph_of[0] = 0;
+ 
+@@ -1024,11 +1034,11 @@ static int LookupNum2(Translator *tr, int value, int thousandplex, const int con
+ 	int found_ordinal = 0;
+ 	int next_phtype;
+ 	int ord_type = 'o';
+-	char string[12]; // for looking up entries in *_list
+-	char ph_ordinal[20];
+-	char ph_tens[50];
+-	char ph_digits[50];
+-	char ph_and[12];
++	char string[26]; // for looking up entries in *_list
++	char ph_ordinal[N_PHONEME_BYTES];
++	char ph_tens[N_NUMBER_PHONEMES];
++	char ph_digits[N_NUMBER_PHONEMES];
++	char ph_and[N_PHONEME_BYTES];
+ 
+ 	units = value % 10;
+ 	tens = value / 10;
+@@ -1265,15 +1275,15 @@ static int LookupNum3(Translator *tr, int value, char *ph_out, bool suppress_nul
+ 	int tplex;
+ 	bool say_zero_hundred = false;
+ 	bool say_one_hundred;
+-	char string[12]; // for looking up entries in **_list
+-	char buf1[100];
+-	char buf2[100];
+-	char ph_100[20];
+-	char ph_10T[20];
+-	char ph_digits[50];
+-	char ph_thousands[50];
+-	char ph_hundred_and[12];
+-	char ph_thousand_and[12];
++	char string[26]; // for looking up entries in **_list
++	char buf1[N_NUMBER_PHONEMES];
++	char buf2[N_NUMBER_PHONEMES];
++	char ph_100[N_PHONEME_BYTES];
++	char ph_10T[N_PHONEME_BYTES];
++	char ph_digits[N_NUMBER_PHONEMES];
++	char ph_thousands[N_NUMBER_PHONEMES];
++	char ph_hundred_and[N_PHONEME_BYTES];
++	char ph_thousand_and[N_PHONEME_BYTES];
+ 
+ 	ordinal = control & 0x22;
+ 	hundreds = value / 100;
+@@ -1464,7 +1474,7 @@ static bool CheckThousandsGroup(char *word, int group_len)
+ 	return true;
+ }
+ 
+-static int TranslateNumber_1(Translator *tr, char *word, char *ph_out, unsigned int *flags, WORD_TAB *wtab, int control)
++static int TranslateNumber_1(Translator *tr, char *word, char *ph_out, unsigned int *flags, WORD_TAB *wtab, int wtab_remaining, int control)
+ {
+ 	//  Number translation with various options
+ 	// the "word" may be up to 4 digits
+@@ -1492,13 +1502,13 @@ static int TranslateNumber_1(Translator *tr, char *word, char *ph_out, unsigned
+ 	int len;
+ 	char *p;
+ 	char string[32]; // for looking up entries in **_list
+-	char buf1[100];
+-	char ph_append[50];
+-	char ph_buf[200];
+-	char ph_buf2[50];
+-	char ph_zeros[50];
++	char buf1[N_NUMBER_PHONEMES];
++	char ph_append[N_PHONEME_BYTES];
++	char ph_buf[N_NUMBER_PHONEMES];
++	char ph_buf2[N_NUMBER_PHONEMES];
++	char ph_zeros[N_PHONEME_BYTES];
+ 	char suffix[30]; // string[] must be long enough for sizeof(suffix)+2
+-	char buf_digit_lookup[50];
++	char buf_digit_lookup[N_NUMBER_PHONEMES];
+ 
+ 	static const char str_pause[2] = { phonPAUSE_NOLINK, 0 };
+ 
+@@ -1538,10 +1548,10 @@ static int TranslateNumber_1(Translator *tr, char *word, char *ph_out, unsigned
+ 
+ 	if (prev_thousands || (word[0] != '0')) {
+ 		// don't check for ordinal if the number has a leading zero
+-		ordinal = CheckDotOrdinal(tr, word, &word[ix], wtab, 0);
++		ordinal = CheckDotOrdinal(tr, word, &word[ix], wtab, wtab_remaining, 0);
+ 	}
+ 
+-	if ((word[ix] == '.') && !IsDigit09(word[ix+1]) && !IsDigit09(word[ix+2]) && !(wtab[1].flags & FLAG_NOSPACE)) {
++	if ((word[ix] == '.') && !IsDigit09(word[ix+1]) && !IsDigit09(word[ix+2]) && ((wtab_remaining <= 1) || !(wtab[1].flags & FLAG_NOSPACE))) {
+ 		// remove dot unless followed by another number
+ 		word[ix] = 0;
+ 	}
+@@ -1608,7 +1618,7 @@ static int TranslateNumber_1(Translator *tr, char *word, char *ph_out, unsigned
+ 		// a "thousand"/"million" suffix to this one
+ 		digix = n_digits + thousands_inc;
+ 
+-		while (((wtab[thousandplex+1].flags & FLAG_MULTIPLE_SPACES) == 0) && CheckThousandsGroup(&word[digix], group_len)) {
++		while ((thousandplex + 1 < wtab_remaining) && ((wtab[thousandplex+1].flags & FLAG_MULTIPLE_SPACES) == 0) && CheckThousandsGroup(&word[digix], group_len)) {
+ 			for (ix = 0; ix < group_len; ix++) {
+ 				if (word[digix+ix] != '0') {
+ 					thousands_exact = 0;
+@@ -1631,7 +1641,7 @@ static int TranslateNumber_1(Translator *tr, char *word, char *ph_out, unsigned
+ 
+ 	if (tr->translator_name == L('h', 'u')) {
+ 		// variant form of numbers when followed by hyphen and a suffix starting with 'a' or 'e' (but not a, e, az, ez, azt, ezt
+-		if ((wtab[thousandplex].flags & FLAG_HYPHEN_AFTER) && (thousands_exact == 1) && hu_number_e(&word[suffix_ix], thousandplex, value))
++		if ((thousandplex < wtab_remaining) && (wtab[thousandplex].flags & FLAG_HYPHEN_AFTER) && (thousands_exact == 1) && hu_number_e(&word[suffix_ix], thousandplex, value))
+ 			number_control |= 1; // use _1e variant of number
+ 	}
+ 
+@@ -1668,14 +1678,14 @@ static int TranslateNumber_1(Translator *tr, char *word, char *ph_out, unsigned
+ 		while (IsDigit09(p[1])) p++; // just use the last digit
+ 		if (IsDigit09(p[-1])) {
+ 			p2 = p - 1;
+-			if (LookupDictList(tr, &p2, buf_digit_lookup, flags, FLAG_SUFX, wtab)) // lookup 2 digits
++			if (LookupDictList(tr, &p2, buf_digit_lookup, flags, FLAG_SUFX, wtab, wtab_remaining)) // lookup 2 digits
+ 				n_digit_lookup = 2;
+ 		}
+ 
+ 		if ((buf_digit_lookup[0] == 0) && (*p != '0')) {
+ 			// LANG=hu ?
+ 			// not found, lookup only the last digit (?? but not if dot-ordinal has been found)
+-			if (LookupDictList(tr, &p, buf_digit_lookup, flags, FLAG_SUFX, wtab)) // don't match '0', or entries with $only
++			if (LookupDictList(tr, &p, buf_digit_lookup, flags, FLAG_SUFX, wtab, wtab_remaining)) // don't match '0', or entries with $only
+ 				n_digit_lookup = 1;
+ 		}
+ 
+@@ -1812,12 +1822,22 @@ static int TranslateNumber_1(Translator *tr, char *word, char *ph_out, unsigned
+ 	return 1;
+ }
+ 
+-int TranslateNumber(Translator *tr, char *word1, char *ph_out, unsigned int *flags, WORD_TAB *wtab, int control)
++int TranslateNumber(Translator *tr, char *word1, char *ph_out, unsigned int *flags, WORD_TAB *wtab, int wtab_remaining, int control)
+ {
+ 	if ((option_sayas == SAYAS_DIGITS1) || (wtab[0].flags & FLAG_INDIVIDUAL_DIGITS))
+ 		return 0; // speak digits individually
+ 
+ 	if (tr->langopts.numbers != 0)
+-		return TranslateNumber_1(tr, word1, ph_out, flags, wtab, control);
++	{
++		// as much as fits in the caller's buffer, which has N_WORD_PHONEMES,
++		// and a Roman number's name may be in front
++		char out[8 * N_NUMBER_PHONEMES];
++		int result;
++		out[0] = 0;
++		result = TranslateNumber_1(tr, word1, out, flags, wtab, wtab_remaining, control);
++		if (result != 0 || out[0] != 0)
++			strncpy0(ph_out, out, N_WORD_PHONEMES - 40);
++		return result;
++	}
+ 	return 0;
+ }
+--- a/src/libespeak-ng/numbers.h
++++ b/src/libespeak-ng/numbers.h
+@@ -32,8 +32,8 @@ void LookupAccentedLetter(Translator *tr, unsigned int letter, char *ph_buf);
+ void LookupLetter(Translator *tr, unsigned int letter, int next_byte, char *ph_buf1, int control);
+ int IsSuperscript(int letter);
+ void SetSpellingStress(Translator *tr, char *phonemes, int control, int n_chars);
+-int TranslateRoman(Translator *tr, char *word, char *ph_out, WORD_TAB *wtab);
+-int TranslateNumber(Translator *tr, char *word1, char *ph_out, unsigned int *flags, WORD_TAB *wtab, int control);
++int TranslateRoman(Translator *tr, char *word, char *ph_out, WORD_TAB *wtab, int wtab_remaining);
++int TranslateNumber(Translator *tr, char *word1, char *ph_out, unsigned int *flags, WORD_TAB *wtab, int wtab_remaining, int control);
+ 
+ 
+ #ifdef __cplusplus
+--- a/src/libespeak-ng/phonemelist.c
++++ b/src/libespeak-ng/phonemelist.c
+@@ -41,7 +41,7 @@
+ #include "speech.h"
+ 
+ static void SetRegressiveVoicing(int regression, PHONEME_LIST2 *plist2, PHONEME_TAB *ph, Translator *tr);
+-static void ReInterpretPhoneme(PHONEME_TAB *ph, PHONEME_TAB *ph2, PHONEME_LIST *plist3, Translator *tr, PHONEME_DATA *phdata, WORD_PH_DATA *worddata);
++static void ReInterpretPhoneme(PHONEME_TAB *ph, PHONEME_TAB *ph2, PHONEME_LIST *plist3, PHONEME_LIST *plist3_start, Translator *tr, PHONEME_DATA *phdata, WORD_PH_DATA *worddata);
+ 
+ static const unsigned char pause_phonemes[8] = {
+ 	0, phonPAUSE_VSHORT, phonPAUSE_SHORT, phonPAUSE, phonPAUSE_LONG, phonGLOTTALSTOP, phonPAUSE_LONG, phonPAUSE_LONG
+@@ -98,7 +98,8 @@ static int SubstitutePhonemes(PHONEME_LIST *plist_out)
+ 
+ 					// substitute the replacement phoneme
+ 					plist2->phcode = replace_phonemes[k].new_ph;
+-					if ((plist2->stresslevel > 1) && (phoneme_tab[plist2->phcode]->phflags & phUNSTRESSED))
++					if ((plist2->stresslevel > 1) && (phoneme_tab[plist2->phcode] != NULL) &&
++					    (phoneme_tab[plist2->phcode]->phflags & phUNSTRESSED))
+ 						plist2->stresslevel = 0; // the replacement must be unstressed
+ 					break;
+ 				}
+@@ -110,10 +111,17 @@ static int SubstitutePhonemes(PHONEME_LIST *plist_out)
+ 			}
+ 		}
+ 
++		PHONEME_TAB *ph = phoneme_tab[plist2->phcode];
++		if (ph == NULL)
++			// this phoneme is not in the current phoneme table, so nothing
++			// downstream can interpret it (everything there works through ph);
++			// drop it, as for a phoneme replaced by NULL above
++			continue;
++
+ 		// copy phoneme into the output list
+ 		memcpy(&plist_out[n_plist_out], plist2, sizeof(PHONEME_LIST2));
+-		plist_out[n_plist_out].ph = phoneme_tab[plist2->phcode];
+-		plist_out[n_plist_out].type = plist_out[n_plist_out].ph->type;
++		plist_out[n_plist_out].ph = ph;
++		plist_out[n_plist_out].type = ph->type;
+ 		n_plist_out++;
+ 	}
+ 	return n_plist_out;
+@@ -296,7 +304,7 @@ void MakePhonemeList(Translator *tr, int post_pause, bool start_sentence)
+ 
+ 		if (ph == NULL) continue;
+ 
+-		InterpretPhoneme(tr, 0x100, plist3, &phdata, &worddata);
++		InterpretPhoneme(tr, 0x100, plist3, ph_list3, &phdata, &worddata);
+ 
+ 		if ((alternative = phdata.pd_param[pd_CHANGE_NEXTPHONEME]) > 0) {
+ 			ph_list3[j+1].ph = phoneme_tab[alternative];
+@@ -315,7 +323,7 @@ void MakePhonemeList(Translator *tr, int post_pause, bool start_sentence)
+ 			plist3->ph = ph;
+ 			plist3->phcode = alternative;
+ 
+-			ReInterpretPhoneme(ph, ph2, plist3, tr, &phdata, &worddata);
++			ReInterpretPhoneme(ph, ph2, plist3, ph_list3, tr, &phdata, &worddata);
+ 		}
+ 
+ 		if ((alternative = phdata.pd_param[pd_CHANGEPHONEME]) > 0) {
+@@ -328,7 +336,7 @@ void MakePhonemeList(Translator *tr, int post_pause, bool start_sentence)
+ 			if (alternative == 1)
+ 				deleted = true; // NULL phoneme, discard
+ 			else {
+-				ReInterpretPhoneme(ph, ph2, plist3, tr, &phdata, &worddata);
++				ReInterpretPhoneme(ph, ph2, plist3, ph_list3, tr, &phdata, &worddata);
+ 			}
+ 		}
+ 
+@@ -579,7 +587,7 @@ static void SetRegressiveVoicing(int regression, PHONEME_LIST2 *plist2, PHONEME_
+ 		}
+ 	}
+ 
+-static void ReInterpretPhoneme(PHONEME_TAB *ph, PHONEME_TAB *ph2, PHONEME_LIST *plist3, Translator *tr, PHONEME_DATA *phdata, WORD_PH_DATA *worddata) {
++static void ReInterpretPhoneme(PHONEME_TAB *ph, PHONEME_TAB *ph2, PHONEME_LIST *plist3, PHONEME_LIST *plist3_start, Translator *tr, PHONEME_DATA *phdata, WORD_PH_DATA *worddata) {
+ if (ph->type == phVOWEL) {
+ 				plist3->synthflags |= SFLAG_SYLLABLE;
+ 				if (ph2->type != phVOWEL)
+@@ -589,5 +597,5 @@ if (ph->type == phVOWEL) {
+ 
+ 			// re-interpret the changed phoneme
+ 			// But it doesn't obey a second ChangePhoneme()
+-			InterpretPhoneme(tr, 0x100, plist3, phdata, worddata);
++			InterpretPhoneme(tr, 0x100, plist3, plist3_start, phdata, worddata);
+ }
+--- a/src/libespeak-ng/readclause.c
++++ b/src/libespeak-ng/readclause.c
+@@ -50,6 +50,14 @@
+ 
+ #define N_XML_BUF   500
+ 
++// A character's or symbol's spoken name: dictionary phonemes (up to N_PHONEME_BYTES),
++// decoded into mnemonics (at most 4 characters each), then wrapped in brackets, with a
++// language switch when the name comes from English. Long names, such as emoji names in
++// Marathi, Telugu or Malayalam, overflowed the old 55- and 60-byte buffers when
++// punctuation was spoken.
++#define N_DECODED_PHONEMES (N_PHONEME_BYTES * 4 + 4)
++#define N_CHARNAME_BUF     (N_DECODED_PHONEMES + 40)
++
+ static void DecodeWithPhonemeMode(char *buf, char *phonemes, Translator *tr, Translator *tr2, unsigned int flags[]);
+ static void TerminateBufWithSpaceAndZero(char *buf, int index, int *ungetc);
+ 
+@@ -184,18 +192,18 @@ const char *WordToString2(char buf[5], unsigned int word)
+ static const char *LookupSpecial(Translator *tr, const char *string, char *text_out)
+ {
+ 	unsigned int flags[2];
+-	char phonemes[55];
++	char phonemes[N_PHONEME_BYTES];
+ 	char *string1 = (char *)string;
+ 
+ 	flags[0] = flags[1] = 0;
+-	if (LookupDictList(tr, &string1, phonemes, flags, 0, NULL)) {
++	if (LookupDictList(tr, &string1, phonemes, flags, 0, NULL, 0)) {
+ 		DecodeWithPhonemeMode(text_out, phonemes, tr, NULL, flags);
+ 		return text_out;
+ 	}
+ 	return NULL;
+ }
+ 
+-static const char *LookupCharName(char buf[60], Translator *tr, int c, bool only)
++static const char *LookupCharName(char buf[N_CHARNAME_BUF], Translator *tr, int c, bool only)
+ {
+ 	// Find the phoneme string (in ascii) to speak the name of character c
+ 	// Used for punctuation characters and symbols
+@@ -203,7 +211,7 @@ static const char *LookupCharName(char buf[60], Translator *tr, int c, bool only
+ 	int ix;
+ 	unsigned int flags[2];
+ 	char single_letter[24];
+-	char phonemes[60];
++	char phonemes[N_PHONEME_BYTES];
+ 	const char *lang_name = NULL;
+ 	char *string;
+ 
+@@ -217,15 +225,15 @@ static const char *LookupCharName(char buf[60], Translator *tr, int c, bool only
+ 
+ 	if (only == true) {
+ 		string = &single_letter[2];
+-		LookupDictList(tr, &string, phonemes, flags, 0, NULL);
++		LookupDictList(tr, &string, phonemes, flags, 0, NULL, 0);
+ 	}
+ 
+ 	if (only == false) {
+ 		string = &single_letter[1];
+-		if (LookupDictList(tr, &string, phonemes, flags, 0, NULL) == 0) {
++		if (LookupDictList(tr, &string, phonemes, flags, 0, NULL, 0) == 0) {
+ 			// try _* then *
+ 			string = &single_letter[2];
+-			if (LookupDictList(tr, &string, phonemes, flags, 0, NULL) == 0) {
++			if (LookupDictList(tr, &string, phonemes, flags, 0, NULL, 0) == 0) {
+ 				// now try the rules
+ 				single_letter[1] = ' ';
+ 				TranslateRules(tr, &single_letter[2], phonemes, sizeof(phonemes), NULL, 0, NULL);
+@@ -237,9 +245,9 @@ static const char *LookupCharName(char buf[60], Translator *tr, int c, bool only
+     		SetTranslator2(ESPEAKNG_DEFAULT_VOICE);
+     		string = &single_letter[1];
+     		single_letter[1] = '_';
+-    		if (LookupDictList(translator2, &string, phonemes, flags, 0, NULL) == 0) {
++			if (LookupDictList(translator2, &string, phonemes, flags, 0, NULL, 0) == 0) {
+     			string = &single_letter[2];
+-    			LookupDictList(translator2, &string, phonemes, flags, 0, NULL);
++				LookupDictList(translator2, &string, phonemes, flags, 0, NULL, 0);
+     		}
+     		if (phonemes[0])
+     			lang_name = ESPEAKNG_DEFAULT_VOICE;
+@@ -261,7 +269,7 @@ static const char *LookupCharName(char buf[60], Translator *tr, int c, bool only
+ 	return buf;
+ }
+ 
+-static int AnnouncePunctuation(Translator *tr, int c1, int *c2_ptr, char *output, int *bufix, int end_clause)
++static int AnnouncePunctuation(Translator *tr, int c1, int *c2_ptr, char *output, int *bufix, int n_buf, int end_clause)
+ {
+ 	// announce punctuation names
+ 	// c1:  the punctuation character
+@@ -275,9 +283,9 @@ static int AnnouncePunctuation(Translator *tr, int c1, int *c2_ptr, char *output
+ 	int c2;
+ 	int len;
+ 	int bufix1;
+-	char buf[200];
+-	char ph_buf[30];
+-	char cn_buf[60];
++	char buf[3 * (N_CHARNAME_BUF + 1) + 40]; // up to three names and two speed commands
++	char ph_buf[N_CHARNAME_BUF];
++	char cn_buf[N_CHARNAME_BUF];
+ 
+ 	c2 = *c2_ptr;
+ 	buf[0] = 0;
+@@ -315,7 +323,7 @@ static int AnnouncePunctuation(Translator *tr, int c1, int *c2_ptr, char *output
+ 				if (embedded_value[EMBED_S] < 300)
+ 					sprintf(buf, "\001+10S"); // Speak punctuation name faster, unless we are already speaking fast.  It would upset Sonic SpeedUp
+ 
+-				char buf2[80];
++				char buf2[N_CHARNAME_BUF + 2];
+ 				while (punct_count-- > 0) {
+ 					sprintf(buf2, " %s", punctname);
+ 					strcat(buf, buf2);
+@@ -337,6 +345,17 @@ static int AnnouncePunctuation(Translator *tr, int c1, int *c2_ptr, char *output
+ 
+ 	bufix1 = *bufix;
+ 	len = strlen(buf);
++	if ((punctname != NULL) && (*bufix + len >= n_buf - 4)) {
++		// Repeated long names (emoji) don't fit in what is left of the clause:
++		// say the name once, or leave it out rather than write past the end
++		// of the clause buffer.
++		snprintf(buf, sizeof(buf), " %s", punctname);
++		len = strlen(buf);
++		if (*bufix + len >= n_buf - 4) {
++			buf[0] = 0;
++			len = 0;
++		}
++	}
+ 	strcpy(&output[*bufix], buf);
+ 	*bufix += len;
+ 
+@@ -711,7 +730,7 @@ int ReadClause(Translator *tr, char *buf, short *charix, int *charix_top, int n_
+ 			tr->clause_upper_count++;
+ 
+ 			if ((option_capitals == 2) && (sayas_mode == 0) && !iswupper(cprev)) {
+-				char text_buf[30];
++				char text_buf[N_CHARNAME_BUF];
+ 				if (LookupSpecial(tr, "_cap", text_buf) != NULL) {
+ 					j = strlen(text_buf);
+ 					if ((ix + j) < n_buf) {
+@@ -818,7 +837,7 @@ int ReadClause(Translator *tr, char *buf, short *charix, int *charix_top, int n_
+ 				// if a list of allowed punctuation has been set up, check whether the character is in it
+ 				if ((option_punctuation == 1) || (wcschr(option_punctlist, c1) != NULL)) {
+ 					tr->phonemes_repeat_count = 0;
+-					if ((terminator = AnnouncePunctuation(tr, c1, &c2, buf, &ix, is_end_clause)) >= 0)
++					if ((terminator = AnnouncePunctuation(tr, c1, &c2, buf, &ix, n_buf, is_end_clause)) >= 0)
+ 						return terminator;
+ 					announced_punctuation = c1;
+ 				}
+@@ -829,8 +848,11 @@ int ReadClause(Translator *tr, char *buf, short *charix, int *charix_top, int n_
+ 				char *p2;
+ 
+ 				p2 = &buf[ix];
+-				char cn_buf[60];
+-				sprintf(p2, "%s", LookupCharName(cn_buf, tr, c1, true));
++				char cn_buf[N_CHARNAME_BUF];
++				const char *name = LookupCharName(cn_buf, tr, c1, true);
++				p2[0] = 0;
++				if (ix + (int)strlen(name) < n_buf - 4) // only if it fits in the clause
++					strcpy(p2, name);
+ 				if (p2[0] != 0) {
+ 					ix += strlen(p2);
+ 					announced_punctuation = c1;
+@@ -1009,15 +1031,15 @@ static void TerminateBufWithSpaceAndZero(char *buf, int index, int *ungetc) {
+ }
+ 
+ static void DecodeWithPhonemeMode(char *buf, char *phonemes, Translator *tr, Translator *tr2, unsigned int flags[]) {
+-	char phonemes2[55];
++	char phonemes2[N_DECODED_PHONEMES];
+ 	if (tr2 == NULL) {
+ 		SetWordStress(tr, phonemes, flags, -1, 0);
+ 		DecodePhonemes(phonemes, phonemes2);
+-		sprintf(buf, "[\002%s]]", phonemes2);
++		snprintf(buf, N_CHARNAME_BUF, "[\002%s]]", phonemes2);
+ 	} else {
+ 		SetWordStress(tr2, phonemes, flags, -1, 0);
+ 	    DecodePhonemes(phonemes, phonemes2);
+ 			char wbuf[5];
+-	    sprintf(buf, "[\002_^_%s %s _^_%s]]", ESPEAKNG_DEFAULT_VOICE, phonemes2, WordToString2(wbuf, tr->translator_name));
++	    snprintf(buf, N_CHARNAME_BUF, "[\002_^_%s %s _^_%s]]", ESPEAKNG_DEFAULT_VOICE, phonemes2, WordToString2(wbuf, tr->translator_name));
+     }
+ }
+--- a/src/libespeak-ng/setlengths.c
++++ b/src/libespeak-ng/setlengths.c
+@@ -361,6 +361,12 @@ static void DoEmbedded2(int *embix)
+ 	} while ((word & 0x80) == 0);
+ }
+ 
++// The tables below have 10 x 10 values, and one phoneme's length_mod is 12.
++static int LengthMod(const PHONEME_TAB *ph)
++{
++	return ph->length_mod < 10 ? ph->length_mod : 0;
++}
++
+ void CalcLengths(Translator *tr)
+ {
+ 	int ix;
+@@ -592,7 +598,7 @@ void CalcLengths(Translator *tr)
+ 				next3 = &phoneme_list[ix+4];
+ 			}
+ 
+-			next2type = next2->ph->length_mod;
++			next2type = LengthMod(next2->ph);
+ 			if (more_syllables == 0) {
+ 				if (next->newword || next2->newword) {
+ 					// don't use 2nd phoneme over a word boundary, unless it's a pause
+@@ -600,15 +606,15 @@ void CalcLengths(Translator *tr)
+ 						next2type = 0;
+ 				}
+ 
+-				len = tr->langopts.length_mods0[next2type *10+ next->ph->length_mod];
++				len = tr->langopts.length_mods0[next2type *10+ LengthMod(next->ph)];
+ 
+ 				if ((next->newword) && (tr->langopts.word_gap & 0x20)) {
+ 					// consider as a pause + first phoneme of the next word
+-					length_mod = (len + tr->langopts.length_mods0[next->ph->length_mod *10+ 1])/2;
++					length_mod = (len + tr->langopts.length_mods0[LengthMod(next->ph) *10+ 1])/2;
+ 				} else
+ 					length_mod = len;
+ 			} else {
+-				length_mod = tr->langopts.length_mods[next2type *10+ next->ph->length_mod];
++				length_mod = tr->langopts.length_mods[next2type *10+ LengthMod(next->ph)];
+ 
+ 				if ((next->type == phNASAL) && (next2->type == phSTOP || next2->type == phVSTOP) && (next3->ph->phflags & phVOICELESS))
+ 					length_mod -= 15;
+--- a/src/libespeak-ng/synth_mbrola.c
++++ b/src/libespeak-ng/synth_mbrola.c
+@@ -479,7 +479,7 @@ int MbrolaTranslate(PHONEME_LIST *plist, int n_phonemes, bool resume, FILE *f_mb
+ 
+ 			if (released == false)
+ 				p->synthflags |= SFLAG_NEXT_PAUSE;
+-			InterpretPhoneme(NULL, 0, p, &phdata, NULL);
++			InterpretPhoneme(NULL, 0, p, plist, &phdata, NULL);
+ 			len = DoSample3(&phdata, 0, -1);
+ 
+ 			len = (len * 1000)/samplerate; // convert to mS
+@@ -490,7 +490,7 @@ int MbrolaTranslate(PHONEME_LIST *plist, int n_phonemes, bool resume, FILE *f_mb
+ 			break;
+ 		case phFRICATIVE:
+ 			len = 0;
+-			InterpretPhoneme(NULL, 0, p, &phdata, NULL);
++			InterpretPhoneme(NULL, 0, p, plist, &phdata, NULL);
+ 			if (p->synthflags & SFLAG_LENGTHEN)
+ 				len = DoSample3(&phdata, p->length, -1); // play it twice for [s:] etc.
+ 			len += DoSample3(&phdata, p->length, -1);
+@@ -500,7 +500,7 @@ int MbrolaTranslate(PHONEME_LIST *plist, int n_phonemes, bool resume, FILE *f_mb
+ 		case phNASAL:
+ 			if (next->type != phVOWEL) {
+ 				memset(&fmtp, 0, sizeof(fmtp));
+-				InterpretPhoneme(NULL, 0, p, &phdata, NULL);
++				InterpretPhoneme(NULL, 0, p, plist, &phdata, NULL);
+ 				fmtp.fmt_addr = phdata.sound_addr[pd_FMT];
+ 				len = DoSpect2(p->ph, 0, &fmtp,  p, -1);
+ 				len = (len * 1000)/samplerate;
+--- a/src/libespeak-ng/synthdata.c
++++ b/src/libespeak-ng/synthdata.c
+@@ -413,11 +413,14 @@ static bool StressCondition(Translator *tr, PHONEME_LIST *plist, int condition,
+ 	PHONEME_LIST *pl;
+ 	static const int condition_level[4] = { 1, 2, 4, 15 };
+ 
+-	if (phoneme_tab[plist[0].phcode]->type == phVOWEL)
++	PHONEME_TAB *ph0 = phoneme_tab[plist[0].phcode];
++	if (ph0 != NULL && ph0->type == phVOWEL)
+ 		pl = plist;
+ 	else {
+-		// consonant, get stress from the following vowel
+-		if (phoneme_tab[plist[1].phcode]->type == phVOWEL)
++		// consonant (or a phoneme from another table after a phoneme-table
++		// switch), get stress from the following vowel
++		PHONEME_TAB *ph1 = phoneme_tab[plist[1].phcode];
++		if (ph1 != NULL && ph1->type == phVOWEL)
+ 			pl = &plist[1];
+ 		else
+ 			return false; // no stress elevel for this consonant
+@@ -451,21 +454,21 @@ static bool StressCondition(Translator *tr, PHONEME_LIST *plist, int condition,
+ 
+ }
+ 
+-static int CountVowelPosition(PHONEME_LIST *plist)
++static int CountVowelPosition(PHONEME_LIST *plist, PHONEME_LIST *plist_start)
+ {
+ 	int count = 0;
+ 
+ 	for (;;) {
+-		if (plist->ph->type == phVOWEL)
++		if (plist->ph != NULL && plist->ph->type == phVOWEL)
+ 			count++;
+-		if (plist->sourceix != 0)
++		if (plist->sourceix != 0 || plist == plist_start)
+ 			break;
+ 		plist--;
+ 	}
+ 	return count;
+ }
+ 
+-static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist, unsigned short *p_prog, WORD_PH_DATA *worddata)
++static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist, PHONEME_LIST *plist_start, unsigned short *p_prog, WORD_PH_DATA *worddata)
+ {
+ 	unsigned int data;
+ 	int instn;
+@@ -515,6 +518,8 @@ static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist,
+ 		{
+ 		case 0: // prevPh
+ 		case 5: // prevPhW
++			if (plist < plist_start+1)
++				return false;
+ 			plist--;
+ 			check_endtype = true;
+ 			break;
+@@ -533,7 +538,12 @@ static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist,
+ 			for (which = 1;; which++) {
+ 				if (plist[which].sourceix)
+ 					return false;
+-				if (phoneme_tab[plist[which].phcode]->type == phVOWEL) {
++				PHONEME_TAB *phw = phoneme_tab[plist[which].phcode];
++				if (phw == NULL)
++					// phoneme from another table after a phoneme-table switch;
++					// treat it as a boundary, there is no next vowel in this word
++					return false;
++				if (phw->type == phVOWEL) {
+ 					plist = &plist[which];
+ 					break;
+ 				}
+@@ -553,6 +563,8 @@ static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist,
+ 			plist = &plist[3];
+ 			break;
+ 		case 10: // prev2PhW
++			if (plist < plist_start + 2)
++				return false;
+ 			if ((plist[0].sourceix) || (plist[-1].sourceix))
+ 				return false;
+ 			plist -= 2;
+@@ -562,6 +574,8 @@ static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist,
+ 
+ 		if ((which == 0) || (which == 5)) {
+ 			if (plist->phcode == 1) {
++				if (plist <= plist_start)
++					return false;
+ 				// This is a NULL phoneme, a phoneme has been deleted so look at the previous phoneme
+ 				plist--;
+ 			}
+@@ -574,9 +588,20 @@ static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist,
+ 		PHONEME_TAB *ph;
+ 		ph = plist->ph;
+ 
++		if (ph == NULL)
++			// the neighbouring phoneme is not in the current phoneme table
++			// (e.g. a phoneme from another table after a mid-clause phoneme-table
++			// switch); it cannot satisfy a condition, so treat it as not matching
++			return false;
++
+ 		if (instn2 < 7) {
+ 			// 'data' is a phoneme number
+-			if ((phoneme_tab[data]->mnemonic == ph->mnemonic) == true)
++			// it may not be in the current phoneme table either (same reason as
++			// above), in which case no exact match is possible, but 'data' is
++			// still meaningful as a vowel type below
++			PHONEME_TAB *ph_data = phoneme_tab[data];
++
++			if ((ph_data != NULL) && (ph_data->mnemonic == ph->mnemonic))
+ 				return true;
+ 
+ 			//  not an exact match, check for a vowel type (eg. #i )
+@@ -609,11 +634,15 @@ static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist,
+ 			case isWordStart:
+ 				return plist->sourceix != 0;
+ 			case isWordEnd:
+-				return plist[1].sourceix || (plist[1].ph->type == phPAUSE);
++				// a phoneme from another table (NULL ph) after a phoneme-table
++				// switch acts as a word boundary
++				return plist[1].sourceix || (plist[1].ph == NULL) || (plist[1].ph->type == phPAUSE);
+ 			case isAfterStress:
+ 				if (plist->sourceix != 0)
+ 					return false;
+ 				do {
++					if (plist <= plist_start)
++						return false;
+ 					plist--;
+ 					if ((plist->stresslevel & 0xf) >= 4)
+ 						return true;
+@@ -627,15 +656,17 @@ static bool InterpretCondition(Translator *tr, int control, PHONEME_LIST *plist,
+ 					plist++;
+ 					if (plist->sourceix != 0)
+ 						return true; // start of next word, without finding another vowel
++					if (plist->ph == NULL)
++						return true; // reached another phoneme table, no more vowels in this word
+ 					if (plist->ph->type == phVOWEL)
+ 						return false;
+ 				}
+ 			case isVoiced:
+ 				return (ph->type == phVOWEL) || (ph->type == phLIQUID) || (ph->phflags & phVOICED);
+ 			case isFirstVowel:
+-				return CountVowelPosition(plist) == 1;
++				return CountVowelPosition(plist, plist_start) == 1;
+ 			case isSecondVowel:
+-				return CountVowelPosition(plist) == 2;
++				return CountVowelPosition(plist, plist_start) == 2;
+ 			case isTranslationGiven:
+ 				return (plist->synthflags & SFLAG_DICTIONARY) != 0;
+ 			}
+@@ -669,9 +700,14 @@ static void SwitchOnVowelType(PHONEME_LIST *plist, PHONEME_DATA *phdata, unsigne
+ 
+ 	if (instn_type == 2) {
+ 		phdata->pd_control |= pd_FORNEXTPH;
++		if (plist[1].ph == NULL)
++			return; // next phoneme is from another table (phoneme-table switch)
+ 		voweltype = plist[1].ph->start_type; // SwitchNextVowelType
+-	} else
++	} else {
++		if (plist[-1].ph == NULL)
++			return; // previous phoneme is from another table (phoneme-table switch)
+ 		voweltype = plist[-1].ph->end_type; // SwitchPrevVowelType
++	}
+ 
+ 	voweltype -= phonVOWELTYPES;
+ 	if ((voweltype >= 0) && (voweltype < 6)) {
+@@ -733,7 +769,7 @@ static int NumInstnWords(unsigned short *prog)
+ 	}
+ }
+ 
+-void InterpretPhoneme(Translator *tr, int control, PHONEME_LIST *plist, PHONEME_DATA *phdata, WORD_PH_DATA *worddata)
++void InterpretPhoneme(Translator *tr, int control, PHONEME_LIST *plist, PHONEME_LIST *plist_start, PHONEME_DATA *phdata, WORD_PH_DATA *worddata)
+ {
+ 	// control:
+ 	// bit 0:  PreVoicing
+@@ -795,7 +831,12 @@ void InterpretPhoneme(Translator *tr, int control, PHONEME_LIST *plist, PHONEME_
+ 					break;
+ 				}
+ 			} else if (instn2 == i_APPEND_IFNEXTVOWEL) {
+-				if (phoneme_tab[plist[1].phcode]->type == phVOWEL)
++				// the next phoneme may not be in the current phoneme table (e.g.
++				// a phoneme from another table after a mid-clause phoneme-table
++				// switch); it cannot be shown to be a vowel, so don't append
++				PHONEME_TAB *ph_next = phoneme_tab[plist[1].phcode];
++
++				if ((ph_next != NULL) && (ph_next->type == phVOWEL))
+ 					phdata->pd_param[i_APPEND_PHONEME] = data;
+ 			} else if (instn2 == i_ADD_LENGTH) {
+ 				if (data & 0x80) {
+@@ -839,7 +880,7 @@ void InterpretPhoneme(Translator *tr, int control, PHONEME_LIST *plist, PHONEME_
+ 			truth = true;
+ 			while ((instn & 0xe000) == 0x2000) {
+ 				// process a sequence of conditions, using  boolean accumulator
+-				truth2 = InterpretCondition(tr, control, plist, prog, worddata);
++				truth2 = InterpretCondition(tr, control, plist, plist_start, prog, worddata);
+ 				prog += NumInstnWords(prog);
+ 				if (*prog == i_NOT) {
+ 					truth2 = truth2 ^ 1;
+@@ -986,5 +1027,5 @@ void InterpretPhoneme2(int phcode, PHONEME_DATA *phdata)
+ 	plist[1].ph = phoneme_tab[phcode];
+ 	plist[2].sourceix = 1;
+ 
+-	InterpretPhoneme(NULL, 0, &plist[1], phdata, NULL);
++	InterpretPhoneme(NULL, 0, &plist[1], plist, phdata, NULL);
+ }
+--- a/src/libespeak-ng/synthdata.h
++++ b/src/libespeak-ng/synthdata.h
+@@ -34,6 +34,7 @@ extern "C"
+ void InterpretPhoneme(Translator *tr,
+ 		int control,
+ 		PHONEME_LIST *plist,
++		PHONEME_LIST *plist_start,
+ 		PHONEME_DATA *phdata,
+ 		WORD_PH_DATA *worddata);
+ 
+--- a/src/libespeak-ng/synthesize.c
++++ b/src/libespeak-ng/synthesize.c
+@@ -1256,7 +1256,7 @@ int Generate(PHONEME_LIST *phoneme_list, int *n_ph, bool resume)
+ 			if (ph->phflags & phPREVOICE) {
+ 				// a period of voicing before the release
+ 				memset(&fmtp, 0, sizeof(fmtp));
+-				InterpretPhoneme(NULL, 0x01, p, &phdata, &worddata);
++				InterpretPhoneme(NULL, 0x01, p, phoneme_list, &phdata, &worddata);
+ 				fmtp.fmt_addr = phdata.sound_addr[pd_FMT];
+ 				fmtp.fmt_amp = phdata.sound_param[pd_FMT];
+ 
+@@ -1268,12 +1268,12 @@ int Generate(PHONEME_LIST *phoneme_list, int *n_ph, bool resume)
+ 				DoSpect2(ph, 0, &fmtp, p, 0);
+ 			}
+ 
+-			InterpretPhoneme(NULL, 0, p, &phdata, &worddata);
++			InterpretPhoneme(NULL, 0, p, phoneme_list, &phdata, &worddata);
+ 			phdata.pd_control |= pd_DONTLENGTHEN;
+ 			DoSample3(&phdata, 0, 0);
+ 			break;
+ 		case phFRICATIVE:
+-			InterpretPhoneme(NULL, 0, p, &phdata, &worddata);
++			InterpretPhoneme(NULL, 0, p, phoneme_list, &phdata, &worddata);
+ 
+ 			if (p->synthflags & SFLAG_LENGTHEN)
+ 				DoSample3(&phdata, p->length, 0); // play it twice for [s:] etc.
+@@ -1302,7 +1302,7 @@ int Generate(PHONEME_LIST *phoneme_list, int *n_ph, bool resume)
+ 
+ 			if ((prev->type == phVOWEL) || (ph->phflags & phPREVOICE)) {
+ 				// a period of voicing before the release
+-				InterpretPhoneme(NULL, 0x01, p, &phdata, &worddata);
++				InterpretPhoneme(NULL, 0x01, p, phoneme_list, &phdata, &worddata);
+ 				fmtp.fmt_addr = phdata.sound_addr[pd_FMT];
+ 				fmtp.fmt_amp = phdata.sound_param[pd_FMT];
+ 
+@@ -1321,7 +1321,7 @@ int Generate(PHONEME_LIST *phoneme_list, int *n_ph, bool resume)
+ 				StartSyllable();
+ 			} else
+ 				p->synthflags |= SFLAG_NEXT_PAUSE;
+-			InterpretPhoneme(NULL, 0, p, &phdata, &worddata);
++			InterpretPhoneme(NULL, 0, p, phoneme_list, &phdata, &worddata);
+ 			fmtp.fmt_addr = phdata.sound_addr[pd_FMT];
+ 			fmtp.fmt_amp = phdata.sound_param[pd_FMT];
+ 			fmtp.wav_addr = phdata.sound_addr[pd_ADDWAV];
+@@ -1353,7 +1353,7 @@ int Generate(PHONEME_LIST *phoneme_list, int *n_ph, bool resume)
+ 				StartSyllable();
+ 			else
+ 				p->synthflags |= SFLAG_NEXT_PAUSE;
+-			InterpretPhoneme(NULL, 0, p, &phdata, &worddata);
++			InterpretPhoneme(NULL, 0, p, phoneme_list, &phdata, &worddata);
+ 			memset(&fmtp, 0, sizeof(fmtp));
+ 			fmtp.std_length = phdata.pd_param[i_SET_LENGTH]*2;
+ 			fmtp.fmt_addr = phdata.sound_addr[pd_FMT];
+@@ -1375,7 +1375,7 @@ int Generate(PHONEME_LIST *phoneme_list, int *n_ph, bool resume)
+ 			if (prev->type == phNASAL)
+ 				last_frame = NULL;
+ 
+-			InterpretPhoneme(NULL, 0, p, &phdata, &worddata);
++			InterpretPhoneme(NULL, 0, p, phoneme_list, &phdata, &worddata);
+ 			fmtp.std_length = phdata.pd_param[i_SET_LENGTH]*2;
+ 			fmtp.fmt_addr = phdata.sound_addr[pd_FMT];
+ 			fmtp.fmt_amp = phdata.sound_param[pd_FMT];
+@@ -1408,7 +1408,7 @@ int Generate(PHONEME_LIST *phoneme_list, int *n_ph, bool resume)
+ 
+ 			if (next->type == phVOWEL)
+ 				StartSyllable();
+-			InterpretPhoneme(NULL, 0, p, &phdata, &worddata);
++			InterpretPhoneme(NULL, 0, p, phoneme_list, &phdata, &worddata);
+ 
+ 			if ((value = (phdata.pd_param[i_PAUSE_BEFORE] - p->prepause)) > 0)
+ 				DoPause(value, 1);
+@@ -1425,7 +1425,7 @@ int Generate(PHONEME_LIST *phoneme_list, int *n_ph, bool resume)
+ 
+ 			memset(&fmtp, 0, sizeof(fmtp));
+ 
+-			InterpretPhoneme(NULL, 0, p, &phdata, &worddata);
++			InterpretPhoneme(NULL, 0, p, phoneme_list, &phdata, &worddata);
+ 			fmtp.std_length = phdata.pd_param[i_SET_LENGTH] * 2;
+ 			vowelstart_prev = 0;
+ 
+@@ -1434,7 +1434,7 @@ int Generate(PHONEME_LIST *phoneme_list, int *n_ph, bool resume)
+ 				fmtp.fmt_length = phdata.sound_param[pd_VWLSTART];
+ 			} else if (prev->type != phPAUSE) {
+ 				// check the previous phoneme
+-				InterpretPhoneme(NULL, 0, prev, &phdata_prev, NULL);
++				InterpretPhoneme(NULL, 0, prev, phoneme_list, &phdata_prev, NULL);
+ 				if (((fmtp.fmt_addr = phdata_prev.sound_addr[pd_VWLSTART]) != 0) && (phdata_prev.pd_control & pd_FORNEXTPH)) {
+ 					// a vowel start has been specified by the previous phoneme
+ 					vowelstart_prev = 1;
+@@ -1509,7 +1509,7 @@ int Generate(PHONEME_LIST *phoneme_list, int *n_ph, bool resume)
+ 				fmtp.fmt2_lenadj = phdata.sound_param[pd_VWLEND];
+ 			else if (next->type != phPAUSE) {
+ 				fmtp.fmt2_lenadj = 0;
+-				InterpretPhoneme(NULL, 0, next, &phdata_next, NULL);
++				InterpretPhoneme(NULL, 0, next, phoneme_list, &phdata_next, NULL);
+ 
+ 				fmtp.use_vowelin = 1;
+ 				fmtp.transition0 = phdata_next.vowel_transition[2]; // always do vowel_transition, even if ph_VWLEND ??  consider [N]
+--- a/src/libespeak-ng/translate.c
++++ b/src/libespeak-ng/translate.c
+@@ -46,8 +46,9 @@
+ #include "translateword.h"
+ 
+ static int CalcWordLength(int source_index, int charix_top, short int *charix, WORD_TAB *words, int word_count);
+-static void CombineFlag(Translator *tr, WORD_TAB *wtab, char *word, int *flags, unsigned char *p, char *word_phonemes);
++static void CombineFlag(Translator *tr, WORD_TAB *wtab, int wtab_remaining, char *word, int *flags, unsigned char *p, char *word_phonemes);
+ static void SwitchLanguage(char *word, char *word_phonemes);
++static int TranslateWordWithBounds(Translator *tr, char *word_start, WORD_TAB *wtab, int wtab_remaining, char *word_out);
+ 
+ Translator *translator = NULL; // the main translator
+ Translator *translator2 = NULL; // secondary translator for certain words
+@@ -141,13 +142,13 @@ char *strchr_w(const char *s, int c)
+ 	return strchr((char *)s, c); // (char *) is needed for Borland compiler
+ }
+ 
+-int TranslateWord(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_out)
++static int TranslateWordWithBounds(Translator *tr, char *word_start, WORD_TAB *wtab, int wtab_remaining, char *word_out)
+ {
+ 	char words_phonemes[N_WORD_PHONEMES]; // a word translated into phoneme codes
+ 	char *phonemes = words_phonemes;
+ 
+ 
+-	int flags = TranslateWord3(tr, word_start, wtab, word_out, &any_stressed_words, current_alphabet, word_phonemes, sizeof(word_phonemes));
++	int flags = TranslateWord3(tr, word_start, wtab, wtab_remaining, word_out, &any_stressed_words, current_alphabet, word_phonemes, sizeof(word_phonemes));
+ 	if (flags & FLAG_TEXTMODE && word_out) {
+ 		// Ensure that start of word rules match with the replaced text,
+ 		// so that emoji and other characters are pronounced correctly.
+@@ -173,7 +174,7 @@ int TranslateWord(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_o
+ 			// However, dictionary_skipwords value is still needed outside this scope.
+ 			// So we backup and restore it at the end of this scope.
+ 			int skipwords = dictionary_skipwords;
+-			TranslateWord3(tr, word_out, wtab, NULL, &any_stressed_words, current_alphabet, word_phonemes, sizeof(word_phonemes));
++			TranslateWord3(tr, word_out, wtab, wtab_remaining, NULL, &any_stressed_words, current_alphabet, word_phonemes, sizeof(word_phonemes));
+ 
+ 			int n;
+ 			if (first_word) {
+@@ -188,7 +189,7 @@ int TranslateWord(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_o
+ 
+ 			// skip to the next word in a multi-word replacement. Always skip at least one word.
+ 			for (dictionary_skipwords++; dictionary_skipwords > 0; dictionary_skipwords--) {
+-				while (!isspace(*word_out)) ++word_out;
++				while (*word_out && !isspace(*word_out)) ++word_out;
+ 				while (isspace(*word_out))  ++word_out;
+ 			}
+ 			dictionary_skipwords = skipwords;
+@@ -210,6 +211,11 @@ int TranslateWord(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_o
+ 	return flags;
+ }
+ 
++int TranslateWord(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_out)
++{
++	return TranslateWordWithBounds(tr, word_start, wtab, 0, word_out);
++}
++
+ static void SetPlist2(PHONEME_LIST2 *p, unsigned char phcode)
+ {
+ 	p->phcode = phcode;
+@@ -299,7 +305,7 @@ int SetTranslator3(const char *new_language)
+ 	return SetAlternateTranslator(new_language, &translator3, translator3_language);
+ }
+ 
+-static int TranslateWord2(Translator *tr, char *word, WORD_TAB *wtab, int pre_pause)
++static int TranslateWord2(Translator *tr, char *word, WORD_TAB *wtab, int wtab_remaining, int pre_pause)
+ {
+ 	int flags = 0;
+ 	int stress;
+@@ -401,7 +407,7 @@ static int TranslateWord2(Translator *tr, char *word, WORD_TAB *wtab, int pre_pa
+ 		word_copy_len = ix;
+ 
+ 		word_replaced[2] = 0;
+-		flags = TranslateWord(translator, word, wtab, &word_replaced[2]);
++		flags = TranslateWordWithBounds(translator, word, wtab, wtab_remaining, &word_replaced[2]);
+ 
+ 		if (flags & FLAG_SPELLWORD) {
+ 			// re-translate the word as individual letters, separated by spaces
+@@ -409,8 +415,8 @@ static int TranslateWord2(Translator *tr, char *word, WORD_TAB *wtab, int pre_pa
+ 			return flags;
+ 		}
+ 
+-		if ((flags & FLAG_COMBINE) && !(wtab[1].flags & FLAG_PHONEMES)) {
+-			CombineFlag(tr, wtab, word, &flags, p, word_phonemes);
++		if ((flags & FLAG_COMBINE) && (wtab_remaining > 1) && !(wtab[1].flags & FLAG_PHONEMES)) {
++			CombineFlag(tr, wtab, wtab_remaining, word, &flags, p, word_phonemes);
+ 		}
+ 
+ 		if (p[0] == phonSWITCH) {
+@@ -433,9 +439,9 @@ static int TranslateWord2(Translator *tr, char *word, WORD_TAB *wtab, int pre_pa
+ 					if (word_replaced[2] != 0) {
+ 						word_replaced[0] = 0; // byte before the start of the word
+ 						word_replaced[1] = ' ';
+-						flags = TranslateWord(translator2, &word_replaced[1], wtab, NULL);
++						flags = TranslateWordWithBounds(translator2, &word_replaced[1], wtab, wtab_remaining, NULL);
+ 					} else
+-						flags = TranslateWord(translator2, word, wtab, &word_replaced[2]);
++						flags = TranslateWordWithBounds(translator2, word, wtab, wtab_remaining, &word_replaced[2]);
+ 				}
+ 
+ 				if (p[0] != phonSWITCH)
+@@ -1541,8 +1547,9 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
+ 		if (n_digits > 4 && n_digits <= 32) {
+ 			// word is entirely digits, insert commas and break into 3 digit "words"
+ 			int nw = 0;
++			int num_wtab_count;
+ 
+-			number_buf[0] = ' ';
++			number_buf[0] = 0; // where scans backwards stop
+ 			number_buf[1] = ' ';
+ 			number_buf[2] = ' ';
+ 			pn = &number_buf[3];
+@@ -1579,6 +1586,7 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
+ 			}
+ 			pw--;
+ 			memcpy(&num_wtab[nw], &words[ix], sizeof(WORD_TAB)*2); // the original number word, and the word after it
++			num_wtab_count = nw + 2;
+ 
+ 			for (j = 1; j <= nw; j++)
+ 				num_wtab[j].flags &= ~(FLAG_MULTIPLE_SPACES | FLAG_EMBEDDED); // don't use these flags for subsequent parts when splitting a number
+@@ -1588,17 +1596,18 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
+ 			pn[16] = 0;
+ 			nw = 0;
+ 
+-			for (pw = &number_buf[3]; pw < pn;) {
++			for (pw = &number_buf[3]; pw < pn && nw < num_wtab_count;) {
+ 				// keep wflags for each part, for FLAG_HYPHEN_AFTER
+-				dict_flags = TranslateWord2(tr, pw, &num_wtab[nw++], words[ix].pre_pause);
+-				while (*pw++ != ' ')
++				dict_flags = TranslateWord2(tr, pw, &num_wtab[nw], num_wtab_count - nw, words[ix].pre_pause);
++				nw++;
++				while (pw < pn && *pw++ != ' ')
+ 					;
+ 				words[ix].pre_pause = 0;
+ 			}
+ 		} else {
+ 			pre_pause = 0;
+ 
+-			dict_flags = TranslateWord2(tr, word, &words[ix], words[ix].pre_pause);
++			dict_flags = TranslateWord2(tr, word, &words[ix], word_count - ix, words[ix].pre_pause);
+ 
+ 			if (pre_pause > words[ix+1].pre_pause) {
+ 				words[ix+1].pre_pause = pre_pause;
+@@ -1609,10 +1618,10 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
+ 				// redo the word, speaking single letters
+ 				for (pw = word; *pw != ' ';) {
+ 					memset(number_buf, 0, sizeof(number_buf));
+-					memset(number_buf, ' ', 9);
++					memset(number_buf+1, ' ', 9);
+ 					nx = utf8_in(&c_temp, pw);
+-					memcpy(&number_buf[2], pw, nx);
+-					TranslateWord2(tr, &number_buf[2], &words[ix], 0);
++					memcpy(&number_buf[3], pw, nx);
++					TranslateWord2(tr, &number_buf[3], &words[ix], word_count - ix, 0);
+ 					pw += nx;
+ 				}
+ 			}
+@@ -1628,6 +1637,10 @@ void TranslateClauseWithTerminator(Translator *tr, int *tone_out, char **voice_c
+ 		if (dict_flags & FLAG_SKIPWORDS) {
+ 			// dictionary indicates skip next word(s)
+ 			while (dictionary_skipwords > 0) {
++				if (dictionary_skipwords >= word_count - ix) {
++					dictionary_skipwords = 0;
++					break;
++				}
+ 				words[ix+dictionary_skipwords].flags |= FLAG_DELETE_WORD;
+ 				dictionary_skipwords--;
+ 			}
+@@ -1696,7 +1709,7 @@ static int CalcWordLength(int source_index, int charix_top, short int *charix, W
+ 	return k;
+ 	}
+ 
+-static void CombineFlag(Translator *tr, WORD_TAB *wtab, char *word, int *flags, unsigned char *p, char *word_phonemes) {
++static void CombineFlag(Translator *tr, WORD_TAB *wtab, int wtab_remaining, char *word, int *flags, unsigned char *p, char *word_phonemes) {
+ 	// combine a preposition with the following word
+ 
+ 
+@@ -1711,6 +1724,9 @@ static void CombineFlag(Translator *tr, WORD_TAB *wtab, char *word, int *flags,
+ 	bool ok = true;
+ 	int c_word2;
+ 
++	if (wtab_remaining <= 1)
++		ok = false;
++
+ 	utf8_in(&c_word2, p2+1); // first character of the next word;
+ 
+ 	if (!iswalpha(c_word2))
+@@ -1724,7 +1740,7 @@ static void CombineFlag(Translator *tr, WORD_TAB *wtab, char *word, int *flags,
+ 		char ph_buf[N_WORD_PHONEMES];
+ 		strcpy(ph_buf, word_phonemes);
+ 
+-		flags2[0] = TranslateWord(tr, p2+1, wtab+1, NULL);
++		flags2[0] = TranslateWordWithBounds(tr, p2+1, wtab+1, wtab_remaining-1, NULL);
+ 		if ((flags2[0] & FLAG_WAS_UNPRONOUNCABLE) || (word_phonemes[0] == phonSWITCH))
+ 			ok = false;
+ 
+@@ -1733,7 +1749,7 @@ static void CombineFlag(Translator *tr, WORD_TAB *wtab, char *word, int *flags,
+ 			ok = false;
+ 		}
+ 
+-		if ((sylimit & 0x200) && ((wtab+1)->flags & FLAG_LAST_WORD)) {
++		if ((sylimit & 0x200) && (wtab_remaining > 1) && ((wtab+1)->flags & FLAG_LAST_WORD)) {
+ 			// not if the next word is end-of-sentence
+ 			ok = false;
+ 		}
+@@ -1745,11 +1761,11 @@ static void CombineFlag(Translator *tr, WORD_TAB *wtab, char *word, int *flags,
+ 	if (ok) {
+ 		*p2 = '-'; // replace next space by hyphen
+ 		wtab[0].flags &= ~FLAG_ALL_UPPER; // prevent it being considered an abbreviation
+-		*flags = TranslateWord(translator, word, wtab, NULL); // translate the combined word
++		*flags = TranslateWordWithBounds(translator, word, wtab, wtab_remaining, NULL); // translate the combined word
+ 		if ((sylimit > 0) && (CountSyllables(p) > (sylimit & 0x1f))) {
+ 			// revert to separate words
+ 			*p2 = ' ';
+-			*flags = TranslateWord(translator, word, wtab, NULL);
++			*flags = TranslateWordWithBounds(translator, word, wtab, wtab_remaining, NULL);
+ 		} else {
+ 			if (*flags == 0)
+ 				*flags = flags2[0]; // no flags for the combined word, so use flags from the second word eg. lang-hu "nem december 7-e"
+--- a/src/libespeak-ng/translateword.c
++++ b/src/libespeak-ng/translateword.c
+@@ -55,7 +55,7 @@ static int TranslateLetter(Translator *tr, char *word, char *phonemes, int contr
+ static int Unpronouncable(Translator *tr, char *word, int posn);
+ static int Unpronouncable2(Translator *tr, char *word);
+ 
+-int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_out, bool *any_stressed_words, ALPHABET *current_alphabet, char word_phonemes[], size_t size_word_phonemes)
++int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, int wtab_remaining, char *word_out, bool *any_stressed_words, ALPHABET *current_alphabet, char word_phonemes[], size_t size_word_phonemes)
+ {
+ 	// word1 is terminated by space (0x20) character
+ 
+@@ -101,6 +101,7 @@ int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_
+ 	if (wtab == NULL) {
+ 		memset(wtab_null, 0, sizeof(wtab_null));
+ 		wtab = wtab_null;
++		wtab_remaining = 0;
+ 	}
+ 	wflags = wtab->flags;
+ 
+@@ -154,7 +155,7 @@ int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_
+ 			// is there a translation for this keyname ?
+ 			word1--;
+ 			*word1 = '_'; // prefix keyname with '_'
+-			found = LookupDictList(tr, &word1, phonemes, dictionary_flags, 0, wtab);
++			found = LookupDictList(tr, &word1, phonemes, dictionary_flags, 0, wtab, wtab_remaining);
+ 		}
+ 	}
+ 
+@@ -165,14 +166,17 @@ int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_
+ 		spell_word = option_sayas & 0xf; // 2,3,4
+ 	} else {
+ 		if (!found)
+-			found = LookupDictList(tr, &word1, phonemes, dictionary_flags, FLAG_ALLOW_TEXTMODE, wtab);   // the original word
++			found = LookupDictList(tr, &word1, phonemes, dictionary_flags, FLAG_ALLOW_TEXTMODE, wtab, wtab_remaining);   // the original word
+ 
+ 		if ((dictionary_flags[0] & (FLAG_ALLOW_DOT | FLAG_NEEDS_DOT)) && (wordx[1] == '.'))
+ 			wordx[1] = ' '; // remove a Dot after this word
+ 
+ 		if (dictionary_flags[0] & FLAG_TEXTMODE) {
+ 			if (word_out != NULL)
+-				strcpy(word_out, word1);
++				// an abbreviation match (a.b.c) leaves word1 pointing at the
++				// whole joined span, so bound the copy to word_out, which is
++				// &word_replaced[2] in a word_replaced[N_WORD_BYTES+1] buffer
++				strncpy0(word_out, word1, N_WORD_BYTES-1);
+ 
+ 			return dictionary_flags[0];
+ 		} else if ((found == false) && (dictionary_flags[0] & FLAG_SKIPWORDS) && !(dictionary_flags[0] & FLAG_ABBREV)) {
+@@ -221,16 +225,16 @@ int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_
+ 				return 0;
+ 			}
+ 
+-			found = TranslateNumber(tr, word1, phonemes, dictionary_flags, wtab, 0);
++			found = TranslateNumber(tr, word1, phonemes, dictionary_flags, wtab, wtab_remaining, 0);
+ 		}
+ 
+ 		if (!found && ((wflags & FLAG_UPPERS) != FLAG_FIRST_UPPER)) {
+ 			// either all upper or all lower case
+ 
+ 			if ((tr->langopts.numbers & NUM_ROMAN) || ((tr->langopts.numbers & NUM_ROMAN_CAPITALS) && (wflags & FLAG_ALL_UPPER))) {
+-				if ((wflags & FLAG_LAST_WORD) || !(wtab[1].flags & FLAG_NOSPACE)) {
++				if ((wflags & FLAG_LAST_WORD) || (wtab_remaining <= 1) || !(wtab[1].flags & FLAG_NOSPACE)) {
+ 					// don't use Roman number if this word is not separated from the next word (eg. "XLTest")
+-					if ((found = TranslateRoman(tr, word1, phonemes, wtab)) != 0)
++					if ((found = TranslateRoman(tr, word1, phonemes, wtab, wtab_remaining)) != 0)
+ 						dictionary_flags[0] |= FLAG_ABBREV; // prevent emphasis if capitals
+ 				}
+ 			}
+@@ -406,19 +410,23 @@ int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_
+ 					strcpy(prefix_phonemes, phonemes);
+ 
+ 					// look for stress marker or $abbrev
+-					found = LookupDictList(tr, &wordpf, phonemes, dictionary_flags, 0, wtab);
++					found = LookupDictList(tr, &wordpf, phonemes, dictionary_flags, 0, wtab, wtab_remaining);
+ 					if (found)
+ 						strcpy(prefix_phonemes, phonemes);
+ 					if (dictionary_flags[0] & FLAG_ABBREV) {
+ 						prefix_phonemes[0] = 0;
+ 						SpeakIndividualLetters(tr, wordpf, prefix_phonemes, 1, current_alphabet, word_phonemes);
+ 					}
+-				} else
+-					strcat(prefix_phonemes, end_phonemes);
++				} else {
++					// this loop runs up to 50 times, so truncate rather than
++					// overflow prefix_phonemes
++					size_t len = strlen(prefix_phonemes);
++					snprintf(prefix_phonemes + len, sizeof(prefix_phonemes) - len, "%s", end_phonemes);
++				}
+ 				end_phonemes[0] = 0;
+ 
+ 				end_type = 0;
+-				found = LookupDictList(tr, &wordx, phonemes, dictionary_flags2, SUFX_P, wtab); // without prefix
++				found = LookupDictList(tr, &wordx, phonemes, dictionary_flags2, SUFX_P, wtab, wtab_remaining); // without prefix
+ 				if (dictionary_flags[0] == 0) {
+ 					dictionary_flags[0] = dictionary_flags2[0];
+ 					dictionary_flags[1] = dictionary_flags2[1];
+@@ -451,7 +459,7 @@ int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_
+ 					if (prefix_phonemes[0] != 0) {
+ 						// lookup the stem without the prefix removed
+ 						wordx[-1] = c_temp;
+-						found = LookupDictList(tr, &word1, phonemes, dictionary_flags2, end_flags, wtab);  // include prefix, but not suffix
++						found = LookupDictList(tr, &word1, phonemes, dictionary_flags2, end_flags, wtab, wtab_remaining);  // include prefix, but not suffix
+ 						wordx[-1] = ' ';
+ 						if (phonemes[0] == phonSWITCH) {
+ 							// change to another language in order to translate this word
+@@ -470,7 +478,7 @@ int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_
+ 							prefix_flags = 1;
+ 					}
+ 					if (found == false) {
+-						found = LookupDictList(tr, &wordx, phonemes, dictionary_flags2, end_flags, wtab);  // without prefix and suffix
++						found = LookupDictList(tr, &wordx, phonemes, dictionary_flags2, end_flags, wtab, wtab_remaining);  // without prefix and suffix
+ 						if (phonemes[0] == phonSWITCH) {
+ 							// change to another language in order to translate this word
+ 							memcpy(wordx, word_copy, strlen(word_copy));
+@@ -497,7 +505,10 @@ int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_
+ 								// allow more suffixes before this suffix
+ 								strcpy(end_phonemes2, end_phonemes);
+ 								end_type = TranslateRules(tr, wordx, phonemes, N_WORD_PHONEMES, end_phonemes, wflags, dictionary_flags);
+-								strcat(end_phonemes, end_phonemes2); // add the phonemes for the previous suffixes after this one
++								// add the phonemes for the previous suffixes after this one.
++								// A word can carry any number of suffixes (e.g. "s's's'..."), so
++								// truncate rather than overflow end_phonemes.
++								strncat(end_phonemes, end_phonemes2, N_WORD_PHONEMES - strlen(end_phonemes) - 1);
+ 
+ 								if ((end_type != 0) && !(end_type & SUFX_P)) {
+ 									// there is another suffix
+@@ -602,7 +613,7 @@ int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_
+ 
+ 		if (wflags & FLAG_EMPHASIZED)
+ 			dictionary_flags[0] |= FLAG_PAUSE1; // precede by short pause
+-	} else if (wtab[dictionary_skipwords].flags & FLAG_LAST_WORD) {
++	} else if ((dictionary_skipwords < wtab_remaining) && (wtab[dictionary_skipwords].flags & FLAG_LAST_WORD)) {
+ 		// the word has attribute to stress or unstress when at end of clause
+ 		if (dictionary_flags[0] & (FLAG_STRESS_END | FLAG_STRESS_END2))
+ 			ChangeWordStress(tr, word_phonemes, 4);
+@@ -799,10 +810,10 @@ static int TranslateLetter(Translator *tr, char *word, char *phonemes, int contr
+ 	int al_flags;
+ 	int number;
+ 	int phontab_1;
+-	char capital[30];
+-	char ph_buf[80];
+-	char ph_buf2[80];
+-	char ph_alphabet[80];
++	char capital[N_PHONEME_BYTES];
++	char ph_buf[1024]; // LookupLetter writes up to 76 for each of 8 digits
++	char ph_buf2[2048];
++	char ph_alphabet[N_PHONEME_BYTES];
+ 	char hexbuf[12];
+ 	static const char pause_string[] = { phonPAUSE, 0 };
+ 
+@@ -1073,6 +1084,9 @@ static int CheckDottedAbbrev(char *word1)
+ 		if (ok == 0)
+ 			break;
+ 
++		if ((nbytes <= 0) || ((size_t)nbytes > sizeof(word_buf) - (size_t)(wbuf - word_buf)))
++			return 0;
++
+ 		for (ix = 0; ix < nbytes; ix++)
+ 			*wbuf++ = word[ix];
+ 
+--- a/src/libespeak-ng/translateword.h
++++ b/src/libespeak-ng/translateword.h
+@@ -30,7 +30,7 @@ extern "C"
+ {
+ #endif
+ 
+-int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, char *word_out, bool *any_stressed_words, ALPHABET *current_alphabet, char word_phonemes[], size_t size_word_phonemes);
++int TranslateWord3(Translator *tr, char *word_start, WORD_TAB *wtab, int wtab_remaining, char *word_out, bool *any_stressed_words, ALPHABET *current_alphabet, char word_phonemes[], size_t size_word_phonemes);
+ 
+ #ifdef __cplusplus
+ }
+--- a/src/libespeak-ng/wavegen.c
++++ b/src/libespeak-ng/wavegen.c
+@@ -471,6 +471,21 @@ static void WavegenSetEcho(void)
+ 	general_amplitude = ((general_amplitude * (500-amp))/500);
+ }
+ 
++// Look up the peak shape at a distance of delta from the peak centre. width is
++// the (Hz<<16) width of that side of the peak; the table spans PEAKSHAPEW steps of it.
++static int PeakShape(int delta, int width)
++{
++	int ix;
++
++	width >>= 8;
++	if (width < 1)
++		width = 1;
++	ix = delta / width;
++	if (ix > PEAKSHAPEW)
++		ix = PEAKSHAPEW;
++	return pk_shape[ix];
++}
++
+ int PeaksToHarmspect(wavegen_peaks_t *peaks, int pitch, int *htab, int control)
+ {
+ 	if (wvoice == NULL)
+@@ -518,9 +533,9 @@ int PeaksToHarmspect(wavegen_peaks_t *peaks, int pitch, int *htab, int control)
+ 		if (h <= 0) h = 1;
+ 
+ 		for (f = pitch*h; f < fp; f += pitch)
+-			htab[h++] += pk_shape[(fp-f)/(p->left>>8)] * p->height;
++			htab[h++] += PeakShape(fp-f, p->left) * p->height;
+ 		for (; f < fhi; f += pitch)
+-			htab[h++] += pk_shape[(f-fp)/(p->right>>8)] * p->height;
++			htab[h++] += PeakShape(f-fp, p->right) * p->height;
+ 	}
+ 
+ 	int y;

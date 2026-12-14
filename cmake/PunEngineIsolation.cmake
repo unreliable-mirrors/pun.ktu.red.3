@@ -2,22 +2,26 @@
 # Copyright (C) 2026 unreliable-mirrors
 
 # Enforces ADR 0001/0002: the engine is plain C++20. It must not link or
-# include JUCE, nor anything from platform/ or app/.
+# include JUCE, nor anything from platform/, app/ or speech/ (ADR 0374).
 #
 # pun_check_engine_isolation(<target>) walks the target's link closure
 # (LINK_LIBRARIES and INTERFACE_LINK_LIBRARIES, recursively) and the include
 # directories of every target in it, and stops the configure with an error if
-# it finds JUCE, platform/ or app/. A second, compile-time guard lives in
+# it finds JUCE, platform/, app/, speech/ or eSpeak NG. A second, compile-time guard lives in
 # engine/src/isolation_check.cpp and tests/fast/engine_isolation_test.cpp
-# (#error if a JUCE or platform header is reachable).
+# (#error if a JUCE, platform or speech header is reachable).
 
 function(pun_check_engine_isolation root)
-    set(forbidden_targets platform app juce_modules)
+    set(forbidden_targets platform app juce_modules speech pun::speech espeak_ng espeak_ng_files)
     set(forbidden_dirs
         "${PROJECT_SOURCE_DIR}/platform"
-        "${PROJECT_SOURCE_DIR}/app")
+        "${PROJECT_SOURCE_DIR}/app"
+        "${PROJECT_SOURCE_DIR}/speech")
     if(DEFINED juce_SOURCE_DIR)
         list(APPEND forbidden_dirs "${juce_SOURCE_DIR}")
+    endif()
+    if(DEFINED espeak-ng_SOURCE_DIR)
+        list(APPEND forbidden_dirs "${espeak-ng_SOURCE_DIR}")
     endif()
 
     set(queue ${root})
@@ -46,7 +50,7 @@ function(pun_check_engine_isolation root)
                 if(lib IN_LIST forbidden_targets OR lib_lower MATCHES "juce")
                     message(FATAL_ERROR
                         "'${root}' must not depend on '${lib}' (found via '${current}'). "
-                        "The engine is JUCE-free and never depends on platform/ or app/ (ADR 0001, 0002).")
+                        "The engine is JUCE-free and never depends on platform/, app/ or speech/ (ADR 0001, 0002, 0374).")
                 endif()
                 list(APPEND queue "${lib}")
             endforeach()
@@ -72,12 +76,12 @@ function(pun_check_engine_isolation root)
                 if(bad)
                     message(FATAL_ERROR
                         "'${root}' must not see include directory '${dir}' (on '${current}', ${prop}). "
-                        "The engine is JUCE-free and never includes platform/ or app/ (ADR 0001, 0002).")
+                        "The engine is JUCE-free and never includes platform/, app/ or speech/ (ADR 0001, 0002, 0374).")
                 endif()
             endforeach()
         endforeach()
     endwhile()
 
     list(LENGTH seen count)
-    message(STATUS "Engine isolation check passed (${count} target(s) in '${root}' link closure, no JUCE/platform/app).")
+    message(STATUS "Engine isolation check passed (${count} target(s) in '${root}' link closure, no JUCE/platform/app/speech).")
 endfunction()

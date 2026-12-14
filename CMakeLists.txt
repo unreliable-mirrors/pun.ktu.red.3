@@ -45,6 +45,14 @@ if(PUN_ANDROID)
     add_compile_options(-fsigned-char)
 endif()
 
+# speech/ (issue #347, ADR 0374): not on Android yet. Its build runs a tool
+# made from eSpeak NG's sources, and a cross build would need that tool built
+# for the host first.
+set(PUN_BUILD_SPEECH OFF)
+if(PUN_BUILD_APP AND NOT PUN_ANDROID)
+    set(PUN_BUILD_SPEECH ON)
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(PunTargetDefaults)
 include(PunSanitizers)
@@ -57,6 +65,9 @@ add_subdirectory(engine)
 
 if(PUN_BUILD_APP)
     add_subdirectory(platform)
+    if(PUN_BUILD_SPEECH)
+        add_subdirectory(speech)
+    endif()
     add_subdirectory(app)
 endif()
 
@@ -70,6 +81,7 @@ if(PUN_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-# ADR 0001/0002: app -> platform -> engine, and the engine never sees JUCE.
+# ADR 0001/0002: app -> platform -> engine, and the engine never sees JUCE,
+# nor speech (ADR 0374).
 # Runs after every target exists; fails the configure if the rule is broken.
 pun_check_engine_isolation(engine)

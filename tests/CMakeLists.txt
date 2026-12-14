@@ -302,6 +302,23 @@ if(TARGET platform)
     pun_discover_tests(tests_platform_fast fast SPLIT_RT_GUARD)
 endif()
 
+# Speech (issue #347, ADR 0374): links speech, which the engine isolation check
+# keeps out of tests_fast. Same "fast" label and test-name prefix.
+if(TARGET speech)
+    add_executable(tests_speech_fast
+        fast/speech_test.cpp
+        fast/speech_syllables_test.cpp)
+    target_link_libraries(tests_speech_fast PRIVATE speech Catch2::Catch2WithMain)
+    # syllables.hpp, the split without the voice.
+    target_include_directories(tests_speech_fast PRIVATE "${PROJECT_SOURCE_DIR}/speech/src")
+    pun_target_defaults(tests_speech_fast)
+    pun_precompile_tests(tests_speech_fast)
+    catch_discover_tests(tests_speech_fast
+        TEST_PREFIX "fast."
+        PROPERTIES LABELS fast
+        DISCOVERY_MODE PRE_TEST)
+endif()
+
 # UI model tests (issue #76): the frame layout, the switcher and the view
 # model (app/model). ui_model is JUCE-free but lives under app/, which the
 # engine isolation check keeps out of tests_fast, so it has its own
