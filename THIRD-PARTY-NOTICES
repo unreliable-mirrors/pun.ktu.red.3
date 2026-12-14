@@ -666,9 +666,9 @@ Copyright (C) 2012-2018 Reece H. Dunn
 Copyright (C) 2018-2022 Juho Hiltunen
 and the authors of its phoneme tables and dictionaries.
 
-The voice that speaks typed words: eSpeak NG's synthesiser, phoneme tables and
-the dictionaries of about fifty languages, compiled into the program. It is
-free software: you can redistribute it and/or modify it under the terms of the
+The voice that speaks typed words: eSpeak NG's synthesiser, phoneme tables, the
+dictionaries of about fifty languages and seven of its voice variants (their echo
+removed), compiled into the program. It is free software: you can redistribute it and/or modify it under the terms of the
 GNU General Public License as published by the Free Software Foundation,
 either version 3 of the License, or (at your option) any later version. It is
 distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
