@@ -2,33 +2,44 @@
 # Copyright (C) 2026 unreliable-mirrors
 
 # Tests the Windows installer (scripts\make-msi.ps1; issues #308 and #311,
-# ADR 0352 and 0353) by really installing and uninstalling it, so it runs on
-# GitHub's own runners only, never on a person's PC: it stops anywhere else.
+# ADR 0352 and 0353; #343, ADR 0371) by really installing and uninstalling it,
+# so it runs on GitHub's own runners only, never on a person's PC: it stops
+# anywhere else. With -TablesOnly it installs nothing: it only makes an MSI and
+# reads its tables, so that runs anywhere.
 # CI's Windows job runs:
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msi.ps1 -Exe <the built exe> -Logs <folder>
 #
 # -Exe   the real app, installed and started too; without it, dummies only
 # -Logs  where msiexec's logs and the screenshots go (CI keeps them on failure)
+# -TablesOnly  make an MSI (of -Exe, or of a dummy) and check what's in it
+# -Msi   with -TablesOnly: check this MSI instead of making one
 #
 # The dummies are tiny windowed programs that all have the same file version,
 # so each test also shows that the new exe lands whatever its version says.
 
 param(
     [string]$Exe = '',
-    [string]$Logs = (Join-Path ([IO.Path]::GetTempPath()) 'pun-msi-logs')
+    [string]$Logs = (Join-Path ([IO.Path]::GetTempPath()) 'pun-msi-logs'),
+    [switch]$TablesOnly,
+    [string]$Msi = ''
 )
 
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-    Write-Host "test-msi.ps1 installs and uninstalls the app: it runs on GitHub's own runners only."
+if ($Msi -and -not $TablesOnly) { throw '-Msi goes with -TablesOnly' }
+if (-not $TablesOnly -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted')) {
+    Write-Host "test-msi.ps1 installs and uninstalls the app: it runs on GitHub's own runners only. (-TablesOnly installs nothing.)"
     exit 2
 }
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-$work = Join-Path $env:PUBLIC 'pun-msi-test' # where the second user can read it
-New-Item -ItemType Directory -Force $work, $Logs | Out-Null
-$Logs = (Resolve-Path $Logs).Path
+if ($TablesOnly) { $work = Join-Path ([IO.Path]::GetTempPath()) ('pun-msi-tables-' + [guid]::NewGuid().ToString('N')) }
+else {
+    $work = Join-Path $env:PUBLIC 'pun-msi-test' # where the second user can read it
+    New-Item -ItemType Directory -Force $Logs | Out-Null
+    $Logs = (Resolve-Path $Logs).Path
+}
+New-Item -ItemType Directory -Force $work | Out-Null
 
 $programs = Join-Path $env:LOCALAPPDATA 'Programs'
 $appDir = Join-Path $programs 'pun.ktu.red.3'
@@ -36,13 +47,46 @@ $appExe = Join-Path $appDir 'pun.ktu.red.3.exe'
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'pun.ktu.red.3.lnk'
 $settings = Join-Path $env:APPDATA 'pun.ktu.red.3\test-msi-settings.xml'
 $note = Join-Path $appDir 'my own file.txt'
+$classes = 'HKCU:\Software\Classes'
+$setType = 'pun.ktu.red.3.set' # what a .punk3 is to Windows (its ProgID)
+$rival = '' # another program's ProgID that is the default for .punk3
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type -TypeDefinition @'
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+// Counts the shell's "file types changed" messages, which make Explorer read the
+// types and their icons again.
+public class TypesChanged : System.Windows.Forms.NativeWindow {
+    [StructLayout(LayoutKind.Sequential)] struct Entry { public IntPtr Folder; [MarshalAs(UnmanagedType.Bool)] public bool Below; }
+    [DllImport("shell32.dll")] static extern uint SHChangeNotifyRegister(IntPtr w, int sources, int events, uint message, int n, ref Entry e);
+    [DllImport("shell32.dll")] static extern IntPtr SHChangeNotification_Lock(IntPtr change, uint pid, out IntPtr items, out int what);
+    [DllImport("shell32.dll")] static extern bool SHChangeNotification_Unlock(IntPtr l);
+    public static volatile int Count;
+    public static volatile bool Listening;
+    public static void Listen() {
+        var t = new System.Threading.Thread(() => {
+            var w = new TypesChanged();
+            w.CreateHandle(new System.Windows.Forms.CreateParams());
+            var all = new Entry { Below = true };
+            Listening = SHChangeNotifyRegister(w.Handle, 0x8002, 0x08000000, 0x8001, 1, ref all) != 0; // SHCNE_ASSOCCHANGED
+            System.Windows.Forms.Application.Run();
+        });
+        t.SetApartmentState(System.Threading.ApartmentState.STA);
+        t.IsBackground = true;
+        t.Start();
+    }
+    protected override void WndProc(ref System.Windows.Forms.Message m) {
+        if (m.Msg == 0x8001) {
+            IntPtr items; int what;
+            var l = SHChangeNotification_Lock(m.WParam, (uint)m.LParam.ToInt64(), out items, out what);
+            if (l != IntPtr.Zero) { if ((what & 0x08000000) != 0) Count++; SHChangeNotification_Unlock(l); }
+        }
+        base.WndProc(ref m);
+    }
+}
 public static class Win {
     delegate bool EnumProc(IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
@@ -55,6 +99,14 @@ public static class Win {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr w, uint m, IntPtr a, StringBuilder s, uint f, uint ms, out IntPtr r);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint PrivateExtractIconsW(string file, int index, int w, int h, IntPtr[] icons, uint[] ids, uint n, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool PostMessageW(IntPtr w, uint m, IntPtr a, IntPtr b);
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] static extern int AssocQueryStringW(int flags, int what, string type, string verb, StringBuilder s, ref int n);
+    // What Explorer uses for a file type: 1 the open command, 3 its name, 15 its icon.
+    public static string Assoc(string type, int what) {
+        int n = 2048;
+        var s = new StringBuilder(n);
+        int r = AssocQueryStringW(0, what, type, null, s, ref n);
+        return r == 0 ? s.ToString() : "nothing (0x" + r.ToString("x8") + ")";
+    }
     static string Class(IntPtr w) { var s = new StringBuilder(256); GetClassName(w, s, 256); return s.ToString(); }
     static bool IsEdit(IntPtr w) { return Class(w).ToLowerInvariant().Contains("edit"); }
     static string Text(IntPtr w) {
@@ -226,6 +278,7 @@ function Test-Installed([string]$from, [string]$version) {
     Assert ($shown -and (Get-Hash $shown) -eq (Get-Hash (Join-Path $root 'assets\icon\pun.ktu.red.3.ico'))) "Windows' list of apps has our icon: $shown"
     $stored = (Get-ItemProperty 'HKCU:\Software\unreliable-mirrors\pun.ktu.red.3').InstallFolder
     Assert ($stored -eq "$appDir\") "the registry has $stored"
+    Test-SetType
 }
 # The exe's icon (ADR 0355), at each size, is the drawn image, pixel by pixel.
 function Test-Icon([string]$exe) {
@@ -245,7 +298,45 @@ function Test-Icon([string]$exe) {
         Assert ($got.Width -eq $size -and $different -eq 0) "its $size px image is A-$size.png ($different pixels differ)"
     }
 }
+# The default value of a key; nothing without the key.
+function Get-Default([string]$key) { $k = Get-Item -LiteralPath $key -ErrorAction SilentlyContinue; if ($k) { $k.GetValue('') } }
+# The programs for .punk3.
+function Get-Candidate { $k = Get-Item "$classes\.punk3\OpenWithProgids" -ErrorAction SilentlyContinue; if ($k) { $k.GetValueNames() } }
+# A .punk3 is ours (ADR 0371), and its default is nobody's or the other program's.
+function Test-SetType {
+    $open = "`"$appExe`" `"%1`""
+    Assert ((Get-Default "$classes\$setType") -eq 'pun.ktu.red/3 set') 'a .punk3 is a pun.ktu.red/3 set'
+    $got = Get-Default "$classes\$setType\shell\open\command"
+    Assert ($got -eq $open) "opened by $got"
+    $got = Get-Default "$classes\$setType\DefaultIcon"
+    Assert ($got -eq "$appExe,0") "its icon: $got"
+    Assert (@(Get-Candidate) -contains $setType) 'the app is one of the programs for .punk3'
+    Assert ([string](Get-Default "$classes\.punk3") -eq $rival) "the default for .punk3 is '$rival'"
+    Assert (-not (Test-Path "$classes\.punset")) 'nothing for .punset'
+    if ($rival) { return }
+    Assert ([Win]::Assoc('.punk3', 1) -eq $open) "Windows opens a .punk3 with $([Win]::Assoc('.punk3', 1))"
+    Assert ([Win]::Assoc('.punk3', 3) -eq 'pun.ktu.red/3 set') "calls it $([Win]::Assoc('.punk3', 3))"
+    Assert ([Win]::Assoc('.punk3', 15) -eq "$appExe,0") "and shows the icon $([Win]::Assoc('.punk3', 15))"
+}
+# A double click on a set (with a dummy installed: it shows what it got).
+function Test-DoubleClick([string]$tag) {
+    $set = Join-Path $work 'my set.punk3'
+    Set-Content $set 'a set'
+    Start-Process $set
+    $want = "dummy $tag [$set]"
+    for ($i = 0; $i -lt 150; $i++) {
+        $p = Get-Process pun.ktu.red.3 -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq $want }
+        if ($p) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (-not $p) { Save-Screen 'double-click' }
+    Assert $p "a double click on a set starts the app with it: $want"
+    Stop-App $p
+}
 function Test-Uninstalled {
+    Assert (-not (Test-Path "$classes\$setType")) 'the file type is gone'
+    if ($rival) { Assert ((Get-Default "$classes\.punk3") -eq $rival -and (@(Get-Candidate) -join ', ') -eq $rival) "the other program still has .punk3" }
+    else { Assert (-not (Test-Path "$classes\.punk3")) 'nothing is left for .punk3' }
     Assert ((Get-Product).Count -eq 0) 'nothing is installed'
     Assert (-not (Test-Path -LiteralPath $appExe)) 'the exe is gone'
     Assert (-not (Test-Path -LiteralPath $link)) 'the shortcut is gone'
@@ -261,8 +352,8 @@ function New-Version([string]$tag, [string]$version, [string]$exe = '') {
     else {
         Add-Type -OutputType WindowsApplication -OutputAssembly $target -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
 [assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
-public static class Dummy_$tag { public static void Main() {
-    System.Windows.Forms.Application.Run(new System.Windows.Forms.Form { Text = "dummy $tag" }); } }
+public static class Dummy_$tag { public static void Main(string[] args) {
+    System.Windows.Forms.Application.Run(new System.Windows.Forms.Form { Text = "dummy $tag" + (args.Length > 0 ? " [" + string.Join("|", args) + "]" : "") }); } }
 "@
     }
     foreach ($f in @('LICENSE', 'THIRD-PARTY-NOTICES', 'CONTENT-LICENSE')) { Copy-Item (Join-Path $root $f) $dir }
@@ -270,6 +361,67 @@ public static class Dummy_$tag { public static void Main() {
     $msi = Join-Path $work "$tag.msi"
     & (Join-Path $PSScriptRoot 'make-msi.ps1') -Version $version -Files $dir -Out $msi
     [pscustomobject]@{ Dir = $dir; Msi = "`"$msi`""; Path = $msi; Version = $version }
+}
+
+# The rows of a query, each an array of strings.
+function Get-Row($db, [string]$sql, [int]$columns) {
+    $view = Use-Com $db InvokeMethod OpenView @($sql)
+    [void](Use-Com $view InvokeMethod Execute)
+    while ($r = Use-Com $view InvokeMethod Fetch) {
+        , @(1..$columns | ForEach-Object { Use-Com $r GetProperty StringData @($_) })
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($r)
+    }
+    [void](Use-Com $view InvokeMethod Close)
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+}
+# What's in an MSI, opened read-only; returns its upgrade code.
+function Test-Tables([string]$path) {
+    Write-Host "In ${path}: for the user, no elevation"
+    $db = Use-Com $installer InvokeMethod OpenDatabase @($path, 0)
+    $summary = Use-Com $db GetProperty SummaryInformation @(0)
+    $word = Use-Com $summary GetProperty Property @(15)
+    $template = Use-Com $summary GetProperty Property @(7)
+    Assert (($word -band 8) -eq 8) "the no-elevation bit is set (Word Count $word)"
+    Assert ($template -eq 'x64;1033') "the template is $template"
+    $properties = @{}
+    foreach ($r in Get-Row $db 'SELECT `Property`, `Value` FROM `Property`' 2) { $properties[$r[0]] = $r[1] }
+    Assert (-not $properties.ContainsKey('ALLUSERS') -and -not $properties.ContainsKey('MSIINSTALLPERUSER')) 'no ALLUSERS'
+    Assert ($properties.MSIRESTARTMANAGERCONTROL -eq 'Disable' -and $properties.REBOOT -eq 'ReallySuppress') 'it closes no app and never restarts Windows'
+
+    # Root 1 is HKCU; a key, its value's name (empty: the default) and the value.
+    $own = 'Software\unreliable-mirrors\pun.ktu.red.3'
+    $type = "Software\Classes\$setType"
+    $expected = @(
+        "1 | $own | InstalledVersion | [ProductVersion]"
+        "1 | $own | InstallFolder | [APPDIR]"
+        "1 | $type | * | " # goes whole on uninstall
+        "1 | $type |  | pun.ktu.red/3 set"
+        "1 | $type\DefaultIcon |  | [#app.exe],0"
+        "1 | $type\shell\open\command |  | `"[#app.exe]`" `"%1`""
+        "1 | Software\Classes\.punk3\OpenWithProgids | $setType | "
+    )
+    $rows = @(Get-Row $db 'SELECT `Root`, `Key`, `Name`, `Value`, `Component_` FROM `Registry`' 5)
+    $got = @($rows | ForEach-Object { $_[0..3] -join ' | ' })
+    foreach ($line in $expected) { Assert ($got -ccontains $line) "the registry entry $line" }
+    Assert ($got.Count -eq $expected.Count) "and no others ($($got.Count))"
+    Assert (-not @($rows | Where-Object { $_[4] -ne 'App' })) 'they come and go with the app'
+    $file = @(Get-Row $db 'SELECT `File`, `Component_`, `FileName` FROM `File`' 3 | Where-Object { $_[0] -eq 'app.exe' })
+    Assert ($file.Count -eq 1 -and $file[0][1] -eq 'App' -and $file[0][2] -like '*|pun.ktu.red.3.exe') '[#app.exe] is the exe, where it gets installed'
+    $at = @{}
+    foreach ($r in Get-Row $db 'SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`' 2) { $at[$r[0]] = [int]$r[1] }
+    Assert ($at.RemoveExistingProducts -lt $at.RemoveRegistryValues -and $at.RemoveRegistryValues -lt $at.WriteRegistryValues) "an upgrade removes the old version's entries, then writes its own"
+    foreach ($o in @($summary, $db)) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($o) }
+    $properties.UpgradeCode
+}
+
+if ($TablesOnly) {
+    try {
+        if (-not $Msi) { $Msi = (New-Version 'tables' '1.0.0' $Exe).Path }
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        [void](Test-Tables (Resolve-Path -LiteralPath $Msi).Path)
+        Write-Host 'The tables are right. Nothing was installed.'
+    } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    exit 0
 }
 
 $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -282,25 +434,9 @@ try {
     $f = New-Version 'f' '1.1.0'
     $realArguments = if ($Exe) { '--no-opengl' } else { '' }
 
-    Write-Host 'In the MSI: for the user, no elevation'
     $installer = New-Object -ComObject WindowsInstaller.Installer
-    $db = Use-Com $installer InvokeMethod OpenDatabase @($e.Path, 0)
-    $summary = Use-Com $db GetProperty SummaryInformation @(0)
-    $word = Use-Com $summary GetProperty Property @(15)
-    $template = Use-Com $summary GetProperty Property @(7)
-    Assert (($word -band 8) -eq 8) "the no-elevation bit is set (Word Count $word)"
-    Assert ($template -eq 'x64;1033') "the template is $template"
-    $properties = @{}
-    $view = Use-Com $db InvokeMethod OpenView @('SELECT `Property`, `Value` FROM `Property`')
-    [void](Use-Com $view InvokeMethod Execute)
-    while ($r = Use-Com $view InvokeMethod Fetch) {
-        $key, $value = 1, 2 | ForEach-Object { Use-Com $r GetProperty StringData @($_) }
-        $properties[$key] = $value
-    }
-    Assert (-not $properties.ContainsKey('ALLUSERS') -and -not $properties.ContainsKey('MSIINSTALLPERUSER')) 'no ALLUSERS'
-    Assert ($properties.MSIRESTARTMANAGERCONTROL -eq 'Disable' -and $properties.REBOOT -eq 'ReallySuppress') 'it closes no app and never restarts Windows'
-    $upgradeCode = $properties.UpgradeCode
-    foreach ($o in @($view, $summary, $db)) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($o) }
+    $upgradeCode = Test-Tables $e.Path
+    [TypesChanged]::Listen()
 
     New-Item -ItemType Directory -Force (Split-Path $settings), $programs | Out-Null
     Set-Content $settings '<mine/>'
@@ -309,15 +445,23 @@ try {
     Invoke-Msi 'ALLUSERS is refused' "/i $($a.Msi) /qn ALLUSERS=1" 1603
     Assert (-not (Test-Path $appDir)) 'nothing was installed'
 
+    Assert ([TypesChanged]::Listening) 'listening for the shell''s messages'
+    $told = [TypesChanged]::Count
     Invoke-Msi 'Install' "/i $($a.Msi) /qn"
     Test-Installed $a.Dir '1.0.1'
+    Start-Sleep 2
+    # Only told, not asserted: it depends on the shell running here.
+    Write-Host "  Windows Installer told the shell that file types changed: $([TypesChanged]::Count - $told) time(s); Explorer runs: $([bool](Get-Process explorer -ErrorAction SilentlyContinue))"
+    Test-DoubleClick 'a'
     $names = (Get-ChildItem $appDir | Sort-Object Name | ForEach-Object Name) -join ', '
     Assert ($names -eq 'CONTENT-LICENSE.txt, LICENSE.txt, pun.ktu.red.3.exe, SOURCE.txt, THIRD-PARTY-NOTICES.txt') "in ${appDir}: $names"
     Assert (Test-Path -LiteralPath $link) "the Start menu has $link"
     Set-Content $note 'mine'
 
-    # The first MSI (#308) didn't store its folder: the usual one, then.
+    # The first MSI (#308) didn't store its folder: the usual one, then. Those up
+    # to 3.0.2 had no file type.
     Remove-ItemProperty 'HKCU:\Software\unreliable-mirrors\pun.ktu.red.3' InstallFolder
+    Remove-Item "$classes\$setType", "$classes\.punk3" -Recurse
     Invoke-Msi 'Upgrade' "/i $($b.Msi) /qn"
     Test-Installed $b.Dir '1.0.2'
     Invoke-Msi 'Same version, another build' "/i $($c.Msi) /qn"
@@ -325,6 +469,7 @@ try {
 
     Set-Content $appExe 'broken'
     Remove-Item (Join-Path $appDir 'LICENSE.txt'), $link
+    Remove-Item "$classes\$setType" -Recurse
     Invoke-Msi 'The very same MSI again' "/i $($c.Msi) /qn"
     Test-Installed $c.Dir '1.0.2'
     Assert ((Test-Path (Join-Path $appDir 'LICENSE.txt')) -and (Test-Path -LiteralPath $link)) 'what was missing is back'
@@ -384,9 +529,19 @@ try {
     Assert ((Get-ChildItem $appDir | ForEach-Object Name) -eq 'my own file.txt') "only the user's own file is left in the folder"
 
     Remove-Item $note
+    Write-Host 'Another program is the default for .punk3'
+    $rival = 'other.program'
+    New-Item -Force "$classes\.punk3\OpenWithProgids" | Out-Null
+    Set-Item "$classes\.punk3" $rival
+    Set-ItemProperty "$classes\.punk3\OpenWithProgids" $rival ''
     Invoke-Msi 'Install again' "/i $($a.Msi) /qn"
-    Invoke-Msi 'Uninstall' "/x $($a.Msi) /qn"
+    Test-Installed $a.Dir '1.0.1'
+    Invoke-Msi 'An upgrade beside the other program' "/i $($b.Msi) /qn"
+    Test-Installed $b.Dir '1.0.2'
+    Invoke-Msi 'Uninstall' "/x $($b.Msi) /qn"
     Test-Uninstalled
+    Remove-Item "$classes\.punk3" -Recurse
+    $rival = ''
     Assert (-not (Test-Path $appDir)) 'the empty folder is gone'
     Assert (Test-Path $programs) "the Programs folder isn't"
 

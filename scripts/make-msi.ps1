@@ -25,16 +25,22 @@
 #   the next version goes there too; if it changes, the old one is cleared.
 # - Windows' list of apps shows the app's icon (ADR 0355), the .ico in
 #   assets\icon; the shortcut shows the exe's own.
+# - A double click on a .punk3 opens it (ADR 0371): "pun.ktu.red/3 set",
+#   with the exe's icon, under HKCU\Software\Classes. The app is only added to
+#   the programs for .punk3 (OpenWithProgids); as the only one, Windows uses it.
+#   A default the player chose, or another program's, stays. Not .punset, the
+#   name from before the first release: the app still opens those itself.
 # - Every build is its own product with the same upgrade code: it replaces an
 #   older or equal version, and refuses to replace a newer one.
 # - It never closes a running app and never restarts Windows. With its window
 #   (a double click) it asks to close the app and try again. Silent (/qn), the
 #   new version goes in while the running app plays on from the old exe, set
 #   aside by Windows and deleted at the next restart.
-# - Uninstalling removes these files, the shortcut and two registry values;
-#   the folder only if it's empty. Settings, sounds, packs and sets stay.
+# - Uninstalling removes these files, the shortcut and our registry
+#   entries; the folder only if it's empty. Settings, sounds, packs and sets stay.
 #
-# Tested by scripts\test-msi.ps1, on GitHub's runner only.
+# Tested by scripts\test-msi.ps1: installing, on GitHub's runner only; with
+# -TablesOnly it just reads an MSI, anywhere.
 
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -76,6 +82,8 @@ while (made.length) { try { files.DeleteFolder(made.pop()); } catch (e) { } }
 Session.Property("FolderNo") = no;
 '@
 $key = 'Software\unreliable-mirrors\pun.ktu.red.3'
+$classes = 'Software\Classes'
+$setType = 'pun.ktu.red.3.set' # the ProgID; never change it: a default chosen in Windows names it
 
 if ($Version -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$' -or
     [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255 -or [int]$Matches[3] -gt 65535) {
@@ -206,6 +214,13 @@ try {
     Add-Table 'Registry' 1 @('Registry CHAR(72) NOT NULL', 'Root SHORT NOT NULL', 'Key CHAR(255) NOT NULL LOCALIZABLE', 'Name CHAR(255) LOCALIZABLE', 'Value LONGCHAR LOCALIZABLE', 'Component_ CHAR(72) NOT NULL') @(
         , @('KeyPath', 1, $key, 'InstalledVersion', '[ProductVersion]', 'App') # HKCU
         , @('Folder', 1, $key, 'InstallFolder', '[APPDIR]', 'App')
+        # .punk3 files. "*": the key goes whole on uninstall.
+        , @('SetType', 1, "$classes\$setType", '*', $null, 'App')
+        , @('SetName', 1, "$classes\$setType", $null, "$name set", 'App')
+        , @('SetIcon', 1, "$classes\$setType\DefaultIcon", $null, '[#app.exe],0', 'App')
+        , @('SetOpen', 1, "$classes\$setType\shell\open\command", $null, '"[#app.exe]" "%1"', 'App')
+        # Only this value is ours under .punk3, so only this one goes.
+        , @('SetFiles', 1, "$classes\.punk3\OpenWithProgids", $setType, $null, 'App')
     )
     # Windows Installer doesn't remember the folder: every later run (upgrade,
     # repair, uninstall) reads it here.
