@@ -13,6 +13,12 @@
 
 #pragma once
 
+// eSpeak NG's compat headers ask `#if __has_include_next(...)`. MSVC has no such
+// macro: 19.50 reads that as false, 19.52 stops with C7780 and C1017.
+#if defined(_MSC_VER) && !defined(__clang__) && !defined(__has_include_next)
+#    define __has_include_next(header) 0
+#endif
+
 #include <ctype.h>
 #include <locale.h>
 #include <stddef.h>
