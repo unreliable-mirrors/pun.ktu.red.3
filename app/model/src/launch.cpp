@@ -2,10 +2,12 @@
 // Copyright (C) 2026 unreliable-mirrors
 
 #include <pun/ui/launch.hpp>
+#include <pun/ui/set_session.hpp>
 
 #include <algorithm>
 #include <iterator>
 #include <system_error>
+#include <utility>
 
 namespace pun::ui {
 
@@ -22,6 +24,15 @@ std::string to_utf8(const std::filesystem::path& p)
 {
     const auto u = p.u8string();
     return std::string(u.begin(), u.end());
+}
+
+bool exists_as_file(const std::filesystem::path& p, const FileExists& exists)
+{
+    if (exists) {
+        return exists(p);
+    }
+    std::error_code ec;
+    return std::filesystem::is_regular_file(p, ec);
 }
 
 // "--name=value" or "--name": the name.
@@ -96,12 +107,7 @@ Launch parse_launch(const std::vector<std::string>& args, const std::filesystem:
             p = cwd / p;
         }
         launch.set_file = p.lexically_normal();
-        if (exists) {
-            launch.set_file_missing = !exists(launch.set_file);
-        } else {
-            std::error_code ec;
-            launch.set_file_missing = !std::filesystem::is_regular_file(launch.set_file, ec);
-        }
+        launch.set_file_missing = !exists_as_file(launch.set_file, exists);
     }
     return launch;
 }
@@ -117,6 +123,70 @@ std::string hand_over_line(const Launch& launch)
         return {};
     }
     return "\"" + to_utf8(launch.set_file) + "\"";
+}
+
+std::vector<std::string> split_opened_files(std::string_view files)
+{
+    std::vector<std::string> out;
+    std::string current;
+    bool quoted = false;
+    const auto end_file = [&] {
+        if (!current.empty()) {
+            out.push_back(std::exchange(current, {}));
+        }
+    };
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        const char c = files[i];
+        if (c == '\\' && i + 1 < files.size() && files[i + 1] == '"') {
+            current.push_back('"'); // part of the name
+            ++i;
+        } else if (c == '"') {
+            quoted = !quoted;
+        } else if (c == ' ' && !quoted) {
+            end_file(); // only a space: a name with a tab isn't quoted
+        } else {
+            current.push_back(c);
+        }
+    }
+    end_file();
+    return out;
+}
+
+Launch parse_opened_files(std::string_view files, const FileExists& exists)
+{
+    std::vector<std::filesystem::path> paths;
+    for (const auto& f : split_opened_files(files)) {
+        paths.push_back(from_utf8(f).lexically_normal());
+    }
+    Launch launch;
+    if (paths.empty()) {
+        return launch;
+    }
+    const auto route = route_drop(paths);
+    launch.set_file = route.opens_set() ? route.set : paths.front();
+    launch.ignored = paths.size() - 1;
+    launch.set_file_missing = !exists_as_file(launch.set_file, exists);
+    return launch;
+}
+
+std::optional<OutsideSet> OutsideSets::arrive(OutsideSet set)
+{
+    if (!starting_) {
+        return set;
+    }
+    waiting_ = std::move(set);
+    return std::nullopt;
+}
+
+std::optional<OutsideSet> OutsideSets::frame(bool busy)
+{
+    if (!starting_ || busy) {
+        return std::nullopt;
+    }
+    if (!waiting_) {
+        starting_ = false;
+    }
+    return std::exchange(waiting_, std::nullopt);
 }
 
 } // namespace pun::ui

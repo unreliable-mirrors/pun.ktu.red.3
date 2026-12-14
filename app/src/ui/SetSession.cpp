@@ -576,7 +576,7 @@ bool SetSession::open_from_outside(const std::filesystem::path& path, std::strin
         message("CAN'T OPEN: SET NOT FOUND", ui::MessageKind::failure);
         return false;
     }
-    if (opening() || flow_.busy() || choosing_) {
+    if (busy()) {
         message("CAN'T OPEN: BUSY", ui::MessageKind::failure);
         return false;
     }

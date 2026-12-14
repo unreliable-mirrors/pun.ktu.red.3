@@ -16,6 +16,9 @@
 //                        argument that isn't a flag, relative to the working directory; one that can't be
 //                        read says CAN'T OPEN on the red line and the app starts as without it
 //
+// On a Mac the Finder passes a double-clicked set to the app itself, not on the command line (issue #344):
+// anotherInstanceStarted, also for the set the app was started with. It reaches an independent run too.
+//
 // One running app (issue #341, #345, ADR 0371; Windows, macOS, Linux): a start while the app runs hands its
 // set file to it (the unsaved box asks first) and quits; without a file the running app comes to
 // the front. Test and automation runs are independent: they neither hand over nor receive, so they
@@ -611,6 +614,11 @@ public:
             launch_args.push_back(a.toStdString());
         }
         const ui::Launch launch = ui::parse_launch(launch_args, working_directory());
+        // It opens with the window's first frame (open_waiting_set), unless
+        // another arrives before that.
+        if (!launch.set_file.empty()) {
+            (void)outside_sets_.arrive({launch.set_file, launch.ignored});
+        }
         if (one_instance_supported && launch.single_instance()) {
             instance_ = std::make_unique<InstanceLink>(launch.group());
             const InstanceStart start = instance_->start(launch);
@@ -907,6 +915,7 @@ public:
         log_window_placement(placement);
         frame.on_first_paint = [] { log("window painted at " + since_start()); };
         frame.on_tick = [this](double now) {
+            open_waiting_set();
             adapter_->poll(now);
             // Dropouts the driver reports (issue #79): each frame, so one in a
             // device's first second isn't seen after it (issue #319).
@@ -1030,17 +1039,14 @@ public:
         // HUM TO CLIP (issue #356): the preview's choices, the same.
         main_window_->content().attach_hum(std::filesystem::path(
             settings_->file().getSiblingFile("hum-settings.txt").getFullPathName().toWideCharPointer()));
-        // Issue #341: the set named on the command line opens now (a
-        // recovery offer then waits for the next start, as when OPEN...
-        // comes first); one that can't be read says so on the red line.
+        // Issue #341: the set named on the command line opens with the first
+        // frame (a recovery offer then waits for the next start, as when
+        // OPEN... comes first); one that can't be read says so on the red line.
         log(juce::String("one running app: ")
             + (!one_instance_supported   ? "not on this platform (every run is on its own)"
                : !launch.single_instance() ? "no (a test run: --settings, --quit-after, --snapshot... )"
                : instance_->alone()         ? "no (no folder only this user can open: XDG_RUNTIME_DIR, /tmp)"
                                            : "yes, as " + juce::String(launch.group())));
-        if (!launch.set_file.empty()) {
-            open_set_from_outside(launch.set_file);
-        }
         if (args.containsOption("--demo-change")) { // debug: the dot, no box (autosave, issue #142)
             juce::Timer::callAfterDelay(800, [this] {
                 if (view_model_ != nullptr) {
@@ -1227,35 +1233,55 @@ public:
         logger_.reset();
     }
 
-    // Issue #341 (ADR 0371): a later start handed its command line over
-    // (InstanceLink), or macOS passed a file (Finder). With a set file it
-    // opens (unsaved changes asked first); either way the frame comes to the
-    // front, as far as the OS lets it.
-    void anotherInstanceStarted(const juce::String& command_line) override
+    // macOS (issue #344): the files the Finder asks the app to open, the one
+    // it was started with among them. Nothing else calls this: another start
+    // comes through InstanceLink, not JUCE.
+    void anotherInstanceStarted(const juce::String& files) override
     {
-        another_start(ui::parse_launch(command_line.toStdString(), working_directory()));
+        another_start(ui::parse_opened_files(files.toStdString()));
     }
 
+    // Issue #341 (ADR 0371): a later start handed its command line over
+    // (InstanceLink), or macOS passed a file (Finder). With a set file it
+    // opens (unsaved changes asked first), once the app has started; either
+    // way the frame comes to the front, as far as the OS lets it.
     void another_start(const ui::Launch& launch)
     {
         log("another start: " + (launch.set_file.empty() ? juce::String("to the front") : "a set"));
         bring_to_front();
-        if (!launch.set_file.empty()) {
-            open_set_from_outside(launch.set_file);
+        if (launch.set_file.empty()) {
+            return;
+        }
+        if (const auto set = outside_sets_.arrive({launch.set_file, launch.ignored})) {
+            open_set_from_outside(*set);
+        } else {
+            log("still starting: the set is kept until it can open");
+        }
+    }
+
+    // Each frame: a set that arrived while the app started, once it can open.
+    void open_waiting_set()
+    {
+        if (!outside_sets_.starting() || main_window_ == nullptr || main_window_->content().sets() == nullptr) {
+            return;
+        }
+        if (const auto set = outside_sets_.frame(main_window_->content().sets()->busy())) {
+            open_set_from_outside(*set);
         }
     }
 
     // A set from outside the app (issue #341, ADR 0371): the command line,
-    // another start, later the OS's file association (#343-#345). Through
+    // another start, the OS's file association (#343-#345). Through
     // the unsaved box, as OPEN... (SetSession::open_from_outside, which a
     // drop on the frame, #342, calls too).
-    bool open_set_from_outside(const std::filesystem::path& path)
+    void open_set_from_outside(const ui::OutsideSet& set)
     {
-        log("opening a set from outside: " + juce::String(path.wstring().c_str()));
-        if (main_window_ == nullptr || main_window_->content().sets() == nullptr) {
-            return false;
+        const std::string note = ui::drop_ignored_note(set.ignored);
+        log("opening a set from outside: " + juce::String(set.file.wstring().c_str())
+            + (note.empty() ? juce::String() : " (" + juce::String(note) + ")"));
+        if (main_window_ != nullptr && main_window_->content().sets() != nullptr) {
+            (void)main_window_->content().sets()->open_from_outside(set.file, note);
         }
-        return main_window_->content().sets()->open_from_outside(path);
     }
 
     // Linux (issue #345): one runs but doesn't answer. No second app on the
@@ -1586,6 +1612,7 @@ private:
     }
 
     std::unique_ptr<InstanceLink> instance_; // issue #341: the first start's lock and listener
+    ui::OutsideSets outside_sets_;           // issue #344: a set that arrives while the app starts
     std::unique_ptr<platform::SettingsFile> settings_;
     std::unique_ptr<juce::FileLogger> logger_;
     std::unique_ptr<platform::ClipLibrary> clips_;   // KEEP and RECENT CLIPS (issue #38)

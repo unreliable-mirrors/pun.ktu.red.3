@@ -26,9 +26,15 @@
 // - --instance-id=<id> (tests): the run takes part even when independent,
 //   in its own group: "pun.ktu.red.3-<id>" instead of "pun.ktu.red.3", so
 //   two test runs can check the hand-over without the player's app.
+// - Files the macOS Finder passes (issue #344): one set opens, the first in
+//   the Finder's order; the rest is ignored and said, as a drop's.
+// - A set that arrives while the app starts is kept until it can open
+//   (OutsideSets).
 
+#include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +57,7 @@ inline constexpr std::string_view independent_flags[] = {
 struct Launch {
     std::filesystem::path set_file; // absolute; empty: none named
     bool set_file_missing = false;  // named, but not an existing file
+    std::size_t ignored = 0;        // files passed with it that don't open (parse_opened_files)
     bool independent = false;       // a test or automation run (see above)
     std::string instance_id;        // --instance-id=<id>
 
@@ -75,5 +82,39 @@ using FileExists = std::function<bool(const std::filesystem::path&)>;
 // (it may hold spaces), or empty (just come to the front). Parsed back by
 // parse_launch.
 [[nodiscard]] std::string hand_over_line(const Launch& launch);
+
+// The files the macOS Finder asks the app to open (a double click, Open With,
+// a drop on the Dock icon), as JUCE passes them: UTF-8 paths joined by spaces,
+// one that holds a space in double quotes, a quote in a name as \". The set is
+// the first .punk3 or .punset (ui::route_drop), or the first file when none is
+// one (the set reader says why it can't open).
+[[nodiscard]] std::vector<std::string> split_opened_files(std::string_view files);
+[[nodiscard]] Launch parse_opened_files(std::string_view files, const FileExists& exists = {});
+
+// A set on its way in from outside: the command line, another start, the Finder.
+struct OutsideSet {
+    std::filesystem::path file;
+    std::size_t ignored = 0; // other files that came with it
+};
+
+// Keeps a set that arrives while the app starts (issue #344): before the
+// window's first frame nothing can open, and a set opening then (the command
+// line's, or one that arrived a moment before) would turn the next away. The
+// start ends with the first frame that has nothing to open and nothing under
+// way; from then on a set goes straight through, as any open. Of several
+// waiting the last one stays: what the player asked for last.
+class OutsideSets {
+public:
+    // A set arrived: the one to open now, or nothing (kept).
+    [[nodiscard]] std::optional<OutsideSet> arrive(OutsideSet set);
+    // Once a frame. `busy`: an open (or its box) is under way. The kept set,
+    // when it can open now.
+    [[nodiscard]] std::optional<OutsideSet> frame(bool busy);
+    [[nodiscard]] bool starting() const noexcept { return starting_; }
+
+private:
+    std::optional<OutsideSet> waiting_;
+    bool starting_ = true;
+};
 
 } // namespace pun::ui

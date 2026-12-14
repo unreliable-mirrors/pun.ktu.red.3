@@ -158,8 +158,48 @@ if(APPLE)
     set(pun_app_icon ICON_BIG "${PROJECT_SOURCE_DIR}/assets/icon/A-mac-1024.png")
 endif()
 
+# macOS (issue #344, ADR 0371): .punk3 is the app's document type, so a double
+# click in the Finder opens a set. Its own type (UTI), exported: a document of
+# data in one file. Not a kind of zip (public.zip-archive), though it is one, so
+# the Finder and Quick Look don't treat it as an archive to unpack. The MIME type
+# is the Linux one (packaging/linux). Not .punset, the older sets: the app opens
+# them, but doesn't claim them. AppIcon.icns is the name JUCE gives the app's icon.
+# The rest of the Info.plist is JUCE's, merged with this.
+set(pun_set_type "red.ktu.pun3.set")
+set(pun_plist [=[
+<plist version="1.0">
+<dict>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>pun.ktu.red/3 set</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleTypeIconFile</key><string>AppIcon.icns</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>@pun_set_type@</string></array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>@pun_set_type@</string>
+      <key>UTTypeDescription</key><string>pun.ktu.red/3 set</string>
+      <key>UTTypeIconFile</key><string>AppIcon.icns</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><array><string>punk3</string></array>
+        <key>public.mime-type</key><array><string>application/x-punk3</string></array>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>]=])
+string(CONFIGURE "${pun_plist}" pun_plist @ONLY)
+
 juce_add_gui_app(app
     ${pun_app_icon}
+    PLIST_TO_MERGE "${pun_plist}"
     PRODUCT_NAME "pun.ktu.red.3"
     COMPANY_NAME "unreliable-mirrors"
     BUNDLE_ID "red.ktu.pun3"

@@ -277,6 +277,12 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "red.ktu.pun3"
           sips -g pixelWidth "$(dirname "$plist")/Resources/$(plutil -extract CFBundleIconFile raw "$plist")" | grep -w 1024
 
+      # .punk3 is the app's, and sets macOS passes to it open (issue #344,
+      # ADR 0371): the app closed, starting and running. Half a minute.
+      - name: Sets open from the Finder
+        timeout-minutes: 5
+        run: sh scripts/check-macos-open.sh build/macos-release/app/app_artefacts/Release/pun.ktu.red.3.app
+
       # The [desktop] window tests open real windows on the runner's screen.
       - name: Screen
         run: system_profiler SPDisplaysDataType | grep -E "Resolution|Display Type|Main Display" || true

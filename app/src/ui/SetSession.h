@@ -226,6 +226,8 @@ public:
     [[nodiscard]] bool dirty() const { return dirty_.dirty(mark()); }
     [[nodiscard]] bool saving() const noexcept { return queue_.writing(); }
     [[nodiscard]] bool opening() const noexcept { return open_.phase != OpenPhase::idle; }
+    // An open, the unsaved box or a chooser is under way: a set from outside is turned away.
+    [[nodiscard]] bool busy() const noexcept { return opening() || flow_.busy() || choosing_; }
     [[nodiscard]] const ui::UnsavedFlow& flow() const noexcept { return flow_; }
     [[nodiscard]] StagePrompt& prompt() noexcept { return *prompt_; }
     [[nodiscard]] platform::SetIo& io() noexcept { return *io_; }

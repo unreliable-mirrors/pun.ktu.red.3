@@ -4,7 +4,8 @@
 // Opening a set from outside the app (issue #341, ADR 0371): the command
 // line's set file (quotes, spaces, flags mixed in, relative and absolute
 // paths, a missing file) and the one-instance rule (independent test runs,
-// --instance-id), and the hand-over line a second instance sends.
+// --instance-id), and the hand-over line a second instance sends. The files
+// the macOS Finder passes and a set that arrives during the start (issue #344).
 
 #include <pun/ui/launch.hpp>
 
@@ -164,4 +165,88 @@ TEST_CASE("launch: the hand-over line parses back to the same set, from anywhere
     const auto received = u::parse_launch(line, base() / "elsewhere", exists);
     CHECK(received.set_file == base() / "My Sets" / "Friday Gig.punk3");
     CHECK_FALSE(received.independent);
+}
+
+TEST_CASE("launch: the files the Finder passes, as JUCE joins them", "[ui][launch]")
+{
+    CHECK(u::split_opened_files("") == Args{});
+    CHECK(u::split_opened_files("/Users/me/gig.punk3") == Args{"/Users/me/gig.punk3"});
+    CHECK(u::split_opened_files(R"("/Users/me/My Sets/Friday Gig.punk3" /b.punk3)")
+          == Args{"/Users/me/My Sets/Friday Gig.punk3", "/b.punk3"});
+    // A quote in a name, with and without a space; a tab doesn't split.
+    CHECK(u::split_opened_files(R"(/a/12\"mix.punk3 "/a/the 12\" mix.punk3")")
+          == Args{R"(/a/12"mix.punk3)", R"(/a/the 12" mix.punk3)"});
+    CHECK(u::split_opened_files("/a/x\ty.punk3") == Args{"/a/x\ty.punk3"});
+    CHECK(u::split_opened_files("\"/a/Fr\xC3\xBChling 1.punk3\"") == Args{"/a/Fr\xC3\xBChling 1.punk3"});
+}
+
+TEST_CASE("launch: of the Finder's files the first set opens, the rest is counted", "[ui][launch]")
+{
+    const auto exists = all_but({});
+    const auto one = u::parse_opened_files("\"/sets/Gig 1.punk3\"", exists);
+    CHECK(one.set_file == fs::path("/sets/Gig 1.punk3").lexically_normal());
+    CHECK(one.ignored == 0);
+    CHECK_FALSE(one.set_file_missing);
+
+    const auto two = u::parse_opened_files("\"/sets/Gig 1.punk3\" /sets/b.punk3", exists);
+    CHECK(two.set_file == one.set_file);
+    CHECK(two.ignored == 1);
+
+    // A file that isn't a set is passed over; with no set the first is tried, so the app says why not.
+    const auto mixed = u::parse_opened_files("/x/kick.wav /sets/old.punset /sets/b.punk3", exists);
+    CHECK(mixed.set_file == fs::path("/sets/old.punset").lexically_normal());
+    CHECK(mixed.ignored == 2);
+    CHECK(u::parse_opened_files("/x/kick.wav", exists).set_file == fs::path("/x/kick.wav").lexically_normal());
+
+    CHECK(u::parse_opened_files("", exists).set_file.empty());
+    CHECK(u::parse_opened_files("/gone.punk3", [](const fs::path&) { return false; }).set_file_missing);
+}
+
+TEST_CASE("launch: a set that arrives during the start is kept and opened after it", "[ui][launch]")
+{
+    u::OutsideSets sets;
+    REQUIRE(sets.starting());
+
+    SECTION("none: the first frame ends the start, then one goes straight through")
+    {
+        CHECK_FALSE(sets.frame(false));
+        CHECK_FALSE(sets.starting());
+        const auto now = sets.arrive({"a.punk3", 2});
+        REQUIRE(now);
+        CHECK(now->file == fs::path("a.punk3"));
+        CHECK(now->ignored == 2);
+        CHECK_FALSE(sets.frame(false)); // not again
+    }
+    SECTION("one before the window: it opens on the first frame, once")
+    {
+        CHECK_FALSE(sets.arrive({"a.punk3", 1}));
+        const auto first = sets.frame(false);
+        REQUIRE(first);
+        CHECK(first->file == fs::path("a.punk3"));
+        CHECK(first->ignored == 1);
+        CHECK(sets.starting()); // it is opening now
+        CHECK_FALSE(sets.frame(true));
+        CHECK_FALSE(sets.frame(false));
+        CHECK_FALSE(sets.starting());
+    }
+    SECTION("two before the window: the last")
+    {
+        CHECK_FALSE(sets.arrive({"a.punk3"}));
+        CHECK_FALSE(sets.arrive({"b.punk3"}));
+        const auto first = sets.frame(false);
+        REQUIRE(first);
+        CHECK(first->file == fs::path("b.punk3"));
+        CHECK_FALSE(sets.frame(false));
+    }
+    SECTION("a second while the first opens: it waits, then opens")
+    {
+        CHECK_FALSE(sets.arrive({"a.punk3"}));
+        REQUIRE(sets.frame(false));
+        CHECK_FALSE(sets.frame(true));
+        CHECK_FALSE(sets.arrive({"b.punk3"}));
+        CHECK_FALSE(sets.frame(true));
+        const auto second = sets.frame(false);
+        REQUIRE(second);
+        CHECK(second->file == fs::path("b.punk3"));
+    }
 }

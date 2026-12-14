@@ -74,6 +74,8 @@ open build/macos-debug/app/app_artefacts/Debug/pun.ktu.red.3.app
 
 The macOS download, `pun.ktu.red.3-<version>-macos.zip`, is built by the `macOS zip` workflow (`.github/workflows/macos.yml`, ADR 0357): the universal `macos-dist` app, the licence files and SOURCE.txt. `scripts/make-macos-zip.sh` is its packaging step. The app is signed ad hoc only, not notarized (that needs an Apple Developer account), so macOS blocks the first start of a downloaded copy: try to open it once, then allow it in System Settings, Privacy & Security, Open Anyway.
 
+On a Mac a double click on a set (`.punk3`) opens it in the app, which starts if it isn't running and asks about unsaved changes first if it is (ADR 0371). macOS learns this from the app itself, once it has seen it: keep it in Applications, or start it once. Of several sets opened together the first one opens. `scripts/check-macos-open.sh` checks it on GitHub's runners (it starts the app and registers it with macOS).
+
 ## Building (Android, tablets)
 
 The Android build (ADR 0318) is a Gradle project in `android/`: its app module runs the top-level CMake with `PUN_ANDROID=ON` for arm64-v8a and x86_64, which builds the app as `libjuce_jni.so` (no tests or tools); JUCE's Java glue is compiled in beside it. It needs the Android SDK with NDK 29.0.14206865 and CMake 3.31.5, and a JDK 17. It is built in the cloud: the `android` job of the CI workflow builds the debug and release APKs (one per ABI and a universal one) and keeps the debug APKs as the run's artifact. To build it elsewhere:

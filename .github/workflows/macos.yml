@@ -194,6 +194,13 @@ jobs:
             echo "::warning::no Rosetta on this runner: the x86_64 app wasn't started"
           fi
 
+      # .punk3 opens in the app by double click (issue #344, ADR 0371).
+      - name: Sets open from the Finder
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: sh scripts/check-macos-open.sh "unpacked/ditto/pun.ktu.red.3-$VERSION/pun.ktu.red.3.app"
+
       - name: Upload the zip
         uses: actions/upload-artifact@v7
         with:
