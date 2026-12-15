@@ -119,10 +119,20 @@ TEST_CASE("unbound controls and number keys emit nothing", "[input][mapping]")
     CHECK(handle(mapper, ControlEvent::press("gamepad:A", 1.0f)).empty());
     CHECK(handle(mapper, ControlEvent::press("", 1.0f)).empty());
     for (char digit = '0'; digit <= '9'; ++digit) {
-        CHECK(handle(mapper, ControlEvent::press(std::string("key:") + digit, 1.0f)).empty()); // scenes: reserved
+        CHECK(handle(mapper, ControlEvent::press(std::string("key:") + digit, 1.0f)).empty());
     }
-    CHECK(mapper.find("key:1")->action.type == ActionType::launch_scene);
-    CHECK(mapper.find("key:0")->action.scene == 10);
+    // ADR 0406: Shift+1-8 launch scenes 1-8; the plain number keys are the
+    // frame's (tracks), and 9 and 0 are bound to nothing.
+    for (int n = 1; n <= 8; ++n) {
+        const auto* b = mapper.find("key:Shift+" + std::to_string(n));
+        REQUIRE(b != nullptr);
+        CHECK(b->action.type == ActionType::launch_scene);
+        CHECK(b->action.scene == n);
+    }
+    for (const char* none : {"key:1", "key:8", "key:9", "key:0", "key:Shift+9", "key:Shift+0"}) {
+        INFO(none);
+        CHECK(mapper.find(none) == nullptr);
+    }
     CHECK(mapper.held_count() == 0);
 }
 
@@ -131,19 +141,51 @@ TEST_CASE("a scene binding reports the app action scene_launch_<n>, press and re
     InputMapper mapper;
     std::vector<pun::engine::Command> out;
     std::vector<pun::engine::AppAction> app;
-    mapper.handle(ControlEvent::press("key:9", 1.0f), out, &app);
+    mapper.handle(ControlEvent::press("key:Shift+8", 1.0f), out, &app);
     CHECK(out.empty());
     REQUIRE(app.size() == 1);
-    CHECK(app[0].name == "scene_launch_9");
+    CHECK(app[0].name == "scene_launch_8");
     CHECK(app[0].pressed);
-    mapper.handle(ControlEvent::release("key:9"), out, &app);
+    mapper.handle(ControlEvent::release("key:Shift+8"), out, &app);
     REQUIRE(app.size() == 2);
-    CHECK(app[1].name == "scene_launch_9");
+    CHECK(app[1].name == "scene_launch_8");
     CHECK_FALSE(app[1].pressed);
+    mapper.handle(ControlEvent::press("key:9", 1.0f), out, &app);
     mapper.handle(ControlEvent::press("key:0", 1.0f), out, &app);
-    REQUIRE(app.size() == 3);
-    CHECK(app[2].name == "scene_launch_10");
+    CHECK(app.size() == 2); // 9 and 0 launch nothing (ADR 0406)
     CHECK(out.empty());
+}
+
+TEST_CASE("a mapping saved with the old number-key scenes gets the Shift+1-8 scene keys (issue #375)",
+          "[input][mapping]")
+{
+    using pun::engine::Mapping;
+    // As saved before: key:1 .. key:9, key:0 among the defaults, and a learned
+    // note -> scene 3 (not one of the old defaults: kept).
+    Mapping old;
+    old.name = "Mine";
+    old.bindings.push_back({"key:Up", pun::engine::octave_action(1)});
+    for (int scene = 1; scene <= 10; ++scene) {
+        old.bindings.push_back({"key:" + std::to_string(scene % 10), pun::engine::scene_action(scene)});
+    }
+    old.bindings.push_back({"key:Escape", pun::engine::panic_action(false, 2)});
+    const Binding learned{"midi:ch1:note:36", pun::engine::scene_action(3)};
+    old.bindings.push_back(learned);
+
+    const Mapping now = pun::engine::upgrade_mapping(old);
+    CHECK(now.name == "Mine");
+    REQUIRE(now.bindings.size() == 1 + 8 + 1 + 1);
+    CHECK(now.bindings[0].control == "key:Up");
+    for (int n = 1; n <= 8; ++n) {
+        CHECK(now.bindings[static_cast<std::size_t>(n)].control == "key:Shift+" + std::to_string(n));
+        CHECK(now.bindings[static_cast<std::size_t>(n)].action.scene == n);
+    }
+    CHECK(now.bindings[9].control == "key:Escape");
+    CHECK(now.bindings[10] == learned);
+    // An upgraded mapping and the default one are left as they are.
+    CHECK(pun::engine::upgrade_mapping(now).bindings == now.bindings);
+    CHECK(pun::engine::upgrade_mapping(pun::engine::default_mapping()).bindings ==
+          pun::engine::default_mapping().bindings);
 }
 
 TEST_CASE("octave keys shift later notes, clamp to the range, and held notes release correctly",

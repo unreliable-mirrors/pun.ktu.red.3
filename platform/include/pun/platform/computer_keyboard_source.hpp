@@ -75,7 +75,10 @@ public:
     [[nodiscard]] std::size_t held_count() const noexcept { return held_.size(); }
 
     // "key:A" for a key code the source plays, empty otherwise.
-    [[nodiscard]] static juce::String control_for(int key_code);
+    // With Shift, the number keys are "key:Shift+1" .. "key:Shift+9", "key:Shift+0"
+    // (ADR 0406: Shift+1-8 launch scenes); a US layout's shifted digits
+    // ("!" for Shift+1, as some platforms report them) are the same keys.
+    [[nodiscard]] static juce::String control_for(int key_code, bool shift = false);
     // True for components that take typed text (text editors).
     [[nodiscard]] static bool is_text_input(const juce::Component* component) noexcept;
 
@@ -84,10 +87,15 @@ private:
     void timerCallback() override { check_held_keys(); }
     void release(int key_code);
 
+    struct Held {
+        int code;
+        juce::String control; // as pressed: Shift may go up first
+    };
+
     juce::Component* target_;
     Hooks hooks_;
     InputSink* sink_ = nullptr;
-    std::vector<int> held_; // key codes, in press order
+    std::vector<Held> held_; // in press order
 };
 
 } // namespace pun::platform

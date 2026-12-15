@@ -292,14 +292,23 @@ TEST_CASE("mapping list: learned sorted MIDI then keys, the defaults apart", "[u
     bool esc = false;
     bool notes = false;
     bool k1 = false;
+    std::vector<std::string> scene_rows;
     for (const auto& r : list.defaults) {
         esc = esc || (r.control_text == "KEY ESC ESC" && r.action_text == "PANIC");
         notes = notes || (r.control_text == "ANY NOTE ANY CH" && r.action_text == "PLAYS NOTES");
         k1 = k1 || (r.control_text == "CC 70 ANY CH" && r.action_text == "MACRO KNOB K1");
+        if (r.action_text.starts_with("SCENE LAUNCH")) {
+            scene_rows.push_back(r.control_text + " > " + r.action_text);
+        }
     }
     CHECK(esc);
     CHECK(notes);
     CHECK(k1);
+    // ADR 0406: the scene keys as they work, Shift+1-8; no 9 or 0.
+    CHECK(scene_rows == std::vector<std::string>{"KEY SHIFT+1 > SCENE LAUNCH 1", "KEY SHIFT+2 > SCENE LAUNCH 2",
+                                                 "KEY SHIFT+3 > SCENE LAUNCH 3", "KEY SHIFT+4 > SCENE LAUNCH 4",
+                                                 "KEY SHIFT+5 > SCENE LAUNCH 5", "KEY SHIFT+6 > SCENE LAUNCH 6",
+                                                 "KEY SHIFT+7 > SCENE LAUNCH 7", "KEY SHIFT+8 > SCENE LAUNCH 8"});
 }
 
 TEST_CASE("mapping list: find a control's binding (WHAT'S MAPPED?)", "[ui][mapping_list]")

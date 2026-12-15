@@ -213,6 +213,12 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE/SOLO, the edi
     CHECK(key(juce::KeyPress('2', {}, '2')));
     frame();
     CHECK(engine.selected_track() == 0); // slot 2 is engine track 0 now
+    // ADR 0406: Shift+1-8 (the scenes, through the mapping), 9 and 0 are not the row's.
+    CHECK_FALSE(host.row.key_pressed(juce::KeyPress('3', juce::ModifierKeys::shiftModifier, '#')));
+    CHECK_FALSE(host.row.key_pressed(juce::KeyPress('9', {}, '9')));
+    CHECK_FALSE(host.row.key_pressed(juce::KeyPress('0', {}, '0')));
+    frame();
+    CHECK(engine.selected_track() == 0);
     CHECK(key(juce::KeyPress('[', {}, '[')));
     frame();
     CHECK(engine.selected_track() == 1);

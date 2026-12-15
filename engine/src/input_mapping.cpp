@@ -82,8 +82,8 @@ Mapping default_mapping()
     }
     m.bindings.push_back({"key:Up", octave_action(1)});
     m.bindings.push_back({"key:Down", octave_action(-1)});
-    for (int scene = 1; scene <= 10; ++scene) {
-        m.bindings.push_back({"key:" + std::to_string(scene % 10), scene_action(scene)});
+    for (int scene = 1; scene <= scene_key_count; ++scene) {
+        m.bindings.push_back({scene_key_control(scene), scene_action(scene)});
     }
     m.bindings.push_back({"key:Escape", panic_action(false, 2)}); // Esc Esc (issue #53)
     m.bindings.push_back({"midi:*:note:*", play_note_action(-1)});
@@ -95,6 +95,41 @@ Mapping default_mapping()
     m.bindings.push_back({"midi:*:pitch", parameter_action(midi_pitch_parameter)});
     m.bindings.push_back({"midi:*:pressure", parameter_action(midi_pressure_parameter)});
     return m;
+}
+
+std::string scene_key_control(int scene)
+{
+    return "key:Shift+" + std::to_string(scene);
+}
+
+Mapping upgrade_mapping(Mapping mapping)
+{
+    // The number keys before issue #375: key:1 .. key:9, key:0 -> scenes 1-10.
+    const auto old_scene_key = [](const Binding& b) {
+        if (b.action.type != ActionType::launch_scene || b.control.size() != 5 || !b.control.starts_with("key:")) {
+            return false;
+        }
+        const char digit = b.control[4];
+        return digit >= '0' && digit <= '9' && b.action.scene == (digit == '0' ? 10 : digit - '0');
+    };
+    const auto first = std::find_if(mapping.bindings.begin(), mapping.bindings.end(), old_scene_key);
+    if (first == mapping.bindings.end()) {
+        return mapping;
+    }
+    const auto at = first - mapping.bindings.begin();
+    std::erase_if(mapping.bindings, old_scene_key);
+    const auto has = [&](const std::string& control) {
+        return std::any_of(mapping.bindings.begin(), mapping.bindings.end(),
+                           [&](const Binding& b) { return b.control == control; });
+    };
+    std::vector<Binding> keys;
+    for (int scene = 1; scene <= scene_key_count; ++scene) {
+        if (!has(scene_key_control(scene))) {
+            keys.push_back({scene_key_control(scene), scene_action(scene)});
+        }
+    }
+    mapping.bindings.insert(mapping.bindings.begin() + at, keys.begin(), keys.end());
+    return mapping;
 }
 
 bool control_matches(std::string_view pattern, std::string_view control) noexcept

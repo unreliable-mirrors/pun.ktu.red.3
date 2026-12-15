@@ -1355,7 +1355,7 @@ private:
         }
         log("input mapping: " + file.getFullPathName() + " (" + juce::String(result.mapping->bindings.size())
             + " bindings)");
-        return std::move(*result.mapping);
+        return engine::upgrade_mapping(std::move(*result.mapping)); // issue #375: the old number-key scenes
     }
 
     void install_utility_tap()

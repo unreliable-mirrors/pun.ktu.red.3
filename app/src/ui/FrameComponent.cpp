@@ -1555,8 +1555,11 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
         assign_->end();
         return true;
     }
-    // The TRACKS row's keys (1-8, [ ], Ctrl+T / D / R / M / arrows / Del, `, and
+    // The TRACKS row's keys (1-8, [ ], Ctrl+T / D / R / M / arrows / Del, and
     // Esc / Enter while its edit strip is open); Esc leaves MIDI learn first.
+    // Shift+1-8 (ADR 0406): in SCENES the scenes shown (ScenesComponent);
+    // elsewhere they go on to the keyboard source, whose key:Shift+1 .. 8
+    // the default mapping binds to scenes 1-8 of the set's order.
     const bool learn_esc = key.getKeyCode() == juce::KeyPress::escapeKey && top_bar_.learn().on();
     // VISUALS (issue #89): Shift+F11 opens or closes the VIS strip; Esc closes
     // its picker, then the strip (before learn, full-screen and PANIC).

@@ -16,7 +16,7 @@
 //     "bindings": [
 //       { "control": "key:A", "action": "note", "note": 60, "velocity": 100, "follows_octave": true },
 //       { "control": "key:Up", "action": "octave", "delta": 1 },
-//       { "control": "key:1", "action": "scene", "scene": 1 },
+//       { "control": "key:Shift+1", "action": "scene", "scene": 1 },
 //       { "control": "midi:*:note:*", "action": "note" },
 //       { "control": "midi:*:cc:*", "action": "parameter", "parameter": 4096, "add_control_number": true }
 //     ]

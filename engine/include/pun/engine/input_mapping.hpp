@@ -198,8 +198,9 @@ inline constexpr int default_keyboard_velocity = 100;  // of 127
 // The built-in mapping:
 //   key:A .. key:J (above) -> notes 60..71, velocity 100, follow the octave;
 //   key:Up / key:Down      -> octave +1 / -1 (range -4..+4);
-//   key:1 .. key:9, key:0  -> scenes 1..10 (app actions scene_launch_<n>, issue #88;
-//                             the frame takes 1-8 for the TRACKS row, ADR 0107);
+//   key:Shift+1 .. 8       -> scenes 1..8 (app actions scene_launch_<n>, issue #88;
+//                             ADR 0406: the plain number keys 1-8 select tracks,
+//                             the frame's; 9 and 0 do nothing);
 //   key:Escape, twice      -> PANIC (Esc Esc, ADR 0066, 0070);
 //   midi:*:note:*          -> that note, the device's velocity;
 //   midi:*:cc:70 .. 77     -> the macro knobs K1-K8 (app value actions, issue #128);
@@ -207,6 +208,16 @@ inline constexpr int default_keyboard_velocity = 100;  // of 127
 //   midi:*:pitch           -> set_parameter(midi_pitch_parameter, -1..1);
 //   midi:*:pressure        -> set_parameter(midi_pressure_parameter).
 [[nodiscard]] Mapping default_mapping();
+
+// The scene keys (ADR 0406): Shift+1 .. Shift+8, the computer keyboard
+// source's "key:Shift+<n>".
+inline constexpr int scene_key_count = 8;
+[[nodiscard]] std::string scene_key_control(int scene);
+
+// A mapping saved before issue #375 holds the old number-key scene bindings
+// (key:1 .. key:9, key:0 -> scenes 1-10): they become the scene keys above,
+// where the first of them was. Anything else is kept as it is.
+[[nodiscard]] Mapping upgrade_mapping(Mapping mapping);
 
 // True if `pattern` (segments, `*` = any one segment) matches `control`.
 [[nodiscard]] bool control_matches(std::string_view pattern, std::string_view control) noexcept;

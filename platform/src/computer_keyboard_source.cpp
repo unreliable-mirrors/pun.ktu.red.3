@@ -6,6 +6,7 @@
 #include <pun/platform/input_manager.hpp>
 
 #include <algorithm>
+#include <string_view>
 
 namespace pun::platform {
 
@@ -61,9 +62,21 @@ void ComputerKeyboardSource::stop()
     sink_ = nullptr;
 }
 
-juce::String ComputerKeyboardSource::control_for(int key_code)
+juce::String ComputerKeyboardSource::control_for(int key_code, bool shift)
 {
-    const int code = normalise(key_code);
+    int code = normalise(key_code);
+    if (shift) {
+        // Some platforms report Shift+1 as the character it types (US layout).
+        static constexpr std::string_view us_shifted = ")!@#$%^&*(";
+        if (code > 0 && code < 128) {
+            if (const auto at = us_shifted.find(static_cast<char>(code)); at != std::string_view::npos) {
+                code = '0' + static_cast<int>(at);
+            }
+        }
+        if (code >= '0' && code <= '9') {
+            return "key:Shift+" + juce::String::charToString(static_cast<juce::juce_wchar>(code));
+        }
+    }
     if ((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9')) {
         return "key:" + juce::String::charToString(static_cast<juce::juce_wchar>(code));
     }
@@ -100,15 +113,15 @@ bool ComputerKeyboardSource::keyPressed(const juce::KeyPress& key, juce::Compone
         return false;
     }
     const int code = normalise(key.getKeyCode());
-    const juce::String control = control_for(code);
+    const juce::String control = control_for(code, mods.isShiftDown());
     if (control.isEmpty()) {
         return false;
     }
-    if (std::find(held_.begin(), held_.end(), code) != held_.end()) {
+    if (std::any_of(held_.begin(), held_.end(), [code](const Held& h) { return h.code == code; })) {
         return true; // OS key repeat
     }
     const double now = input_clock_seconds();
-    held_.push_back(code);
+    held_.push_back({code, control});
     sink_->post(engine::ControlEvent::press(control.toRawUTF8(), 1.0f, now));
     if (!isTimerRunning()) {
         startTimerHz(30);
@@ -130,8 +143,8 @@ void ComputerKeyboardSource::check_held_keys()
         release_all_keys();
     } else {
         for (std::size_t i = held_.size(); i-- > 0;) {
-            if (!hooks_.is_key_down(held_[i])) {
-                release(held_[i]);
+            if (!hooks_.is_key_down(held_[i].code)) {
+                release(held_[i].code);
             }
         }
     }
@@ -142,20 +155,21 @@ void ComputerKeyboardSource::check_held_keys()
 
 void ComputerKeyboardSource::release(int key_code)
 {
-    const auto it = std::find(held_.begin(), held_.end(), key_code);
+    const auto it = std::find_if(held_.begin(), held_.end(), [key_code](const Held& h) { return h.code == key_code; });
     if (it == held_.end()) {
         return;
     }
+    const juce::String control = it->control;
     held_.erase(it);
     if (sink_ != nullptr) {
-        sink_->post(engine::ControlEvent::release(control_for(key_code).toRawUTF8(), input_clock_seconds()));
+        sink_->post(engine::ControlEvent::release(control.toRawUTF8(), input_clock_seconds()));
     }
 }
 
 void ComputerKeyboardSource::release_all_keys()
 {
     while (!held_.empty()) {
-        release(held_.back());
+        release(held_.back().code);
     }
     stopTimer();
 }

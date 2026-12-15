@@ -172,7 +172,7 @@ TEST_CASE("octave keys shift the played notes and stop at the range", "[input][k
     }
 }
 
-TEST_CASE("number keys are reserved for scenes and play nothing", "[input][keyboard]")
+TEST_CASE("number keys play nothing; Shift+1-8 launch scenes, Shift+9 / 0 nothing (ADR 0406)", "[input][keyboard]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     Rig rig;
@@ -181,7 +181,30 @@ TEST_CASE("number keys are reserved for scenes and play nothing", "[input][keybo
         rig.release(code);
     }
     CHECK(rig.commands.empty());
-    CHECK(rig.manager.stats().events == 20); // the events exist; the mapping does nothing with them yet
+    CHECK(rig.manager.stats().events == 20); // the events exist; the frame takes 1-8 before the source
+
+    CHECK(ComputerKeyboardSource::control_for('1', true) == "key:Shift+1");
+    CHECK(ComputerKeyboardSource::control_for('!', true) == "key:Shift+1"); // as a US layout reports it
+    CHECK(ComputerKeyboardSource::control_for('*', true) == "key:Shift+8");
+    CHECK(ComputerKeyboardSource::control_for('0', true) == "key:Shift+0");
+    CHECK(ComputerKeyboardSource::control_for('A', true) == "key:A"); // Shift on a letter: the letter
+    CHECK(ComputerKeyboardSource::control_for('!').isEmpty());
+
+    // Shift+3 launches scene 3; its release is Shift+3's even when Shift went
+    // up first. Shift+9 is bound to nothing.
+    std::vector<pun::engine::AppAction> actions;
+    rig.manager.on_app_action = [&](const pun::engine::AppAction& a) { actions.push_back(a); };
+    CHECK(rig.press('3', juce::ModifierKeys::shiftModifier));
+    rig.release('3');
+    CHECK(rig.press('9', juce::ModifierKeys::shiftModifier));
+    rig.release('9');
+    REQUIRE(actions.size() == 2);
+    CHECK(actions[0].name == "scene_launch_3");
+    CHECK(actions[0].pressed);
+    CHECK(actions[1].name == "scene_launch_3");
+    CHECK_FALSE(actions[1].pressed);
+    CHECK(rig.commands.empty());
+    CHECK(rig.manager.mapper().held_count() == 0);
 }
 
 TEST_CASE("while a text field has focus, keys type and play nothing", "[input][keyboard]")
