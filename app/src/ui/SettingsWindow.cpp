@@ -77,8 +77,8 @@ public:
 // callback (no thread) and touch no hardware.
 class DemoAudioDevice final : public juce::AudioIODevice {
 public:
-    DemoAudioDevice(const juce::String& name, const juce::String& type, int outputs, int inputs)
-        : juce::AudioIODevice(name, type), outputs_(outputs), inputs_(inputs)
+    DemoAudioDevice(const juce::String& device_name, const juce::String& type_name, int outputs, int inputs)
+        : juce::AudioIODevice(device_name, type_name), outputs_(outputs), inputs_(inputs)
     {
     }
     ~DemoAudioDevice() override { close(); }
