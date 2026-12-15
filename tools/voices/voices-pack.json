@@ -1,0 +1,27 @@
+{
+  "about": "The VOICES pack (ADR 0374, 0412, 0413): built by scripts/make-voices-pack.ps1 from Piper voice files in the sources folder (default ..\\voice-sources: <model>.onnx, <model>.onnx.json and, if given, its model card). The file is pun-<name: lower case, spaces as hyphens>-<version>.punk3pack. Each voice names its recordings' licence and its base voice's (\"none\": trained from scratch); the builder refuses a voice whose licence, or base's, isn't on its allow-list (tools/voices/voice_licences.hpp). Which voices ship is the user's decision (ADR 0413); bump the version for a new release.",
+  "name": "VOICES",
+  "version": "1.0.0",
+  "credits": "Piper voices (github.com/rhasspy/piper, huggingface.co/rhasspy/piper-voices). LJSPEECH: trained on the LJ Speech dataset (Keith Ito, public domain). NORMAN: trained on LibriVox public-domain recordings.",
+  "readme": "pun.ktu.red.3's VOICES pack: NEURAL voices for SPEECH.\n\nInstall it with INSTALL PACK... in SOUNDS..., or drop it on the app. Its voices then show in SPEECH's VOICE list.\n\nEach voice's licence and source is in <voice>.licence.txt beside it.\n",
+  "voices": [
+    {
+      "model": "en_US-ljspeech-medium.onnx",
+      "dataset": "LJ Speech 1.1 (Keith Ito; LibriVox recordings of one reader)",
+      "licence": "public-domain",
+      "licence_url": "https://keithito.com/LJ-Speech-Dataset/",
+      "base": "none",
+      "source": "https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/medium",
+      "model_card": "en_US-ljspeech-medium.MODEL_CARD"
+    },
+    {
+      "model": "en_US-norman-medium.onnx",
+      "dataset": "LibriVox public-domain recordings of one reader (about 15.5 h)",
+      "licence": "public-domain",
+      "licence_url": "https://librivox.org/pages/public-domain/",
+      "base": "none",
+      "source": "https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/norman/medium",
+      "model_card": "en_US-norman-medium.MODEL_CARD"
+    }
+  ]
+}

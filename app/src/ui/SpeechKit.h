@@ -20,5 +20,8 @@ struct SpeechKit {
 };
 
 [[nodiscard]] SpeechKit speech_kit();
+// Issue #349: every voice, the NEURAL ones read again from the voices folder
+// (after a VOICES pack is installed; any thread but the audio thread).
+[[nodiscard]] std::vector<ui::PickItem> speech_voice_items();
 
 } // namespace pun::app

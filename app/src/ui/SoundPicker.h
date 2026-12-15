@@ -83,6 +83,13 @@
 // past that, the pack tabs that fit and MORE (the next ones). Learnable:
 // sound_sounds_pack_<key>.
 //
+// Issue #349 (ADR 0413): a VOICES pack (platform::VoicePack, SPEECH's NEURAL
+// voices) installs the same way, INSTALL PACK... or a drop: it unpacks into
+// the voices folder (set_voices_folder), its progress counted in voices, its
+// note "VOICES 1.0 INSTALLED · 2 VOICES". Then list_voices (on the install's
+// worker) lists every voice again and on_voices_installed hands the list to
+// the frame: the new voices are in VOICE at once, without a restart.
+//
 // No part takes keyboard focus (except RENAME while typing): the instrument
 // keys keep playing while it is open. It acts on the press, as every control
 // of the instrument. The logic is pun/ui/factory_sounds.hpp's (SoundPicker,
@@ -93,10 +100,12 @@
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/platform/pack_file.hpp>
+#include <pun/platform/voice_pack.hpp>
 #include <pun/ui/factory_sounds.hpp>
 #include <pun/ui/import_sound.hpp>
 #include <pun/ui/instruments.hpp>
 #include <pun/ui/own_sounds.hpp>
+#include <pun/ui/speech_panel.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
@@ -139,6 +148,11 @@ public:
     std::function<void(std::function<void(std::filesystem::path)>)> choose_import;
     // Issue #245: INSTALL PACK...'s chooser, as choose_import (*.punk3pack).
     std::function<void(std::function<void(std::filesystem::path)>)> choose_pack;
+    // Issue #349: every SPEECH voice, listed again after a VOICES pack is
+    // installed (called on the install's worker thread; unset: not listed),
+    // and the list, on the message thread.
+    std::function<std::vector<ui::PickItem>()> list_voices;
+    std::function<void(std::vector<ui::PickItem> voices)> on_voices_installed;
 
     void set_library(const std::vector<ui::FactorySound>* library);
     // Issue #245: the packs folder (platform::default_packs_folder in the
@@ -146,6 +160,9 @@ public:
     // now, if open); packs install into it.
     void set_packs_folder(std::filesystem::path folder);
     [[nodiscard]] const std::filesystem::path& packs_folder() const noexcept { return packs_folder_; }
+    // Issue #349: where a VOICES pack unpacks (AppFolder::voices in the app).
+    void set_voices_folder(std::filesystem::path folder) { voices_folder_ = std::move(folder); }
+    [[nodiscard]] const std::filesystem::path& voices_folder() const noexcept { return voices_folder_; }
     // Issue #195: the sounds folder MINE lists (SAVE SOUND's).
     void set_folder(std::filesystem::path folder);
     [[nodiscard]] const std::filesystem::path& folder() const noexcept { return folder_; }
@@ -358,12 +375,16 @@ private:
     struct InstallProgress {
         std::atomic<std::size_t> done{0};
         std::atomic<std::size_t> total{0};
+        std::atomic<bool> voices{false}; // issue #349: a VOICES pack's (counted in voices)
     };
     struct InstallOutcome {
         platform::PackInstallResult result;
         std::vector<platform::InstalledPack> packs; // the folder listed again
+        std::optional<platform::VoicePackInstallResult> voices; // issue #349: a VOICES pack's
+        std::optional<std::vector<ui::PickItem>> voice_items;   // every voice, listed again
     };
     std::filesystem::path packs_folder_;
+    std::filesystem::path voices_folder_;
     std::vector<platform::InstalledPack> packs_;
     std::vector<ui::PackSoundEntry> pack_sounds_;
     std::vector<ui::InstrumentRow> rows_;

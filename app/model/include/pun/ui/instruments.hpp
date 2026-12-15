@@ -140,10 +140,14 @@ inline constexpr std::string_view pack_file_patterns = "*.punk3pack";
 // pack's ends " · LICENSED TO <name>".
 [[nodiscard]] std::string pack_installed_text(std::string_view name, std::string_view version, std::size_t sounds,
                                               std::string_view licensed_to = {});
+// Issue #349: a VOICES pack's: "VOICES 1.0 INSTALLED · 2 VOICES" (1 VOICE),
+// and the stamped pack's LICENSED TO as above.
+[[nodiscard]] std::string voice_pack_installed_text(std::string_view name, std::string_view version,
+                                                    std::size_t voices, std::string_view licensed_to = {});
 // "INSTALLING PUN-BASIC-INSTRUMENTS-1.0.0.PUNK3PACK..." (before the check counts),
-// then "INSTALLING PACK: CHECKED 5/18 SOUNDS".
+// then "INSTALLING PACK: CHECKED 5/18 SOUNDS" ("... 1/2 VOICES" for a VOICES pack).
 [[nodiscard]] std::string pack_installing_text(const std::filesystem::path& path);
-[[nodiscard]] std::string pack_checking_text(std::size_t done, std::size_t total);
+[[nodiscard]] std::string pack_checking_text(std::size_t done, std::size_t total, bool voices = false);
 // "PACK NOT INSTALLED: A SOUND IS DAMAGED · GRAND PIANO: A SAMPLE IS DAMAGED"
 // (no detail: the reason alone).
 [[nodiscard]] std::string pack_not_installed_text(std::string_view reason, std::string_view detail);

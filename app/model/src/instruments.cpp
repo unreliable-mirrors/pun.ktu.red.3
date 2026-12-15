@@ -236,15 +236,26 @@ std::string pack_installed_text(std::string_view name, std::string_view version,
     return out;
 }
 
+std::string voice_pack_installed_text(std::string_view name, std::string_view version, std::size_t voices,
+                                      std::string_view licensed_to)
+{
+    std::string out = pack_title_text(name, version) + " INSTALLED" + std::string(dot) + std::to_string(voices) +
+                      (voices == 1 ? " VOICE" : " VOICES");
+    if (!licensed_to.empty()) {
+        out += std::string(dot) + licensed_to_text(licensed_to);
+    }
+    return out;
+}
+
 std::string pack_installing_text(const std::filesystem::path& path)
 {
     return "INSTALLING " + upper(u8text(path.filename())) + "...";
 }
 
-std::string pack_checking_text(std::size_t done, std::size_t total)
+std::string pack_checking_text(std::size_t done, std::size_t total, bool voices)
 {
     return "INSTALLING PACK: CHECKED " + std::to_string(done) + "/" + std::to_string(total) +
-           (total == 1 ? " SOUND" : " SOUNDS");
+           (voices ? (total == 1 ? " VOICE" : " VOICES") : (total == 1 ? " SOUND" : " SOUNDS"));
 }
 
 std::string pack_not_installed_text(std::string_view reason, std::string_view detail)

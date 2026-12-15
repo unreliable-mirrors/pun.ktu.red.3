@@ -309,6 +309,17 @@ if(TARGET platform)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
     # The Opus files (issue #383) read back with libopus and libogg directly.
     target_link_libraries(tests_platform_fast PRIVATE opus_codec ogg_pages)
+    # Issue #349: the VOICES pack and its builder's allow-list; with speech, its
+    # voices listed after an install (the ONNX Runtime this build ships).
+    target_sources(tests_platform_fast PRIVATE fast/voice_pack_test.cpp)
+    target_include_directories(tests_platform_fast PRIVATE "${PROJECT_SOURCE_DIR}/tools")
+    if(TARGET speech)
+        target_link_libraries(tests_platform_fast PRIVATE speech)
+        target_compile_definitions(tests_platform_fast PRIVATE PUN_TEST_SPEECH=1)
+        if(PUN_NEURAL_RUNTIME)
+            target_compile_definitions(tests_platform_fast PRIVATE "PUN_TEST_NEURAL_RUNTIME=\"${PUN_NEURAL_RUNTIME}\"")
+        endif()
+    endif()
     # The MP3 encoder (issue #361), platform's own: tested with a disk that fills up.
     target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/platform/src")
     # JUCE's MP3 decoder, compiled for the tests only: its flag comes before the header.

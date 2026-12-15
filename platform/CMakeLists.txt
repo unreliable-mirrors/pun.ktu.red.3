@@ -30,6 +30,7 @@ add_library(platform STATIC
     src/mapping_file.cpp
     src/set_file.cpp
     src/pack_file.cpp
+    src/voice_pack.cpp
     src/set_io.cpp
     src/recovery_file.cpp
     src/export_resampler.cpp

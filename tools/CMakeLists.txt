@@ -14,6 +14,11 @@
 #                         platform's sound and pack files, the engine for
 #                         the checks by rendering); run it through
 #                         scripts/make-instruments-pack.ps1
+#
+# The VOICES pack builder (issue #349, ADR 0413):
+#   make_voices_pack      packs Piper voices (the platform's VoicePack),
+#                         refusing a licence not on voices/voice_licences.hpp;
+#                         run it through scripts/make-voices-pack.ps1
 
 add_library(instrument_dsp STATIC
     instruments/instrument_dsp.cpp
@@ -28,4 +33,12 @@ if(TARGET platform)
     target_link_libraries(make_instruments_pack PRIVATE instrument_dsp platform)
     pun_target_defaults(make_instruments_pack)
     pun_precompile_juce(make_instruments_pack)
+endif()
+
+if(TARGET platform)
+    add_executable(make_voices_pack
+        voices/make_voices_pack.cpp)
+    target_link_libraries(make_voices_pack PRIVATE platform)
+    pun_target_defaults(make_voices_pack)
+    pun_precompile_juce(make_voices_pack)
 endif()

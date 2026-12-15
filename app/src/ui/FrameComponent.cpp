@@ -560,6 +560,15 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     save_sound_.set_folder(default_sounds_folder());
     sound_picker_.set_folder(default_sounds_folder()); // issue #195: the MINE tab
     sound_picker_.set_packs_folder(platform::default_packs_folder()); // issue #245: the INSTRUMENTS tab
+    // Issue #349 (ADR 0413): a VOICES pack unpacks into the voices folder; its
+    // voices are in SPEECH's VOICE at once.
+    sound_picker_.set_voices_folder(platform::app_folder(platform::AppFolder::voices));
+    sound_picker_.list_voices = [] { return speech_voice_items(); };
+    sound_picker_.on_voices_installed = [this](std::vector<ui::PickItem> voices) {
+        speech_kit_.voices = std::move(voices);
+        sound_in_.shape().speech().set_speech(&speech_work_, speech_kit_.voices, speech_kit_.languages);
+        sound_in_.shape().speech().repaint();
+    };
     sound_picker_.return_focus = [this] { grabKeyboardFocus(); }; // RENAME typed
     save_sound_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     save_sound_.return_focus = [this] { grabKeyboardFocus(); };

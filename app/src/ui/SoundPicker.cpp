@@ -1296,7 +1296,7 @@ void SoundPickerPanel::press_install()
     }
     // Issue #274: through file_picker (Android: a copy in the app's imports,
     // which the install copies into the packs folder).
-    file_picker::open_file(pack_chooser_, "Install an instruments pack", start, str(ui::pack_file_patterns),
+    file_picker::open_file(pack_chooser_, "Install a pack", start, str(ui::pack_file_patterns),
                            platform::app_folder(platform::AppFolder::imports),
                            [safe = juce::Component::SafePointer<SoundPickerPanel>(this),
                             chosen](const juce::File& file, const juce::String& error) {
@@ -1339,13 +1339,30 @@ bool SoundPickerPanel::install_pack(std::filesystem::path path)
     progress_shown_ = 0;
     // Checking decodes every sound: off the message thread, the progress
     // through the atomics (tick says it).
-    install_ = std::async(std::launch::async, [path, folder = packs_folder_, progress = progress_] {
+    install_ = std::async(std::launch::async, [path, folder = packs_folder_, voices_folder = voices_folder_,
+                                               list = list_voices, progress = progress_] {
         InstallOutcome o;
+        const auto count = [&progress](std::size_t done, std::size_t total) {
+            progress->total = total;
+            progress->done = done;
+        };
         try {
-            o.result = platform::install_pack(path, folder, [&progress](std::size_t done, std::size_t total) {
-                progress->total = total;
-                progress->done = done;
-            });
+            // Issue #349: a VOICES pack unpacks into the voices folder.
+            if (platform::VoicePack::is_voice_pack(path)) {
+                progress->voices = true;
+                if (voices_folder.empty()) {
+                    o.voices = platform::VoicePackInstallResult{};
+                    o.voices->reason = "NO VOICES FOLDER";
+                } else {
+                    o.voices = platform::install_voice_pack(path, voices_folder, count);
+                    if (o.voices->ok && list) {
+                        o.voice_items = list();
+                    }
+                }
+                o.packs = platform::installed_packs(folder);
+                return o;
+            }
+            o.result = platform::install_pack(path, folder, count);
             o.packs = platform::installed_packs(folder);
         } catch (const std::exception&) {
             o.result = platform::PackInstallResult{};
@@ -1379,8 +1396,19 @@ void SoundPickerPanel::take_install()
     progress_.reset();
     take_pack_listing(std::move(o.packs));
     juce::String t;
-    const bool ok = o.result.ok && o.result.installed.has_value();
-    if (ok) {
+    const bool ok = o.voices.has_value() ? o.voices->ok && o.voices->installed.has_value()
+                                         : o.result.ok && o.result.installed.has_value();
+    if (o.voices.has_value()) { // issue #349: a VOICES pack
+        if (ok) {
+            const auto& info = o.voices->installed->info;
+            t = str(ui::voice_pack_installed_text(info.name, info.version, info.voices.size(), info.licensed_to));
+            if (o.voice_items && on_voices_installed) {
+                on_voices_installed(std::move(*o.voice_items));
+            }
+        } else {
+            t = str(ui::pack_not_installed_text(o.voices->reason, o.voices->detail));
+        }
+    } else if (ok) {
         const auto& info = o.result.installed->info;
         t = str(ui::pack_installed_text(info.name, info.version, info.sounds.size(), info.licensed_to));
         // Issue #253: a pack with a tab of its own shows there.
@@ -1540,7 +1568,7 @@ void SoundPickerPanel::tick(double now_ms, bool sound_block_shown)
         const std::size_t total = progress_->total.load();
         if (total > 0 && done != progress_shown_) {
             progress_shown_ = done;
-            const auto t = str(ui::pack_checking_text(done, total));
+            const auto t = str(ui::pack_checking_text(done, total, progress_->voices.load()));
             set_line(t, false);
             if (post_message) {
                 post_message(t, ui::MessageKind::info);

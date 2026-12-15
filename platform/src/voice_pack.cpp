@@ -1,0 +1,719 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+#include <pun/platform/voice_pack.hpp>
+
+#include "sound_zip.hpp"
+
+#include <juce_core/juce_core.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <system_error>
+#include <utility>
+
+namespace pun::platform {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr const char* pack_json_name = "pack.json";
+constexpr int text_compression = 6; // pack.json, configs, texts deflated; the models stored (0)
+constexpr std::int64_t json_bytes_max = std::int64_t{1} << 20;
+constexpr std::int64_t config_bytes_max = std::int64_t{4} << 20;
+constexpr std::uint64_t model_field_max = 32; // ModelProto's fields are 1-26
+
+juce::File to_juce(const fs::path& path) { return juce::File(juce::String(path.wstring().c_str())); }
+
+juce::String str(std::string_view s) { return juce::String::fromUTF8(s.data(), static_cast<int>(s.size())); }
+
+std::string upper(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; });
+    return s;
+}
+
+std::string lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
+    return s;
+}
+
+VoicePackReadResult failed(std::string_view reason, std::string detail = {})
+{
+    VoicePackReadResult r;
+    r.reason = std::string(reason);
+    r.detail = std::move(detail);
+    return r;
+}
+
+bool is_number(const juce::var& v) { return v.isInt() || v.isInt64() || v.isDouble(); }
+
+// A file name of its own: no folders, nothing hidden, no control characters.
+bool plain_name(std::string_view name)
+{
+    if (name.empty() || name.size() > 200 || name.front() == '.' || name.back() == ' ') {
+        return false;
+    }
+    return std::none_of(name.begin(), name.end(), [](char c) {
+        const auto u = static_cast<unsigned char>(c);
+        return u < 0x20 || u == 0x7f || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' ||
+               c == '<' || c == '>' || c == '|';
+    });
+}
+
+// "version" as text, as the instruments pack reads it.
+std::optional<std::string> version_text(const juce::var& v)
+{
+    if (v.isString()) {
+        return v.toString().toStdString();
+    }
+    if (is_number(v)) {
+        const double d = static_cast<double>(v);
+        if (d >= 0.0 && d < 1.0e9 && d == std::floor(d)) {
+            return std::to_string(static_cast<std::int64_t>(d));
+        }
+    }
+    return std::nullopt;
+}
+
+std::string_view open_zip(const fs::path& path, std::unique_ptr<juce::ZipFile>& zip)
+{
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) {
+        return pack_reason::not_found;
+    }
+    const juce::File file = to_juce(path);
+    {
+        juce::FileInputStream in(file);
+        char magic[2] = {};
+        if (!in.openedOk() || in.read(magic, 2) != 2 || magic[0] != 'P' || magic[1] != 'K') {
+            return pack_reason::not_a_pack;
+        }
+    }
+    zip = std::make_unique<juce::ZipFile>(file);
+    if (zip->getNumEntries() == 0) {
+        return pack_reason::not_a_pack;
+    }
+    return {};
+}
+
+// An entry's text, at most `max` bytes; nullopt when it can't be read or is bigger.
+std::optional<std::string> entry_text(juce::ZipFile& zip, const juce::ZipFile::ZipEntry& entry, std::int64_t max)
+{
+    if (entry.uncompressedSize > max) {
+        return std::nullopt;
+    }
+    std::unique_ptr<juce::InputStream> stream(zip.createStreamForEntry(entry));
+    if (stream == nullptr) {
+        return std::nullopt;
+    }
+    juce::MemoryBlock bytes;
+    if (stream->readIntoMemoryBlock(bytes, static_cast<juce::pointer_sized_int>(max + 1)) >
+        static_cast<std::size_t>(max)) {
+        return std::nullopt;
+    }
+    return std::string(static_cast<const char*>(bytes.getData()), bytes.getSize());
+}
+
+// The JSON text of pack.json, from an open zip; empty with `r` failed when not.
+VoicePackReadResult read_open(juce::ZipFile& zip)
+{
+    const auto* entry = zip.getEntry(pack_json_name);
+    if (entry == nullptr) {
+        return failed(pack_reason::not_a_pack, "NO PACK.JSON");
+    }
+    const auto json = entry_text(zip, *entry, json_bytes_max);
+    if (!json) {
+        return failed(pack_reason::broken_pack_json, "TOO BIG");
+    }
+    VoicePackReadResult r = VoicePack::from_json(*json);
+    if (!r) {
+        return r;
+    }
+    for (const PackVoice& v : r.pack->voices) {
+        for (const std::string& file : {v.model, v.config(), v.licence_file}) {
+            if (!file.empty() && zip.getEntry(str(file)) == nullptr) {
+                return failed(voice_pack_reason::missing_voice, upper(file));
+            }
+        }
+    }
+    return r;
+}
+
+// ONNX's ModelProto at its top level, read field by field from `in` (`size`
+// bytes): each field's length inside what is left, an ir_version and a graph
+// among them. Empty when it reads; else what is wrong.
+std::string walk_model(juce::InputStream& in, std::int64_t size)
+{
+    if (size <= 0) {
+        return "EMPTY";
+    }
+    if (static_cast<std::uint64_t>(size) > voice_model_bytes_max) {
+        return "TOO BIG";
+    }
+    std::int64_t pos = 0;
+    const auto varint = [&](std::uint64_t& v) {
+        v = 0;
+        for (int shift = 0; shift < 64; shift += 7) {
+            if (pos >= size) {
+                return false;
+            }
+            unsigned char b = 0;
+            if (in.read(&b, 1) != 1) {
+                return false;
+            }
+            ++pos;
+            v |= static_cast<std::uint64_t>(b & 0x7f) << shift;
+            if ((b & 0x80) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto skip = [&](std::uint64_t n) {
+        if (n > static_cast<std::uint64_t>(size - pos)) {
+            return false;
+        }
+        pos += static_cast<std::int64_t>(n);
+        return in.setPosition(pos) && in.getPosition() == pos;
+    };
+    bool ir_version = false;
+    bool graph = false;
+    while (pos < size) {
+        std::uint64_t key = 0;
+        if (!varint(key)) {
+            return "CUT SHORT";
+        }
+        const std::uint64_t field = key >> 3;
+        if (field == 0 || field > model_field_max) {
+            return "NOT AN ONNX MODEL";
+        }
+        std::uint64_t value = 0;
+        switch (key & 7) {
+        case 0:
+            if (!varint(value)) {
+                return "CUT SHORT";
+            }
+            ir_version = ir_version || field == 1;
+            break;
+        case 1:
+            if (!skip(8)) {
+                return "CUT SHORT";
+            }
+            break;
+        case 2:
+            if (!varint(value) || !skip(value)) {
+                return "CUT SHORT";
+            }
+            graph = graph || field == 7;
+            break;
+        case 5:
+            if (!skip(4)) {
+                return "CUT SHORT";
+            }
+            break;
+        default: return "NOT AN ONNX MODEL";
+        }
+    }
+    if (!ir_version || !graph) {
+        return "NOT AN ONNX MODEL";
+    }
+    return {};
+}
+
+// One voice of an open pack: its config, then its model. Empty when both read.
+std::string check_voice(juce::ZipFile& zip, const PackVoice& v)
+{
+    const auto* config = zip.getEntry(str(v.config()));
+    const auto* model = zip.getEntry(str(v.model));
+    if (config == nullptr || model == nullptr) {
+        return upper(config == nullptr ? v.config() : v.model) + ": MISSING";
+    }
+    const auto json = entry_text(zip, *config, config_bytes_max);
+    if (!json) {
+        return upper(v.config()) + ": TOO BIG";
+    }
+    if (auto problem = VoicePack::config_problem(*json); !problem.empty()) {
+        return upper(v.config()) + ": " + problem;
+    }
+    std::unique_ptr<juce::InputStream> stream(zip.createStreamForEntry(*model));
+    if (stream == nullptr) {
+        return upper(v.model) + ": NOT AN ONNX MODEL";
+    }
+    if (auto problem = walk_model(*stream, model->uncompressedSize); !problem.empty()) {
+        return upper(v.model) + ": " + problem;
+    }
+    return {};
+}
+
+bool same_name(const VoicePackInfo& a, const VoicePackInfo& b) { return upper(a.name) == upper(b.name); }
+
+// An entry written to `file`, whole; false when it isn't.
+bool extract(juce::ZipFile& zip, const juce::ZipFile::ZipEntry& entry, const juce::File& file)
+{
+    std::unique_ptr<juce::InputStream> in(zip.createStreamForEntry(entry));
+    if (in == nullptr) {
+        return false;
+    }
+    std::int64_t written = 0;
+    {
+        juce::FileOutputStream out(file);
+        if (!out.openedOk() || !out.setPosition(0) || !out.truncate().wasOk()) {
+            return false;
+        }
+        written = out.writeFromInputStream(*in, -1);
+        out.flush();
+        if (!out.getStatus().wasOk()) {
+            return false;
+        }
+    }
+    return written == entry.uncompressedSize && file.getSize() == entry.uncompressedSize;
+}
+
+void remove_quietly(const fs::path& path)
+{
+    std::error_code ec;
+    fs::remove_all(path, ec);
+}
+
+} // namespace
+
+// ---- pack.json -----------------------------------------------------------------
+
+std::string VoicePack::to_json(const VoicePackInfo& info)
+{
+    auto* root = new juce::DynamicObject();
+    const juce::var keep(root);
+    root->setProperty("format", pack_format);
+    root->setProperty("app", "pun.ktu.red.3");
+    root->setProperty("name", str(info.name));
+    root->setProperty("version", str(info.version));
+    if (!info.credits.empty()) {
+        root->setProperty("credits", str(info.credits));
+    }
+    if (const auto licensed_to = PackFile::clean_licensed_to(info.licensed_to); !licensed_to.empty()) {
+        root->setProperty("licensed_to", str(licensed_to));
+    }
+    juce::Array<juce::var> voices;
+    for (const PackVoice& v : info.voices) {
+        auto* o = new juce::DynamicObject();
+        const juce::var held(o);
+        if (!v.name.empty()) {
+            o->setProperty("name", str(v.name));
+        }
+        o->setProperty("model", str(v.model));
+        o->setProperty("licence", str(v.licence));
+        o->setProperty("source", str(v.source));
+        if (!v.licence_file.empty()) {
+            o->setProperty("licence_file", str(v.licence_file));
+        }
+        voices.add(held);
+    }
+    root->setProperty("voices", voices);
+    return juce::JSON::toString(keep, false).toStdString() + "\n";
+}
+
+VoicePackReadResult VoicePack::from_json(std::string_view json)
+{
+    try {
+        juce::var root;
+        if (!detail::parse_json_text(json, root) || !root.isObject()) {
+            return failed(pack_reason::broken_pack_json);
+        }
+        const juce::var& format = root["format"];
+        if (!is_number(format)) {
+            return failed(pack_reason::broken_pack_json, "NO FORMAT");
+        }
+        const double f = static_cast<double>(format);
+        if (f > static_cast<double>(pack_format)) {
+            return failed(pack_reason::newer_version);
+        }
+        if (!(f >= 1.0)) {
+            return failed(pack_reason::broken_pack_json, "NO FORMAT");
+        }
+        VoicePackInfo info;
+        const juce::var& name = root["name"];
+        if (!name.isString() || name.toString().trim().isEmpty()) {
+            return failed(pack_reason::broken_pack_json, "NO NAME");
+        }
+        info.name = name.toString().trim().toStdString();
+        const auto version = version_text(root["version"]);
+        if (!version || !PackFile::valid_version(*version)) {
+            return failed(pack_reason::broken_pack_json, "NO VERSION");
+        }
+        info.version = *version;
+        if (root["credits"].isString()) {
+            info.credits = root["credits"].toString().toStdString();
+        }
+        if (root["licensed_to"].isString()) {
+            info.licensed_to = PackFile::clean_licensed_to(root["licensed_to"].toString().toStdString());
+        }
+        const auto* list = root["voices"].getArray();
+        if (list == nullptr || list->isEmpty()) {
+            return failed(pack_reason::broken_pack_json, "NO VOICES");
+        }
+        if (static_cast<std::size_t>(list->size()) > voice_pack_voices_max) {
+            return failed(pack_reason::broken_pack_json, "TOO MANY VOICES");
+        }
+        for (const auto& item : *list) {
+            const auto text = [&item](const char* key) {
+                return item.isObject() && item[key].isString() ? item[key].toString().trim().toStdString()
+                                                               : std::string();
+            };
+            PackVoice v;
+            v.name = text("name");
+            v.model = text("model");
+            v.licence = text("licence");
+            v.source = text("source");
+            v.licence_file = text("licence_file");
+            if (!plain_name(v.model) || !v.model.ends_with(".onnx") || v.model.size() <= 5) {
+                return failed(pack_reason::broken_pack_json, "A VOICE WITHOUT ITS MODEL");
+            }
+            if (v.licence.empty() || v.source.empty()) {
+                return failed(pack_reason::broken_pack_json, upper(v.model) + ": NO LICENCE OR SOURCE");
+            }
+            if (!v.licence_file.empty() && (!plain_name(v.licence_file) || v.licence_file == pack_json_name)) {
+                return failed(pack_reason::broken_pack_json, upper(v.model) + ": A BAD LICENCE FILE NAME");
+            }
+            const bool twice = std::any_of(info.voices.begin(), info.voices.end(),
+                                           [&v](const PackVoice& w) { return lower(w.model) == lower(v.model); });
+            if (twice) {
+                return failed(pack_reason::broken_pack_json, upper(v.model) + ": LISTED TWICE");
+            }
+            info.voices.push_back(std::move(v));
+        }
+        VoicePackReadResult r;
+        r.pack = std::move(info);
+        return r;
+    } catch (...) {
+        return failed(pack_reason::broken_pack_json);
+    }
+}
+
+std::string VoicePack::installed_folder_name(const VoicePackInfo& info)
+{
+    std::string out;
+    for (const char c : lower(info.name)) {
+        const bool keep = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        out += keep ? c : '-';
+    }
+    if (out.empty() || out.front() == '.') {
+        out.insert(out.begin(), 'v');
+    }
+    return out;
+}
+
+std::string VoicePack::model_problem(std::string_view bytes)
+{
+    try {
+        juce::MemoryInputStream in(bytes.data(), bytes.size(), false);
+        return walk_model(in, static_cast<std::int64_t>(bytes.size()));
+    } catch (...) {
+        return "NOT AN ONNX MODEL";
+    }
+}
+
+std::string VoicePack::config_problem(std::string_view json)
+{
+    try {
+        juce::var root;
+        if (!detail::parse_json_text(json, root) || !root.isObject()) {
+            return "NOT JSON";
+        }
+        const juce::var& rate = root["audio"]["sample_rate"];
+        if (!is_number(rate) || !(static_cast<double>(rate) >= 8000.0 && static_cast<double>(rate) <= 96000.0)) {
+            return "NO SAMPLE RATE";
+        }
+        if (const juce::var& type = root["phoneme_type"];
+            !type.isVoid() && !(type.isString() && type.toString() == "espeak")) {
+            return "NOT ESPEAK'S PHONEMES";
+        }
+        const juce::var& map = root["phoneme_id_map"];
+        if (!map.isObject()) {
+            return "NO PHONEME ID MAP";
+        }
+        for (const char* needed : {"^", "_", "$"}) {
+            const auto* ids = map[needed].getArray();
+            if (ids == nullptr || ids->isEmpty() ||
+                !std::all_of(ids->begin(), ids->end(), [](const juce::var& id) { return is_number(id); })) {
+                return "NO ^ _ $ IN THE PHONEME ID MAP";
+            }
+        }
+        return {};
+    } catch (...) {
+        return "NOT JSON";
+    }
+}
+
+// ---- reading ---------------------------------------------------------------------
+
+bool VoicePack::is_voice_pack(const fs::path& path)
+{
+    try {
+        std::unique_ptr<juce::ZipFile> zip;
+        if (!open_zip(path, zip).empty()) {
+            return false;
+        }
+        const auto* entry = zip->getEntry(pack_json_name);
+        if (entry == nullptr) {
+            return false;
+        }
+        const auto json = entry_text(*zip, *entry, json_bytes_max);
+        juce::var root;
+        return json && detail::parse_json_text(*json, root) && root.isObject() && root["voices"].isArray() &&
+               !root.hasProperty("sounds");
+    } catch (...) {
+        return false;
+    }
+}
+
+VoicePackReadResult VoicePack::read(const fs::path& path)
+{
+    try {
+        std::unique_ptr<juce::ZipFile> zip;
+        if (const auto reason = open_zip(path, zip); !reason.empty()) {
+            return failed(reason);
+        }
+        return read_open(*zip);
+    } catch (...) {
+        return failed(pack_reason::not_a_pack);
+    }
+}
+
+VoicePackReadResult VoicePack::check(const fs::path& path, const PackProgress& progress)
+{
+    try {
+        std::unique_ptr<juce::ZipFile> zip;
+        if (const auto reason = open_zip(path, zip); !reason.empty()) {
+            return failed(reason);
+        }
+        VoicePackReadResult r = read_open(*zip);
+        if (!r) {
+            return r;
+        }
+        const auto& voices = r.pack->voices;
+        for (std::size_t i = 0; i < voices.size(); ++i) {
+            if (auto problem = check_voice(*zip, voices[i]); !problem.empty()) {
+                return failed(voice_pack_reason::bad_voice, std::move(problem));
+            }
+            if (progress) {
+                progress(i + 1, voices.size());
+            }
+        }
+        return r;
+    } catch (...) {
+        return failed(pack_reason::not_a_pack);
+    }
+}
+
+// ---- writing ---------------------------------------------------------------------
+
+SetWriteResult VoicePack::write(const fs::path& path, const VoicePackInfo& info, const std::vector<fs::path>& models,
+                                const std::vector<PackTextEntry>& extras)
+{
+    SetWriteResult r;
+    r.reason = std::string(pack_reason::cant_write);
+    try {
+        if (models.size() != info.voices.size()) {
+            return r;
+        }
+        std::error_code ec;
+        if (path.has_parent_path()) {
+            fs::create_directories(path.parent_path(), ec);
+            if (ec) {
+                r.reason = std::string(pack_reason::cant_make_folder);
+                return r;
+            }
+        }
+        juce::ZipFile::Builder zip;
+        const std::string json = to_json(info);
+        zip.addEntry(std::make_unique<juce::MemoryInputStream>(json.data(), json.size(), true), text_compression,
+                     pack_json_name, juce::Time::getCurrentTime());
+        for (std::size_t i = 0; i < models.size(); ++i) {
+            fs::path config = models[i];
+            config += ".json";
+            if (!fs::is_regular_file(models[i], ec) || !fs::is_regular_file(config, ec)) {
+                return r;
+            }
+            zip.addFile(to_juce(models[i]), 0, str(info.voices[i].model)); // stored
+            zip.addFile(to_juce(config), text_compression, str(info.voices[i].config()));
+        }
+        for (const auto& extra : extras) {
+            if (!plain_name(extra.name) || extra.name == pack_json_name) {
+                return r;
+            }
+            zip.addEntry(std::make_unique<juce::MemoryInputStream>(extra.text.data(), extra.text.size(), true),
+                         text_compression, str(extra.name), juce::Time::getCurrentTime());
+        }
+        fs::path tmp = path;
+        tmp += ".tmp";
+        bool written = false;
+        {
+            juce::FileOutputStream out(to_juce(tmp));
+            if (out.openedOk() && out.setPosition(0) && out.truncate().wasOk()) {
+                written = zip.writeToStream(out, nullptr);
+                out.flush();
+                written = written && out.getStatus().wasOk();
+            }
+        }
+        if (written) {
+            fs::rename(tmp, path, ec);
+            written = !ec;
+        }
+        if (!written) {
+            fs::remove(tmp, ec);
+            return r;
+        }
+        r.ok = true;
+        r.reason.clear();
+        return r;
+    } catch (...) {
+        return r;
+    }
+}
+
+// ---- the voices folder -------------------------------------------------------------
+
+std::vector<InstalledVoicePack> installed_voice_packs(const fs::path& voices_folder)
+{
+    std::vector<InstalledVoicePack> out;
+    try {
+        std::error_code ec;
+        if (!fs::is_directory(voices_folder, ec)) {
+            return out;
+        }
+        for (fs::directory_iterator it(voices_folder, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code e;
+            if (!it->is_directory(e) || it->path().extension() == ".tmp" || it->path().extension() == ".old") {
+                continue;
+            }
+            const juce::File json = to_juce(it->path() / pack_json_name);
+            if (!json.existsAsFile() || json.getSize() > json_bytes_max) {
+                continue;
+            }
+            auto r = VoicePack::from_json(json.loadFileAsString().toStdString());
+            if (r) {
+                out.push_back({it->path(), std::move(*r.pack)});
+            }
+        }
+        std::sort(out.begin(), out.end(), [](const InstalledVoicePack& a, const InstalledVoicePack& b) {
+            return upper(a.info.name) < upper(b.info.name);
+        });
+    } catch (...) {
+        out.clear();
+    }
+    return out;
+}
+
+VoicePackInstallResult install_voice_pack(const fs::path& pack, const fs::path& voices_folder,
+                                          const PackProgress& progress)
+{
+    VoicePackInstallResult r;
+    const auto fail = [&r](std::string_view reason, std::string detail = {}) {
+        r.reason = std::string(reason);
+        r.detail = std::move(detail);
+        return r;
+    };
+    try {
+        const VoicePackReadResult checked = VoicePack::check(pack, progress);
+        if (!checked) {
+            return fail(checked.reason, checked.detail);
+        }
+        const VoicePackInfo& info = *checked.pack;
+        const std::string name = VoicePack::installed_folder_name(info); // ASCII
+        const fs::path target = voices_folder / name;
+
+        std::vector<fs::path> same;
+        for (auto& p : installed_voice_packs(voices_folder)) {
+            if (same_name(p.info, info)) {
+                if (PackFile::compare_versions(p.info.version, info.version) > 0) {
+                    return fail(pack_reason::newer_installed, p.info.version);
+                }
+                same.push_back(p.folder);
+            }
+        }
+
+        std::error_code ec;
+        fs::create_directories(voices_folder, ec);
+        if (ec || !fs::is_directory(voices_folder, ec)) {
+            return fail(pack_reason::cant_make_folder);
+        }
+        const fs::path tmp = voices_folder / (name + ".tmp");
+        const fs::path old = voices_folder / (name + ".old");
+        remove_quietly(tmp);
+        fs::create_directories(tmp, ec);
+        if (ec) {
+            return fail(pack_reason::cant_make_folder);
+        }
+
+        // Every plain entry, a model under `.part` until whole (the speech
+        // library lists `.onnx` files only).
+        std::unique_ptr<juce::ZipFile> zip;
+        if (const auto reason = open_zip(pack, zip); !reason.empty()) {
+            remove_quietly(tmp);
+            return fail(reason);
+        }
+        const juce::File dir = to_juce(tmp);
+        for (int i = 0; i < zip->getNumEntries(); ++i) {
+            const auto* entry = zip->getEntry(i);
+            const std::string entry_name = entry->filename.toStdString();
+            if (!plain_name(entry_name)) {
+                continue; // a folder, or a name not ours
+            }
+            const bool model = entry_name.ends_with(".onnx");
+            const juce::File file = dir.getChildFile(str(model ? entry_name + ".part" : entry_name));
+            if (!extract(*zip, *entry, file) ||
+                (model && !file.moveFileTo(dir.getChildFile(str(entry_name))))) {
+                zip.reset();
+                remove_quietly(tmp);
+                return fail(pack_reason::cant_write, upper(entry_name));
+            }
+        }
+        zip.reset();
+
+        // The older copy moved away, the new one moved in.
+        remove_quietly(old);
+        const bool had = fs::exists(target, ec);
+        if (had) {
+            fs::rename(target, old, ec);
+            if (ec) {
+                remove_quietly(tmp);
+                return fail(pack_reason::cant_write, name);
+            }
+        }
+        fs::rename(tmp, target, ec);
+        if (ec) {
+            if (had) {
+                std::error_code back;
+                fs::rename(old, target, back);
+            }
+            remove_quietly(tmp);
+            return fail(pack_reason::cant_write, name);
+        }
+        if (had) {
+            remove_quietly(old);
+            r.replaced.push_back(target);
+        }
+        for (const auto& folder : same) {
+            std::error_code e;
+            if (folder != target && !fs::equivalent(folder, target, e)) {
+                fs::remove_all(folder, e);
+                if (!e) {
+                    r.replaced.push_back(folder);
+                }
+            }
+        }
+        r.ok = true;
+        r.installed = InstalledVoicePack{target, info};
+        return r;
+    } catch (...) {
+        return fail(pack_reason::cant_write);
+    }
+}
+
+} // namespace pun::platform

@@ -153,6 +153,11 @@ TEST_CASE("instruments tab: the pack's texts", "[ui][instruments]")
     CHECK(u::pack_installing_text("C:/d/pun-basic-instruments-1.0.0.punk3pack") ==
           "INSTALLING PUN-BASIC-INSTRUMENTS-1.0.0.PUNK3PACK...");
     CHECK(u::pack_checking_text(5, 18) == "INSTALLING PACK: CHECKED 5/18 SOUNDS");
+    // Issue #349: a VOICES pack's.
+    CHECK(u::voice_pack_installed_text("VOICES", "1.0.0", 2) == "VOICES 1.0 INSTALLED \xc2\xb7 2 VOICES");
+    CHECK(u::voice_pack_installed_text("VOICES", "1.0.0", 1, "Ana") ==
+          "VOICES 1.0 INSTALLED \xc2\xb7 1 VOICE \xc2\xb7 LICENSED TO Ana");
+    CHECK(u::pack_checking_text(1, 2, true) == "INSTALLING PACK: CHECKED 1/2 VOICES");
     CHECK(u::pack_not_installed_text("A SOUND IS DAMAGED", "GRAND PIANO: A SAMPLE IS DAMAGED") ==
           "PACK NOT INSTALLED: A SOUND IS DAMAGED \xc2\xb7 GRAND PIANO: A SAMPLE IS DAMAGED");
     CHECK(u::pack_not_installed_text("NOT A PACK", "") == "PACK NOT INSTALLED: NOT A PACK");

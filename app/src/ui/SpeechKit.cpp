@@ -69,28 +69,42 @@ void find_neural_voices()
 
 } // namespace
 
-SpeechKit speech_kit()
+namespace {
+
+std::string upper(std::string s) // ASCII: an accent stays as it is
 {
-    const auto upper = [](std::string s) { // ASCII: an accent stays as it is
-        for (char& c : s) {
-            c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
-        }
-        return s;
-    };
-    SpeechKit kit;
+    for (char& c : s) {
+        c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+    }
+    return s;
+}
+
+} // namespace
+
+std::vector<ui::PickItem> speech_voice_items()
+{
+    std::vector<ui::PickItem> list;
     for (const auto& v : speech::voices()) {
-        kit.voices.push_back({v.id, upper(v.name),
+        list.push_back({v.id, upper(v.name),
                               v.kind == speech::VoiceKind::feminine    ? "FEMININE"
                               : v.kind == speech::VoiceKind::masculine ? "MASCULINE"
                                                                        : "WHISPER",
                               {}});
     }
     // After the CLASSIC ones; none without voices or the runtime, and the
-    // list is as before.
+    // list is as before. Issue #349: read again after a VOICES pack is
+    // installed (the runtime loaded then if it wasn't).
     find_neural_voices();
     for (const auto& v : speech::neural_voices()) {
-        kit.voices.push_back({v.id, upper(v.name), "NEURAL " + upper(v.language), v.language});
+        list.push_back({v.id, upper(v.name), "NEURAL " + upper(v.language), v.language});
     }
+    return list;
+}
+
+SpeechKit speech_kit()
+{
+    SpeechKit kit;
+    kit.voices = speech_voice_items();
     for (const auto& l : speech::languages()) {
         kit.languages.push_back({l.id, upper(l.name), upper(l.id), {}});
     }
@@ -102,6 +116,11 @@ SpeechKit speech_kit()
 }
 
 #else
+
+std::vector<ui::PickItem> speech_voice_items()
+{
+    return {};
+}
 
 SpeechKit speech_kit()
 {

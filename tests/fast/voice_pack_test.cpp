@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// The VOICES pack (issue #349, ADR 0413): pack.json's voices round trip, a
+// model's and a config's checks, writing, reading and checking a pack,
+// installing it into a voices folder (replace, repair, refuse), a pack with a
+// missing or damaged model refused, the builder's licence allow-list, and
+// (with the speech library and its runtime) the voices listed at once after
+// an install. With PUN_TEST_VOICE (a real Piper voice's .onnx; skipped
+// without it): that voice packed, installed, listed and speaking. Platform test.
+
+#include "support/temp_path.hpp"
+
+#include "voices/voice_licences.hpp"
+
+#include <pun/platform/pack_file.hpp>
+#include <pun/platform/voice_pack.hpp>
+
+#if PUN_TEST_SPEECH
+ #include <pun/speech/speech.hpp>
+#endif
+
+#include <juce_core/juce_core.h>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace fs = std::filesystem;
+using pun::platform::PackFile;
+using pun::platform::PackVoice;
+using pun::platform::VoicePack;
+using pun::platform::VoicePackInfo;
+namespace pack_reason = pun::platform::pack_reason;
+namespace voice_pack_reason = pun::platform::voice_pack_reason;
+
+namespace {
+
+struct TempDir {
+    fs::path dir = pun::test::unique_temp_path("voice-pack");
+    TempDir() { fs::create_directories(dir); }
+    ~TempDir()
+    {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    [[nodiscard]] fs::path operator/(const std::string& name) const { return dir / name; }
+};
+
+void write_file(const fs::path& file, const std::string& bytes)
+{
+    std::ofstream out(file, std::ios::binary);
+    out << bytes;
+}
+
+std::string read_file(const fs::path& file)
+{
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// The smallest ONNX-shaped model: ir_version 8, a graph of two bytes.
+const std::string tiny_model("\x08\x08\x3a\x02\x0a\x00", 6);
+
+const std::string tiny_config = R"({
+  "audio": {"sample_rate": 16000, "quality": "low"},
+  "espeak": {"voice": "en-us"},
+  "inference": {"noise_scale": 0.5, "length_scale": 1.0, "noise_w": 0.7},
+  "phoneme_type": "espeak",
+  "phoneme_id_map": {"_": [0], "^": [1], "$": [2], " ": [3], "a": [14]},
+  "num_symbols": 256,
+  "num_speakers": 1,
+  "speaker_id_map": {},
+  "dataset": "tiny_test"
+})";
+
+// A voice's files in `dir`: <stem>.onnx and <stem>.onnx.json.
+fs::path make_voice(const fs::path& dir, const std::string& stem, const std::string& model = tiny_model,
+                    const std::string& config = tiny_config)
+{
+    const fs::path onnx = dir / (stem + ".onnx");
+    write_file(onnx, model);
+    write_file(dir / (stem + ".onnx.json"), config);
+    return onnx;
+}
+
+PackVoice pack_voice(const std::string& stem)
+{
+    PackVoice v;
+    v.model = stem + ".onnx";
+    v.licence = "public-domain";
+    v.source = "https://example.org/" + stem;
+    v.licence_file = stem + ".licence.txt";
+    return v;
+}
+
+VoicePackInfo info_of(const std::vector<std::string>& stems, const std::string& version = "1.0.0")
+{
+    VoicePackInfo info;
+    info.name = "VOICES";
+    info.version = version;
+    info.credits = "test voices";
+    for (const auto& s : stems) {
+        info.voices.push_back(pack_voice(s));
+    }
+    return info;
+}
+
+// A pack of `stems`' tiny voices (made in `sources`) at `path`.
+void make_pack(const fs::path& path, const fs::path& sources, const VoicePackInfo& info,
+               const std::string& model = tiny_model)
+{
+    fs::create_directories(sources);
+    std::vector<fs::path> models;
+    std::vector<pun::platform::PackTextEntry> extras;
+    for (const auto& v : info.voices) {
+        models.push_back(make_voice(sources, v.model.substr(0, v.model.size() - 5), model));
+        extras.push_back({v.licence_file, "Licence: " + v.licence + "\n"});
+    }
+    extras.push_back({"README.txt", "test"});
+    const auto r = VoicePack::write(path, info, models, extras);
+    REQUIRE(r.ok);
+}
+
+// A zip of these text entries (pack.json among them), for packs the writer
+// wouldn't make.
+void make_zip(const fs::path& path, const std::vector<std::pair<std::string, std::string>>& entries)
+{
+    juce::ZipFile::Builder zip;
+    for (const auto& [name, text] : entries) {
+        zip.addEntry(std::make_unique<juce::MemoryInputStream>(text.data(), text.size(), true), 6,
+                     juce::String(name), juce::Time::getCurrentTime());
+    }
+    std::error_code ec;
+    fs::remove(path, ec); // FileOutputStream appends
+    juce::FileOutputStream out(juce::File(juce::String(path.wstring().c_str())));
+    REQUIRE(out.openedOk());
+    REQUIRE(zip.writeToStream(out, nullptr));
+}
+
+fs::path path_from_environment(const char* name)
+{
+#ifdef _MSC_VER
+    char* value = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&value, &length, name) != 0 || value == nullptr) {
+        return {};
+    }
+    const std::string text(value);
+    std::free(value);
+    return fs::path(text);
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? fs::path(value) : fs::path();
+#endif
+}
+
+std::string utf8(const fs::path& p)
+{
+    const auto s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+
+} // namespace
+
+TEST_CASE("voice pack: pack.json's voices round trip", "[voice_pack]")
+{
+    VoicePackInfo info = info_of({"en_US-a-medium", "en_GB-b-low"});
+    info.voices[0].name = "A VOICE";
+    info.voices[1].licence_file.clear();
+    info.licensed_to = "Ana P\xc3\xa9rez";
+    const auto r = VoicePack::from_json(VoicePack::to_json(info));
+    REQUIRE(r);
+    CHECK(*r.pack == info);
+    CHECK(r.pack->voices[0].config() == "en_US-a-medium.onnx.json");
+    CHECK(VoicePack::installed_folder_name(info) == "voices");
+    info.name = "My Voices 2!";
+    CHECK(VoicePack::installed_folder_name(info) == "my-voices-2-");
+}
+
+TEST_CASE("voice pack: a broken pack.json says why", "[voice_pack]")
+{
+    const auto reason = [](const std::string& json) { return VoicePack::from_json(json).reason; };
+    const auto detail = [](const std::string& json) { return VoicePack::from_json(json).detail; };
+    const std::string head = R"({"format": 1, "name": "VOICES", "version": "1.0", )";
+    const std::string ok_voice = R"({"model": "a.onnx", "licence": "CC0-1.0", "source": "https://x"})";
+    CHECK(VoicePack::from_json(head + R"("voices": [)" + ok_voice + "]}"));
+    CHECK(reason("not json") == pack_reason::broken_pack_json);
+    CHECK(reason(R"({"format": 2, "name": "V", "version": "1", "voices": []})") == pack_reason::newer_version);
+    CHECK(detail(head + R"("voices": []})") == "NO VOICES");
+    CHECK(detail(head + R"("sounds": [{"file": "a.punk3sound", "group": "piano"}]})") == "NO VOICES");
+    CHECK(detail(head + R"("voices": [{"model": "a.onnx", "source": "https://x"}]})") ==
+          "A.ONNX: NO LICENCE OR SOURCE");
+    CHECK(detail(head + R"("voices": [{"model": "a.onnx", "licence": "CC0-1.0"}]})") ==
+          "A.ONNX: NO LICENCE OR SOURCE");
+    for (const char* model : {"../a.onnx", "sub/a.onnx", "a.bin", ".onnx", ".a.onnx", ""}) {
+        CAPTURE(model);
+        CHECK(detail(head + R"("voices": [{"model": ")" + model + R"(", "licence": "x", "source": "y"}]})") ==
+              "A VOICE WITHOUT ITS MODEL");
+    }
+    CHECK(detail(head + R"("voices": [)" + ok_voice + "," + ok_voice + "]}") == "A.ONNX: LISTED TWICE");
+    CHECK(detail(head +
+                 R"("voices": [{"model": "a.onnx", "licence": "x", "source": "y", "licence_file": "../l.txt"}]})") ==
+          "A.ONNX: A BAD LICENCE FILE NAME");
+}
+
+TEST_CASE("voice pack: a model reads as ONNX to its end, a config as a Piper voice's", "[voice_pack]")
+{
+    CHECK(VoicePack::model_problem(tiny_model).empty());
+    CHECK(VoicePack::model_problem("") == "EMPTY");
+    CHECK(VoicePack::model_problem(tiny_model.substr(0, 5)) == "CUT SHORT");
+    CHECK(VoicePack::model_problem("hello world, not a model") == "NOT AN ONNX MODEL");
+    CHECK(VoicePack::model_problem(std::string("\x08\x08", 2)) == "NOT AN ONNX MODEL"); // no graph
+    CHECK(VoicePack::model_problem(std::string("\x3a\x7f\x00", 3)) == "CUT SHORT");    // a length past the end
+
+    CHECK(VoicePack::config_problem(tiny_config).empty());
+    CHECK(VoicePack::config_problem("{") == "NOT JSON");
+    CHECK(VoicePack::config_problem(R"({"phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})") == "NO SAMPLE RATE");
+    CHECK(VoicePack::config_problem(R"({"audio": {"sample_rate": 22050}})") == "NO PHONEME ID MAP");
+    CHECK(VoicePack::config_problem(R"({"audio": {"sample_rate": 22050}, "phoneme_id_map": {"_": [0], "^": [1]}})") ==
+          "NO ^ _ $ IN THE PHONEME ID MAP");
+    CHECK(VoicePack::config_problem(
+              R"({"audio": {"sample_rate": 22050}, "phoneme_type": "text", "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})") ==
+          "NOT ESPEAK'S PHONEMES");
+}
+
+TEST_CASE("voice pack: written, read and checked; an instruments pack it isn't", "[voice_pack]")
+{
+    const TempDir t;
+    const fs::path pack = t / "pun-voices-1.0.0.punk3pack";
+    const auto info = info_of({"en_US-a-medium", "en_US-b-low"});
+    make_pack(pack, t / "src", info);
+    CHECK(VoicePack::is_voice_pack(pack));
+    const auto read = VoicePack::read(pack);
+    REQUIRE(read);
+    CHECK(*read.pack == info);
+    std::vector<std::size_t> steps;
+    const auto checked = VoicePack::check(pack, [&](std::size_t done, std::size_t total) {
+        CHECK(total == 2);
+        steps.push_back(done);
+    });
+    REQUIRE(checked);
+    CHECK(steps == std::vector<std::size_t>{1, 2});
+    // The instruments pack's reader refuses it; the app asks is_voice_pack first.
+    CHECK(PackFile::read(pack).reason == pack_reason::broken_pack_json);
+    CHECK(PackFile::read(pack).detail == "NO SOUNDS");
+    write_file(t / "x.punk3pack", "not a zip");
+    CHECK_FALSE(VoicePack::is_voice_pack(t / "x.punk3pack"));
+    CHECK(VoicePack::read(t / "x.punk3pack").reason == pack_reason::not_a_pack);
+    CHECK(VoicePack::read(t / "gone.punk3pack").reason == pack_reason::not_found);
+}
+
+TEST_CASE("voice pack: installed into the voices folder, its own folder", "[voice_pack]")
+{
+    const TempDir t;
+    const fs::path pack = t / "download (1).punk3pack";
+    const fs::path voices = t / "voices";
+    make_pack(pack, t / "src", info_of({"en_US-a-medium", "en_US-b-low"}));
+    std::size_t last = 0;
+    const auto r = pun::platform::install_voice_pack(pack, voices, [&](std::size_t done, std::size_t) { last = done; });
+    REQUIRE(r.ok);
+    CHECK(last == 2);
+    REQUIRE(r.installed);
+    CHECK(r.installed->folder == voices / "voices");
+    for (const char* file : {"en_US-a-medium.onnx", "en_US-a-medium.onnx.json", "en_US-a-medium.licence.txt",
+                             "en_US-b-low.onnx", "en_US-b-low.onnx.json", "pack.json", "README.txt"}) {
+        CAPTURE(file);
+        CHECK(fs::is_regular_file(voices / "voices" / file));
+    }
+    CHECK(read_file(voices / "voices" / "en_US-a-medium.onnx") == tiny_model);
+    CHECK(read_file(voices / "voices" / "en_US-a-medium.onnx.json") == tiny_config);
+    CHECK(fs::exists(pack)); // the download stays
+    // Nothing else in the voices folder: no .tmp, no .old, no .part.
+    std::vector<fs::path> entries(fs::directory_iterator(voices), fs::directory_iterator{});
+    CHECK(entries.size() == 1);
+    for (const auto& e : fs::directory_iterator(voices / "voices")) {
+        CHECK(e.path().extension() != ".part");
+    }
+    const auto listed = pun::platform::installed_voice_packs(voices);
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].info.name == "VOICES");
+    CHECK(listed[0].info.voices.size() == 2);
+}
+
+TEST_CASE("voice pack: a newer version replaces, the same repairs, an older is refused", "[voice_pack]")
+{
+    const TempDir t;
+    const fs::path voices = t / "voices";
+    const fs::path v1 = t / "v1.punk3pack";
+    const fs::path v2 = t / "v2.punk3pack";
+    make_pack(v1, t / "src1", info_of({"en_US-a-medium"}, "1.0.0"));
+    make_pack(v2, t / "src2", info_of({"en_US-c-high"}, "1.2"));
+    REQUIRE(pun::platform::install_voice_pack(v1, voices));
+    const auto newer = pun::platform::install_voice_pack(v2, voices);
+    REQUIRE(newer.ok);
+    CHECK(newer.replaced.size() == 1);
+    CHECK_FALSE(fs::exists(voices / "voices" / "en_US-a-medium.onnx"));
+    CHECK(fs::exists(voices / "voices" / "en_US-c-high.onnx"));
+
+    const auto older = pun::platform::install_voice_pack(v1, voices);
+    CHECK_FALSE(older.ok);
+    CHECK(older.reason == pack_reason::newer_installed);
+    CHECK(older.detail == "1.2");
+    CHECK(fs::exists(voices / "voices" / "en_US-c-high.onnx"));
+
+    fs::remove(voices / "voices" / "en_US-c-high.onnx"); // damaged by hand: install it again
+    REQUIRE(pun::platform::install_voice_pack(v2, voices).ok);
+    CHECK(fs::exists(voices / "voices" / "en_US-c-high.onnx"));
+    std::vector<fs::path> entries(fs::directory_iterator(voices), fs::directory_iterator{});
+    CHECK(entries.size() == 1);
+}
+
+TEST_CASE("voice pack: a missing or damaged model is refused, the folder left as it was", "[voice_pack]")
+{
+    const TempDir t;
+    const fs::path voices = t / "voices";
+    // A model cut short.
+    const fs::path cut = t / "cut.punk3pack";
+    make_pack(cut, t / "src", info_of({"en_US-a-medium"}), tiny_model.substr(0, 5));
+    auto r = pun::platform::install_voice_pack(cut, voices);
+    CHECK_FALSE(r.ok);
+    CHECK(r.reason == voice_pack_reason::bad_voice);
+    CHECK(r.detail == "EN_US-A-MEDIUM.ONNX: CUT SHORT");
+    CHECK_FALSE(fs::exists(voices));
+    // Not a model at all.
+    const fs::path text = t / "text.punk3pack";
+    make_pack(text, t / "src-text", info_of({"en_US-a-medium"}), "lorem ipsum, no model");
+    r = pun::platform::install_voice_pack(text, voices);
+    CHECK(r.reason == voice_pack_reason::bad_voice);
+    CHECK(r.detail == "EN_US-A-MEDIUM.ONNX: NOT AN ONNX MODEL");
+    // The model listed, not in the zip.
+    const auto info = info_of({"en_US-a-medium"});
+    const fs::path missing = t / "missing.punk3pack";
+    make_zip(missing, {{"pack.json", VoicePack::to_json(info)},
+                       {"en_US-a-medium.onnx.json", tiny_config},
+                       {"en_US-a-medium.licence.txt", "x"}});
+    r = pun::platform::install_voice_pack(missing, voices);
+    CHECK(r.reason == voice_pack_reason::missing_voice);
+    CHECK(r.detail == "EN_US-A-MEDIUM.ONNX");
+    // Its config missing, or not a voice's.
+    make_zip(missing, {{"pack.json", VoicePack::to_json(info)},
+                       {"en_US-a-medium.onnx", tiny_model},
+                       {"en_US-a-medium.licence.txt", "x"}});
+    CHECK(pun::platform::install_voice_pack(missing, voices).detail == "EN_US-A-MEDIUM.ONNX.JSON");
+    make_zip(missing, {{"pack.json", VoicePack::to_json(info)},
+                       {"en_US-a-medium.onnx", tiny_model},
+                       {"en_US-a-medium.onnx.json", "{}"},
+                       {"en_US-a-medium.licence.txt", "x"}});
+    r = pun::platform::install_voice_pack(missing, voices);
+    CHECK(r.reason == voice_pack_reason::bad_voice);
+    CHECK(r.detail == "EN_US-A-MEDIUM.ONNX.JSON: NO SAMPLE RATE");
+    CHECK_FALSE(fs::exists(voices));
+
+    // Refused over an installed pack: the installed one stays whole.
+    const fs::path good = t / "good.punk3pack";
+    make_pack(good, t / "src-good", info_of({"en_US-a-medium"}));
+    REQUIRE(pun::platform::install_voice_pack(good, voices).ok);
+    CHECK_FALSE(pun::platform::install_voice_pack(cut, voices).ok);
+    CHECK(read_file(voices / "voices" / "en_US-a-medium.onnx") == tiny_model);
+}
+
+TEST_CASE("voice pack builder: only licences on its allow-list, the base voice's too", "[voice_pack]")
+{
+    using pun::tools::voice_licence_problem;
+    for (const char* ok : {"public-domain", "CC0-1.0", "CC-BY-4.0", "MIT", "Apache-2.0"}) {
+        CAPTURE(ok);
+        CHECK(voice_licence_problem(ok, "").empty());
+        CHECK(voice_licence_problem(ok, "CC0-1.0").empty());
+    }
+    // Lessac's Blizzard 2013 licence, the NC and share-alike ones, none given.
+    for (const char* refused : {"blizzard-2013-research", "CC-BY-NC-SA-4.0", "CC-BY-NC-4.0", "CC-BY-SA-4.0",
+                                "all-rights-reserved", "cc-by-4.0"}) {
+        CAPTURE(refused);
+        CHECK_FALSE(voice_licence_problem(refused, "").empty());
+        CHECK_FALSE(voice_licence_problem("CC0-1.0", refused).empty()); // fine-tuned from such a voice
+    }
+    CHECK(voice_licence_problem("", "").starts_with("no licence given"));
+}
+
+#if PUN_TEST_SPEECH && defined(PUN_TEST_NEURAL_RUNTIME)
+TEST_CASE("voice pack: its voices are listed at once after the install", "[voice_pack]")
+{
+    std::string error;
+    REQUIRE(pun::speech::load_neural_runtime(PUN_TEST_NEURAL_RUNTIME, &error));
+    const TempDir t;
+    const fs::path voices = t / "voices";
+    pun::speech::set_neural_voice_folder(utf8(voices)); // as the app does when it starts
+    CHECK(pun::speech::neural_voices().empty());
+    const fs::path pack = t / "p.punk3pack";
+    make_pack(pack, t / "src", info_of({"en_US-a-medium"}));
+    REQUIRE(pun::platform::install_voice_pack(pack, voices).ok);
+    const auto listed = pun::speech::neural_voices(); // no restart
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].id == "neural/en_US-a-medium");
+    CHECK(listed[0].language == "en-us");
+}
+#endif
+
+#if PUN_TEST_SPEECH
+TEST_CASE("voice pack: a real voice packed, installed, listed and speaking", "[voice_pack]")
+{
+    const fs::path model = path_from_environment("PUN_TEST_VOICE");
+    if (model.empty()) {
+        SKIP("set PUN_TEST_VOICE to a Piper voice's .onnx to run this");
+    }
+ #ifndef PUN_TEST_NEURAL_RUNTIME
+    SKIP("no ONNX Runtime in this build");
+ #else
+    REQUIRE(fs::is_regular_file(model));
+    std::string error;
+    REQUIRE(pun::speech::load_neural_runtime(PUN_TEST_NEURAL_RUNTIME, &error));
+    const TempDir t;
+    const auto stem = model.stem().string();
+    VoicePackInfo info = info_of({stem});
+    const fs::path pack = t / "real.punk3pack";
+    REQUIRE(VoicePack::write(pack, info, {model}, {{stem + ".licence.txt", "test only"}}).ok);
+    const fs::path voices = t / "voices";
+    pun::speech::set_neural_voice_folder(utf8(voices));
+    REQUIRE(pun::platform::install_voice_pack(pack, voices).ok);
+    CHECK(fs::file_size(voices / "voices" / (stem + ".onnx")) == fs::file_size(model));
+    const auto listed = pun::speech::neural_voices();
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].id == "neural/" + stem);
+    pun::speech::Request request;
+    request.text = "Hello there.";
+    request.voice = listed[0].id;
+    const auto r = pun::speech::speak(request);
+    INFO(r.message);
+    REQUIRE(r.ok());
+    CHECK(r.speech.audio.size() > static_cast<std::size_t>(r.speech.sample_rate * 0.3));
+    CHECK(r.speech.syllables.size() >= 3);
+ #endif
+}
+#endif
