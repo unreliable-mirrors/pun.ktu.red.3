@@ -201,6 +201,9 @@ public:
     // What is on screen for HELP, its topic, and the ? itself.
     [[nodiscard]] ui::HelpSituation help_situation();
     void open_help();
+    // Debug (--demo-help-tap, issue #387): only the message a tap on ? posts
+    // (MANUAL: <topic>), for the topic on screen; no browser opens.
+    void show_help_message();
     // Help and feedback (issue #382, ADR 0408): the logo menu's and the ?
     // held's items, and their app actions. The app gives the audio device's
     // part of the system block (driver type, rate, buffer; empty: no device)

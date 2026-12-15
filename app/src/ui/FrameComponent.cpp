@@ -1304,8 +1304,13 @@ void FrameComponent::open_help()
     const auto topic = ui::help_topic(help_situation());
     const std::string url = ui::help_url(topic, engine::version()); // the running version's manual (ADR 0405)
     launch_url(url);
-    post_message("MANUAL: " + juce::String(std::string(ui::help_topic_id(topic))).replaceCharacter('-', ' ').toUpperCase(),
-                 ui::MessageKind::info);
+    post_message(juce::String(ui::help_message(topic)), ui::MessageKind::info);
+}
+
+void FrameComponent::show_help_message()
+{
+    // --demo-help-tap (issue #387): the bar as after a tap on ?, no browser.
+    post_message(juce::String(ui::help_message(ui::help_topic(help_situation()))), ui::MessageKind::info);
 }
 
 void FrameComponent::launch_url(const std::string& url)

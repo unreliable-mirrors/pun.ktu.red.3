@@ -55,6 +55,14 @@ TEST_CASE("help: every topic is a destination in the version's manual PDF; the c
     CHECK(u::help_topic_id(HelpTopic::contents) == "contents");
 }
 
+TEST_CASE("help: the bar's message after a tap on ? (also --demo-help-tap)", "[ui][help]")
+{
+    CHECK(u::help_message(HelpTopic::track_fx) == "MANUAL: TRACK FX");
+    CHECK(u::help_message(HelpTopic::recent_sounds) == "MANUAL: RECENT SOUNDS");
+    CHECK(u::help_message(HelpTopic::export_) == "MANUAL: EXPORT");
+    CHECK(u::help_message(HelpTopic::contents) == "MANUAL: CONTENTS");
+}
+
 TEST_CASE("help: the switcher's tab shown is the topic: CONTEXT as RECENT SOUNDS, CLIP BAR or SONG CHAIN",
           "[ui][help]")
 {

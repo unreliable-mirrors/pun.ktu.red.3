@@ -21,6 +21,17 @@ TEST_CASE("demo device: the message slot is empty with the flag", "[ui][demo-dev
     CHECK(u::demo_device::opened_message(true, true).empty());
 }
 
+TEST_CASE("demo device: the platform's usual driver type", "[ui][demo-device]")
+{
+#if defined(_WIN32)
+    CHECK(u::demo_device::driver_type == "Windows Audio");
+#elif defined(__APPLE__)
+    CHECK(u::demo_device::driver_type == "CoreAudio");
+#else
+    CHECK(u::demo_device::driver_type == "ALSA");
+#endif
+}
+
 TEST_CASE("demo device: a plausible CPU load and a full history, without callbacks", "[ui][demo-device]")
 {
     pun::engine::Engine engine; // no device: never processes a block, no callbacks

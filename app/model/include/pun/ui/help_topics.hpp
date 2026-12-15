@@ -68,6 +68,10 @@ struct HelpTopicEntry {
 // https://dl.ktu.red/pun.ktu.red.3-3.0.3-manual.pdf#nameddest=track-fx;
 // the contents without the fragment.
 [[nodiscard]] std::string help_url(HelpTopic topic, std::string_view version);
+// The bar's message after a tap on ?: "MANUAL: TRACK FX" (the id, dashes
+// as spaces, upper case); "MANUAL: CONTENTS" without a topic. Also what
+// --demo-help-tap shows (issue #387).
+[[nodiscard]] std::string help_message(HelpTopic topic);
 // "<id>\n" per topic, in the table's order (assets/help-topics.txt).
 [[nodiscard]] std::string help_topics_text();
 

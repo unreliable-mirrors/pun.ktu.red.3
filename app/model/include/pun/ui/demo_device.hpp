@@ -15,7 +15,14 @@
 namespace pun::ui::demo_device {
 
 inline constexpr std::string_view name = "Audio Interface";
+// The platform's usual driver type, as JUCE names it (issue #387).
+#if defined(_WIN32)
 inline constexpr std::string_view driver_type = "Windows Audio";
+#elif defined(__APPLE__)
+inline constexpr std::string_view driver_type = "CoreAudio";
+#else
+inline constexpr std::string_view driver_type = "ALSA";
+#endif
 inline constexpr double sample_rate = 48000.0;
 inline constexpr int buffer_size = 128;
 inline constexpr int input_channels = 2;

@@ -78,6 +78,15 @@ std::string help_url(HelpTopic topic, std::string_view version)
     return url;
 }
 
+std::string help_message(HelpTopic topic)
+{
+    std::string out = "MANUAL: ";
+    for (const char c : help_topic_id(topic)) {
+        out += c == '-' ? ' ' : (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+    }
+    return out;
+}
+
 std::string help_topics_text()
 {
     std::string out;

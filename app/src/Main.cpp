@@ -182,6 +182,8 @@
 //   --demo-device        debug: the frame as if a device ("Audio Interface", 48 kHz, 128 frames) were
 //                        open: no NO AUDIO DEVICE message, a made-up CPU load, 2 inputs; no device
 //                        opens for it (issue #384; the manual's pictures run with --driver=none)
+//   --demo-help-tap      debug: after 1 s the bar's message as after a tap on ?, MANUAL: <topic> for
+//                        what is on screen (e.g. TRACK FX with --demo-track-fx); no browser (issue #387)
 //   --demo-change        debug: a change (tempo 128) after 0.8 s, no box: the dot shows (autosave)
 //   --meter=3|4          debug: the set's meter at start, 3/4 or 4/4 (ADR 0323)
 //   --take-library=<dir> where kept takes are written and RECENT SOUNDS lists them
@@ -1120,6 +1122,13 @@ public:
             juce::Timer::callAfterDelay(800, [this] {
                 if (view_model_ != nullptr) {
                     (void)view_model_->set_tempo(128.0);
+                }
+            });
+        }
+        if (args.containsOption("--demo-help-tap")) { // issue #387: the ? tap's message, no browser
+            juce::Timer::callAfterDelay(1000, [this] {
+                if (main_window_ != nullptr) {
+                    main_window_->content().show_help_message();
                 }
             });
         }
