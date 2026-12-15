@@ -20,6 +20,7 @@ add_library(ui_model STATIC
     src/fx_clipboard.cpp
     src/free_knob.cpp
     src/gif_decoder.cpp
+    src/help_topics.cpp
     src/hum_preview.cpp
     src/hum_sing.cpp
     src/import_sound.cpp

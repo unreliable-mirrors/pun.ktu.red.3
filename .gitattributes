@@ -18,3 +18,5 @@ gradlew text eol=lf
 *.png binary
 # The Linux MIME type, the same
 packaging/linux/*.xml text eol=lf
+# The HELP topics (issue #366): the site build reads them; LF everywhere
+assets/help-topics.txt text eol=lf

@@ -14,6 +14,7 @@
 
 #include <pun/platform/app_folders.hpp>
 #include <pun/platform/mapping_file.hpp>
+#include <pun/engine/version.hpp>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -24,6 +25,7 @@
 #endif
 #include <windows.h>
 #include <intrin.h>
+#include <objbase.h> // CoInitializeEx: the shell opens the manual off the message thread (issue #366)
 #elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <pthread.h>
@@ -39,6 +41,17 @@
 namespace pun::app {
 
 namespace {
+
+// HELP (issue #366): every press in the frame, children included, to mark
+// the part touched last. Only presses: the other callbacks stay empty.
+class PressListener final : public juce::MouseListener {
+public:
+    explicit PressListener(std::function<void(const juce::Component*)> fn) : fn_(std::move(fn)) {}
+    void mouseDown(const juce::MouseEvent& e) override { fn_(e.eventComponent); }
+
+private:
+    std::function<void(const juce::Component*)> fn_;
+};
 
 juce::Rectangle<int> to_juce(const ui::Rect& r)
 {
@@ -461,6 +474,11 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // LICENCE... (issue #210, ADR 0241): the AGPLv3's notices, from the set menu
     // or the app action "licence"; over the frame under the bar, as MAPPINGS... is.
     top_bar_.on_open_licence = [this] { open_licence(); };
+    // HELP (issue #366, ADR 0402, 0405): the bar's ? opens the manual PDF at
+    // what is on screen; a press marks the part of the frame touched last.
+    top_bar_.on_help = [this] { open_help(); };
+    help_presses_ = std::make_unique<PressListener>([this](const juce::Component* c) { help_pressed(c); });
+    addMouseListener(help_presses_.get(), true);
     licence_.on_close = [this] { grabKeyboardFocus(); };
     licence_.set_version(JUCE_APPLICATION_VERSION_STRING);
     top_bar_.set_view(options_.view);
@@ -1162,6 +1180,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
 
 FrameComponent::~FrameComponent()
 {
+    removeMouseListener(help_presses_.get());
     if (capture_ != nullptr) {
         capture_.reset();
         ui_clock::set({}); // the real clock again (issue #205)
@@ -1205,6 +1224,83 @@ void FrameComponent::renderOpenGL()
     // the areas they leave transparent show the GL picture.
     visuals_->renderer().render(gl_, gl_width_.load(), gl_height_.load());
     paint_visuals_end_ms_ = real_ms(); // issue #204: the slowest paints say how long the visuals took
+}
+
+// ---------------------------------------------------------------------------
+// HELP (issue #366, ADR 0402, 0405)
+
+void FrameComponent::help_pressed(const juce::Component* target)
+{
+    if (target == nullptr) {
+        return;
+    }
+    const auto in = [target](std::initializer_list<const juce::Component*> parts) {
+        for (const auto* c : parts) {
+            if (c == target || c->isParentOf(target)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    // The top bar (the ? itself), the visuals and the panels over everything
+    // leave it as it was.
+    if (in({&sound_in_, &sound_picker_, &save_sound_, &keymap_editor_})) {
+        help_area_ = ui::HelpArea::sound;
+    } else if (in({&tracks_row_, &midi_fx_row_, &midi_fx_row_.detail(), &scenes_})) {
+        help_area_ = ui::HelpArea::view;
+    } else if (in({&recent_, &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &modulators_, &chain_,
+                   &export_panel_, &switcher_tiles_, &bottom_content_})) {
+        help_area_ = ui::HelpArea::bottom;
+    }
+}
+
+ui::HelpSituation FrameComponent::help_situation()
+{
+    ui::HelpSituation h;
+    const auto now = situation();
+    h.view = options_.view;
+    h.tab = switcher_.shown();
+    h.has_sound = now.has_sound;
+    h.load_into = load_into_.has_value();
+    h.sound_in = sound_in_.showing_sound_in();
+    const auto& sounds = sound_in_.shape().sounds();
+    h.speech = (sounds[0].present && sounds[0].is_speech()) || (sounds[1].present && sounds[1].is_speech());
+    h.fullscreen = options_.fullscreen;
+    h.area = help_area_;
+    h.licence = licence_.is_open();
+    h.mappings = mappings_.is_open();
+    h.settings = settings_shown && settings_shown();
+    h.export_panel = export_panel_.isVisible();
+    h.hum = hum_panel_.is_open();
+    h.keymap = keymap_editor_.is_open();
+    h.sound_picker = sound_picker_.is_open() || save_sound_.is_open();
+    return h;
+}
+
+void FrameComponent::open_help()
+{
+    const auto topic = ui::help_topic(help_situation());
+    const std::string url = ui::help_url(topic, engine::version()); // the running version's manual (ADR 0405)
+    if (open_url) {
+        open_url(url);
+    } else {
+        // The shell can take a moment to hand the PDF to the browser: not
+        // on the message thread. On Windows the shell wants COM on the
+        // thread that calls it.
+        juce::Thread::launch([url] {
+#if defined(_WIN32)
+            const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+#endif
+            (void)juce::URL(juce::String(url)).launchInDefaultBrowser();
+#if defined(_WIN32)
+            if (SUCCEEDED(com)) {
+                CoUninitialize();
+            }
+#endif
+        });
+    }
+    post_message("MANUAL: " + juce::String(std::string(ui::help_topic_id(topic))).replaceCharacter('-', ' ').toUpperCase(),
+                 ui::MessageKind::info);
 }
 
 ui::Situation FrameComponent::situation() const
@@ -1526,6 +1622,7 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     for (std::size_t i = 0; i < tab_keys.size(); ++i) {
         if (key.getKeyCode() == tab_keys[i]) {
             switcher_.press(static_cast<ui::Tab>(i), now_ms());
+            help_area_ = ui::HelpArea::bottom; // HELP: the tab chosen is what you look at
             update_blocks(~0u, now_ms());
             return true;
         }
@@ -1555,6 +1652,7 @@ void FrameComponent::tab_press(ui::Tab tab, bool pressed, ui::Source source)
 {
     const double now = now_ms();
     if (pressed) {
+        help_area_ = ui::HelpArea::bottom; // HELP: the tab chosen is what you look at
         switcher_.press(tab, now, source);
     } else {
         switcher_.release(tab, now);

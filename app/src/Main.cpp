@@ -949,6 +949,7 @@ public:
             }
         };
         frame.on_open_settings = [this] { open_settings(); };
+        frame.settings_shown = [this] { return settings_window_ != nullptr && settings_window_->isVisible(); }; // HELP (issue #366)
         frame.on_open_utility = [this] { open_utility(); };
         // MASTER's CUE output picker (issue #87): the device adapter opens the
         // pair, or another output device (issue #104); saved with the device

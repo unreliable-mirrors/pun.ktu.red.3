@@ -333,6 +333,18 @@ TEST_CASE("top bar: the layout at 1280, 1366, 1920 and 2560 keeps every part at 
     CHECK_FALSE(full[BarPart::view_b].empty());
     CHECK(full[BarPart::time].empty());
     CHECK(full[BarPart::message].w >= 150);
+    // The ? (issue #366): right of the message slot at every width, 44 px
+    // or more; at 1920 and over a message leaves it, in full-screen visuals
+    // it is not in the strip.
+    for (const int width : {1280, 1366, 1920, 2560, 5120}) {
+        const auto bar = layout_top_bar({width, false, false, false});
+        INFO("width " << width);
+        CHECK(bar[BarPart::help].w >= 44);
+        CHECK(bar[BarPart::help].x > bar[BarPart::message].right());
+        CHECK(bar[BarPart::help].right() < bar[BarPart::keys].x);
+    }
+    CHECK_FALSE(layout_top_bar({1920, false, false, true})[BarPart::help].empty());
+    CHECK(layout_top_bar({1920, true, true, false})[BarPart::help].empty());
     // Fixed widths: the same at 1920 and 2400, only the message grows.
     const auto wider = layout_top_bar({2400, false, false, false});
     CHECK(wider[BarPart::keys].w == full[BarPart::keys].w);
@@ -346,19 +358,24 @@ TEST_CASE("top bar: the layout at 1280, 1366, 1920 and 2560 keeps every part at 
     CHECK(medium[BarPart::master].w < full[BarPart::master].w); // shorter, never dropped
     CHECK(medium[BarPart::master].w > 0);
     CHECK(medium[BarPart::panic].right() == 1362);
-    // The meter tile (ADR 0323) takes 50 px of it; below 1920 a message
-    // covers KEYS anyway, so the slot is empty space until one shows.
-    CHECK(medium[BarPart::message].w >= 76);
-    // Below 1920 a message covers KEYS until it clears.
+    // The meter tile (ADR 0323) takes 50 px of it and the ? (issue #366)
+    // 50; below 1920 a message covers ? and KEYS anyway, so the slot is
+    // empty space until one shows.
+    CHECK(medium[BarPart::message].w >= 28);
+    // Below 1920 a message covers ? and KEYS until it clears: as wide as it
+    // was before the ?.
     const auto covered = layout_top_bar({1366, false, false, true});
     CHECK(covered[BarPart::keys].empty());
+    CHECK(covered[BarPart::help].empty());
     CHECK(covered[BarPart::message].right() == medium[BarPart::keys].right());
+    CHECK(covered[BarPart::message].w >= 234);
 
     const auto compact = layout_top_bar({1280, false, false, false});
     CHECK(compact.width_class == BarWidth::compact);
     CHECK(compact[BarPart::view_b].empty()); // one view toggle
     CHECK(compact[BarPart::logo].w < medium[BarPart::logo].w); // the logo stacks
-    CHECK(compact[BarPart::message].w >= 100);
+    CHECK(compact[BarPart::message].w >= 50);
+    CHECK(layout_top_bar({1280, false, false, true})[BarPart::message].w >= 256); // over ? and KEYS
     CHECK(compact[BarPart::panic].right() == 1276);
 
     const auto wide = layout_top_bar({2560, false, false, false});

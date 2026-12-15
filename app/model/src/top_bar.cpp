@@ -369,7 +369,7 @@ struct PartSpec {
 constexpr int grow = -1;
 
 // Left to right (0070), by how often you reach for things.
-constexpr std::array<PartSpec, 22> part_specs{{
+constexpr std::array<PartSpec, 23> part_specs{{
     {BarPart::logo, {64, 96, 124, 124}, 0},
     {BarPart::view_a, {64, 56, 124, 124}, 1},
     {BarPart::view_b, {0, 56, 92, 92}, 1},
@@ -384,6 +384,7 @@ constexpr std::array<PartSpec, 22> part_specs{{
     {BarPart::click, {56, 56, 72, 72}, 4},
     {BarPart::sync, {0, 0, 0, 72}, 5}, // folded into the tempo below 2560: the meter tile took its room (ADR 0323)
     {BarPart::message, {grow, grow, grow, grow}, 6},
+    {BarPart::help, {44, 44, 48, 48}, 14}, // issue #366: beside the message, which covers it below 1920
     {BarPart::time, {0, 0, 0, 176}, 7},
     {BarPart::scene, {0, 0, 0, 176}, 8},
     {BarPart::keys, {150, 150, 220, 280}, 9},
@@ -430,6 +431,7 @@ bool is_pressable(BarPart part) noexcept
     case BarPart::meter:
     case BarPart::click:
     case BarPart::message:
+    case BarPart::help:
     case BarPart::master:
     case BarPart::cpu:
     case BarPart::vis:
@@ -505,13 +507,15 @@ TopBarLayout layout_top_bar(const TopBarOptions& options) noexcept
         x += w;
     }
 
-    // Below 1920 a message covers KEYS until it clears (0070); the recovery
+    // Below 1920 a message covers ? and KEYS until it clears (0070; the ?
+    // beside it, issue #366, takes no room from a message); the recovery
     // offer (its RECOVER and DISCARD) at every width.
     if ((options.message_shown && layout.width_class < BarWidth::full) || options.offer) {
         Rect& message = at(BarPart::message);
         const Rect& keys = at(BarPart::keys);
         message.w = keys.right() - message.x;
         at(BarPart::keys) = {};
+        at(BarPart::help) = {};
     }
     return layout;
 }

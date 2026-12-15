@@ -207,6 +207,7 @@ inline constexpr std::string_view meter = "meter";         // 4/4 <-> 3/4 from t
 inline constexpr std::string_view click = "click";
 inline constexpr std::string_view vis = "vis";             // F11
 inline constexpr std::string_view panic = "panic";         // press: PANIC; held 1 s: PANIC HOLD
+inline constexpr std::string_view help = "help";           // ? : the manual (issue #366); no key
 } // namespace bar_action
 
 // A short tag for a control id: midi:ch1:cc:21 -> "CC21", midi:ch1:note:60
@@ -291,7 +292,8 @@ enum class BarPart : std::uint8_t {
     click,
     sync,       // INT, dotted (0012's sync comes later); folded into the tempo below 2560 (ADR 0323)
     message,
-    time,       // 2560: elapsed and wall clock
+    help,       // ? : the manual at what is on screen (issue #366, ADR 0402, 0405)
+    time,      // 2560: elapsed and wall clock
     scene,      // 2560: the current and next scene
     keys,
     master,     // the MAIN meter and CLIP; a tap opens MASTER
@@ -316,7 +318,7 @@ struct TopBarOptions {
     int width = 1920;
     bool fullscreen = false;    // full-screen visuals: only the top-right strip
     bool alert = false;         // full-screen: the alert joins the strip
-    bool message_shown = false; // below 1920 a message covers KEYS
+    bool message_shown = false; // below 1920 a message covers ? and KEYS
     bool offer = false;         // the recovery offer (issue #142) covers KEYS at every width
 };
 

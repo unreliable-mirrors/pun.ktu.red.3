@@ -66,6 +66,7 @@ std::string_view action_of(BarPart part) noexcept
     case BarPart::click: return ui::bar_action::click;
     case BarPart::vis: return ui::bar_action::vis;
     case BarPart::panic: return ui::bar_action::panic;
+    case BarPart::help: return ui::bar_action::help; // issue #366
     default: return {};
     }
 }
@@ -795,6 +796,10 @@ void TopBarComponent::perform(std::string_view action, bool pressed, double now_
         (void)model_.panic(false); // at once; a 1 s hold adds PANIC HOLD
         panic_down_ms_ = now_ms;
         panic_held_fired_ = false;
+    } else if (action == a::help) {
+        if (on_help) {
+            on_help(); // issue #366: the manual at what is on screen
+        }
     }
     sync_layout(now_ms);
 }
@@ -1067,6 +1072,7 @@ void TopBarComponent::paint_part(juce::Graphics& g, const BarTile& t)
         break;
     }
     case BarPart::message: paint_message(g, r); break;
+    case BarPart::help: paint_word(g, r, "?", false, down, theme::lavender); break; // issue #366: the manual
     case BarPart::keys: paint_keys(g, r); break;
     case BarPart::master: paint_master(g, r); break;
     case BarPart::cpu_history: paint_cpu_history(g, r); break;

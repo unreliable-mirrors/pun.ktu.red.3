@@ -372,6 +372,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/free_knob_ui_test.cpp
         fast/gif_decoder_test.cpp
         fast/gl_shaders_test.cpp
+        fast/help_topics_test.cpp
         fast/hum_panel_ui_test.cpp
         fast/hum_preview_test.cpp
         fast/hum_sing_test.cpp

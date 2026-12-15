@@ -54,6 +54,7 @@
 #include <pun/platform/sound_file.hpp>
 #include <pun/platform/take_library.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/help_topics.hpp>
 #include <pun/ui/switcher.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -184,6 +185,14 @@ public:
     // Alt+Enter (issue #99, ADR 0121): the window toggles borderless
     // full-screen. Seen first, whatever holds the keys.
     std::function<void()> on_toggle_fullscreen_window;
+    // HELP (issue #366, ADR 0402, 0405): whether the SETTINGS window shows, and
+    // how the manual opens (unset: in the default browser, off the message
+    // thread; tests set it).
+    std::function<bool()> settings_shown;
+    std::function<void(const std::string& url)> open_url;
+    // What is on screen for HELP, its topic, and the ? itself.
+    [[nodiscard]] ui::HelpSituation help_situation();
+    void open_help();
 
     // Issue #79: the input manager feeds the KEYS readout, runs the bar's
     // learned MIDI controls and MIDI learn; learned bindings are saved to
@@ -330,6 +339,11 @@ private:
     ui::FrameLayout layout_;
     ui::Switcher switcher_;
     ui::Situation situation_;
+    // HELP (issue #366): a press anywhere in the frame marks the part
+    // touched last (a listener on every child; the bar leaves it).
+    ui::HelpArea help_area_ = ui::HelpArea::bottom;
+    std::unique_ptr<juce::MouseListener> help_presses_;
+    void help_pressed(const juce::Component* target);
 
     void apply_learned(const std::string& control, const std::string& app);
     // ADR 0206: in MIDI learn with no part picked, what a moved control or a

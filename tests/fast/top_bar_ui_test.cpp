@@ -143,6 +143,11 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     click(BarPart::meter);
     CHECK(sent.back().payload.set_beats_per_bar.beats_per_bar == 4);
     CHECK_FALSE(model.state().transport.meter_pending());
+    // The ? (issue #366): the frame opens the manual's page.
+    int helps = 0;
+    host.bar.on_help = [&] { ++helps; };
+    click(BarPart::help);
+    CHECK(helps == 1);
     CHECK(juce::Component::getCurrentlyFocusedComponent() == before);
 
     // SPACE plays (through the host's key handling); repeats are ignored.

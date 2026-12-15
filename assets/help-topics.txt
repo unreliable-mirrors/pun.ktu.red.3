@@ -1,0 +1,16 @@
+recent-sounds
+sound-in
+keymap
+shape
+speech
+hum
+clip-bar
+scenes
+song-chain
+track-fx
+modulators
+master
+export
+settings
+licence
+instrument
