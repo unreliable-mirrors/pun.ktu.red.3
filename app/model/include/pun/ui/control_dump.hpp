@@ -9,7 +9,10 @@
 // mod_type_rows ...), so it can't drift from the screen. The defaults are a
 // fresh engine's (a new set, a new effect, a new modulator). The app writes
 // it with --dump-controls=<file>; the site's `bun run manual-check` compares
-// the manual's control tables with it.
+// the manual's control tables with it. Controls drawn outside those tables
+// are added by hand (issue #379: MACRO's Knob, SCENE's Default, VISUALS' GIF
+// and LOAD GIF...); the tests check the modulators against their panel
+// knobs' lists and the VIS strip against its parts.
 //
 // Message thread only (it builds an engine of its own; no device).
 

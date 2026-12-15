@@ -12,6 +12,7 @@
 #include <pun/ui/modulators.hpp>
 #include <pun/ui/shape_controls.hpp>
 #include <pun/ui/track_fx.hpp>
+#include <pun/ui/visuals.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -96,6 +97,89 @@ TEST_CASE("control dump: every TRACK FX, MIDI FX and modulator control is in it"
         check_rows("MODULATORS/" + std::string(pun::ui::mod_type_name(type)), pun::ui::mod_type_rows(type));
     }
     check_rows("MODULATORS/GATE", pun::ui::mod_gate_rows());
+}
+
+// Issue #379: the rows above are the tables the dump is read from, so a
+// control the editor draws outside them (MACRO's Knob, SCENE's Default) passes
+// unseen. The panel knobs' list (mod_knob_panel) is the other record of every
+// control the editor shows, kept by its own tests: each of its controls is in
+// the dump too. Not checked: the type squares (the header, one per type) and
+// the grids' cells (STEP's steps, SCENE's bars), values rather than controls.
+TEST_CASE("control dump: every control the modulator panels' knobs reach is in it", "[ui][control_dump]")
+{
+    using K = pun::ui::ModAction::Kind;
+    const auto check_panel = [](const std::string& area, const pun::ui::KnobPanel& panel) {
+        REQUIRE(!panel.controls.empty());
+        for (const auto& name : panel.controls) {
+            INFO(area << " " << name);
+            const auto action = pun::ui::parse_mod_action(name);
+            REQUIRE(action);
+            std::string key;
+            switch (action->kind) {
+            case K::type:
+            case K::step:
+            case K::scene: continue;
+            case K::ctl: key = pun::ui::mod_ctl_key(action->ctl); break;
+            case K::pickup: key = "macro_pickup"; break;
+            default: FAIL("a panel control the dump doesn't know how to find"); break;
+            }
+            const auto it = std::find_if(dump().begin(), dump().end(), [&](const DumpedControl& c) {
+                return c.area() == area && c.key == key && c.when.empty();
+            });
+            CHECK(it != dump().end());
+        }
+    };
+    for (const auto type : pun::ui::mod_editor_types) {
+        const auto s = pun::engine::default_modulator_settings(type);
+        check_panel("MODULATORS/" + std::string(pun::ui::mod_type_name(type)), pun::ui::mod_knob_panel(0, s, 0, 4));
+    }
+    check_panel("MODULATORS/GATE",
+                pun::ui::mod_knob_panel(0, pun::engine::default_modulator_settings(pun::engine::ModType::lfo), 0, 0,
+                                        true));
+
+    const auto* knob = find("MODULATORS/MACRO", "Knob");
+    REQUIRE(knob != nullptr);
+    CHECK(knob->key == "macro_pickup");
+    CHECK(knob->choices == std::vector<std::string>{"PICKUP", "JUMP"});
+    CHECK(knob->default_text == "PICKUP");
+    const auto* scene_default = find("MODULATORS/SCENE", "Default");
+    REQUIRE(scene_default != nullptr);
+    CHECK(scene_default->key == "scene_default");
+    CHECK(scene_default->kind == "knob");
+    CHECK(scene_default->range->unit == "%");
+}
+
+// Issue #379: the VIS strip draws its parts from VisPart, not a table of
+// controls: every part is named here (a new one fails until it is), and each
+// that is a control is in the dump.
+TEST_CASE("control dump: every part of the VIS strip is in it", "[ui][control_dump]")
+{
+    namespace vis = pun::ui::visuals;
+    using P = vis::VisPart;
+    const std::vector<std::pair<P, std::string_view>> parts{
+        {P::label, ""},          {P::gif_prev, "GIF"},       {P::gif, "GIF"},
+        {P::gif_next, "GIF"},    {P::look_1bit, "LOOK"},     {P::look_crt, "LOOK"},
+        {P::look_block, "LOOK"}, {P::rate_half, "RATE"},     {P::rate_one, "RATE"},
+        {P::rate_two, "RATE"},   {P::intensity, "Intensity"}, {P::colour_track, "COLOUR"},
+        {P::colour_mono, "COLOUR"}, {P::colour_palette, "COLOUR"}, {P::calm, "CALM"},
+        {P::on, "ON"},           {P::done, ""},
+    };
+    for (std::size_t i = 0; i < vis::vis_part_count; ++i) {
+        const auto part = static_cast<P>(i);
+        INFO("VisPart " << i);
+        const auto it = std::find_if(parts.begin(), parts.end(), [&](const auto& p) { return p.first == part; });
+        REQUIRE(it != parts.end());
+        if (!it->second.empty()) {
+            CHECK(has("VISUALS", it->second));
+        }
+    }
+    const auto* gif = find("VISUALS", "GIF");
+    REQUIRE(gif != nullptr);
+    CHECK(gif->kind == "choice");
+    CHECK(gif->choices.size() == static_cast<std::size_t>(vis::default_slots));
+    CHECK(gif->choices.front() == "GIF 01");
+    CHECK(gif->default_text == "GIF 01");
+    CHECK(has("VISUALS", vis::load_gif_word));
 }
 
 TEST_CASE("control dump: every MASTER and SHAPE control is in it", "[ui][control_dump]")

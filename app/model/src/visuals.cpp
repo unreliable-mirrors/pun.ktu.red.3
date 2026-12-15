@@ -14,6 +14,13 @@ namespace pun::ui::visuals {
 // ---------------------------------------------------------------------------
 // Settings
 
+std::string slot_name(int slot)
+{
+    char b[16];
+    std::snprintf(b, sizeof b, "GIF %02d", slot + 1);
+    return b;
+}
+
 std::string_view look_name(Look look) noexcept
 {
     switch (look) {

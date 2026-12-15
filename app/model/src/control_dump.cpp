@@ -406,49 +406,77 @@ void add_midi_fx(Controls& out)
 // ---------------------------------------------------------------------------
 // MODULATORS (mod_type_rows; the GATE's page, mod_gate_rows)
 
+// MACRO's Knob (PICKUP / JUMP, issue #128): an app-side setting of the
+// mapping, not a ModCtl; marked by ModCtl::count in the list below.
+constexpr ModCtl macro_pickup = ModCtl::count;
+
+// The editor's controls in the order mod_knob_panel reads them: the rows,
+// with what is drawn outside them (issue #379): MACRO's Knob between its top
+// row (empty) and its knobs, SCENE's Default (the grid's DEFAULT bar) before
+// Smooth.
+std::vector<ModCtl> mod_editor_ctls(engine::ModType type, ModCtlRows rows)
+{
+    std::vector<ModCtl> all(rows.top.begin(), rows.top.end());
+    if (type == engine::ModType::macro) {
+        all.push_back(macro_pickup);
+    }
+    if (type == engine::ModType::scene) {
+        all.push_back(ModCtl::scene_default);
+    }
+    all.insert(all.end(), rows.bottom.begin(), rows.bottom.end());
+    return all;
+}
+
 void add_modulators(Controls& out)
 {
-    const auto read_rows = [](std::vector<std::string> path, ModCtlRows rows) {
-        return [area = std::move(path), rows](const engine::ModulatorSettings& s) {
+    const auto read_ctls = [](std::vector<std::string> path, std::vector<ModCtl> ctls) {
+        return [area = std::move(path), ctls](const engine::ModulatorSettings& s) {
             Controls controls;
-            for (const auto row : {rows.top, rows.bottom}) {
-                for (const auto ctl : row) {
-                    auto c = control(area, std::string(mod_ctl_label(ctl)), std::string(mod_ctl_key(ctl)));
-                    if (mod_ctl_is_choice(ctl)) {
-                        std::vector<std::string> choices;
-                        for (const auto name : mod_ctl_choices(ctl)) {
-                            choices.emplace_back(name);
-                        }
-                        set_choice(c, std::move(choices), mod_ctl_index(ctl, s));
-                    } else {
-                        const auto spec = mod_ctl_spec(ctl, s);
-                        set_knob(c, spec, mod_ctl_value(ctl, s), [&](float v) { return mod_ctl_text(ctl, s, v); });
-                    }
+            for (const auto ctl : ctls) {
+                if (ctl == macro_pickup) {
+                    // A new mapping's: PICKUP (Mapping::macro_jump off).
+                    auto c = control(area, "Knob", "macro_pickup");
+                    set_choice(c, {"PICKUP", "JUMP"}, 0);
                     controls.push_back(std::move(c));
+                    continue;
                 }
+                auto c = control(area, std::string(mod_ctl_label(ctl)), std::string(mod_ctl_key(ctl)));
+                if (mod_ctl_is_choice(ctl)) {
+                    std::vector<std::string> choices;
+                    for (const auto name : mod_ctl_choices(ctl)) {
+                        choices.emplace_back(name);
+                    }
+                    set_choice(c, std::move(choices), mod_ctl_index(ctl, s));
+                } else {
+                    const auto spec = mod_ctl_spec(ctl, s);
+                    set_knob(c, spec, mod_ctl_value(ctl, s), [&](float v) { return mod_ctl_text(ctl, s, v); });
+                }
+                controls.push_back(std::move(c));
             }
             return controls;
         };
     };
-    const auto choose_in = [](ModCtlRows rows) {
-        return [rows](const engine::ModulatorSettings& s, std::size_t i, int index) {
-            std::vector<ModCtl> all(rows.top.begin(), rows.top.end());
-            all.insert(all.end(), rows.bottom.begin(), rows.bottom.end());
+    const auto choose_in = [](std::vector<ModCtl> ctls) {
+        return [ctls](const engine::ModulatorSettings& s, std::size_t i,
+                      int index) -> std::optional<engine::ModulatorSettings> {
+            const auto ctl = ctls[i];
+            if (ctl == macro_pickup) {
+                return std::nullopt; // the mapping's; changes no other control
+            }
             auto next = s;
-            const auto ctl = all[i];
             next.values[mod_ctl_setting(ctl, s)] = mod_choice_setting_value(ctl, index);
-            return std::optional<engine::ModulatorSettings>(next);
+            return next;
         };
     };
     for (const auto type : mod_editor_types) {
-        const auto rows = mod_type_rows(type);
+        const auto ctls = mod_editor_ctls(type, mod_type_rows(type));
         add_with_variants(out, engine::default_modulator_settings(type),
-                          read_rows({"MODULATORS", std::string(mod_type_name(type))}, rows), choose_in(rows));
+                          read_ctls({"MODULATORS", std::string(mod_type_name(type))}, ctls), choose_in(ctls));
     }
     // The GATE (every type's): an LFO's, as a new one has it.
-    const auto gate = mod_gate_rows();
+    const auto gate = mod_editor_ctls(engine::ModType::none, mod_gate_rows());
     add_with_variants(out, engine::default_modulator_settings(engine::ModType::lfo),
-                      read_rows({"MODULATORS", "GATE"}, gate), choose_in(gate));
+                      read_ctls({"MODULATORS", "GATE"}, gate), choose_in(gate));
 }
 
 // ---------------------------------------------------------------------------
@@ -681,6 +709,13 @@ void add_visuals(Controls& out)
         set_choice(c, std::move(options), index);
         out.push_back(std::move(c));
     };
+    // The GIF part (< and > step it, a tap opens the picker, issue #379):
+    // the picker's default slots, then LOAD GIF... for a file.
+    add("GIF", words_of(static_cast<std::size_t>(visuals::default_slots),[](std::size_t i) { return visuals::slot_name(static_cast<int>(i)); }),
+        settings.slot);
+    auto load = control({"VISUALS"}, std::string(visuals::load_gif_word));
+    load.kind = "button";
+    out.push_back(std::move(load));
     add("LOOK", words_of(3, [](std::size_t i) { return std::string(visuals::look_name(static_cast<visuals::Look>(i))); }),
         static_cast<int>(settings.look));
     add("RATE", words_of(3, [](std::size_t i) { return std::string(visuals::rate_name(static_cast<visuals::Rate>(i))); }),

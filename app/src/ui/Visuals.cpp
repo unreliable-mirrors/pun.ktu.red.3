@@ -1201,7 +1201,7 @@ void VisualsController::save_settings()
 juce::String VisualsController::gif_name(const vis::Settings& s) const
 {
     if (s.slot >= 0) {
-        return "GIF " + juce::String(s.slot + 1).paddedLeft('0', 2);
+        return str(vis::slot_name(s.slot));
     }
     return juce::File(str(s.path)).getFileNameWithoutExtension().toUpperCase();
 }
@@ -1290,7 +1290,7 @@ void VisualsController::update_picker()
     const auto& avail = control_.available();
     for (int i = 0; i < vis::default_slots; ++i) {
         VisPickerComponent::Row r;
-        r.name = "GIF " + juce::String(i + 1).paddedLeft('0', 2);
+        r.name = str(vis::slot_name(i));
         r.available = avail[static_cast<std::size_t>(i)];
         r.current = shown.slot == i;
         r.detail = !r.available ? juce::String("NOT MADE YET")
@@ -1307,7 +1307,7 @@ void VisualsController::update_picker()
         rows.push_back(r);
     }
     VisPickerComponent::Row load;
-    load.name = "LOAD GIF...";
+    load.name = str(vis::load_gif_word);
     load.detail = "16 MB MAX";
     load.load = true;
     rows.push_back(load);

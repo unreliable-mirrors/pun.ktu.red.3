@@ -64,6 +64,10 @@ struct Settings {
 [[nodiscard]] std::string_view look_name(Look look) noexcept;     // 1-BIT, CRT, BLOCK
 [[nodiscard]] std::string_view rate_name(Rate rate) noexcept;     // "\xc3\x97\xc2\xbd" etc. (x1/2, x1, x2)
 [[nodiscard]] std::string_view colour_name(ColourSource c) noexcept; // TRACK, MONO, PALETTE
+// A default GIF's name in the strip and the picker: "GIF 01" .. "GIF 10".
+[[nodiscard]] std::string slot_name(int slot);
+// The picker's last row: a file from disk.
+inline constexpr std::string_view load_gif_word = "LOAD GIF...";
 [[nodiscard]] std::optional<Look> parse_look(std::string_view s) noexcept;     // 1bit, crt, block
 [[nodiscard]] std::optional<Rate> parse_rate(std::string_view s) noexcept;     // half, one, two
 [[nodiscard]] std::optional<ColourSource> parse_colour(std::string_view s) noexcept; // track, mono, palette
