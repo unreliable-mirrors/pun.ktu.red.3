@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question
+    url: https://github.com/unreliable-mirrors/pun.ktu.red.3/discussions/new?category=q-a
+    about: Questions about playing or setting up go to Discussions (Q&A).
+  - name: Suggest an idea
+    url: https://github.com/unreliable-mirrors/pun.ktu.red.3/discussions/new?category=ideas
+    about: Feature ideas go to Discussions (Ideas), where others can vote.
+  - name: Report a bug
+    url: https://github.com/unreliable-mirrors/pun.ktu.red.3/discussions/new?category=bug-reports
+    about: Bugs go to Discussions (Bug reports); we open an issue once it is confirmed.
+  - name: Report a security problem privately
+    url: https://github.com/unreliable-mirrors/pun.ktu.red.3/security/advisories/new
+    about: Security problems, or anything involving your personal files (see SECURITY.md).

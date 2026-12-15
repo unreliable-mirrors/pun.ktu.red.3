@@ -1,0 +1,56 @@
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for telling us. A few short answers help us find it; we open an
+        issue from your report once we can reproduce it.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you see or hear?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What should have happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: How do we make it happen? One step per line.
+      placeholder: |
+        1. Open a set with a looping clip
+        2. Press RECORD on track 2
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The app's version, e.g. 0.9.2 (it is in the system info below).
+    validations:
+      required: true
+  - type: textarea
+    id: system
+    attributes:
+      label: System
+      description: >-
+        REPORT A BUG in the logo menu copied this to the clipboard; paste it
+        here. It holds the app version, the OS, the audio driver, sample rate
+        and buffer size: no names, no folders.
+      render: text
+  - type: upload
+    id: log
+    attributes:
+      label: Log (optional)
+      description: >-
+        OPEN LOG FOLDER in the logo menu shows the log, pun.ktu.red.3.log.
+        It may name folders and files you opened (your home folder is written
+        as ~): look it over before you attach it.

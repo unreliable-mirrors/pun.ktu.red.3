@@ -106,6 +106,10 @@ ASIO needs the Steinberg ASIO SDK, which is **not** in this repo (it is dual-lic
 
 The code is free software under the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`; [LICENSE](LICENSE)), copyright (C) 2026 unreliable-mirrors ([ADR 0241](https://github.com/unreliable-mirrors/pun.ktu.red.3-docs/blob/main/decisions/0241-licensing-agplv3-and-cla.md)). Every source file starts with its SPDX line; a fast test checks it. Contributions are accepted under the contributor licence agreement ([CONTRIBUTING.md](CONTRIBUTING.md)). The bundled sounds and visuals are not AGPLv3: they are under [CONTENT-LICENSE](CONTENT-LICENSE). Third-party code is listed in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES). The name and logo are trademarks of unreliable-mirrors ([TRADEMARKS.md](TRADEMARKS.md)).
 
+## Questions, ideas, bugs
+
+Ask, suggest and report in [Discussions](https://github.com/unreliable-mirrors/pun.ktu.red.3/discussions): Q&A, Ideas and Bug reports each have a short form (in the app, the logo menu's ASK A QUESTION, SUGGEST AN IDEA and REPORT A BUG open them). Issues are opened by the maintainers, from a discussion once a bug is confirmed or an idea taken on ([ADR 0408](https://github.com/unreliable-mirrors/pun.ktu.red.3-docs/blob/main/decisions/0408-feedback-github-discussions.md)). Security problems and anything involving personal files: privately, see [SECURITY.md](SECURITY.md).
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md); contributions need the [CLA](CLA.md). Setting up CLA Assistant (the owner's step, once): sign in at <https://cla-assistant.io> with GitHub, install its GitHub app for this repo, and link the repo to `CLA.md` (as a gist with its text, which CLA Assistant needs); it then asks each first-time contributor to sign on their pull request.

@@ -2,10 +2,19 @@
 
 Thanks for wanting to help.
 
+## Questions, ideas, bugs
+
+Ask questions, suggest ideas and report bugs in
+[Discussions](https://github.com/unreliable-mirrors/pun.ktu.red.3/discussions)
+(Q&A, Ideas, Bug reports). Issues are our working tracker: we open them
+ourselves, from a discussion once a bug is confirmed or an idea is taken on.
+Security problems, and anything involving your personal files, go privately
+through [SECURITY.md](SECURITY.md).
+
 ## Issues first
 
-Open an issue (or comment on one) before you start on a change, so we can
-agree on what to build first. Design decisions are written down as ADRs in
+Before you start on a change, comment on its issue (or ask in Discussions if
+there is none), so we can agree on what to build first. Design decisions are written down as ADRs in
 the docs repo; one issue is one feature or one concern.
 
 ## Building and testing
