@@ -710,8 +710,15 @@ public:
     // before any view wants a point (it lets go of every want).
     void use_demo_spectrum();
     [[nodiscard]] bool demo_spectrum() const noexcept { return spectrum_switch_.switched(); }
+    // Debug (--demo-device, issue #384): a made-up open device's CPU load
+    // (demo_device.hpp). Each update() folds one callback's load, and the
+    // CPU history starts full (a minute of it), so the readout and its
+    // history look as they do while playing.
+    void use_demo_device();
+    [[nodiscard]] bool demo_device() const noexcept { return demo_device_; }
 
 private:
+    bool demo_device_ = false;
     // Issue #172: Engine::reset_track, shown in state() at once.
     void reset_track(std::size_t track);
     // The selected track's take lengths (issue #81) into state().take_length.

@@ -177,6 +177,9 @@
 //                        shows, its highlight moved n buttons to the right (issue #235)
 //   --autosave-seconds=<s>  autosave every s seconds while unsaved (default 120; issue #142). Autosave
 //                        and recovery (<settings folder>/recovery) are off with --quit-after
+//   --demo-device        debug: the frame as if a device ("Audio Interface", 48 kHz, 128 frames) were
+//                        open: no NO AUDIO DEVICE message, a made-up CPU load, 2 inputs; no device
+//                        opens for it (issue #384; the manual's pictures run with --driver=none)
 //   --demo-change        debug: a change (tempo 128) after 0.8 s, no box: the dot shows (autosave)
 //   --meter=3|4          debug: the set's meter at start, 3/4 or 4/4 (ADR 0323)
 //   --take-library=<dir> where kept takes are written and RECENT SOUNDS lists them
@@ -212,6 +215,7 @@
 #include <pun/platform/take_library.hpp>
 #include <pun/platform/test_tone.hpp>
 #include <pun/ui/control_dump.hpp>
+#include <pun/ui/demo_device.hpp>
 #include <pun/ui/launch.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -785,6 +789,13 @@ public:
         if (args.containsOption("--demo-spectrum")) {
             view_model_->use_demo_spectrum(); // issue #225: the spectrum's taps read a made-up mix
         }
+        demo_device_ = args.containsOption("--demo-device");
+        if (demo_device_) {
+            view_model_->use_demo_device(); // issue #384: a made-up open device's CPU load
+            log("--demo-device: the frame shows \"" + juce::String(ui::demo_device::name.data()) + "\" at "
+                + juce::String(ui::demo_device::sample_rate, 0) + " Hz, "
+                + juce::String(ui::demo_device::buffer_size) + " frames (no device opened for it)");
+        }
         if (const int meter = args.getValueForOption("--meter").getIntValue(); meter == 3 || meter == 4) {
             (void)view_model_->set_beats_per_bar(static_cast<std::uint32_t>(meter)); // debug: the set's meter (ADR 0323)
         }
@@ -971,7 +982,9 @@ public:
                 }
                 if (!demo_tracks_) { // the demo sets its own
                     const auto status = adapter_->status();
-                    view_model_->report_input_channels(status.open ? status.input_channels : -1);
+                    view_model_->report_input_channels(demo_device_ ? ui::demo_device::input_channels
+                                                       : status.open ? status.input_channels
+                                                                     : -1);
                 }
                 watch_input_permission();
             }
@@ -983,7 +996,11 @@ public:
         frame.audio_info = [this] {
             ui::SystemInfo info;
             const auto status = adapter_->status();
-            if (status.open) {
+            if (demo_device_) { // issue #384
+                info.driver_type = std::string(ui::demo_device::driver_type);
+                info.sample_rate = ui::demo_device::sample_rate;
+                info.buffer_size = ui::demo_device::buffer_size;
+            } else if (status.open) {
                 info.driver_type = status.type_name.toStdString();
                 info.sample_rate = status.sample_rate;
                 info.buffer_size = status.buffer_size;
@@ -1504,8 +1521,11 @@ private:
             log("open failed: " + error);
         }
         log((adapter_->status().open ? "device opened at " : "opening ended at ") + since_start());
-        if (!adapter_->status().open && main_window_ != nullptr) {
-            main_window_->content().post_message("NO AUDIO DEVICE: SETTINGS IN THE LOGO MENU", ui::MessageKind::failure);
+        // --demo-device (issue #384): as if a device were open, no message.
+        const auto message = ui::demo_device::opened_message(adapter_->status().open, demo_device_);
+        if (!message.empty() && main_window_ != nullptr) {
+            main_window_->content().post_message(juce::String(message.data(), message.size()),
+                                                 ui::MessageKind::failure);
         }
         juce::StringArray midi_inputs;
         for (const auto& info : juce::MidiInput::getAvailableDevices()) {
@@ -1678,6 +1698,7 @@ private:
     double device_poll_ms_ = 0.0;
     bool demo_tracks_ = false; // --demo-tracks: the row's demo sets the inputs
     bool demo_master_ = false; // --demo-master: its demo sets the outputs
+    bool demo_device_ = false; // --demo-device (issue #384): as if a device were open
     ui::CueProblemWatch cue_problem_watch_; // issue #104
     std::unique_ptr<platform::InputManager> inputs_; // destroyed first (see shutdown)
     platform::InputSource* keyboard_ = nullptr;      // owned by inputs_

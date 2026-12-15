@@ -4,6 +4,7 @@
 #include <pun/ui/view_model.hpp>
 
 #include <pun/engine/engine.hpp>
+#include <pun/ui/demo_device.hpp>
 #include <pun/ui/shape_controls.hpp> // with_osc (issue #169)
 
 #include <algorithm>
@@ -33,6 +34,21 @@ void ViewModel::use_demo_spectrum()
     spectrum_switch_.use(spectrum_demo_.get());
 }
 
+void ViewModel::use_demo_device()
+{
+    demo_device_ = true;
+    auto& cpu = state_.cpu;
+    // A minute already played: the history full, oldest first.
+    for (std::size_t s = CpuMonitor::history_seconds; s > 0; --s) {
+        const double at = -static_cast<double>(s);
+        const float worst = std::max(demo_device::load(at), demo_device::load(at + 0.5));
+        cpu.monitor.second(worst, demo_device::load(at + 0.25));
+        cpu.worst = worst;
+    }
+    cpu.last = demo_device::load(0.0);
+    pending_dirty_ |= dirty_cpu;
+}
+
 std::uint32_t ViewModel::update(double now_ms)
 {
     std::uint32_t dirty = dirty_none;
@@ -57,6 +73,13 @@ std::uint32_t ViewModel::update(double now_ms)
 
     // CPU: the worst of each second; its mean for the alarm (issue #79).
     auto& cpu = state_.cpu;
+    if (demo_device_) { // --demo-device (issue #384): one made-up callback per frame
+        const float load = demo_device::load(now_ms / 1000.0);
+        cpu.last = load;
+        cpu.window_worst = std::max(cpu.window_worst, load);
+        cpu.window_sum += static_cast<double>(load);
+        ++cpu.window_count;
+    }
     // Dropouts: overruns plus the driver's xruns. They count once a device
     // has had callbacks for a full second: its first callbacks warm up
     // (caches, first touches), and its driver may report a start-up xrun
