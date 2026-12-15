@@ -12,6 +12,7 @@
 #include <pun/engine/input_mapping.hpp>
 #include <pun/engine/midi_fx.hpp>
 #include <pun/ui/clip_bar.hpp>
+#include <pun/ui/feedback.hpp>
 #include <pun/ui/licence_view.hpp>
 #include <pun/ui/mapping_list.hpp>
 #include <pun/ui/master_tab.hpp>
@@ -50,6 +51,9 @@ std::vector<std::string> every_app_action()
                          u::bar_action::tempo_down, u::bar_action::tempo_up, u::bar_action::tap, u::bar_action::meter, u::bar_action::launch_q, u::bar_action::click,
                          u::bar_action::vis, u::bar_action::panic, u::licence_action, u::bar_action::help}) {
         add(std::string(n));
+    }
+    for (const auto& f : u::feedback_entries()) { // issue #382
+        add(std::string(f.action));
     }
     // F1-F4.
     for (std::size_t i = 0; i < u::tab_count; ++i) {

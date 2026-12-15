@@ -63,7 +63,7 @@ struct Word {
 };
 
 // Whole names that read better as a phrase (the bar's actions, 0070).
-constexpr std::array<Word, 14> whole_names{{
+constexpr std::array<Word, 19> whole_names{{
     {"play", "PLAY"},
     {"stop", "STOP"},
     {"play_stop", "PLAY / STOP"},
@@ -78,6 +78,11 @@ constexpr std::array<Word, 14> whole_names{{
     {"panic", "PANIC"},
     {licence_action, "LICENCE"}, // issue #210: opens the LICENCE panel
     {"help", "HELP"}, // issue #366: the manual for what is on screen
+    {"manual", "MANUAL"}, // issue #382: the logo menu and the ? held
+    {"ask", "ASK A QUESTION"},
+    {"idea", "SUGGEST AN IDEA"},
+    {"report_bug", "REPORT A BUG"},
+    {"open_log", "OPEN LOG FOLDER"},
 }};
 
 // The families: a name's first part(s) (longest first where they overlap).

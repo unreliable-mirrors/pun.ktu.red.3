@@ -48,6 +48,8 @@
 //   --learn              start in MIDI learn (Ctrl+L)
 //   --mappings           debug: start with MAPPINGS... open (the set menu's panel, issue #181)
 //   --demo-licence       debug: start with LICENCE... open (the set menu's AGPLv3 notices, issue #210)
+//   --demo-menu=<m>      debug: a menu open inside the frame, for the manual's pictures: logo (the logo menu)
+//                        or help (the ? held's MANUAL ... OPEN LOG FOLDER), issue #382
 //   --sounds             debug: start with SOUNDS... open on the selected track (the factory sounds, issue #182)
 //   --sounds-mine        debug: start with SOUNDS... open on its MINE tab (your own sounds, issue #195)
 //   --sounds-instruments debug: start with SOUNDS... open on its INSTRUMENTS tab (issue #245)
@@ -801,6 +803,7 @@ public:
         }
         frame_options.mappings = args.containsOption("--mappings");
         frame_options.licence = args.containsOption("--demo-licence"); // issue #210
+        frame_options.demo_menu = args.getValueForOption("--demo-menu").toStdString(); // issue #382: logo, help
         frame_options.sounds = args.containsOption("--sounds");
         frame_options.sounds_mine = args.containsOption("--sounds-mine");
         frame_options.sounds_instruments = args.containsOption("--sounds-instruments"); // issue #245
@@ -974,6 +977,19 @@ public:
         };
         frame.on_open_settings = [this] { open_settings(); };
         frame.settings_shown = [this] { return settings_window_ != nullptr && settings_window_->isVisible(); }; // HELP (issue #366)
+        // REPORT A BUG and OPEN LOG FOLDER (issue #382, ADR 0408): the driver type
+        // (never the device's name), rate and buffer; the log file.
+        frame.audio_info = [this] {
+            ui::SystemInfo info;
+            const auto status = adapter_->status();
+            if (status.open) {
+                info.driver_type = status.type_name.toStdString();
+                info.sample_rate = status.sample_rate;
+                info.buffer_size = status.buffer_size;
+            }
+            return info;
+        };
+        frame.log_file = [this] { return logger_ != nullptr ? logger_->getLogFile() : juce::File(); };
         frame.on_open_utility = [this] { open_utility(); };
         // MASTER's CUE output picker (issue #87): the device adapter opens the
         // pair, or another output device (issue #104); saved with the device

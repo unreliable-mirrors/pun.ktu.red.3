@@ -477,6 +477,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // HELP (issue #366, ADR 0402, 0405): the bar's ? opens the manual PDF at
     // what is on screen; a press marks the part of the frame touched last.
     top_bar_.on_help = [this] { open_help(); };
+    // Issue #382 (ADR 0408): the logo menu's help items and the ? held's menu.
+    top_bar_.on_feedback = [this](ui::FeedbackItem item) { feedback(item); };
     help_presses_ = std::make_unique<PressListener>([this](const juce::Component* c) { help_pressed(c); });
     addMouseListener(help_presses_.get(), true);
     licence_.on_close = [this] { grabKeyboardFocus(); };
@@ -1288,26 +1290,95 @@ void FrameComponent::open_help()
 {
     const auto topic = ui::help_topic(help_situation());
     const std::string url = ui::help_url(topic, engine::version()); // the running version's manual (ADR 0405)
-    if (open_url) {
-        open_url(url);
-    } else {
-        // The shell can take a moment to hand the PDF to the browser: not
-        // on the message thread. On Windows the shell wants COM on the
-        // thread that calls it.
-        juce::Thread::launch([url] {
-#if defined(_WIN32)
-            const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-#endif
-            (void)juce::URL(juce::String(url)).launchInDefaultBrowser();
-#if defined(_WIN32)
-            if (SUCCEEDED(com)) {
-                CoUninitialize();
-            }
-#endif
-        });
-    }
+    launch_url(url);
     post_message("MANUAL: " + juce::String(std::string(ui::help_topic_id(topic))).replaceCharacter('-', ' ').toUpperCase(),
                  ui::MessageKind::info);
+}
+
+void FrameComponent::launch_url(const std::string& url)
+{
+    if (open_url) {
+        open_url(url);
+        return;
+    }
+    in_shell([url] { (void)juce::URL(juce::String(url)).launchInDefaultBrowser(); });
+}
+
+void FrameComponent::in_shell(std::function<void()> fn)
+{
+    // The shell can take a moment to hand a link to the browser or a file to
+    // the file manager: not on the message thread. On Windows the shell
+    // wants COM on the thread that calls it.
+    juce::Thread::launch([fn = std::move(fn)] {
+#if defined(_WIN32)
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+#endif
+        fn();
+#if defined(_WIN32)
+        if (SUCCEEDED(com)) {
+            CoUninitialize();
+        }
+#endif
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Help and feedback (issue #382, ADR 0408)
+
+std::string FrameComponent::system_block() const
+{
+    ui::SystemInfo info = audio_info ? audio_info() : ui::SystemInfo{};
+    info.app_version = std::string(engine::version());
+    info.os = juce::SystemStats::getOperatingSystemName().toStdString();
+    info.cpu_alarms = model_.state().cpu.monitor.alarms();
+    return ui::system_block(info);
+}
+
+void FrameComponent::feedback(ui::FeedbackItem item)
+{
+    using ui::FeedbackItem;
+    switch (item) {
+    case FeedbackItem::manual:
+        launch_url(ui::feedback_url(item, engine::version()));
+        post_message("MANUAL", ui::MessageKind::info);
+        return;
+    case FeedbackItem::ask:
+    case FeedbackItem::idea:
+        launch_url(ui::feedback_url(item, engine::version()));
+        post_message(item == FeedbackItem::ask ? "ASK A QUESTION: IN THE BROWSER" : "SUGGEST AN IDEA: IN THE BROWSER",
+                     ui::MessageKind::info);
+        return;
+    case FeedbackItem::report_bug: {
+        // The block on the clipboard first: the form opens with it to paste
+        // (and filled in from the link where GitHub takes it).
+        const std::string block = system_block();
+        if (copy_text) {
+            copy_text(block);
+        } else {
+            juce::SystemClipboard::copyTextToClipboard(juce::String::fromUTF8(block.c_str()));
+        }
+        const std::string url = ui::feedback_url(item, engine::version(), block);
+        launch_url(url);
+        post_message(juce::String(std::string(ui::report_bug_message(url))), ui::MessageKind::info);
+        return;
+    }
+    case FeedbackItem::open_log: {
+        const juce::File file = log_file ? log_file() : juce::File();
+        if (file == juce::File()) {
+            post_message("NO LOG FILE", ui::MessageKind::failure);
+            return;
+        }
+        // The file itself, selected in its folder; the folder while none is written.
+        const juce::File shown = file.existsAsFile() ? file : file.getParentDirectory();
+        if (show_file) {
+            show_file(shown);
+        } else {
+            in_shell([shown] { shown.revealToUser(); });
+        }
+        post_message("LOG FOLDER: IN THE FILE MANAGER", ui::MessageKind::info);
+        return;
+    }
+    }
 }
 
 ui::Situation FrameComponent::situation() const
@@ -1725,6 +1796,11 @@ void FrameComponent::tick()
     if (options_.licence && !demo_licence_opened_ && isShowing()) {
         demo_licence_opened_ = true;
         open_licence(); // debug: --demo-licence (issue #210)
+    }
+    if (!options_.demo_menu.empty() && !demo_menu_opened_ && isShowing()) {
+        demo_menu_opened_ = true;
+        // debug: --demo-menu (issue #382): inside the frame, so a snapshot shows it.
+        top_bar_.show_menu_picture(options_.demo_menu == "help", *this);
     }
     sound_picker_.tick(start, !layout_.sound.empty() && !options_.fullscreen); // issue #182
     save_sound_.tick(!layout_.sound.empty() && !options_.fullscreen);           // issue #194
@@ -2666,6 +2742,10 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
             visuals_->perform(*v, a.pressed, a.value, now_ms()); // the VIS strip's parts (issue #89)
         } else if (const auto hum = ui::parse_hum_action(a.name)) {
             hum_panel_.perform(*hum, a); // the hum preview, while it is open (issue #356)
+        } else if (const auto item = ui::parse_feedback_action(a.name)) {
+            if (a.pressed) {
+                feedback(*item); // issue #382: MANUAL, ASK, IDEA, REPORT A BUG, OPEN LOG FOLDER
+            }
         } else if (a.name == ui::licence_action) {
             if (a.pressed && licence_.is_open()) {
                 licence_.close(); // LICENCE... (issue #210): the action opens and closes it

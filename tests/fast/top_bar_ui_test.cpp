@@ -9,6 +9,7 @@
 // one (issue #173), so the focus is JUCE's and the OS can't withhold it.
 
 #include "TopBar.h"
+#include "UiClock.h"
 
 #include "support/headless_window.hpp"
 
@@ -170,6 +171,34 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     click(BarPart::help);
     CHECK(helps == 1);
     CHECK(juce::Component::getCurrentlyFocusedComponent() == before);
+    {
+        // Held 500 ms (issue #382, ADR 0408): the help menu beside it (inside
+        // the window here, no window of its own), not the manual.
+        host.bar.menu_parent = &window;
+        int feedbacks = 0;
+        host.bar.on_feedback = [&](pun::ui::FeedbackItem) { ++feedbacks; };
+        auto& t = host.bar.tile(BarPart::help);
+        const auto at = window.getLocalPoint(&t, t.getLocalBounds().getCentre()).toFloat();
+        time += 1000;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at,
+                               juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time);
+        host.bar.tick(0, pun::app::ui_clock::now_ms() + 100.0);
+        CHECK_FALSE(juce::PopupMenu::dismissAllActiveMenus()); // not yet
+        host.bar.tick(0, pun::app::ui_clock::now_ms() + 600.0);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time + 700);
+        CHECK(helps == 1); // the release after a hold opens no manual
+        CHECK(juce::PopupMenu::dismissAllActiveMenus()); // the menu was open
+        CHECK(feedbacks == 0);
+        host.bar.menu_parent = nullptr;
+        host.grabKeyboardFocus();
+        // A tap still opens the manual.
+        click(BarPart::help);
+        CHECK(helps == 2);
+    }
 
     // SPACE plays (through the host's key handling); repeats are ignored.
     CHECK(key(juce::KeyPress(juce::KeyPress::spaceKey)));

@@ -27,6 +27,10 @@
 //   moved control is mapped to, and the warning when a note is taken.
 // - Full-screen visuals: only the top-right strip (position, tempo, VIS,
 //   PANIC, and an alert when the CPU alarm, CLIP or an error is lit).
+// - Help and feedback (issue #382, ADR 0408): the logo menu ends with
+//   MANUAL, ASK A QUESTION, SUGGEST AN IDEA, REPORT A BUG, OPEN LOG FOLDER;
+//   the ? held 500 ms opens the same five beside it (a tap: the manual at
+//   what is on screen, on the release).
 //
 // The logic (tempo, TAP, CPU levels, KEYS, messages, learn, layout) is in
 // pun/ui/top_bar.hpp and pun/ui/cpu_monitor.hpp, unit tested.
@@ -34,6 +38,7 @@
 #include "Controls.h"
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/ui/feedback.hpp>
 #include <pun/ui/recent_sets.hpp>
 #include <pun/ui/set_session.hpp>
 #include <pun/ui/top_bar.hpp>
@@ -94,6 +99,20 @@ public:
     std::function<void()> on_open_mappings;  // the set menu's MAPPINGS... (ADR 0206)
     std::function<void()> on_open_licence;   // the set menu's LICENCE... (issue #210, ADR 0241)
     std::function<void()> on_help;           // ? : the manual for what is on screen (issue #366)
+    // Issue #382 (ADR 0408): an item of the logo menu's help part or of the
+    // ? held (MANUAL, ASK A QUESTION, SUGGEST AN IDEA, REPORT A BUG, OPEN
+    // LOG FOLDER).
+    std::function<void(ui::FeedbackItem item)> on_feedback;
+    // The logo menu and the ? held's menu (public for the demo states).
+    void show_set_menu();
+    void show_help_menu();
+    // Where the menus open: unset, as windows of their own; set (tests),
+    // inside that component.
+    juce::Component* menu_parent = nullptr;
+    // The demo states (--demo-menu): the logo menu or the ? held's drawn as
+    // they open, in `parent` under their tile (a real menu closes at once
+    // while the app is not in front, which a snapshot run never is).
+    void show_menu_picture(bool help, juce::Component& parent);
     // ADR 0206: a line in the learn strip while no part is picked, for `ms`
     // (WHAT'S MAPPED?: "C2 (CH1) → TRACK FX SLOT 1 ON" with FORGET; the
     // warning "C2 WON'T PLAY NOTES ANY MORE" with UNDO), a button at its
@@ -183,12 +202,18 @@ public:
 private:
     class KeyCapture;
     friend class KeyCapture;
+    class MenuPicture;
 
     void apply_layout();
     void sync_layout(double now_ms);
     void refresh_looks(double now_ms);
     [[nodiscard]] juce::String look_of(ui::BarPart part, double now_ms) const;
-    void show_set_menu();
+    [[nodiscard]] juce::PopupMenu set_menu(const std::shared_ptr<ui::RecentSetMenu>& recent) const;
+    void set_menu_chosen(int result, const ui::RecentSetMenu& recent);
+    [[nodiscard]] juce::PopupMenu help_menu() const;
+    void add_feedback_items(juce::PopupMenu& menu) const;
+    bool feedback_chosen(int result);
+    [[nodiscard]] juce::PopupMenu::Options menu_options(juce::Component& target) const;
     void typing_key(const juce::KeyPress& key);
     void end_typing(bool commit);
     [[nodiscard]] bool blink_on(double now_ms) const noexcept;
@@ -245,6 +270,7 @@ private:
     std::array<std::unique_ptr<BarTile>, ui::bar_part_count> tiles_;
     std::unique_ptr<KeyCapture> capture_;
     std::unique_ptr<juce::LookAndFeel_V4> menu_look_;
+    std::unique_ptr<juce::Component> menu_picture_; // --demo-menu (issue #382)
 
     // Times (ms, the frame's clock).
     double now_ms_ = 0.0;
@@ -255,6 +281,8 @@ private:
     bool panic_held_fired_ = false;
     double vis_down_ms_ = -1.0;    // VIS held since (-1: not held)
     bool vis_held_fired_ = false;
+    double help_down_ms_ = -1.0;   // ? held since (-1: not held; issue #382)
+    bool help_held_fired_ = false;
     bool vis_paused_ = false;
     float peak_hold_ = 0.0f;       // MAIN's peak readout, held 2 s
     double peak_hold_until_ = 0.0;

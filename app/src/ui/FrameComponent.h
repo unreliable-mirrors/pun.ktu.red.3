@@ -54,6 +54,7 @@
 #include <pun/platform/sound_file.hpp>
 #include <pun/platform/take_library.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/feedback.hpp>
 #include <pun/ui/help_topics.hpp>
 #include <pun/ui/switcher.hpp>
 #include <pun/ui/view_model.hpp>
@@ -107,6 +108,9 @@ public:
         int measure_components_depth = 3; // --measure-components=<depth>: 0 the blocks only
         bool mappings = false;   // debug: MAPPINGS... open once the inputs are attached (--mappings, issue #181)
         bool licence = false;    // debug: LICENCE... open from the start (--demo-licence, issue #210)
+        // debug: the logo menu (logo) or the ? held's menu (help) open, inside the
+        // frame so a snapshot shows it (--demo-menu=logo|help, issue #382)
+        std::string demo_menu;
         bool sounds = false;     // debug: SOUNDS... open on the selected track (--sounds, issue #182)
         bool sounds_mine = false; // debug: ... on its MINE tab (--sounds-mine, issue #195)
         bool sounds_instruments = false; // debug: ... on its INSTRUMENTS tab (--sounds-instruments, issue #245)
@@ -193,6 +197,18 @@ public:
     // What is on screen for HELP, its topic, and the ? itself.
     [[nodiscard]] ui::HelpSituation help_situation();
     void open_help();
+    // Help and feedback (issue #382, ADR 0408): the logo menu's and the ?
+    // held's items, and their app actions. The app gives the audio device's
+    // part of the system block (driver type, rate, buffer; empty: no device)
+    // and the log file; tests set the rest: the clipboard (unset: the
+    // system's) and the file manager (unset: the OS shows the file).
+    std::function<ui::SystemInfo()> audio_info;
+    std::function<juce::File()> log_file;
+    std::function<void(const std::string& text)> copy_text;
+    std::function<void(const juce::File& file)> show_file;
+    void feedback(ui::FeedbackItem item);
+    // The system block as REPORT A BUG copies it.
+    [[nodiscard]] std::string system_block() const;
 
     // Issue #79: the input manager feeds the KEYS readout, runs the bar's
     // learned MIDI controls and MIDI learn; learned bindings are saved to
@@ -344,6 +360,10 @@ private:
     ui::HelpArea help_area_ = ui::HelpArea::bottom;
     std::unique_ptr<juce::MouseListener> help_presses_;
     void help_pressed(const juce::Component* target);
+    // A link in the browser (open_url, else off the message thread), and
+    // anything else the shell does, off it (issue #382).
+    void launch_url(const std::string& url);
+    static void in_shell(std::function<void()> fn);
 
     void apply_learned(const std::string& control, const std::string& app);
     // ADR 0206: in MIDI learn with no part picked, what a moved control or a
@@ -469,6 +489,7 @@ private:
     MappingsPanel mappings_;   // MAPPINGS... (issue #181)
     LicencePanel licence_;     // LICENCE... (issue #210, ADR 0241)
     bool demo_licence_opened_ = false;
+    bool demo_menu_opened_ = false; // --demo-menu (issue #382)
     bool demo_hum_opened_ = false;
     bool export_open_ = false;
     bool demo_export_started_ = false;

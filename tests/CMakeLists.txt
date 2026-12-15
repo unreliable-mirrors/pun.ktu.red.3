@@ -366,6 +366,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/export_panel_ui_test.cpp
         fast/factory_sounds_test.cpp
         fast/factory_sounds_render_test.cpp
+        fast/feedback_test.cpp
         fast/fm_shape_test.cpp
         fast/fm_shape_ui_test.cpp
         fast/frame_capture_test.cpp

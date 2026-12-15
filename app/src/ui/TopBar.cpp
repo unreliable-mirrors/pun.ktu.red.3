@@ -34,6 +34,7 @@ constexpr int action_zone_compact = 128; //   below 1366
 constexpr int set_menu_id = 10;          // the set menu's NEW, OPEN..., SAVE, SAVE AS... (issue #140)
 constexpr int recent_clear_id = 39;      // OPEN RECENT's CLEAR LIST (issue #141)
 constexpr int recent_menu_id = 40;       // and its entries, newest first
+constexpr int feedback_menu_id = 70;     // MANUAL ... OPEN LOG FOLDER (issue #382)
 
 juce::String str(std::string_view s)
 {
@@ -128,7 +129,66 @@ public:
     }
 };
 
+constexpr int set_menu_width = 420;  // the logo menu
+constexpr int help_menu_width = 300; // the ? held (issue #382)
+constexpr int menu_item_height = 44;
+
 } // namespace
+
+// ---------------------------------------------------------------------------
+// A menu drawn as it opens, MANUAL lit, for the demo states (issue
+// #382): a real menu closes at once while the app is not in front, which a
+// snapshot run never is.
+
+class TopBarComponent::MenuPicture final : public juce::Component {
+public:
+    MenuPicture(const juce::PopupMenu& menu, juce::LookAndFeel& look, int min_width) : look_(look)
+    {
+        setInterceptsMouseClicks(false, false);
+        options_ = juce::PopupMenu::Options().withStandardItemHeight(menu_item_height);
+        int width = min_width;
+        int y = 2;
+        for (juce::PopupMenu::MenuItemIterator it(menu); it.next();) {
+            const auto& item = it.getItem();
+            int w = 0;
+            int h = 0;
+            if (item.isSectionHeader) {
+                look_.getIdealPopupMenuSectionHeaderSizeWithOptions(item.text, -1, w, h, options_);
+            } else {
+                look_.getIdealPopupMenuItemSizeWithOptions(item.text, item.isSeparator, menu_item_height, w, h,
+                                                           options_);
+            }
+            width = std::max(width, w);
+            rows_.push_back({item, y, h});
+            y += h;
+        }
+        setSize(width, y + 2);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        look_.drawPopupMenuBackgroundWithOptions(g, getWidth(), getHeight(), options_);
+        for (const auto& r : rows_) {
+            const juce::Rectangle<int> area(0, r.y, getWidth(), r.h);
+            if (r.item.isSectionHeader) {
+                look_.drawPopupMenuSectionHeaderWithOptions(g, area, r.item.text, options_);
+                continue;
+            }
+            const bool highlight = r.item.itemID == feedback_menu_id; // MANUAL
+            look_.drawPopupMenuItemWithOptions(g, area, highlight, r.item, options_);
+        }
+    }
+
+private:
+    struct Row {
+        juce::PopupMenu::Item item;
+        int y;
+        int h;
+    };
+    juce::LookAndFeel& look_;
+    juce::PopupMenu::Options options_;
+    std::vector<Row> rows_;
+};
 
 // ---------------------------------------------------------------------------
 // BarTile
@@ -501,6 +561,11 @@ void TopBarComponent::tick(std::uint32_t, double now_ms)
             on_hold_visuals();
         }
     }
+    // ? held 500 ms (the press gesture's long press): the help menu (issue #382), once per press.
+    if (help_down_ms_ >= 0.0 && !help_held_fired_ && now_ms - help_down_ms_ >= ui::PressGesture::long_press_ms) {
+        help_held_fired_ = true;
+        show_help_menu();
+    }
     // MAIN's peak readout: the highest peak, held 2 s.
     const float peak = std::max(s.master.peak[0], s.master.peak[1]);
     if (peak >= peak_hold_ || now_ms >= peak_hold_until_) {
@@ -730,6 +795,13 @@ void TopBarComponent::part_pressed(BarPart part, float x)
         vis_held_fired_ = false;
         return;
     }
+    if (part == BarPart::help) {
+        // Issue #382 (ADR 0408): a tap on ? opens the manual on the release;
+        // held 500 ms it opens the help menu beside it instead (tick()).
+        help_down_ms_ = ui_clock::now_ms();
+        help_held_fired_ = false;
+        return;
+    }
     perform(action, true, ui_clock::now_ms()); // TAP needs the press time
 }
 
@@ -744,6 +816,14 @@ void TopBarComponent::part_released(BarPart part)
         vis_held_fired_ = false;
         if (!held) {
             perform(ui::bar_action::vis, true, ui_clock::now_ms());
+        }
+    }
+    if (part == BarPart::help && help_down_ms_ >= 0.0) {
+        const bool held = help_held_fired_;
+        help_down_ms_ = -1.0;
+        help_held_fired_ = false;
+        if (!held) {
+            perform(ui::bar_action::help, true, ui_clock::now_ms());
         }
     }
 }
@@ -955,6 +1035,19 @@ void TopBarComponent::end_typing(bool commit)
 
 void TopBarComponent::show_set_menu()
 {
+    // OPEN RECENT (issue #141): taken now; a choice opens the path shown.
+    auto recent = std::make_shared<ui::RecentSetMenu>(recent_sets ? recent_sets() : ui::RecentSetMenu{});
+    juce::PopupMenu menu = set_menu(recent);
+    menu.showMenuAsync(menu_options(tile(BarPart::logo)).withMinimumWidth(set_menu_width),
+                       [safe = juce::Component::SafePointer<TopBarComponent>(this), recent](int result) {
+                           if (safe != nullptr) {
+                               safe->set_menu_chosen(result, *recent);
+                           }
+                       });
+}
+
+juce::PopupMenu TopBarComponent::set_menu(const std::shared_ptr<ui::RecentSetMenu>& recent) const
+{
     juce::PopupMenu menu;
     menu.setLookAndFeel(menu_look_.get());
     menu.addSectionHeader("SET  " + set_name_ + (set_dirty_ ? "  (UNSAVED)" : ""));
@@ -964,8 +1057,6 @@ void TopBarComponent::show_set_menu()
     }
     // SETS (issue #140): above SETTINGS, each with its shortcut.
     const auto entries = ui::set_menu_entries(set_menu_state ? set_menu_state() : ui::SetMenuState{});
-    // OPEN RECENT (issue #141): taken now; a choice opens the path shown.
-    auto recent = std::make_shared<ui::RecentSetMenu>(recent_sets ? recent_sets() : ui::RecentSetMenu{});
     for (const auto& e : entries) {
         juce::PopupMenu::Item item(str(e.label));
         item.itemID = set_menu_id + static_cast<int>(e.command);
@@ -994,59 +1085,127 @@ void TopBarComponent::show_set_menu()
     menu.addItem(4, "MAPPINGS...", static_cast<bool>(on_open_mappings)); // ADR 0206
     menu.addItem(3, "UTILITY WINDOW");
     menu.addItem(5, "LICENCE...", static_cast<bool>(on_open_licence)); // issue #210: AGPLv3, notices
-    menu.showMenuAsync(juce::PopupMenu::Options()
-                           .withTargetComponent(&tile(BarPart::logo))
-                           .withMinimumWidth(420)
-                           .withStandardItemHeight(44),
-                       [safe = juce::Component::SafePointer<TopBarComponent>(this), recent](int result) {
-                           if (safe == nullptr) {
-                               return;
-                           }
-                           const auto recent_index = static_cast<std::size_t>(result - recent_menu_id);
-                           if (result >= recent_menu_id && recent_index < recent->items.size()) {
-                               if (safe->return_focus) {
-                                   safe->return_focus();
-                               }
-                               if (safe->on_open_recent) {
-                                   safe->on_open_recent(recent->items[recent_index].path);
-                               }
-                               return;
-                           }
-                           if (result == recent_clear_id) {
-                               if (safe->on_clear_recent) {
-                                   safe->on_clear_recent();
-                               }
-                               if (safe->return_focus) {
-                                   safe->return_focus();
-                               }
-                               return;
-                           }
-                           if (result >= set_menu_id && result < set_menu_id + 4) {
-                               if (safe->return_focus) {
-                                   safe->return_focus();
-                               }
-                               if (safe->on_set_command) {
-                                   safe->on_set_command(static_cast<ui::SetCommand>(result - set_menu_id));
-                               }
-                               return;
-                           }
-                           if (result == 1 && safe->on_open_settings) {
-                               safe->on_open_settings();
-                           } else if (result == 2) {
-                               safe->set_learn(!safe->learn_.on());
-                           } else if (result == 3 && safe->on_open_utility) {
-                               safe->on_open_utility();
-                           } else if (result == 4 && safe->on_open_mappings) {
-                               safe->on_open_mappings(); // the panel takes the keys
-                               return;
-                           } else if (result == 5 && safe->on_open_licence) {
-                               safe->on_open_licence(); // issue #210: the panel takes the keys
-                               return;
-                           }
-                           if (result != 1 && result != 3 && safe->return_focus) {
-                               safe->return_focus();
-                           }
-                       });
+    // Issue #382 (ADR 0408): help and feedback, last.
+    menu.addSeparator();
+    add_feedback_items(menu);
+    return menu;
+}
+
+void TopBarComponent::set_menu_chosen(int result, const ui::RecentSetMenu& recent)
+{
+    if (feedback_chosen(result)) {
+        return;
+    }
+    const auto recent_index = static_cast<std::size_t>(result - recent_menu_id);
+    if (result >= recent_menu_id && recent_index < recent.items.size()) {
+        if (return_focus) {
+            return_focus();
+        }
+        if (on_open_recent) {
+            on_open_recent(recent.items[recent_index].path);
+        }
+        return;
+    }
+    if (result == recent_clear_id) {
+        if (on_clear_recent) {
+            on_clear_recent();
+        }
+        if (return_focus) {
+            return_focus();
+        }
+        return;
+    }
+    if (result >= set_menu_id && result < set_menu_id + 4) {
+        if (return_focus) {
+            return_focus();
+        }
+        if (on_set_command) {
+            on_set_command(static_cast<ui::SetCommand>(result - set_menu_id));
+        }
+        return;
+    }
+    if (result == 1 && on_open_settings) {
+        on_open_settings();
+    } else if (result == 2) {
+        set_learn(!learn_.on());
+    } else if (result == 3 && on_open_utility) {
+        on_open_utility();
+    } else if (result == 4 && on_open_mappings) {
+        on_open_mappings(); // the panel takes the keys
+        return;
+    } else if (result == 5 && on_open_licence) {
+        on_open_licence(); // issue #210: the panel takes the keys
+        return;
+    }
+    if (result != 1 && result != 3 && return_focus) {
+        return_focus();
+    }
+}
+
+// The ? held (issue #382, ADR 0408): the logo menu's five help items, beside
+// the tile.
+void TopBarComponent::show_help_menu()
+{
+    help_menu().showMenuAsync(menu_options(tile(BarPart::help)).withMinimumWidth(help_menu_width),
+                              [safe = juce::Component::SafePointer<TopBarComponent>(this)](int result) {
+                                  if (safe != nullptr && !safe->feedback_chosen(result) && safe->return_focus) {
+                                      safe->return_focus(); // dismissed
+                                  }
+                              });
+}
+
+juce::PopupMenu TopBarComponent::help_menu() const
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(menu_look_.get());
+    add_feedback_items(menu);
+    return menu;
+}
+
+void TopBarComponent::show_menu_picture(bool help, juce::Component& parent)
+{
+    auto& target = tile(help ? BarPart::help : BarPart::logo);
+    const auto menu = help ? help_menu() : set_menu(std::make_shared<ui::RecentSetMenu>(
+                                               recent_sets ? recent_sets() : ui::RecentSetMenu{}));
+    menu_picture_ = std::make_unique<MenuPicture>(menu, *menu_look_, help ? help_menu_width : set_menu_width);
+    // Under the tile, its left edge on the tile's (kept on screen), as the menu opens.
+    const auto at = parent.getLocalArea(&target, target.getLocalBounds());
+    auto bounds = menu_picture_->getBounds().withPosition(at.getX(), at.getBottom());
+    bounds.setX(std::min(bounds.getX(), parent.getWidth() - bounds.getWidth()));
+    menu_picture_->setBounds(bounds);
+    parent.addAndMakeVisible(*menu_picture_);
+}
+
+juce::PopupMenu::Options TopBarComponent::menu_options(juce::Component& target) const
+{
+    auto options = juce::PopupMenu::Options().withTargetComponent(&target).withStandardItemHeight(44);
+    if (menu_parent != nullptr) {
+        options = options.withParentComponent(menu_parent); // a demo state: inside the frame's snapshot
+    }
+    return options;
+}
+
+void TopBarComponent::add_feedback_items(juce::PopupMenu& menu) const
+{
+    const bool available = static_cast<bool>(on_feedback);
+    for (const auto& e : ui::feedback_entries()) {
+        menu.addItem(feedback_menu_id + static_cast<int>(e.item), str(e.label), available);
+    }
+}
+
+bool TopBarComponent::feedback_chosen(int result)
+{
+    const auto index = static_cast<std::size_t>(result - feedback_menu_id);
+    if (result < feedback_menu_id || index >= ui::feedback_entries().size()) {
+        return false;
+    }
+    if (return_focus) {
+        return_focus();
+    }
+    if (on_feedback) {
+        on_feedback(ui::feedback_entries()[index].item);
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------

@@ -14,7 +14,7 @@ void CpuMonitor::second(float worst, float mean) noexcept
         ++count_;
     }
     if (mean >= cpu_alarm) {
-        alarm_ = true; // a whole second at 85% or more
+        raise(); // a whole second at 85% or more
     }
 }
 
@@ -28,8 +28,16 @@ void CpuMonitor::dropouts(std::uint64_t total) noexcept
     }
     if (total > total_) {
         total_ = total;
-        alarm_ = true;
+        raise();
     }
+}
+
+void CpuMonitor::raise() noexcept
+{
+    if (!alarm_) {
+        ++alarms_; // a new alarm, not one already on
+    }
+    alarm_ = true;
 }
 
 void CpuMonitor::clear() noexcept

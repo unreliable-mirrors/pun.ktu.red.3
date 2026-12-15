@@ -45,6 +45,9 @@ public:
     [[nodiscard]] bool alarm() const noexcept { return alarm_; }
     // Dropouts since the alarm was last cleared (or since the start).
     [[nodiscard]] std::uint64_t alarm_dropouts() const noexcept { return total_ - cleared_at_; }
+    // How often the alarm came on this session (a tap does not take it back;
+    // REPORT A BUG, issue #382).
+    [[nodiscard]] std::uint64_t alarms() const noexcept { return alarms_; }
     [[nodiscard]] float worst() const noexcept { return worst_; }
 
     // The worst of each of the last seconds; ago 0 is the last full second.
@@ -54,10 +57,13 @@ public:
     friend bool operator==(const CpuMonitor&, const CpuMonitor&) = default;
 
 private:
+    void raise() noexcept;
+
     float worst_ = 0.0f;
     bool alarm_ = false;
     std::uint64_t total_ = 0;
     std::uint64_t cleared_at_ = 0;
+    std::uint64_t alarms_ = 0;
     std::array<float, history_seconds> history_{};
     std::size_t head_ = 0; // next write
     std::size_t count_ = 0;

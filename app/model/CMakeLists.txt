@@ -17,6 +17,7 @@ add_library(ui_model STATIC
     src/cpu_monitor.cpp
     src/export_panel.cpp
     src/factory_sounds.cpp
+    src/feedback.cpp
     src/frame_layout.cpp
     src/fx_clipboard.cpp
     src/free_knob.cpp
