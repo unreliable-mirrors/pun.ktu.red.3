@@ -25,6 +25,10 @@ struct pun_phoneme {
     int kind;
     int stressed;  // primary stress (vowels only)
     char ipa[40];  // UTF-8, may be empty
+    // As espeak_TextToPhonemes writes it in IPA (issue #348): the stress mark,
+    // the phoneme, a length mark, a syllabic mark and a tone. What a NEURAL
+    // voice (Piper) reads.
+    char full[48];
 };
 
 // Called for each phoneme; returns the record's number. Set by speech.cpp.

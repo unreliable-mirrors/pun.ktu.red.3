@@ -7,6 +7,7 @@
 #include <pun/speech/speech.hpp>
 
 #include "embedded_files.h"
+#include "neural.hpp"
 #include "phoneme_events.h"
 #include "syllables.hpp"
 
@@ -240,6 +241,7 @@ bool is_readable(char32_t c)
 struct SpokenWord {
     std::size_t position = 0; // characters
     std::vector<Phoneme> phonemes;
+    std::vector<PiperPhoneme> full; // its phonemes as Piper reads them, every one (issue #348)
 };
 
 // The events as words of phonemes with their time. A phoneme lasts until the
@@ -271,6 +273,7 @@ std::vector<SpokenWord> spoken_words(const Capture& captured, const std::vector<
             continue;
         if (words.empty())
             words.push_back({});
+        words.back().full.push_back({record.full, sample, length});
         Phoneme phoneme;
         switch (record.kind) {
         case pun_phoneme_vowel: phoneme.sound = Sound::vowel; break;
@@ -287,6 +290,8 @@ std::vector<SpokenWord> spoken_words(const Capture& captured, const std::vector<
         open = &words.back().phonemes.back();
     }
     for (SpokenWord& word : words) {
+        for (std::size_t i = 0; i < word.full.size() && i < word.phonemes.size(); ++i)
+            word.full[i].end = word.phonemes[i].end; // made one for one
         // Phonemes too short to have a sample of their own can't be marked.
         std::erase_if(word.phonemes, [](const Phoneme& phoneme) { return phoneme.end <= phoneme.start; });
         // Some languages (Lithuanian "labas") have their first l marked as a
@@ -336,12 +341,16 @@ void add_syllables(std::span<const Phoneme> phonemes, const std::string& before,
     }
 }
 
-void mark(const std::string& text, const std::vector<CodePoint>& characters, Capture& captured, Speech& speech)
+void mark(const std::string& text, const std::vector<CodePoint>& characters, Capture& captured, Speech& speech,
+          std::vector<std::vector<PiperPhoneme>>* word_phonemes)
 {
     const std::vector<SpokenWord> spoken = spoken_words(captured, characters);
     if (spoken.empty())
         return; // only silence: nothing to say
     speech.audio = std::move(captured.audio);
+    if (word_phonemes != nullptr)
+        for (const SpokenWord& word : spoken)
+            word_phonemes->push_back(word.full);
 
     for (std::size_t i = 0; i < spoken.size(); ++i) {
         std::size_t begin = std::min(i == 0 ? 0 : spoken[i].position, characters.size());
@@ -398,7 +407,9 @@ Result failure(Error error, std::string message)
     return result;
 }
 
-Result speak_or_throw(const Request& request)
+} // namespace
+
+Result speak_classic(const Request& request, std::vector<std::vector<PiperPhoneme>>* word_phonemes)
 {
     if (request.text.size() > max_text_bytes)
         return failure(Error::text_too_long, "the text is longer than " + std::to_string(max_text_bytes) + " bytes");
@@ -439,11 +450,9 @@ Result speak_or_throw(const Request& request)
 
     Result result;
     result.speech.sample_rate = espeak_ng_GetSampleRate();
-    mark(request.text, *characters, captured, result.speech);
+    mark(request.text, *characters, captured, result.speech, word_phonemes);
     return result;
 }
-
-} // namespace
 
 std::vector<Language> languages()
 {
@@ -464,7 +473,9 @@ std::vector<Voice> voices()
 Result speak(const Request& request) noexcept
 {
     try {
-        return speak_or_throw(request);
+        if (is_neural_voice(request.voice))
+            return speak_neural(request);
+        return speak_classic(request, nullptr);
     } catch (...) { // only memory can fail here; the message is too short to need any
         Result result;
         result.error = Error::engine_failed;

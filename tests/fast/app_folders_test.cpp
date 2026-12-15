@@ -39,6 +39,7 @@ TEST_CASE("app folders on the desktop: the player's files in Documents, the rest
     CHECK(at(AppFolder::sets) == docs / "sets");
     CHECK(at(AppFolder::sounds) == docs / "sounds");
     CHECK(at(AppFolder::packs) == docs / "packs");
+    CHECK(at(AppFolder::voices) == docs / "voices"); // issue #348
     CHECK(at(AppFolder::exports) == docs / "exports");
     CHECK(at(AppFolder::settings) == data);
     CHECK(at(AppFolder::recent_sounds) == data / "recent-sounds");
@@ -56,6 +57,7 @@ TEST_CASE("app folders on Android: everything in the app's own storage", "[platf
     CHECK(at(AppFolder::sets) == files / "sets");
     CHECK(at(AppFolder::sounds) == files / "sounds");
     CHECK(at(AppFolder::packs) == files / "packs");
+    CHECK(at(AppFolder::voices) == files / "voices");
     CHECK(at(AppFolder::exports) == files / "exports");
     CHECK(at(AppFolder::recent_sounds) == files / "recent-sounds");
     CHECK(at(AppFolder::recent_clips) == files / "recent-clips");

@@ -13,8 +13,11 @@
 #           THIRD-PARTY-NOTICES, CONTENT-LICENSE (each with or without .txt;
 #           installed with it, as in the zip) and SOURCE.txt; and, if it's
 #           there, the manual, pun.ktu.red.3-manual.pdf (ADR 0405, issue #376:
-#           without it the MSI is made without the manual, and says so).
-#           Anything else in it is left out
+#           without it the MSI is made without the manual, and says so); and,
+#           if it's there, onnxruntime.dll, ONNX Runtime for the NEURAL voices
+#           (issue #348, ADR 0412: without it the app's CLASSIC voices still
+#           speak; the site's release script requires it). Anything else in it
+#           is left out
 # -Out      the MSI to write (replaced if it exists)
 #
 # What the MSI does:
@@ -102,6 +105,8 @@ $payload = @(
     @{ Key = 'source'; From = @('SOURCE.txt'); Name = 'SOURCE.txt' }
     # Optional: CI's builds and older callers have no manual.
     @{ Key = 'manual'; From = @('pun.ktu.red.3-manual.pdf'); Name = 'MANUAL.PDF|pun.ktu.red.3-manual.pdf'; Optional = $true }
+    # Optional: a build without the NEURAL voices has none (issue #348).
+    @{ Key = 'onnxruntime'; From = @('onnxruntime.dll'); Name = 'ONNXRT.DLL|onnxruntime.dll'; Optional = $true }
 )
 foreach ($f in $payload) {
     $f.Path = $f.From | ForEach-Object { Join-Path $Files $_ } |
@@ -111,6 +116,7 @@ foreach ($f in $payload) {
 $manual = [bool]($payload | Where-Object { $_.Key -eq 'manual' -and $_.Path })
 $payload = @($payload | Where-Object { $_.Path })
 if (-not $manual) { Write-Host "No pun.ktu.red.3-manual.pdf in ${Files}: the MSI is made without the manual and its shortcut." }
+if (-not ($payload | Where-Object { $_.Key -eq 'onnxruntime' })) { Write-Host "No onnxruntime.dll in ${Files}: the MSI is made without the NEURAL voices' runtime." }
 
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null

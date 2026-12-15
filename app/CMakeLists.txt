@@ -250,3 +250,9 @@ target_link_libraries(app PRIVATE
 
 pun_target_defaults(app)
 pun_precompile_juce(app)
+
+# ONNX Runtime beside the program, for the NEURAL voices (issue #348, ADR
+# 0412): the build folder holds what ships.
+if(COMMAND pun_copy_neural_runtime)
+    pun_copy_neural_runtime(app)
+endif()

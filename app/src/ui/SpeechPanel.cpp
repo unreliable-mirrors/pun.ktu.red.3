@@ -449,7 +449,15 @@ void SpeechEditor::publish_text()
 
 void SpeechEditor::set_voice(engine::SoundSlot slot, const std::string& id)
 {
-    (void)model_.edit_speech(track_, slot, [&](engine::SpeechSettings& s) { s.voice = id; });
+    // A NEURAL voice speaks its own language only (issue #348): LANGUAGE says it.
+    const auto voice = std::ranges::find(voices_, id, &ui::PickItem::id);
+    const std::string language = voice != voices_.end() ? voice->language : std::string();
+    (void)model_.edit_speech(track_, slot, [&](engine::SpeechSettings& s) {
+        s.voice = id;
+        if (!language.empty()) {
+            s.language = language;
+        }
+    });
 }
 
 void SpeechEditor::next_voice(engine::SoundSlot slot)
@@ -595,6 +603,9 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
         in.syllables = render != nullptr ? render->speech->syllables().size() : 0;
         // The clip's own words: what sounds isn't in these boxes.
         in.clip_text = !clip.empty() && clip != text;
+        // A set from elsewhere: its NEURAL voice isn't installed here (issue #348).
+        in.voice_missing =
+            !voices_.empty() && std::ranges::find(voices_, s.voice, &ui::PickItem::id) == voices_.end();
         p.syllables().show(shown_[i],
                            render != nullptr && !in.clip_text
                                ? ui::sounding_syllables(render->speech->syllables(), heads[i])

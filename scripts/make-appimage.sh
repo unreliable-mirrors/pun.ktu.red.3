@@ -23,7 +23,9 @@
 # SOURCE.txt) plus the runtime's own (packaging/linux/APPIMAGE-RUNTIME-NOTICE), in
 # usr/share/doc/pun.ktu.red.3. No libraries are bundled: the app needs only
 # what a desktop Linux has (ALSA, X11, OpenGL, FreeType, fontconfig; JACK if
-# it is there).
+# it is there). One library ships beside it, ONNX Runtime
+# (libonnxruntime.so.1.32.0, issue #348), which the app opens itself for the
+# NEURAL voices; without it CLASSIC still speaks.
 
 set -eu
 
@@ -64,6 +66,10 @@ mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$doc"
 install -m 755 "$bin" "$appdir/usr/bin/$name"
 strip --strip-unneeded "$appdir/usr/bin/$name"
 install -m 755 "$root/packaging/linux/AppRun.sh" "$appdir/AppRun"
+# ONNX Runtime, where the build put it: beside the app.
+ort="$(dirname "$bin")/libonnxruntime.so.1.32.0"
+[ -f "$ort" ] || fail "no ONNX Runtime beside the app at $ort"
+install -m 755 "$ort" "$appdir/usr/bin/libonnxruntime.so.1.32.0"
 
 # The desktop entry, at the top (appimagetool reads it there) and where a
 # desktop looks for it once the AppImage is integrated.

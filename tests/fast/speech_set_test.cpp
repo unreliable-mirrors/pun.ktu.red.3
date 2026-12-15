@@ -113,6 +113,25 @@ TEST_CASE("speech set: sounds, texts, audio and marks round-trip through a file"
     CHECK(missing[0] == SpeechRequest{"classic", "es", 175, spanish});
 }
 
+TEST_CASE("speech set: a NEURAL voice's speech is saved, and plays where the voice isn't installed", "[speech][set]")
+{
+    // Issue #348: the voice is only a name to the set; its audio is in the file.
+    const TempDir tmp;
+    SetState s;
+    s.tracks.resize(1);
+    s.tracks[0].a.speech = pun::test::speech_settings("sung words");
+    s.tracks[0].a.speech.voice = "neural/en_US-lessac-medium";
+    s.tracks[0].a.speech_renders = {{"sung words", pun::test::sung_speech(120.0)}};
+    clamp_set_state(s);
+    const fs::path path = tmp.dir / "neural.punk3";
+    REQUIRE(SetFile::write(path, s).ok);
+    const auto read = SetFile::read(path);
+    REQUIRE(read.state);
+    CHECK(read.state->tracks[0].a.speech.voice == "neural/en_US-lessac-medium");
+    CHECK(read.state->tracks[0].a.speech_renders == s.tracks[0].a.speech_renders);
+    CHECK(missing_speech(*read.state).empty()); // nothing to make: it plays as saved
+}
+
 TEST_CASE("speech set: a set without SPEECH or TEXTs says nothing of them; a damaged one is read as far as it goes",
           "[speech][set]")
 {

@@ -163,6 +163,7 @@ struct SpeechLineInput {
     std::size_t behind = 0;    // texts still to make, this one too
     std::size_t syllables = 0; // of the rendered text
     bool clip_text = false;    // the playing clip sings its own text
+    bool voice_missing = false; // the sound's voice isn't here (a NEURAL one not installed, issue #348)
 };
 [[nodiscard]] SpeechLine speech_line(const SpeechLineInput& in);
 // The speech library's error in plain words.
@@ -178,6 +179,7 @@ struct PickItem {
     std::string id;
     std::string name;
     std::string detail; // under the name: "FEMININE", "EN-US"
+    std::string language; // a voice that speaks only this one (NEURAL, issue #348); "": any
     friend bool operator==(const PickItem&, const PickItem&) = default;
 };
 

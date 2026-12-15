@@ -60,6 +60,8 @@ TEST_CASE("licence panel: the embedded notices, content licence and AGPLv3 are t
     CHECK(notices.find("GNU LIBRARY GENERAL PUBLIC LICENSE") != std::string_view::npos);
     CHECK(notices.find("12. Opus (libopus)") != std::string_view::npos); // issue #383
     CHECK(notices.find("13. libopusenc") != std::string_view::npos);
+    CHECK(notices.find("15. ONNX Runtime") != std::string_view::npos); // issue #348
+    CHECK(notices.find("THIRD PARTY SOFTWARE NOTICES AND INFORMATION") != std::string_view::npos);
     CHECK(notices.find("datatracker.ietf.org/ipr/1524") != std::string_view::npos);
     CHECK(content.starts_with("pun.ktu.red/3 CONTENT LICENSE"));
     CHECK(agpl.find("GNU AFFERO GENERAL PUBLIC LICENSE") != std::string_view::npos);

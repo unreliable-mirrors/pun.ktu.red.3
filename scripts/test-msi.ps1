@@ -376,8 +376,12 @@ function New-Version([string]$tag, [string]$version, [string]$exe = '', [switch]
     $dir = Join-Path $work $tag
     New-Item -ItemType Directory -Force $dir | Out-Null
     $target = Join-Path $dir 'pun.ktu.red.3.exe'
-    if ($exe) { Copy-Item -LiteralPath $exe $target }
-    else {
+    if ($exe) {
+        Copy-Item -LiteralPath $exe $target
+        # ONNX Runtime, which the build puts beside it (issue #348).
+        $ort = Join-Path (Split-Path -LiteralPath $exe) 'onnxruntime.dll'
+        if (Test-Path -LiteralPath $ort) { Copy-Item -LiteralPath $ort $dir }
+    } else {
         Add-Type -OutputType WindowsApplication -OutputAssembly $target -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
 [assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
 public static class Dummy_$tag { public static void Main(string[] args) {
@@ -537,6 +541,11 @@ try {
     Invoke-Msi 'Upgrade to the real app' "/i $($e.Msi) /qn"
     Test-Installed $e.Dir '1.1.0'
     if ($Exe) { Test-Icon $appExe }
+    # ONNX Runtime beside the real app, when its build has one (issue #348).
+    $ort = Join-Path $e.Dir 'onnxruntime.dll'
+    if (Test-Path -LiteralPath $ort) {
+        Assert ((Get-Hash (Join-Path $appDir 'onnxruntime.dll')) -eq (Get-Hash $ort)) 'onnxruntime.dll is installed beside it'
+    }
     $app = Start-App $realArguments
     $p = Open-Msi 'With windows while the real app runs, cancelled' $f $appDir
     Push-Button $p 'Install'

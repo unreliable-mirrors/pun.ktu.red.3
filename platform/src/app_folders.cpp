@@ -22,6 +22,7 @@ const char* leaf_of(AppFolder which) noexcept
     case AppFolder::recent_sounds: return "recent-sounds";
     case AppFolder::recent_clips: return "recent-clips";
     case AppFolder::imports: return "imports";
+    case AppFolder::voices: return "voices";
     }
     return "";
 }
@@ -29,7 +30,7 @@ const char* leaf_of(AppFolder which) noexcept
 bool in_documents(AppFolder which) noexcept
 {
     return which == AppFolder::sets || which == AppFolder::sounds || which == AppFolder::packs ||
-           which == AppFolder::exports;
+           which == AppFolder::voices || which == AppFolder::exports;
 }
 
 fs::path path_of(const juce::File& f)

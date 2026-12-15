@@ -373,6 +373,12 @@ TEST_CASE("speech panel: the line: to type, made, failed, done, the clip's own t
     CHECK(speech_line(in) == SpeechLine{"2 SYLLABLES: ONE A NOTE", Kind::info});
     in.clip_text = true;
     CHECK(speech_line(in).text == "THE CLIP PLAYING SINGS ITS OWN TEXT");
+    // A set from elsewhere: its NEURAL voice isn't installed here (issue #348).
+    in.voice_missing = true;
+    CHECK(speech_line(in) == SpeechLine{"THIS VOICE ISN'T INSTALLED: IT PLAYS THE SAVED WORDS", Kind::hint});
+    in.wait = SpeechWait::failed;
+    in.error = "no voice \"neural/en_US-lessac-medium\": it isn't installed";
+    CHECK(speech_line(in) == SpeechLine{"THIS VOICE ISN'T INSTALLED: NEW WORDS NEED IT, OR ANOTHER VOICE", Kind::error});
     for (const char* e : {"the text is longer than 16384 bytes", "the text isn't valid UTF-8", "out of memory",
                           "no language \"x\"", "eSpeak NG: 42"}) {
         CHECK_FALSE(speech_error_text(e).empty());

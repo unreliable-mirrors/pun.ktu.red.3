@@ -4,8 +4,10 @@
 #pragma once
 
 // Text to speech with syllable marks (issue #347, ADR 0374): the CLASSIC
-// voices, eSpeak NG, with its data compiled in. Nothing is read from disk or
-// sent anywhere, and nothing is played: the caller gets samples.
+// voices, eSpeak NG, with its data compiled in, and the NEURAL voices (issue
+// #348, ADR 0412), Piper voices run by ONNX Runtime. CLASSIC reads nothing
+// from disk; NEURAL reads the runtime and the installed voices' files. Nothing
+// is sent anywhere, and nothing is played: the caller gets samples.
 //
 // speak() takes milliseconds to seconds, allocates and locks: call it from a
 // worker thread, never the audio thread. eSpeak NG has one global state, so
@@ -29,17 +31,47 @@ enum class VoiceKind {
     feminine,
     masculine,
     whisper, // no pitch of its own: in TUNE its breath takes on the note
+    neural,  // a Piper voice (issue #348): one language, its own
 };
 
-// Every voice speaks every language (issue #362, ADR 0389).
+// Every CLASSIC voice speaks every language (issue #362, ADR 0389).
 struct Voice {
     std::string id;   // "classic/amber": what Request::voice takes, and a set stores
     std::string name; // "Amber"
     VoiceKind kind = VoiceKind::masculine;
+    std::string language; // NEURAL: the one it speaks ("en-us"); CLASSIC: "" (all)
 };
 
-// The feminine ones first, then the masculine ones, then the whisper.
+// The CLASSIC voices: the feminine ones first, then the masculine ones, then
+// the whisper. Always the same.
 std::vector<Voice> voices();
+
+// ---------------------------------------------------------------------------
+// NEURAL voices (issue #348, ADR 0374, 0412): Piper voices, run by ONNX
+// Runtime. The runtime is a shared library beside the program, loaded when
+// asked; the voices are files a VOICES pack installs (#349): <name>.onnx with
+// <name>.onnx.json beside it, in a folder or the folders in it. Without the
+// runtime or a voice there are none, and everything else works as before.
+
+// The runtime's file, as it ships beside the program on this platform
+// ("onnxruntime.dll"); empty where there is none (Android).
+const char* neural_runtime_file() noexcept;
+// Loads it from `library` (a full path). Once loaded, later calls do nothing
+// and return true. False, with `error` in English, when the file is missing or
+// isn't a runtime this program can use. Any thread but the audio thread.
+bool load_neural_runtime(const std::string& library, std::string* error = nullptr);
+[[nodiscard]] bool neural_runtime_loaded() noexcept;
+
+// Where installed voices are looked for, read again on each call (a few
+// small files): this folder and the folders in it, one level down. Voices
+// whose files don't read are left out.
+void set_neural_voice_folder(const std::string& folder);
+// The NEURAL voices found there, by name; none without the runtime. Their ids
+// are "neural/<name>" (a voice of several speakers: one per speaker,
+// "neural/<name>/<speaker>").
+std::vector<Voice> neural_voices();
+// A voice id of the NEURAL kind, installed or not.
+[[nodiscard]] bool is_neural_voice(const std::string& id) noexcept;
 
 // eSpeak NG's plain voice, as before there were others.
 inline constexpr const char* plain_voice = "classic";
@@ -53,7 +85,7 @@ inline constexpr std::size_t max_text_bytes = 16384;
 
 struct Request {
     std::string text; // UTF-8, spoken as plain text (no markup)
-    std::string language = "en-us";
+    std::string language = "en-us"; // a NEURAL voice speaks its own, whatever this says
     int words_per_minute = default_words_per_minute; // clamped to the range above
     std::string voice = plain_voice;
 };
@@ -105,7 +137,9 @@ struct Result {
     bool ok() const noexcept { return error == Error::none; }
 };
 
-// The same request always gives the same result. Text with nothing to say
+// With a CLASSIC voice the same request always gives the same result; a
+// NEURAL voice's model adds noise of its own, so each result differs a little
+// (a set keeps the one it got, ADR 0374). Text with nothing to say
 // (empty, only punctuation) is no error: the audio and the marks are empty.
 Result speak(const Request& request) noexcept;
 

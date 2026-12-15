@@ -7,7 +7,7 @@
 // folder, so each platform's layout is decided in one place.
 //
 // Desktop (Windows, Linux, macOS), as before:
-//   Documents/pun.ktu.red.3/{sets,sounds,packs,exports}   the player's files
+//   Documents/pun.ktu.red.3/{sets,sounds,packs,voices,exports}   the player's files
 //   <app data>/pun.ktu.red.3/                              settings (audio-device.xml,
 //                                                          input-mapping.json, recent-sets.txt,
 //                                                          recovery/)
@@ -35,6 +35,7 @@ enum class AppFolder {
     recent_sounds, // the takes (issue #81)
     recent_clips,  // KEEP's clips (issue #38)
     imports,       // copies of picked files (Android)
+    voices,        // installed NEURAL voices (issue #348, ADR 0412): Piper .onnx + .onnx.json
 };
 
 enum class FolderLayout { desktop, android };

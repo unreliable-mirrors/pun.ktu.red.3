@@ -132,12 +132,49 @@ target_compile_definitions(espeak_ng PRIVATE PUN_SPEECH_EMBEDDED=1)
 
 add_library(speech STATIC
     src/speech.cpp
-    src/syllables.cpp)
+    src/syllables.cpp
+    # NEURAL voices (issue #348, ADR 0412)
+    src/neural.cpp
+    src/neural_align.cpp
+    src/neural_config.cpp
+    src/neural_runtime.cpp)
 add_library(pun::speech ALIAS speech)
 target_include_directories(speech
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/espeak")
 target_link_libraries(speech PRIVATE espeak_ng)
+if(UNIX)
+    target_link_libraries(speech PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+# ONNX Runtime (PunDependencies.cmake): its headers only. Its library is
+# opened at run time (src/neural_runtime.cpp), so nothing links it; it is
+# copied beside each program that may load it (pun_copy_neural_runtime).
+if(PUN_NEURAL_RUNTIME)
+    target_include_directories(speech SYSTEM PRIVATE "${onnxruntime_SOURCE_DIR}/include")
+    target_compile_definitions(speech PRIVATE PUN_NEURAL_RUNTIME=1)
+else()
+    target_compile_definitions(speech PRIVATE PUN_NEURAL_RUNTIME=0)
+endif()
+
+# Copies the runtime beside a program after each build, where the program
+# looks for it: its own folder; in a macOS bundle, Contents/Frameworks.
+function(pun_copy_neural_runtime target)
+    if(NOT PUN_NEURAL_RUNTIME)
+        return()
+    endif()
+    get_filename_component(name "${PUN_NEURAL_RUNTIME}" NAME)
+    get_target_property(bundle ${target} MACOSX_BUNDLE)
+    if(APPLE AND bundle)
+        set(dir "$<TARGET_BUNDLE_CONTENT_DIR:${target}>/Frameworks")
+    else()
+        set(dir "$<TARGET_FILE_DIR:${target}>")
+    endif()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PUN_NEURAL_RUNTIME}" "${dir}/${name}"
+        VERBATIM)
+endfunction()
 pun_target_defaults(speech)
 pun_precompile_std(speech)
 

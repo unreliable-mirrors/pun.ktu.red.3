@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+#pragma once
+
+// NEURAL voices inside the speech library (issue #348, ADR 0374, 0412): the
+// parts, so the tests can reach each one.
+//
+//   text -> eSpeak NG (the CLASSIC voice: words, syllables, phonemes)
+//        -> each sentence's phonemes as a Piper voice's ids (its .onnx.json)
+//        -> ONNX Runtime runs the voice's model: its audio
+//        -> the CLASSIC speech's syllable marks carried onto it by aligning
+//           the two audios (dynamic time warping over their spectra)
+
+#include <pun/speech/speech.hpp>
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace pun::speech {
+
+// A phoneme as Piper reads it (eSpeak NG's IPA with its stress mark), and
+// where it is in the CLASSIC audio: the same samples as the syllables' marks.
+// Every one eSpeak NG said, also those too short for a sample (start == end).
+struct PiperPhoneme {
+    std::string text;
+    std::size_t start = 0;
+    std::size_t end = 0;
+};
+
+// speech.cpp: eSpeak NG. `word_phonemes`, if given, gets each of the result's
+// words' phonemes.
+Result speak_classic(const Request& request, std::vector<std::vector<PiperPhoneme>>* word_phonemes);
+// neural.cpp: a NEURAL voice.
+// `aligned`, if given, gets the marks that aligning the audios finds, beside
+// the result's own from the model's durations (to measure one by the other).
+Result speak_neural(const Request& request, std::vector<Syllable>* aligned = nullptr);
+
+namespace neural {
+
+// --- JSON, as much as a voice's .onnx.json needs ----------------------------
+
+struct Json {
+    enum class Type { null, boolean, number, string, array, object };
+    Type type = Type::null;
+    bool boolean = false;
+    double number = 0.0;
+    std::string string;
+    std::vector<Json> items;        // array; object: the values
+    std::vector<std::string> keys;  // object: the keys, beside items
+
+    [[nodiscard]] const Json* find(std::string_view key) const noexcept; // object
+};
+// Nothing when it isn't JSON (or nests over 64 deep).
+std::optional<Json> parse_json(std::string_view text);
+
+// --- A voice's config -------------------------------------------------------
+
+struct VoiceConfig {
+    double sample_rate = 22050.0;
+    std::string espeak_voice = "en-us"; // the language its phonemes are in
+    double noise_scale = 0.667;
+    double length_scale = 1.0;
+    double noise_w = 0.8;
+    int speakers = 1;
+    std::vector<std::pair<std::string, std::int64_t>> speaker_ids; // by name
+    std::unordered_map<char32_t, std::vector<std::int64_t>> phoneme_ids;
+    std::string dataset; // "lessac"
+    std::string quality; // "medium"
+};
+// From the text of a .onnx.json. Nothing, with `error`, when it lacks what a
+// voice needs (the sample rate, the phoneme ids, Piper's ^ _ $).
+std::optional<VoiceConfig> read_config(std::string_view json, std::string* error = nullptr);
+
+// Phonemes (UTF-8) as Piper's ids: ^, then each code point followed by _
+// (the pad), then $. Code points are first decomposed (NFD, for the letters
+// eSpeak NG writes), and one the voice doesn't know is left out.
+std::vector<std::int64_t> phoneme_ids(const VoiceConfig& config, std::string_view phonemes);
+// The same in steps: begin_ids(), then append_ids() for each piece (it returns
+// where the piece's ids begin), then end_ids().
+void begin_ids(const VoiceConfig& config, std::vector<std::int64_t>& ids);
+std::size_t append_ids(const VoiceConfig& config, std::string_view phonemes, std::vector<std::int64_t>& ids);
+void end_ids(const VoiceConfig& config, std::vector<std::int64_t>& ids);
+
+// --- The runtime and a model ------------------------------------------------
+
+// What a model says: the audio at the voice's rate and, when the model lets
+// them be read, how many frames of it each id lasts (VITS's duration
+// predictor, rounded up: the tensor "/Ceil_output_0" of Piper's export).
+struct Spoken {
+    std::vector<float> audio;
+    std::vector<float> frames; // one per id, or empty
+};
+
+// The model of one voice, opened. run() may be called from any thread, one at
+// a time (the caller's lock).
+class Model {
+public:
+    virtual ~Model() = default;
+    // Nothing, with `error`, when the model fails.
+    virtual std::optional<Spoken> run(std::span<const std::int64_t> ids, float noise_scale, float length_scale,
+                                      float noise_w, std::int64_t speaker, std::string* error) = 0;
+    // Whether run() gives the frames.
+    [[nodiscard]] virtual bool durations() const noexcept = 0;
+};
+// Opens a model file. Nothing, with `error`, without the runtime or when the
+// file is missing or isn't a Piper voice's model. `durations`: also read the
+// durations, when the model has them.
+std::unique_ptr<Model> open_model(const std::filesystem::path& file, std::string* error, bool durations = true);
+
+// A model (ONNX's protobuf) with one more of its graph's outputs: the tensor
+// named `tensor`, of floats. Nothing when it isn't a model or has no such
+// tensor.
+std::optional<std::string> with_output(std::string model, std::string_view tensor);
+
+// --- Installed voices -------------------------------------------------------
+
+struct InstalledVoice {
+    Voice voice;                 // id, name, kind neural, language
+    std::filesystem::path model; // .onnx
+    std::filesystem::path config_file; // .onnx.json
+    VoiceConfig config;
+    std::int64_t speaker = 0;
+};
+// The voices in `folder` and the folders in it, by name. Doesn't need the
+// runtime.
+std::vector<InstalledVoice> find_voices(const std::filesystem::path& folder);
+
+// --- Alignment --------------------------------------------------------------
+
+// Where the times of one audio fall in another that says the same thing.
+class TimeMap {
+public:
+    TimeMap() = default;
+    TimeMap(std::vector<double> to, double hop, double offset, double from_seconds, double to_seconds);
+    // A time in the first audio, in seconds from its start, to one in the
+    // second. Never goes back as `seconds` goes forward.
+    [[nodiscard]] double operator()(double seconds) const noexcept;
+
+private:
+    std::vector<double> to_; // for each frame of the first, the second's (fractional frame)
+    double hop_ = 0.01;
+    double offset_ = 0.0;
+    double from_seconds_ = 0.0;
+    double to_seconds_ = 0.0;
+};
+// Dynamic time warping over the two audios' spectra (MFCCs, 10 ms apart),
+// their ends to each other's.
+TimeMap align(std::span<const float> from, double from_rate, std::span<const float> to, double to_rate);
+
+} // namespace neural
+} // namespace pun::speech

@@ -1,0 +1,493 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// A Piper voice's .onnx.json and its phoneme ids (issue #348).
+
+#include "neural.hpp"
+#include "syllables.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <utility>
+
+namespace pun::speech::neural {
+
+const Json* Json::find(std::string_view key) const noexcept
+{
+    if (type != Type::object)
+        return nullptr;
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        if (keys[i] == key)
+            return &items[i];
+    return nullptr;
+}
+
+namespace {
+
+class Parser {
+public:
+    explicit Parser(std::string_view text) : text_(text) {}
+
+    std::optional<Json> document()
+    {
+        Json value;
+        if (!parse(value, 0))
+            return std::nullopt;
+        space();
+        if (at_ != text_.size())
+            return std::nullopt;
+        return value;
+    }
+
+private:
+    void space()
+    {
+        while (at_ < text_.size() && (text_[at_] == ' ' || text_[at_] == '\t' || text_[at_] == '\n' || text_[at_] == '\r'))
+            ++at_;
+    }
+
+    bool eat(char c)
+    {
+        space();
+        if (at_ < text_.size() && text_[at_] == c) {
+            ++at_;
+            return true;
+        }
+        return false;
+    }
+
+    bool word(std::string_view w)
+    {
+        if (text_.substr(at_, w.size()) != w)
+            return false;
+        at_ += w.size();
+        return true;
+    }
+
+    static void put_utf8(char32_t c, std::string& out)
+    {
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+        } else if (c < 0x800) {
+            out += static_cast<char>(0xC0 | (c >> 6));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else if (c < 0x10000) {
+            out += static_cast<char>(0xE0 | (c >> 12));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (c >> 18));
+            out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+
+    bool hex4(char32_t& out)
+    {
+        if (at_ + 4 > text_.size())
+            return false;
+        out = 0;
+        for (int i = 0; i < 4; ++i) {
+            const char c = text_[at_++];
+            out <<= 4;
+            if (c >= '0' && c <= '9')
+                out |= static_cast<char32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f')
+                out |= static_cast<char32_t>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F')
+                out |= static_cast<char32_t>(c - 'A' + 10);
+            else
+                return false;
+        }
+        return true;
+    }
+
+    bool string(std::string& out)
+    {
+        if (!eat('"'))
+            return false;
+        while (at_ < text_.size()) {
+            const char c = text_[at_++];
+            if (c == '"')
+                return true;
+            if (static_cast<unsigned char>(c) < 0x20)
+                return false;
+            if (c != '\\') {
+                out += c;
+                continue;
+            }
+            if (at_ >= text_.size())
+                return false;
+            switch (text_[at_++]) {
+            case '"': out += '"'; break;
+            case '\\': out += '\\'; break;
+            case '/': out += '/'; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'n': out += '\n'; break;
+            case 'r': out += '\r'; break;
+            case 't': out += '\t'; break;
+            case 'u': {
+                char32_t c1 = 0;
+                if (!hex4(c1))
+                    return false;
+                if (c1 >= 0xD800 && c1 <= 0xDBFF) { // a surrogate pair
+                    char32_t c2 = 0;
+                    if (!word("\\u") || !hex4(c2) || c2 < 0xDC00 || c2 > 0xDFFF)
+                        return false;
+                    c1 = 0x10000 + ((c1 - 0xD800) << 10) + (c2 - 0xDC00);
+                } else if (c1 >= 0xDC00 && c1 <= 0xDFFF) {
+                    return false;
+                }
+                put_utf8(c1, out);
+                break;
+            }
+            default: return false;
+            }
+        }
+        return false;
+    }
+
+    bool parse(Json& out, int depth)
+    {
+        if (depth > 64)
+            return false;
+        space();
+        if (at_ >= text_.size())
+            return false;
+        const char c = text_[at_];
+        if (c == '{') {
+            ++at_;
+            out.type = Json::Type::object;
+            if (eat('}'))
+                return true;
+            do {
+                std::string key;
+                Json value;
+                if (!string(key) || !eat(':') || !parse(value, depth + 1))
+                    return false;
+                out.keys.push_back(std::move(key));
+                out.items.push_back(std::move(value));
+            } while (eat(','));
+            return eat('}');
+        }
+        if (c == '[') {
+            ++at_;
+            out.type = Json::Type::array;
+            if (eat(']'))
+                return true;
+            do {
+                Json value;
+                if (!parse(value, depth + 1))
+                    return false;
+                out.items.push_back(std::move(value));
+            } while (eat(','));
+            return eat(']');
+        }
+        if (c == '"') {
+            out.type = Json::Type::string;
+            return string(out.string);
+        }
+        if (word("true")) {
+            out.type = Json::Type::boolean;
+            out.boolean = true;
+            return true;
+        }
+        if (word("false")) {
+            out.type = Json::Type::boolean;
+            return true;
+        }
+        if (word("null"))
+            return true;
+        // A number: JSON's own grammar, read by strtod from a copy.
+        const std::size_t start = at_;
+        if (at_ < text_.size() && text_[at_] == '-')
+            ++at_;
+        while (at_ < text_.size()
+               && ((text_[at_] >= '0' && text_[at_] <= '9') || text_[at_] == '.' || text_[at_] == 'e' || text_[at_] == 'E'
+                   || text_[at_] == '+' || text_[at_] == '-'))
+            ++at_;
+        if (at_ == start || at_ - start > 64)
+            return false;
+        const std::string number(text_.substr(start, at_ - start));
+        char* end = nullptr;
+        out.number = std::strtod(number.c_str(), &end);
+        if (end != number.c_str() + number.size() || !std::isfinite(out.number))
+            return false;
+        out.type = Json::Type::number;
+        return true;
+    }
+
+    std::string_view text_;
+    std::size_t at_ = 0;
+};
+
+const Json* path(const Json& root, std::initializer_list<std::string_view> keys)
+{
+    const Json* at = &root;
+    for (std::string_view key : keys) {
+        at = at->find(key);
+        if (at == nullptr)
+            return nullptr;
+    }
+    return at;
+}
+
+double number_at(const Json& root, std::initializer_list<std::string_view> keys, double otherwise)
+{
+    const Json* j = path(root, keys);
+    return j != nullptr && j->type == Json::Type::number ? j->number : otherwise;
+}
+
+std::string string_at(const Json& root, std::initializer_list<std::string_view> keys)
+{
+    const Json* j = path(root, keys);
+    return j != nullptr && j->type == Json::Type::string ? j->string : std::string();
+}
+
+bool whole(double n)
+{
+    return n >= 0.0 && n < 1.0e9 && std::floor(n) == n;
+}
+
+// The letters eSpeak NG writes precomposed that decompose under NFD: the
+// letter, then its combining mark. Others are their own decomposition.
+struct Decomposed {
+    char32_t from;
+    char32_t base;
+    char32_t mark;
+};
+constexpr Decomposed decompositions[] = {
+    {U'ã', U'a', U'̃'}, {U'ç', U'c', U'̧'}, {U'é', U'e', U'́'},
+    {U'è', U'e', U'̀'}, {U'ñ', U'n', U'̃'}, {U'õ', U'o', U'̃'},
+    {U'ĩ', U'i', U'̃'}, {U'ũ', U'u', U'̃'}, {U'ẽ', U'e', U'̃'},
+    {U'ỹ', U'y', U'̃'}, {U'á', U'a', U'́'}, {U'í', U'i', U'́'},
+    {U'ó', U'o', U'́'}, {U'ú', U'u', U'́'}, {U'à', U'a', U'̀'},
+    {U'ü', U'u', U'̈'}, {U'ö', U'o', U'̈'}, {U'ä', U'a', U'̈'},
+    {U'ë', U'e', U'̈'}, {U'ï', U'i', U'̈'}, {U'â', U'a', U'̂'},
+    {U'ê', U'e', U'̂'}, {U'ô', U'o', U'̂'}, {U'ā', U'a', U'̄'},
+    {U'ē', U'e', U'̄'}, {U'ī', U'i', U'̄'}, {U'ō', U'o', U'̄'},
+    {U'ū', U'u', U'̄'}, {U'ǎ', U'a', U'̌'}, {U'ě', U'e', U'̌'},
+    {U'ǐ', U'i', U'̌'}, {U'ǒ', U'o', U'̌'}, {U'ǔ', U'u', U'̌'},
+};
+
+} // namespace
+
+std::optional<Json> parse_json(std::string_view text)
+{
+    if (text.starts_with("\xEF\xBB\xBF")) // a byte order mark
+        text.remove_prefix(3);
+    return Parser(text).document();
+}
+
+std::optional<VoiceConfig> read_config(std::string_view json, std::string* error)
+{
+    const auto fail = [&](std::string message) -> std::optional<VoiceConfig> {
+        if (error != nullptr)
+            *error = std::move(message);
+        return std::nullopt;
+    };
+    const auto root = parse_json(json);
+    if (!root || root->type != Json::Type::object)
+        return fail("the voice's .onnx.json isn't JSON");
+    VoiceConfig c;
+    c.sample_rate = number_at(*root, {"audio", "sample_rate"}, 0.0);
+    if (!(c.sample_rate >= 8000.0 && c.sample_rate <= 96000.0))
+        return fail("the voice's .onnx.json has no sample rate");
+    c.quality = string_at(*root, {"audio", "quality"});
+    c.dataset = string_at(*root, {"dataset"});
+    if (const std::string v = string_at(*root, {"espeak", "voice"}); !v.empty())
+        c.espeak_voice = v;
+    const std::string type = string_at(*root, {"phoneme_type"});
+    if (!type.empty() && type != "espeak")
+        return fail("the voice reads phonemes of another kind (" + type + "), not eSpeak NG's");
+    c.noise_scale = number_at(*root, {"inference", "noise_scale"}, c.noise_scale);
+    c.length_scale = number_at(*root, {"inference", "length_scale"}, c.length_scale);
+    c.noise_w = number_at(*root, {"inference", "noise_w"}, c.noise_w);
+    if (!(c.length_scale > 0.05 && c.length_scale < 20.0))
+        c.length_scale = 1.0;
+    const double speakers = number_at(*root, {"num_speakers"}, 1.0);
+    c.speakers = whole(speakers) && speakers >= 1.0 && speakers <= 100000.0 ? static_cast<int>(speakers) : 1;
+    if (const Json* map = root->find("speaker_id_map"); map != nullptr && map->type == Json::Type::object)
+        for (std::size_t i = 0; i < map->keys.size(); ++i)
+            if (map->items[i].type == Json::Type::number && whole(map->items[i].number)
+                && map->items[i].number < c.speakers)
+                c.speaker_ids.emplace_back(map->keys[i], static_cast<std::int64_t>(map->items[i].number));
+    std::ranges::sort(c.speaker_ids);
+
+    const Json* map = root->find("phoneme_id_map");
+    if (map == nullptr || map->type != Json::Type::object)
+        return fail("the voice's .onnx.json has no phoneme_id_map");
+    for (std::size_t i = 0; i < map->keys.size(); ++i) {
+        const auto points = decode_utf8(map->keys[i]);
+        const Json& ids = map->items[i];
+        if (!points || points->size() != 1 || ids.type != Json::Type::array || ids.items.empty())
+            continue; // Piper's maps have one code point a key
+        std::vector<std::int64_t> list;
+        for (const Json& id : ids.items)
+            if (id.type == Json::Type::number && whole(id.number))
+                list.push_back(static_cast<std::int64_t>(id.number));
+        if (list.size() == ids.items.size())
+            c.phoneme_ids[(*points)[0].value] = std::move(list);
+    }
+    for (char32_t needed : {U'^', U'_', U'$'})
+        if (!c.phoneme_ids.contains(needed))
+            return fail("the voice's phoneme_id_map lacks ^, _ or $");
+    return c;
+}
+
+namespace {
+
+bool add_id(const VoiceConfig& config, char32_t c, std::vector<std::int64_t>& ids)
+{
+    const auto found = config.phoneme_ids.find(c);
+    if (found == config.phoneme_ids.end())
+        return false;
+    ids.insert(ids.end(), found->second.begin(), found->second.end());
+    return true;
+}
+
+} // namespace
+
+void begin_ids(const VoiceConfig& config, std::vector<std::int64_t>& ids)
+{
+    add_id(config, U'^', ids);
+    add_id(config, U'_', ids);
+}
+
+void end_ids(const VoiceConfig& config, std::vector<std::int64_t>& ids)
+{
+    add_id(config, U'$', ids);
+}
+
+std::vector<std::int64_t> phoneme_ids(const VoiceConfig& config, std::string_view phonemes)
+{
+    std::vector<std::int64_t> ids;
+    begin_ids(config, ids);
+    append_ids(config, phonemes, ids);
+    end_ids(config, ids);
+    return ids;
+}
+
+std::size_t append_ids(const VoiceConfig& config, std::string_view phonemes, std::vector<std::int64_t>& ids)
+{
+    const std::size_t first = ids.size();
+    const auto add = [&](char32_t c) { return add_id(config, c, ids); };
+    const auto pad = [&] { add(U'_'); };
+    const auto points = decode_utf8(phonemes);
+    if (points)
+        for (const CodePoint& point : *points) {
+            const auto d = std::ranges::find(decompositions, point.value, &Decomposed::from);
+            if (d != std::end(decompositions) && config.phoneme_ids.contains(d->base)) {
+                add(d->base);
+                pad();
+                if (add(d->mark))
+                    pad();
+            } else if (add(point.value)) {
+                pad();
+            }
+        }
+    return first;
+}
+
+namespace {
+
+// Protobuf's wire format, as much as finding a message's field needs.
+bool read_varint(std::string_view data, std::size_t& at, std::uint64_t& value)
+{
+    value = 0;
+    for (int shift = 0; shift < 64 && at < data.size(); shift += 7) {
+        const auto byte = static_cast<unsigned char>(data[at++]);
+        value |= static_cast<std::uint64_t>(byte & 0x7F) << shift;
+        if ((byte & 0x80) == 0)
+            return true;
+    }
+    return false;
+}
+
+void write_varint(std::uint64_t value, std::string& out)
+{
+    while (value >= 0x80) {
+        out += static_cast<char>((value & 0x7F) | 0x80);
+        value >>= 7;
+    }
+    out += static_cast<char>(value);
+}
+
+// The first field `number` of a message, length-delimited: where its tag
+// starts, where its contents start, and their length.
+struct Field {
+    std::size_t tag = 0;
+    std::size_t begin = 0;
+    std::size_t length = 0;
+};
+std::optional<Field> find_field(std::string_view message, std::uint64_t number)
+{
+    std::size_t at = 0;
+    while (at < message.size()) {
+        const std::size_t tag_at = at;
+        std::uint64_t key = 0;
+        if (!read_varint(message, at, key))
+            return std::nullopt;
+        std::uint64_t n = 0;
+        switch (key & 7) {
+        case 0:
+            if (!read_varint(message, at, n))
+                return std::nullopt;
+            break;
+        case 1: at += 8; break;
+        case 5: at += 4; break;
+        case 2:
+            if (!read_varint(message, at, n) || n > message.size() - std::min(at, message.size()))
+                return std::nullopt;
+            if ((key >> 3) == number)
+                return Field{tag_at, at, static_cast<std::size_t>(n)};
+            at += static_cast<std::size_t>(n);
+            break;
+        default: return std::nullopt;
+        }
+        if (at > message.size())
+            return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::string> with_output(std::string model, std::string_view tensor)
+{
+    // A node's output of that name: its bytes are in the graph.
+    std::string named;
+    write_varint(tensor.size(), named);
+    named += tensor;
+    if (model.find(named) == std::string::npos)
+        return std::nullopt;
+    constexpr std::uint64_t model_graph = 7;   // ModelProto.graph
+    constexpr std::uint64_t graph_output = 12; // GraphProto.output
+    const auto graph = find_field(model, model_graph);
+    if (!graph)
+        return std::nullopt;
+    // ValueInfoProto { name: 1, type: 2 { tensor_type: 1 { elem_type: 1 = FLOAT } } }
+    std::string value;
+    value += '\x0A';
+    value += named;
+    value += "\x12\x04\x0A\x02\x08\x01";
+    std::string output;
+    write_varint((graph_output << 3) | 2, output);
+    write_varint(value.size(), output);
+    output += value;
+
+    std::string patched;
+    patched.reserve(model.size() + output.size() + 16);
+    patched.append(model, 0, graph->tag);
+    write_varint((model_graph << 3) | 2, patched);
+    write_varint(graph->length + output.size(), patched);
+    patched.append(model, graph->begin, graph->length);
+    patched += output;
+    patched.append(model, graph->begin + graph->length);
+    return patched;
+}
+
+} // namespace pun::speech::neural

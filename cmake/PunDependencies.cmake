@@ -106,6 +106,51 @@ if(PUN_BUILD_SPEECH)
     endif()
 endif()
 
+# ONNX Runtime 1.32.0 (MIT): runs the NEURAL voices' models in speech/ (issue
+# #348, ADR 0374, 0412). Microsoft's prebuilt CPU packages from its GitHub
+# release; the hashes are the release's own (its assets' sha256 digests). Only
+# the headers are compiled against: speech/ loads the shared library at run
+# time (dlopen / LoadLibrary, one symbol, OrtGetApiBase), so the app starts and
+# CLASSIC speaks without it, and the library ships beside the app. There is no
+# x86_64 macOS package: a universal Mac build carries the arm64 library, and
+# an Intel Mac has no NEURAL voices. Not on other platforms or processors.
+set(PUN_NEURAL_RUNTIME "")
+if(PUN_BUILD_SPEECH)
+    if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$")
+        FetchContent_Declare(onnxruntime
+            URL https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-win-x64-1.32.0.zip
+            URL_HASH SHA256=aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            SOURCE_SUBDIR not-its-cmake
+            SYSTEM)
+        set(pun_ort_file "lib/onnxruntime.dll")
+    elseif(APPLE)
+        FetchContent_Declare(onnxruntime
+            URL https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-osx-arm64-1.32.0.tgz
+            URL_HASH SHA256=8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            SOURCE_SUBDIR not-its-cmake
+            SYSTEM)
+        set(pun_ort_file "lib/libonnxruntime.1.32.0.dylib")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        FetchContent_Declare(onnxruntime
+            URL https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz
+            URL_HASH SHA256=bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            SOURCE_SUBDIR not-its-cmake
+            SYSTEM)
+        set(pun_ort_file "lib/libonnxruntime.so.1.32.0")
+    endif()
+    if(DEFINED pun_ort_file)
+        FetchContent_MakeAvailable(onnxruntime)
+        # The library, as found in the package.
+        set(PUN_NEURAL_RUNTIME "${onnxruntime_SOURCE_DIR}/${pun_ort_file}")
+        if(NOT EXISTS "${PUN_NEURAL_RUNTIME}")
+            message(FATAL_ERROR "ONNX Runtime: no ${pun_ort_file} in ${onnxruntime_SOURCE_DIR}")
+        endif()
+    endif()
+endif()
+
 # LAME 3.100 (LGPL-2.0-or-later): EXPORT's MP3 320 (issue #361, ADR 0386). Only
 # its encoder sources are used: platform/lame/CMakeLists.txt compiles them. The
 # release archive from the LAME project on SourceForge.

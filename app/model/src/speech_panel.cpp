@@ -287,6 +287,9 @@ bool needs_kana(std::string_view language, std::string_view text) noexcept
 
 std::string speech_error_text(std::string_view error)
 {
+    if (error.starts_with("no voice") && error.find("isn't installed") != std::string_view::npos) {
+        return "THIS VOICE ISN'T INSTALLED: NEW WORDS NEED IT, OR ANOTHER VOICE";
+    }
     if (error.starts_with("no voice")) {
         return "THIS VOICE ISN'T ON THIS MACHINE: CHOOSE ANOTHER";
     }
@@ -325,6 +328,9 @@ SpeechLine speech_line(const SpeechLineInput& in)
         return {in.behind > 1 ? "MAKING THE WORDS: " + std::to_string(in.behind) + " TEXTS TO GO" : "MAKING THE WORDS",
                 Kind::busy};
     case SpeechWait::none: break;
+    }
+    if (in.voice_missing) {
+        return {"THIS VOICE ISN'T INSTALLED: IT PLAYS THE SAVED WORDS", Kind::hint};
     }
     if (in.clip_text) {
         return {"THE CLIP PLAYING SINGS ITS OWN TEXT", Kind::info};

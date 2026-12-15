@@ -533,3 +533,38 @@ TEST_CASE("speech panel ui: the speech library's voices and languages, and words
     CHECK(r.speech == nullptr);
     CHECK(pun::ui::speech_error_text(r.error) == "THIS VOICE ISN'T ON THIS MACHINE: CHOOSE ANOTHER");
 }
+
+TEST_CASE("speech panel ui: a NEURAL voice sets its own language; one not installed plays the saved words and says so",
+          "[ui][speech]")
+{
+    // Issue #348: the kit lists installed NEURAL voices after the CLASSIC ones.
+    Rig rig;
+    rig.shape().speech().set_speech(&rig.work,
+                                    {{SpeechSettings::default_voice, "SILVER", "FEMININE", ""},
+                                     {"neural/ja_JP-test-medium", "TEST", "NEURAL JA", "ja"}},
+                                    Rig::languages());
+    rig.click(rig.block.part(SoundInComponent::speech));
+    auto& list = rig.shape().speech().list();
+    rig.click(rig.panel().voice());
+    REQUIRE(list.isShowing());
+    rig.click(list.cell(1));
+    CHECK(rig.settings().voice == "neural/ja_JP-test-medium");
+    CHECK(rig.settings().language == "ja");
+    rig.frame();
+    CHECK(rig.panel().view().voice == "TEST");
+    CHECK(rig.panel().view().language == "JAPANESE");
+
+    // A set from elsewhere: its voice isn't here; its saved words play.
+    auto z = pun::ui::with_speech({}, SoundSlot::a);
+    auto s = z.speech->settings();
+    s.voice = "neural/en_US-elsewhere-medium";
+    s.text = "one two";
+    z.speech = pun::engine::SpeechSound::make(s);
+    REQUIRE(rig.model.publish_zone(0, z));
+    rig.model.add_speech(pun::engine::speech_request(s, s.text), pun::test::tone_speech(2));
+    rig.frame();
+    rig.frame();
+    CHECK(rig.panel().syllables().count() == 2);
+    CHECK(rig.panel().view().line
+          == SpeechLine{"THIS VOICE ISN'T INSTALLED: IT PLAYS THE SAVED WORDS", SpeechLine::Kind::hint});
+}

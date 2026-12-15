@@ -38,7 +38,8 @@ struct Rendered {
 };
 
 // Any thread but the audio thread; milliseconds to seconds. The voices are
-// speech::voices(); another is an error with its name (NEURAL: issue #348).
+// speech::voices() and speech::neural_voices() (issue #348); another is an
+// error with its name.
 [[nodiscard]] Rendered render(const engine::SpeechRequest& request) noexcept;
 
 // Renders everything missing, on this thread, and adds it. Returns what
