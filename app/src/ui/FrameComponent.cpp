@@ -15,6 +15,7 @@
 #include <pun/platform/app_folders.hpp>
 #include <pun/platform/mapping_file.hpp>
 #include <pun/engine/version.hpp>
+#include <pun/ui/demo_learn.hpp>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -2444,7 +2445,9 @@ void FrameComponent::post_message(const juce::String& text, ui::MessageKind kind
 void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File mapping_file)
 {
     inputs_ = &inputs;
-    mapping_file_ = std::move(mapping_file);
+    // Debug (--demo-learn, --demo-mappings; issue #389): the user's mapping
+    // file is let go, so nothing (a migration, a FORGET, a learn) is saved.
+    mapping_file_ = options_.demo_mapping ? juce::File() : std::move(mapping_file);
     // Issue #98 (ADR 0121): a mapping learned before REC / KEEP had STOP and
     // the take length; their bindings move to the actions that do that now,
     // and the file is saved so.
@@ -2583,8 +2586,17 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
         });
         return true;
     };
+    if (options_.demo_mapping) {
+        // Debug (--demo-learn, --demo-mappings; issue #389): a made-up mapping
+        // with learned bindings, this session only (no file, see above).
+        use_mapping(ui::demo_learn::mapping());
+    }
+    if (!options_.demo_learn_target.empty()) {
+        top_bar_.set_learn(true);
+        top_bar_.learn().select(options_.demo_learn_target); // the part waits for a control
+    }
     if (options_.mappings) {
-        open_mappings(); // debug: --mappings (issue #181)
+        open_mappings(); // debug: --mappings (issue #181), --demo-mappings (issue #389)
     }
     if (options_.sounds || options_.sounds_mine || options_.sounds_instruments) {
         open_sounds(); // debug: --sounds (issue #182)
@@ -2899,6 +2911,19 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     if (inputs_ == nullptr) {
         return;
     }
+    use_mapping(std::move(mapping));
+    if (mapping_file_ == juce::File() || platform::save_mapping_file(inputs_->mapper().mapping(), mapping_file_)) {
+        post_message(done + ", SAVED", ui::MessageKind::info);
+    } else {
+        post_message(done + ", COULD NOT SAVE THE MAPPING", ui::MessageKind::failure);
+    }
+}
+
+void FrameComponent::use_mapping(engine::Mapping mapping)
+{
+    if (inputs_ == nullptr) {
+        return;
+    }
     inputs_->set_mapping(std::move(mapping));
     top_bar_.set_mapping(&inputs_->mapper().mapping());
     tracks_row_.set_mapping(&inputs_->mapper().mapping());
@@ -2917,11 +2942,6 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     recent_.set_mapping(&inputs_->mapper().mapping());
     visuals_->set_mapping(&inputs_->mapper().mapping());
     mappings_.set_mapping(&inputs_->mapper().mapping()); // issue #181
-    if (mapping_file_ == juce::File() || platform::save_mapping_file(inputs_->mapper().mapping(), mapping_file_)) {
-        post_message(done + ", SAVED", ui::MessageKind::info);
-    } else {
-        post_message(done + ", COULD NOT SAVE THE MAPPING", ui::MessageKind::failure);
-    }
 }
 
 } // namespace pun::app

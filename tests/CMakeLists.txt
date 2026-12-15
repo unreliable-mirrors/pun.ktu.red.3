@@ -366,6 +366,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/controls_test.cpp
         fast/controls_ui_test.cpp
         fast/demo_device_test.cpp
+        fast/demo_learn_test.cpp
         fast/desktop_window_ui_test.cpp
         fast/export_panel_test.cpp
         fast/export_panel_ui_test.cpp

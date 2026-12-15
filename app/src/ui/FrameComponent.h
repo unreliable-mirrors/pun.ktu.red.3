@@ -107,6 +107,13 @@ public:
         bool measure_components = false;
         int measure_components_depth = 3; // --measure-components=<depth>: 0 the blocks only
         bool mappings = false;   // debug: MAPPINGS... open once the inputs are attached (--mappings, issue #181)
+        // debug (issue #389): the frame on ui::demo_learn's made-up mapping,
+        // for the session only (nothing saved); with demo_learn_target set,
+        // MIDI learn on with that part picked, waiting for a control
+        // (--demo-learn=waiting[:<app action>]); --demo-mappings opens
+        // MAPPINGS... on it.
+        bool demo_mapping = false;
+        std::string demo_learn_target;
         bool licence = false;    // debug: LICENCE... open from the start (--demo-licence, issue #210)
         // debug: the logo menu (logo) or the ? held's menu (help) open, inside the
         // frame so a snapshot shows it (--demo-menu=logo|help, issue #382)
@@ -452,6 +459,8 @@ private:
     engine::SoundSlot load_into_slot_ = engine::SoundSlot::b; // and the sound
     bool force_bottom_ = true;
     void apply_mapping(engine::Mapping mapping, const juce::String& done);
+    // The input manager's mapping, handed to every block; no save, no message.
+    void use_mapping(engine::Mapping mapping);
 
     TopBarComponent top_bar_;
     std::unique_ptr<SetSession> sets_; // issue #140

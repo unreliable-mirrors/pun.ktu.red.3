@@ -47,6 +47,10 @@
 //   --fullscreen-visuals start in full-screen visuals (the top bar's strip; F11 / Esc leave)
 //   --learn              start in MIDI learn (Ctrl+L)
 //   --mappings           debug: start with MAPPINGS... open (the set menu's panel, issue #181)
+//   --demo-learn=waiting[:<action>]  debug: MIDI learn on, a part picked and waiting for a control: CLICK,
+//                        or the app action named (e.g. track_mute_1); on --demo-mappings's mapping (issue #389)
+//   --demo-mappings      debug: MAPPINGS... open on a made-up mapping with 10 learned bindings (pads on
+//                        CH10, knobs on CH1); this session only, nothing saved to the mapping file (issue #389)
 //   --demo-licence       debug: start with LICENCE... open (the set menu's AGPLv3 notices, issue #210)
 //   --demo-menu=<m>      debug: a menu open inside the frame, for the manual's pictures: logo (the logo menu)
 //                        or help (the ? held's MANUAL ... OPEN LOG FOLDER), issue #382
@@ -220,6 +224,7 @@
 #include <pun/platform/test_tone.hpp>
 #include <pun/ui/control_dump.hpp>
 #include <pun/ui/demo_device.hpp>
+#include <pun/ui/demo_learn.hpp>
 #include <pun/ui/launch.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -818,6 +823,22 @@ public:
             frame_options.measure_components_depth = depth.getIntValue();
         }
         frame_options.mappings = args.containsOption("--mappings");
+        if (const auto arg = args.getValueForOption("--demo-learn"); arg.isNotEmpty()) { // issue #389: a part waiting
+            if (auto target = ui::demo_learn::waiting_target(arg.toStdString())) {
+                frame_options.demo_learn_target = std::move(*target);
+                frame_options.demo_mapping = true;
+            } else {
+                log("--demo-learn: unknown state \"" + arg + "\" (waiting or waiting:<app action>)");
+            }
+        }
+        if (args.containsOption("--demo-mappings")) { // issue #389: learned rows, nothing saved
+            frame_options.mappings = true;
+            frame_options.demo_mapping = true;
+        }
+        if (frame_options.demo_mapping) {
+            log("--demo-learn / --demo-mappings: a made-up mapping for this session; nothing is saved to "
+                + mapping_file.getFullPathName());
+        }
         frame_options.licence = args.containsOption("--demo-licence"); // issue #210
         frame_options.demo_menu = args.getValueForOption("--demo-menu").toStdString(); // issue #382: logo, help
         frame_options.demo_set_name = args.getValueForOption("--demo-set-name").toStdString(); // issue #386
