@@ -585,6 +585,13 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             }
         });
     };
+    // --demo-tracks selects track 02 (load_demo below); select it first, so
+    // the demos that put engine state on the selected track (--demo-shape,
+    // --demo-midi-fx, ...) put it there (issue #385).
+    if (options_.demo_tracks) {
+        (void)model_.select_track(1);
+        (void)model_.update(now_ms());
+    }
     if (options_.demo_midi_fx) {
         const auto& d = *options_.demo_midi_fx;
         const auto sel = model_.state().selected;
@@ -987,6 +994,10 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             sound_in_.shape().controls().warp_edit_when_ready(); // "warp" (issue #191)
         }
         sound_in_.shape().set_demo_view(*options_.demo_shape); // "-zoom", "-whole", "-zooming" (issue #97)
+    } else if (options_.demo_tracks && !options_.demo_clip_bar && !options_.demo_sound_in) {
+        // --demo-tracks alone: the selected track holds a sound too, so SHAPE
+        // draws it (issue #385).
+        (void)model_.publish_zone(model_.state().selected, ui::demo_shape_zone(ui::ShapeDemo{}, 48000.0));
     }
     const bool demo_steps = options_.demo_midi_fx && options_.demo_midi_fx->steps;
     if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape || demo_steps || options_.demo_clip_bar ||
@@ -998,6 +1009,14 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
                                   visuals_demo = options_.demo_visuals, visuals_t0 = now_ms(),
                                   chain_demo = options_.demo_chain, chain_t0 = now_ms(),
                                   model = &model_](ui::ViewState& state, double now) {
+            // The row's tracks first: it replaces each track's view, and the
+            // demos below add to the selected one's (issue #385).
+            if (tracks) {
+                ui::demo_track_states(state, now);
+                if (solo) {
+                    ui::demo_solo_states(state); // issue #177
+                }
+            }
             if (visuals_demo) {
                 ui::visuals::demo_state(state, *visuals_demo, now - visuals_t0); // issue #89
             }
@@ -1019,12 +1038,6 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             }
             if (demo_steps) {
                 ui::demo_midi_fx_steps(state, state.selected, now);
-            }
-            if (tracks) {
-                ui::demo_track_states(state, now);
-                if (solo) {
-                    ui::demo_solo_states(state); // issue #177
-                }
             }
             if (sound) {
                 ui::demo_sound_in_state(state, *sound, now);

@@ -55,7 +55,8 @@
 //   --sounds-instruments debug: start with SOUNDS... open on its INSTRUMENTS tab (issue #245)
 //   --import=<file>      debug: start with SOUNDS... open, importing that .sfz or .dspreset (issue #199)
 //   --save-sound         debug: start with SAVE SOUND's box open on the selected track (issue #194)
-//   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state)
+//   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state);
+//                        02 selected, holding a sound; combines with --demo-shape and --demo-midi-fx (issue #385)
 //   --demo-solo          debug: with --demo-tracks, tracks 01 and 04 soloed (issue #177)
 //   --tracks-scroll=<n>  1 s after start, scroll the TRACKS row to its n-th cell (0-based)
 //   --tracks-duplicate   1 s after start, DUPLICATE the selected track (issue #233)
