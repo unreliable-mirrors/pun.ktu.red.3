@@ -363,6 +363,11 @@ private:
     juce::String learn_key_;
     std::size_t laid_cells_ = 0;
     bool laid_lane_ = true;
+    // Issue #370 (ADR 0404): a press anywhere but on the armed label
+    // disarms CLEAR ROW? (a global mouse listener; last, so it goes first).
+    void press_anywhere(const juce::MouseEvent& e);
+    struct OutsidePress;
+    std::unique_ptr<OutsidePress> outside_;
 };
 
 } // namespace pun::app

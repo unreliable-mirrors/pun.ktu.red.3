@@ -438,8 +438,37 @@ public:
     [[nodiscard]] bool clear_armed() const noexcept { return clear_armed_; }
     // True when this tap is the confirming one.
     bool tap_clear(double now_ms) noexcept;
-    void update(double now_ms) noexcept; // the clear's timeout
+    // Each frame: the clear's timeout, and a row label's hold.
+    void update(double now_ms) noexcept;
     void disarm_clear() noexcept { clear_armed_ = false; }
+
+    // Clear one row (issue #370, ADR 0404): a row's note label held
+    // row_hold_ms without moving arms it (red, CLEAR ROW?); a tap on that
+    // label then clears the row. A press anywhere else, Esc or another clip
+    // disarms it. Every row mode; never the dashed + ROW.
+    static constexpr double row_hold_ms = EdgeHold::hold_ms; // the bar's hold time
+    enum class LabelTap : std::uint8_t {
+        none,  // nothing: the press that armed, or a drag
+        touch, // a plain tap on a row's label (the lane shows the row)
+        clear, // the tap on the armed label: clear the row (disarmed now)
+    };
+    // A press on a row's label (`plus`: the dashed + ROW, no hold). Another
+    // row's CLEAR ROW? disarms; on the armed label nothing is timed.
+    void label_down(std::uint8_t pitch, bool plus, double now_ms) noexcept;
+    // The press moved past the slop: a drag, no hold.
+    void label_moved() noexcept { held_.reset(); }
+    // The press let go (`tap`: the release was a tap): what it does.
+    LabelTap label_up(bool tap) noexcept;
+    // The row armed (nullopt: none).
+    [[nodiscard]] std::optional<std::uint8_t> row_clear_armed() const noexcept { return row_armed_; }
+    // A label press is timing its hold.
+    [[nodiscard]] bool row_holding() const noexcept { return held_.has_value(); }
+    void disarm_row() noexcept
+    {
+        row_armed_.reset();
+        held_.reset();
+        armed_by_press_ = false;
+    }
 
     // ● REC's options for the next arm; INPUT Q on: to the clip's step.
     [[nodiscard]] engine::RecordMode rec_mode() const noexcept { return rec_mode_; }
@@ -474,6 +503,7 @@ public:
         copies_.clear();
         clear_armed_ = false;
         plus_row_armed_ = false;
+        disarm_row();
     }
 
 private:
@@ -486,6 +516,13 @@ private:
     bool plus_row_armed_ = false;
     bool clear_armed_ = false;
     double clear_armed_ms_ = 0.0;
+    struct LabelHold {
+        std::uint8_t pitch = 60;
+        double since_ms = 0.0;
+    };
+    std::optional<LabelHold> held_;        // a label press timing its hold
+    std::optional<std::uint8_t> row_armed_; // CLEAR ROW? on this row
+    bool armed_by_press_ = false;           // the press still down armed it: its release does nothing
     engine::RecordMode rec_mode_ = engine::RecordMode::overdub;
     bool input_q_ = true;
     bool lane_ = true;
@@ -597,6 +634,8 @@ struct ClipBarDemo {
     // "veldrag" on a grid cell, "veldrag-lane" on the lane (with --bottom=400).
     bool vel_drag = false;
     bool vel_drag_lane = false;
+    // Issue #370 (ADR 0404): "clearrow", a row's label held: CLEAR ROW?.
+    bool clear_row = false;
     // Issue #354: a SPEECH sound, its words on the notes. "text" playing,
     // "textdefault" the sound's own, "textmany" / "textfew" more / fewer
     // syllables than notes, "textja" kana, "textphrase" PHRASE, "textedit"

@@ -446,6 +446,35 @@ ClipBarComponent::ClipBarComponent(ui::ViewModel& model) : model_(model), colour
         }
     };
     text_strip_.done().on_tap = [this] { close_text(); };
+    outside_ = std::make_unique<OutsidePress>(*this);
+}
+
+// Issue #370 (ADR 0404): a press anywhere (in the bar or not) but on the
+// armed label disarms CLEAR ROW?.
+struct ClipBarComponent::OutsidePress final : juce::MouseListener {
+    explicit OutsidePress(ClipBarComponent& o) : owner(o) { juce::Desktop::getInstance().addGlobalMouseListener(this); }
+    ~OutsidePress() override { juce::Desktop::getInstance().removeGlobalMouseListener(this); }
+    OutsidePress(const OutsidePress&) = delete;
+    OutsidePress& operator=(const OutsidePress&) = delete;
+    void mouseDown(const juce::MouseEvent& e) override { owner.press_anywhere(e); }
+    ClipBarComponent& owner;
+};
+
+void ClipBarComponent::press_anywhere(const juce::MouseEvent& e)
+{
+    const auto armed = ui_.row_clear_armed();
+    if (!armed) {
+        return;
+    }
+    if (e.eventComponent == grid_) {
+        const auto el = element_at(*grid_, e.getEventRelativeTo(grid_).getPosition());
+        const auto r = el ? ui_.row_offset() + static_cast<std::size_t>(el->row) : rows_.size();
+        if (el && el->kind == Kind::label && r < rows_.size() && !rows_[r].plus && rows_[r].pitch == *armed) {
+            return; // the armed label: its tap clears
+        }
+    }
+    ui_.disarm_row();
+    refresh(now_ms_);
 }
 
 ClipBarComponent::~ClipBarComponent() = default;
@@ -645,7 +674,9 @@ int gap_after(const ui::ClipBarLayout& l, std::size_t i) noexcept
 void ClipBarComponent::tick(std::uint32_t dirty, double now_ms)
 {
     now_ms_ = now_ms;
-    ui_.update(now_ms);
+    const auto row_armed = ui_.row_clear_armed();
+    ui_.update(now_ms); // a row label held arms CLEAR ROW? (issue #370)
+    const bool row_arm_changed = ui_.row_clear_armed() != row_armed;
     poll_library();
     // A length drag held at the grid's edge (ADR 0190): timed here, as the
     // pointer may not move.
@@ -697,7 +728,8 @@ void ClipBarComponent::tick(std::uint32_t dirty, double now_ms)
     const bool timed = t.rec_armed || t.launch_pending || ui_.plus_row_armed() || ui_.clear_armed() ||
                        now_ms < added_until_ms_ + 300.0;
     const auto phase = static_cast<std::int64_t>(now_ms / 250.0);
-    if ((dirty & mine) != 0 || (timed && phase != blink_phase_) || timed != was_timed_ || text_changed) {
+    if ((dirty & mine) != 0 || (timed && phase != blink_phase_) || timed != was_timed_ || text_changed ||
+        row_arm_changed) {
         blink_phase_ = phase;
         was_timed_ = timed;
         refresh(now_ms);
@@ -954,7 +986,8 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
                juce::String(static_cast<int>(row.plus && ui_.plus_row_armed() && blink)) +
                juce::String(static_cast<int>(row.plus && ui_.plus_row_armed())) +
                juce::String(static_cast<int>(lane_has_row_ && height_ == ui::BottomHeight::grown && ui_.lane() &&
-                                             lane_pitch_ == row.pitch));
+                                             lane_pitch_ == row.pitch)) +
+               juce::String(static_cast<int>(!row.plus && ui_.row_clear_armed() == row.pitch));
     }
     case Kind::cell: {
         const auto r = static_cast<std::size_t>(row_index_);
@@ -1190,6 +1223,16 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
             break;
         }
         const auto& row = rows_[row_index];
+        if (!row.plus && ui_.row_clear_armed() == row.pitch) {
+            // Issue #370 (ADR 0404): CLEAR ROW? armed. Red, the alarm colour,
+            // filled like a confirm: a tap on it clears the row.
+            g.setColour(theme::alarm);
+            g.fillRect(r);
+            g.setFont(theme::font(layout_.label_w >= 80 ? 15.0f : 13.0f));
+            text_cache::draw_fitted(g, "CLEAR ROW?", r.reduced(4, 2), juce::Justification::centredLeft, 2, 0.8f,
+                                    theme::background);
+            break;
+        }
         const bool sounding = !row.plus && row_sounding(row.pitch);
         const bool armed = row.plus && ui_.plus_row_armed();
         const bool lane_row = lane_has_row_ && height_ == ui::BottomHeight::grown && ui_.lane() && lane_pitch_ == row.pitch && !row.plus;
@@ -1688,6 +1731,19 @@ void ClipBarComponent::part_up(const ClipPart& p, const juce::MouseEvent& e, ui:
 
 void ClipBarComponent::element_down(const Element& el)
 {
+    if (el.kind == Kind::label) {
+        // Issue #370 (ADR 0404): a row's label held arms CLEAR ROW? (tick
+        // times it); + ROW has no hold.
+        const auto r = ui_.row_offset() + static_cast<std::size_t>(el.row);
+        if (r < rows_.size()) {
+            const auto before = ui_.row_clear_armed();
+            ui_.label_down(rows_[r].pitch, rows_[r].plus, now_ms_);
+            if (ui_.row_clear_armed() != before) {
+                refresh(now_ms_);
+            }
+        }
+        return;
+    }
     if (el.kind != Kind::cell && el.kind != Kind::lane_cell) {
         return;
     }
@@ -1735,6 +1791,10 @@ void ClipBarComponent::element_down(const Element& el)
 
 void ClipBarComponent::element_drag(const Element& el, const juce::MouseEvent& e)
 {
+    if (el.kind == Kind::label) {
+        ui_.label_moved(); // moved: no hold
+        return;
+    }
     if ((el.kind != Kind::cell && el.kind != Kind::lane_cell) || drag_.first_velocity == 0 || view().locked) {
         return;
     }
@@ -1846,6 +1906,10 @@ void ClipBarComponent::element_up(const Element& el, const juce::MouseEvent& e, 
     drag_.end();
     drag_el_.reset();
     update_tag();
+    // A label's release (issue #370): the press that armed CLEAR ROW? does
+    // nothing more; a tap on the armed label clears its row.
+    const auto label_tap = el.kind == Kind::label ? ui_.label_up(release == ui::PressGesture::Release::tap)
+                                                  : ui::ClipBarUi::LabelTap::none;
     if (release != ui::PressGesture::Release::tap) {
         return;
     }
@@ -1867,7 +1931,15 @@ void ClipBarComponent::element_up(const Element& el, const juce::MouseEvent& e, 
     }
     case Kind::label: {
         const auto r = ui_.row_offset() + static_cast<std::size_t>(el.row);
-        if (r >= rows_.size()) {
+        if (r >= rows_.size() || label_tap == ui::ClipBarUi::LabelTap::none) {
+            refresh(now_ms_);
+            return;
+        }
+        if (label_tap == ui::ClipBarUi::LabelTap::clear) {
+            // One UNDO step, "CLEAR ROW C3" (ADR 0404). In SCALE and KEYS the
+            // row stays shown, empty.
+            (void)edit(engine::ClipEdit::row_clear(rows_[r].pitch));
+            refresh(now_ms_);
             return;
         }
         if (rows_[r].plus) {
@@ -1940,6 +2012,12 @@ void ClipBarComponent::perform(ClipBarAction action, bool pressed)
 
 bool ClipBarComponent::key_pressed(const juce::KeyPress& key)
 {
+    // Esc disarms CLEAR ROW? (issue #370).
+    if (key.getKeyCode() == juce::KeyPress::escapeKey && ui_.row_clear_armed() && !learning()) {
+        ui_.disarm_row();
+        refresh(now_ms_);
+        return true;
+    }
     const auto mods = key.getModifiers();
     if (!shortcut_down(mods) || mods.isAltDown()) { // Cmd on a Mac (issue #269)
         return false;
@@ -2591,6 +2669,18 @@ void ClipBarComponent::show_demo(const ui::ClipBarDemo& demo)
             const float dy = 30.0f; // down: softer
             (void)drag_.decide(0.0f, dy);
             drag_velocity(dy);
+        }
+    }
+    if (demo.clear_row) {
+        // Issue #370 (ADR 0404): the second row's label held past the hold
+        // time: CLEAR ROW?.
+        (void)model_.update(now_ms_);
+        refresh(now_ms_);
+        const auto row = ui_.row_offset() + (layout_.rows > 1 ? 1 : 0);
+        if (row < rows_.size() && !rows_[row].plus) {
+            ui_.label_down(rows_[row].pitch, false, now_ms_);
+            ui_.update(now_ms_ + ui::ClipBarUi::row_hold_ms);
+            (void)ui_.label_up(true); // the press that armed: nothing
         }
     }
     refresh(now_ms_);

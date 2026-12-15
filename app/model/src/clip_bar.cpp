@@ -733,6 +733,7 @@ void ClipBarUi::clip_changed(engine::ClipId clip) noexcept
     view_ = 0;
     plus_row_armed_ = false;
     clear_armed_ = false;
+    disarm_row();
     lane_pitch_.reset();
 }
 
@@ -815,6 +816,38 @@ void ClipBarUi::update(double now_ms) noexcept
     if (clear_armed_ && now_ms - clear_armed_ms_ >= clear_timeout_ms) {
         clear_armed_ = false;
     }
+    if (held_ && now_ms - held_->since_ms >= row_hold_ms) {
+        row_armed_ = held_->pitch;
+        armed_by_press_ = true;
+        held_.reset();
+    }
+}
+
+void ClipBarUi::label_down(std::uint8_t pitch, bool plus, double now_ms) noexcept
+{
+    held_.reset();
+    armed_by_press_ = false;
+    if (row_armed_ && (plus || *row_armed_ != pitch)) {
+        row_armed_.reset(); // a press anywhere else disarms
+    }
+    if (!plus && !row_armed_) {
+        held_ = LabelHold{pitch, now_ms};
+    }
+}
+
+ClipBarUi::LabelTap ClipBarUi::label_up(bool tap) noexcept
+{
+    const bool armed_now = armed_by_press_;
+    held_.reset();
+    armed_by_press_ = false;
+    if (armed_now || !tap) {
+        return LabelTap::none;
+    }
+    if (row_armed_) {
+        row_armed_.reset();
+        return LabelTap::clear;
+    }
+    return LabelTap::touch;
 }
 
 void ClipBarUi::toggle_rec_mode() noexcept
@@ -1061,6 +1094,8 @@ std::optional<ClipBarDemo> parse_clip_bar_demo(std::string_view name)
     } else if (name == "veldrag-lane") {
         d.vel_drag = true;
         d.vel_drag_lane = true;
+    } else if (name == "clearrow") { // issue #370
+        d.clear_row = true;
     } else if (name.starts_with("text")) { // issue #354
         const auto what = name.substr(4);
         d.speech = true;

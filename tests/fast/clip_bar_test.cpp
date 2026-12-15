@@ -1212,3 +1212,126 @@ TEST_CASE("clip bar: a velocity drag shows VEL and its value, placed by its cell
         }
     }
 }
+
+TEST_CASE("clip bar: a row's label held arms CLEAR ROW?, a tap on it clears the row (ADR 0404)", "[ui][clip_bar]")
+{
+    using Tap = ClipBarUi::LabelTap;
+    ClipBarUi ui;
+    ui.clip_changed(5);
+    CHECK(ClipBarUi::row_hold_ms == 400.0);
+
+    // A short press is a plain tap (the lane shows the row); nothing arms.
+    ui.label_down(67, false, 0.0);
+    CHECK(ui.row_holding());
+    ui.update(399.0);
+    CHECK_FALSE(ui.row_clear_armed());
+    CHECK(ui.label_up(true) == Tap::touch);
+    CHECK_FALSE(ui.row_holding());
+
+    // Held 400 ms: armed; the release of that press does nothing more.
+    ui.label_down(67, false, 1000.0);
+    ui.update(1400.0);
+    CHECK(ui.row_clear_armed() == std::optional<std::uint8_t>(67));
+    CHECK(ui.label_up(true) == Tap::none);
+    CHECK(ui.row_clear_armed() == std::optional<std::uint8_t>(67));
+    // The next tap on it clears, and disarms; a long press on it no longer re-times.
+    ui.label_down(67, false, 2000.0);
+    CHECK_FALSE(ui.row_holding());
+    ui.update(3000.0);
+    CHECK(ui.label_up(true) == Tap::clear);
+    CHECK_FALSE(ui.row_clear_armed());
+
+    // A press that moves (a drag) arms nothing.
+    ui.label_down(63, false, 4000.0);
+    ui.label_moved();
+    ui.update(5000.0);
+    CHECK_FALSE(ui.row_clear_armed());
+    CHECK(ui.label_up(false) == Tap::none);
+
+    // + ROW has no hold.
+    ui.label_down(60, true, 6000.0);
+    ui.update(7000.0);
+    CHECK_FALSE(ui.row_clear_armed());
+    CHECK(ui.label_up(true) == Tap::touch);
+
+    // A press on another row's label disarms (and times its own hold).
+    const auto arm = [&](std::uint8_t pitch, double at) {
+        ui.label_down(pitch, false, at);
+        ui.update(at + ClipBarUi::row_hold_ms);
+        (void)ui.label_up(true);
+    };
+    arm(67, 8000.0);
+    ui.label_down(63, false, 9000.0);
+    CHECK_FALSE(ui.row_clear_armed());
+    CHECK(ui.label_up(true) == Tap::touch);
+    arm(67, 10000.0);
+    ui.label_down(60, true, 11000.0); // + ROW
+    CHECK_FALSE(ui.row_clear_armed());
+    (void)ui.label_up(true);
+    // A press elsewhere or Esc (disarm_row), another clip, another set.
+    arm(67, 12000.0);
+    ui.disarm_row();
+    CHECK_FALSE(ui.row_clear_armed());
+    arm(67, 13000.0);
+    ui.continue_with(6); // the same clip under a new id: stays armed
+    CHECK(ui.row_clear_armed());
+    ui.clip_changed(7);
+    CHECK_FALSE(ui.row_clear_armed());
+    arm(67, 14000.0);
+    ui.forget_set();
+    CHECK_FALSE(ui.row_clear_armed());
+    // It doesn't time out by itself (CLEAR ALL's 4 s is CLEAR ALL's).
+    arm(67, 15000.0);
+    ui.update(60000.0);
+    CHECK(ui.row_clear_armed());
+
+    // The edit: the row's notes and the row go; one undo step, "CLEAR ROW G3".
+    CHECK(pun::ui::edit_label(ClipEdit::row_clear(67), StepLength::sixteenth) == "CLEAR ROW G3");
+    ClipContents c;
+    c.beats = 4;
+    c.notes = {note(60, 0, 1), note(67, 4, 2), note(67, 8, 1)};
+    c.rows = {72};
+    c = pun::engine::normalize(c);
+    const auto cleared = pun::engine::apply_edit(c, ClipEdit::row_clear(67));
+    CHECK(cleared.notes.size() == 1);
+    const auto used = pun::ui::clip_rows(cleared, RowsMode::used, 60, {});
+    CHECK(std::none_of(used.begin(), used.end(), [](const ClipRow& r) { return r.pitch == 67; }));
+    // An added row (+ ROW) clears too.
+    const auto no_added = pun::ui::clip_rows(pun::engine::apply_edit(cleared, ClipEdit::row_clear(72)), RowsMode::used, 60, {});
+    CHECK(std::none_of(no_added.begin(), no_added.end(), [](const ClipRow& r) { return r.pitch == 72; }));
+    // SCALE and KEYS keep showing the row, empty.
+    for (const auto mode : {RowsMode::scale, RowsMode::keys}) {
+        const auto rows = pun::ui::clip_rows(cleared, mode, 60, {});
+        const auto it = std::find_if(rows.begin(), rows.end(), [](const ClipRow& r) { return r.pitch == 67; });
+        REQUIRE(it != rows.end());
+        const auto cells = pun::ui::row_cells(cleared, *it, 0, 16, {}, std::nullopt, false);
+        CHECK(std::all_of(cells.begin(), cells.end(), [](const StepLook& s) { return s.kind == StepKind::off; }));
+    }
+}
+
+TEST_CASE("clip bar: CLEAR ROW through the view model is one undo step", "[ui][clip_bar]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    double now = 0.0;
+    const auto frame = [&] {
+        render(engine, 512);
+        now += 20.0;
+        return model.update(now);
+    };
+    frame();
+    ClipContents loaded;
+    loaded.beats = 4;
+    loaded.notes = {note(60, 0, 1), note(63, 4, 1), note(63, 8, 1)};
+    const auto id = model.add_clip(loaded);
+    REQUIRE(id != pun::engine::no_clip);
+    frame();
+    REQUIRE(model.clip_bar().shown);
+    const auto undo_before = model.clip_bar().undo;
+    CHECK(model.edit_clip(ClipEdit::row_clear(63)));
+    CHECK(model.clip_bar().shown->notes().size() == 1);
+    CHECK(model.clip_bar().undo == undo_before + 1);
+    CHECK(model.undo_clip());
+    CHECK(model.clip_bar().shown->notes().size() == 3);
+}
