@@ -798,6 +798,67 @@ TEST_CASE("modulator editor: controls and the type square drive the engine", "[u
     CHECK_FALSE(model.set_modulator_setting(16, 0, 0.0f));
 }
 
+TEST_CASE("modulator editor: a new note-driven modulator starts on the selected track (ADR 0411)", "[ui][modulators]")
+{
+    using pun::engine::EnvSetting;
+    using pun::engine::NoteSetting;
+    using namespace pun::ui;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 256);
+    ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    (void)model.update(0.0);
+    const auto bank = [&](std::size_t m) { return engine.modulation().modulator(m); };
+
+    // Track 5 selected: each type with a Track setting starts on T05, fixed.
+    REQUIRE(model.select_track(4));
+    CHECK(set_mod_type(model, 0, ModType::env));
+    CHECK(bank(0).values[at(EnvSetting::note_track)] == 4.0f);
+    CHECK(set_mod_type(model, 1, ModType::note));
+    CHECK(bank(1).values[at(NoteSetting::note_track)] == 4.0f);
+    CHECK(set_mod_type(model, 2, ModType::random));
+    CHECK(bank(2).values[at(RandomSetting::note_track)] == 4.0f);
+    CHECK(set_mod_type(model, 3, ModType::lfo));
+    CHECK(bank(3).values[at(LfoSetting::note_track)] == 4.0f);
+    // The + on an empty slot (an LFO) too.
+    pun::ui::ModulatorsUi ui;
+    CHECK(pun::ui::tap_modulator(model, ui, 4, pun::ui::ModZone::body));
+    CHECK(bank(4).type == ModType::lfo);
+    CHECK(bank(4).values[at(LfoSetting::note_track)] == 4.0f);
+    // A type without one: nothing else changes.
+    CHECK(set_mod_type(model, 5, ModType::macro));
+    CHECK(bank(5).values == defaults(ModType::macro).values);
+
+    // A later selection change leaves them where they are.
+    REQUIRE(model.select_track(9));
+    (void)model.update(0.0);
+    CHECK(bank(0).values[at(EnvSetting::note_track)] == 4.0f);
+    CHECK(bank(1).values[at(NoteSetting::note_track)] == 4.0f);
+    CHECK(model.modulators().settings[0].values[at(EnvSetting::note_track)] == 4.0f);
+
+    // A type change applies the rule again: the track selected now.
+    CHECK(set_mod_type(model, 0, ModType::note));
+    CHECK(bank(0).values[at(NoteSetting::note_track)] == 9.0f);
+    CHECK(set_mod_type(model, 0, ModType::env));
+    CHECK(bank(0).values[at(EnvSetting::note_track)] == 9.0f);
+
+    // Track stays changeable, SEL included.
+    CHECK(pun::ui::set_mod_ctl(model, 1, ModCtl::note_track, 16.0f));
+    CHECK(bank(1).values[at(NoteSetting::note_track)] == 255.0f);
+
+    // A loaded set keeps its own Track, whatever is selected when it opens.
+    CHECK(pun::ui::set_mod_ctl(model, 0, ModCtl::env_track, 2.0f)); // T03
+    (void)model.update(0.0);
+    const auto saved = engine.capture_set();
+    CHECK(set_mod_type(model, 0, ModType::note)); // changed after saving
+    REQUIRE(model.select_track(12));
+    REQUIRE(engine.restore_set(saved));
+    (void)model.update(0.0);
+    CHECK(bank(0).type == ModType::env);
+    CHECK(bank(0).values[at(EnvSetting::note_track)] == 2.0f);
+    CHECK(bank(1).values[at(NoteSetting::note_track)] == 255.0f);
+    CHECK(bank(2).values[at(RandomSetting::note_track)] == 4.0f);
+}
+
 TEST_CASE("modulator editor: STEP's controls, its tap grid, painting and the playing step", "[ui][modulators]")
 {
     using namespace pun::ui;

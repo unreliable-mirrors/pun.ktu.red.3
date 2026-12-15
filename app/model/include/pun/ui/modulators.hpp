@@ -543,7 +543,9 @@ bool press_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl); // t
 [[nodiscard]] engine::ModulatorSettings mod_type_settings(engine::ModType type, bool on);
 // The type square: set_modulator with the type's defaults, ON and the GATE
 // kept (engine::modulator_settings_as; the assignments stay); the same type
-// again changes nothing (false). An empty slot gets the type, on.
+// again changes nothing (false). An empty slot gets the type, on. A type
+// with a Track setting (LFO, ENV, NOTE, RANDOM) starts on the selected track,
+// fixed (T01..T16, not SEL; ADR 0411).
 bool set_mod_type(ViewModel& model, std::size_t modulator, engine::ModType type);
 
 // STEP's step values (issue #123): step `step` (0..15, also past the count:

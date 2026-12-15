@@ -709,6 +709,27 @@ void ModulatorsUi::page_targets(std::size_t count, std::size_t fit) noexcept
     target_first_ = target_first_ >= last ? 0 : std::min(target_first_ + fit, last);
 }
 
+namespace {
+
+// A type with a Track setting starts on the selected track, fixed (T01..T16,
+// not SEL; ADR 0411). Only when the type is given: later selection changes
+// and loaded sets leave it alone.
+ModulatorSettings on_selected_track(ModulatorSettings s, std::size_t selected) noexcept
+{
+    std::size_t setting = 0;
+    switch (s.type) {
+    case ModType::lfo: setting = static_cast<std::size_t>(engine::LfoSetting::note_track); break;
+    case ModType::env: setting = static_cast<std::size_t>(engine::EnvSetting::note_track); break;
+    case ModType::note: setting = static_cast<std::size_t>(engine::NoteSetting::note_track); break;
+    case ModType::random: setting = static_cast<std::size_t>(engine::RandomSetting::note_track); break;
+    default: return s;
+    }
+    s.values[setting] = static_cast<float>(selected < max_tracks ? selected : 0);
+    return s;
+}
+
+} // namespace
+
 bool tap_modulator(ViewModel& model, ModulatorsUi& ui, std::size_t modulator, ModZone zone)
 {
     if (modulator >= engine::modulator_count) {
@@ -717,7 +738,8 @@ bool tap_modulator(ViewModel& model, ModulatorsUi& ui, std::size_t modulator, Mo
     ui.select(modulator);
     const auto& s = model.modulators().settings[modulator];
     if (s.type == ModType::none) {
-        return model.set_modulator(modulator, new_modulator_settings()); // + M3: an LFO (#121 picks the type)
+        // + M3: an LFO (#121 picks the type), its Track on the selected track (ADR 0411)
+        return model.set_modulator(modulator, on_selected_track(new_modulator_settings(), model.mod_selected_track()));
     }
     if (zone == ModZone::on) {
         return model.set_modulator_on(modulator, !s.on);
@@ -1454,7 +1476,8 @@ bool set_mod_type(ViewModel& model, std::size_t modulator, ModType type)
     if (s.type == type) {
         return false;
     }
-    return model.set_modulator(modulator, engine::modulator_settings_as(s, type)); // ON and the GATE kept (ADR 0343)
+    return model.set_modulator(modulator, // ON and the GATE kept (ADR 0343); Track on the selected track (ADR 0411)
+                               on_selected_track(engine::modulator_settings_as(s, type), model.mod_selected_track()));
 }
 
 bool set_mod_step(ViewModel& model, std::size_t modulator, std::size_t step, float value)
