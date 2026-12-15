@@ -1420,8 +1420,12 @@ bool set_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl, int ind
     if (!mod_ctl_fits(ctl, s.type) || index < 0 || index >= n) {
         return false;
     }
-    return model.set_modulator_setting(modulator, mod_ctl_setting(ctl, s),
-                                      ctl == ModCtl::step_count ? step_count_stored(index) : static_cast<float>(index));
+    return model.set_modulator_setting(modulator, mod_ctl_setting(ctl, s), mod_choice_setting_value(ctl, index));
+}
+
+float mod_choice_setting_value(ModCtl ctl, int index) noexcept
+{
+    return ctl == ModCtl::step_count ? step_count_stored(index) : static_cast<float>(index);
 }
 
 bool press_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl)

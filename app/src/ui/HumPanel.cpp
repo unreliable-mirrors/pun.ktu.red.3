@@ -44,7 +44,7 @@ void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce
 
 HumPanel::HumPanel(ui::ViewModel& model)
     : model_(model), colour_(theme::track_colour(0)),
-      strength_("Strength", {0.0f, 100.0f, 100.0f, 0, ui::Curve::linear, "%", false}, 100.0f,
+      strength_("Strength", ui::hum_strength_spec(), 100.0f,
                 SliderKnob::Orientation::horizontal)
 {
     setOpaque(true);

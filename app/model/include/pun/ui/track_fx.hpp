@@ -379,6 +379,11 @@ inline constexpr std::size_t end_ctl_count = static_cast<std::size_t>(EndCtl::co
 [[nodiscard]] std::string_view end_ctl_label(EndCtl ctl, bool compact = false);
 // The readout where format_value would not say it: -INF, L40 / C / R40.
 [[nodiscard]] std::optional<std::string> end_ctl_value_text(EndCtl ctl, float value);
+// A knob's value (its ValueSpec's units) from the track's COMP and its
+// channel's level (dB, -inf allowed) and pan (-1..1); Makeup on AUTO is the
+// makeup applied.
+[[nodiscard]] float end_ctl_value(EndCtl ctl, const engine::TrackCompressorStatus& comp, float level_db,
+                                  float pan) noexcept;
 // A Level in dB from its knob (the bottom, -60, is -inf), and back.
 [[nodiscard]] float knob_db(float value) noexcept;
 [[nodiscard]] float db_knob(float db) noexcept;

@@ -28,6 +28,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
+#include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
 
 #include <array>
@@ -75,6 +76,8 @@ struct HumChoices {
 // "C", "C#" .. "B"; "0", "+1", "-2".
 [[nodiscard]] const char* hum_root_name(std::uint32_t root) noexcept;
 [[nodiscard]] std::string hum_oct_text(int octaves);
+// STRENGTH, the slider: 0..100 %, its default 100 % (HumChoices::strength x 100).
+[[nodiscard]] ValueSpec hum_strength_spec();
 
 // ---------------------------------------------------------------------------
 // What is turned into notes

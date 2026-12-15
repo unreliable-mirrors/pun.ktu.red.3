@@ -357,6 +357,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/clip_bar_ui_test.cpp
         fast/clip_text_test.cpp
         fast/clip_text_ui_test.cpp
+        fast/control_dump_test.cpp
         fast/controls_test.cpp
         fast/controls_ui_test.cpp
         fast/desktop_window_ui_test.cpp

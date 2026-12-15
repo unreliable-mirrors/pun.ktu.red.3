@@ -367,20 +367,7 @@ juce::String dot_j()
 // A channel end knob's value (its ValueSpec's units) in a track's view.
 float end_value(const ui::ViewModel::TrackFxView& v, EndCtl ctl)
 {
-    const auto& cp = v.comp.params;
-    const auto p = [&](engine::CompParam c) { return cp[static_cast<std::size_t>(c)]; };
-    switch (ctl) {
-    case EndCtl::comp_thresh: return p(engine::CompParam::threshold);
-    case EndCtl::comp_ratio: return p(engine::CompParam::ratio);
-    case EndCtl::comp_makeup: return v.comp.auto_makeup ? v.comp.makeup_applied_db : p(engine::CompParam::makeup);
-    case EndCtl::comp_attack: return p(engine::CompParam::attack);
-    case EndCtl::comp_release: return p(engine::CompParam::release);
-    case EndCtl::comp_knee: return p(engine::CompParam::knee);
-    case EndCtl::level: return ui::db_knob(v.channel.level_db);
-    case EndCtl::pan: return v.channel.pan * 100.0f;
-    case EndCtl::count: break;
-    }
-    return 0.0f;
+    return ui::end_ctl_value(ctl, v.comp, v.channel.level_db, v.channel.pan);
 }
 
 } // namespace

@@ -536,6 +536,8 @@ struct ModCtlRows {
 // (issue #299), whatever moves it.
 bool set_mod_ctl(ViewModel& model, std::size_t modulator, ModCtl ctl, float value); // a knob, tile units
 bool set_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl, int index);
+// The setting value a choice's `index` writes (STEP's Count stores the count).
+[[nodiscard]] float mod_choice_setting_value(ModCtl ctl, int index) noexcept;
 bool press_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl); // the next choice, wrapping
 // A type's settings when the type square is tapped: its defaults, ON kept.
 [[nodiscard]] engine::ModulatorSettings mod_type_settings(engine::ModType type, bool on);

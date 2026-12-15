@@ -121,6 +121,11 @@ std::string hum_oct_text(int octaves)
     return (octaves > 0 ? "+" : "") + std::to_string(octaves);
 }
 
+ValueSpec hum_strength_spec()
+{
+    return ValueSpec{0.0f, 100.0f, 100.0f, 0, Curve::linear, "%", false};
+}
+
 // ---------------------------------------------------------------------------
 // What is turned into notes
 

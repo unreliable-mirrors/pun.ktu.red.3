@@ -12,6 +12,7 @@ add_library(ui_model STATIC
     src/chop_steps.cpp
     src/clip_bar.cpp
     src/clip_text.cpp
+    src/control_dump.cpp
     src/controls.cpp
     src/cpu_monitor.cpp
     src/export_panel.cpp

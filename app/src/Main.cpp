@@ -161,6 +161,9 @@
 //   --mapping=<file>     input mapping (default input-mapping.json next to the settings; the
 //                        built-in default mapping when that file does not exist)
 //   --write-default-mapping=<file>  write the built-in mapping as JSON (a starting point to edit)
+//   --dump-controls=<file>  write every control (screen name, panel, range, default, choices) as JSON
+//                        and quit at once: no log, no device, no window (issue #377, ADR 0407; the
+//                        site's manual check reads it)
 //   --play-test-note     press key H (A4 in the default mapping) through the keyboard source
 //                        from 0.5 s to 1.5 s after start
 //   --quit-after=<s>     quit after s seconds, logging a summary (unsaved changes or not)
@@ -204,6 +207,7 @@
 #include <pun/platform/recent_sounds.hpp>
 #include <pun/platform/take_library.hpp>
 #include <pun/platform/test_tone.hpp>
+#include <pun/ui/control_dump.hpp>
 #include <pun/ui/launch.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -614,6 +618,20 @@ public:
     void initialise(const juce::String& command_line) override
     {
         const juce::ArgumentList args(getApplicationName(), command_line);
+
+        // Issue #377 (ADR 0407): the controls as JSON, then quit, before
+        // anything else: no log, no device, no window, no hand-over.
+        if (const juce::String dump = args.getValueForOption("--dump-controls"); dump.isNotEmpty()) {
+            const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(dump);
+            const std::string json = ui::controls_json(ui::dump_controls(), visible_name.toStdString(),
+                                                       getApplicationVersion().toStdString());
+            if (!file.replaceWithData(json.data(), json.size())) {
+                std::cerr << "could not write the controls to " << file.getFullPathName().toStdString() << "\n";
+                setApplicationReturnValue(1);
+            }
+            quit();
+            return;
+        }
 
         // Issue #341 (ADR 0371): the set named on the command line, and one
         // running app: a later start hands its set over and quits. The

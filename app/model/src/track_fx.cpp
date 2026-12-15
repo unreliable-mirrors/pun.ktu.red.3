@@ -2164,6 +2164,23 @@ ValueSpec end_ctl_value_spec(EndCtl ctl)
     return ValueSpec{};
 }
 
+float end_ctl_value(EndCtl ctl, const engine::TrackCompressorStatus& comp, float level_db, float pan) noexcept
+{
+    const auto p = [&](engine::CompParam c) { return comp.params[static_cast<std::size_t>(c)]; };
+    switch (ctl) {
+    case EndCtl::comp_thresh: return p(engine::CompParam::threshold);
+    case EndCtl::comp_ratio: return p(engine::CompParam::ratio);
+    case EndCtl::comp_makeup: return comp.auto_makeup ? comp.makeup_applied_db : p(engine::CompParam::makeup);
+    case EndCtl::comp_attack: return p(engine::CompParam::attack);
+    case EndCtl::comp_release: return p(engine::CompParam::release);
+    case EndCtl::comp_knee: return p(engine::CompParam::knee);
+    case EndCtl::level: return db_knob(level_db);
+    case EndCtl::pan: return pan * 100.0f;
+    case EndCtl::count: break;
+    }
+    return 0.0f;
+}
+
 std::string_view end_ctl_label(EndCtl ctl, bool compact)
 {
     if (compact) {
