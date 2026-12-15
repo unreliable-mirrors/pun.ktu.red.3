@@ -17,6 +17,28 @@ namespace pun::app {
 
 namespace {
 
+// SettingsComponent's layout (issue #391).
+constexpr int content_width = 640;
+constexpr int margin_x = 16;
+constexpr int margin_y = 10;
+constexpr int title_height = 32;
+constexpr int selector_room = 3000; // more than it ever shows: it shrinks to its rows
+constexpr int cue_gap = 12;         // from the last row to CUE OUT's row
+constexpr int cue_row = 44;
+
+// SettingsWindow's content: the settings at the viewport's width and their
+// own height, scrolled when the window is shorter (a short screen).
+class SettingsViewport final : public juce::Viewport {
+public:
+    void resized() override
+    {
+        juce::Viewport::resized();
+        if (auto* c = getViewedComponent()) {
+            c->setSize(getMaximumVisibleWidth(), c->getHeight());
+        }
+    }
+};
+
 // The selector in the bar's colours: green on violet-black, 1 px frames.
 class SettingsLook final : public juce::LookAndFeel_V4 {
 public:
@@ -236,11 +258,12 @@ SettingsComponent::SettingsComponent(platform::AudioDeviceAdapter& adapter, bool
     addAndMakeVisible(cue_note_);
     adapter_.manager().addChangeListener(this);
     refresh_cue();
-    setSize(640, 620);
+    setSize(content_width, 600); // resized() then sets the height to the content's
 }
 
 SettingsComponent::~SettingsComponent()
 {
+    cancelPendingUpdate();
     adapter_.manager().removeChangeListener(this);
     setLookAndFeel(nullptr);
 }
@@ -248,6 +271,12 @@ SettingsComponent::~SettingsComponent()
 void SettingsComponent::changeListenerCallback(juce::ChangeBroadcaster*)
 {
     refresh_cue();
+    triggerAsyncUpdate(); // the selector may list more or fewer rows now
+}
+
+void SettingsComponent::handleAsyncUpdate()
+{
+    resized();
 }
 
 void SettingsComponent::pick(int id)
@@ -314,22 +343,51 @@ void SettingsComponent::paint(juce::Graphics& g)
 
 void SettingsComponent::resized()
 {
-    auto area = getLocalBounds().reduced(16, 10);
-    area.removeFromTop(32);
-    auto cue = area.removeFromBottom(44);
+    if (laying_out_) {
+        return;
+    }
+    laying_out_ = true;
+    auto area = getLocalBounds().reduced(margin_x, margin_y);
+    area.removeFromTop(title_height);
+    // JUCE's selector sets its own height to what it shows (its resized()
+    // ends in setSize(width, its last row + one item)); given room enough
+    // here, its MIDI list gets its full height (up to 8 rows, then it
+    // scrolls). CUE OUT goes right under the last row (issue #391; it sat at
+    // the bottom of a fixed 620 px, leaving the selector's unused room empty).
+    selector_.setBounds(area.getX(), area.getY(), area.getWidth(), selector_room);
+    place_demo_midi();
+    auto cue = juce::Rectangle<int>(area.getX(), panel_bottom() + cue_gap, area.getWidth(), cue_row);
     cue_label_.setBounds(cue.removeFromLeft(120));
     cue_box_.setBounds(cue.removeFromLeft(260).reduced(0, 4));
     cue.removeFromLeft(12);
     cue_note_.setBounds(cue);
-    area.removeFromBottom(8);
-    selector_.setBounds(area);
-    place_demo_midi();
+    const int wanted = cue_label_.getBottom() + margin_y;
+    laying_out_ = false;
+    if (getHeight() != wanted) {
+        setSize(getWidth(), wanted); // resized() again: the same layout
+        if (on_height_changed) {
+            on_height_changed();
+        }
+    }
+}
+
+int SettingsComponent::panel_bottom() const
+{
+    if (demo_midi_list_ != nullptr) {
+        return demo_midi_list_->getBottom();
+    }
+    if (const auto* list = selector_.getMidiInputSelectorListBox(); list != nullptr && list->isVisible()) {
+        return selector_.getY() + list->getBottom();
+    }
+    return selector_.getBottom() - selector_.getItemHeight(); // its last row (it ends one item below)
 }
 
 void SettingsComponent::childBoundsChanged(juce::Component* child)
 {
-    if (child == &selector_) {
-        place_demo_midi(); // the selector sets its own height to what it shows
+    if (child == &selector_ && !laying_out_) {
+        // The selector changed its own height (another device or driver
+        // type): lay out again, after it has finished its own layout.
+        triggerAsyncUpdate();
     }
 }
 
@@ -363,7 +421,7 @@ DemoSettingsPicture::DemoSettingsPicture(const juce::String& name)
     (void)adapter_->set_cue_pair(ui::demo_settings::cue_pair);
     content_ = std::make_unique<SettingsComponent>(*adapter_, true);
     addAndMakeVisible(*content_);
-    setSize(content_->getWidth() + 2, content_->getHeight() + 33);
+    setSize(content_->getWidth() + 2, content_->getHeight() + 34);
 }
 
 DemoSettingsPicture::~DemoSettingsPicture()
@@ -396,6 +454,15 @@ void DemoSettingsPicture::resized()
 void DemoSettingsPicture::parentHierarchyChanged() { centre(); }
 void DemoSettingsPicture::parentSizeChanged() { centre(); }
 
+void DemoSettingsPicture::childBoundsChanged(juce::Component* child)
+{
+    // The content set its own height (issue #391): the picture follows it.
+    if (child == content_.get() && content_->getHeight() + 34 != getHeight()) {
+        setSize(getWidth(), content_->getHeight() + 34);
+        centre();
+    }
+}
+
 void DemoSettingsPicture::centre()
 {
     if (auto* parent = getParentComponent()) {
@@ -408,10 +475,38 @@ SettingsWindow::SettingsWindow(const juce::String& name, platform::AudioDeviceAd
     : juce::DocumentWindow(name + " SETTINGS", theme::background, juce::DocumentWindow::closeButton)
 {
     setUsingNativeTitleBar(true);
-    setContentOwned(new SettingsComponent(adapter), true);
+    auto settings = std::make_unique<SettingsComponent>(adapter); // its content's height
+    content_ = settings.get();
+    auto view = std::make_unique<SettingsViewport>();
+    view->setScrollBarsShown(true, false);
+    view->setViewedComponent(settings.release(), true);
+    view->setSize(content_->getWidth(), content_->getHeight());
+    setContentOwned(view.release(), true);
     setResizable(true, false);
     window_placement::place_fitted(*this, getWidth(), getHeight(), beside);
+    content_->on_height_changed = [this] { fit_height(); };
     setVisible(true);
+}
+
+void SettingsWindow::fit_height()
+{
+    auto* view = getContentComponent();
+    if (view == nullptr) {
+        return;
+    }
+    const int border = getHeight() - view->getHeight();
+    int height = content_->getHeight() + border;
+    int y = getY();
+    if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds())) {
+        // Inside the work area with the native frame; scrolled beyond that.
+        const auto frame = window_placement::frame_of(*this);
+        const auto work = display->userBounds.getSmallestIntegerContainer();
+        const int top = work.getY() + frame.top;
+        const int bottom = work.getBottom() - frame.bottom;
+        height = std::min(height, bottom - top);
+        y = std::max(top, std::min(y, bottom - height));
+    }
+    setBounds(getX(), y, getWidth(), height);
 }
 
 void SettingsWindow::closeButtonPressed()

@@ -29,7 +29,15 @@
 
 namespace pun::app {
 
-class SettingsComponent final : public juce::Component, private juce::ChangeListener {
+// Its height is its content's (issue #391): JUCE's selector sets its own
+// height to what it shows, and CUE OUT goes right under its last row (the
+// MIDI inputs); the component then sets its own height to end below CUE OUT
+// (whatever the number of channels and MIDI inputs), and calls
+// on_height_changed when that changes later (another driver type, device or
+// MIDI input). Its width is its parent's to set.
+class SettingsComponent final : public juce::Component,
+                                private juce::ChangeListener,
+                                private juce::AsyncUpdater {
 public:
     // `demo_midi` (--demo-settings, issue #388): the MIDI inputs listed are
     // ui::demo_settings::midi_inputs, drawn as the selector draws its own,
@@ -51,6 +59,14 @@ public:
     [[nodiscard]] const std::vector<ui::OutputChoice>& cue_choices() const noexcept { return cue_choices_; }
     // For tests: the demo's MIDI list (nullptr without demo_midi).
     [[nodiscard]] const juce::ListBox* demo_midi_list() const noexcept { return demo_midi_list_.get(); }
+    // For tests: the bottom of the device panel's last row (the MIDI inputs'
+    // list), in this component's coordinates; CUE OUT's row starts below it.
+    [[nodiscard]] int panel_bottom() const;
+    [[nodiscard]] const juce::Label& cue_label() const noexcept { return cue_label_; }
+
+    // Called when the content's height changes after construction (the
+    // window fits itself to it).
+    std::function<void()> on_height_changed;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -58,8 +74,11 @@ public:
 
 private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override;
+    void handleAsyncUpdate() override;
     void pick(int id);
     void place_demo_midi();
+
+    bool laying_out_ = false;
 
     platform::AudioDeviceAdapter& adapter_;
     std::unique_ptr<juce::LookAndFeel_V4> look_;
@@ -76,17 +95,23 @@ private:
 
 class SettingsWindow final : public juce::DocumentWindow {
 public:
-    // Fitted and centred on the monitor `beside` is on (issue #99).
+    // Fitted and centred on the monitor `beside` is on (issue #99): as tall
+    // as its content (issue #391), which scrolls only when the work area is
+    // shorter.
     SettingsWindow(const juce::String& name, platform::AudioDeviceAdapter& adapter,
                    const juce::Component* beside = nullptr);
 
-    [[nodiscard]] SettingsComponent& content() noexcept
-    {
-        return *static_cast<SettingsComponent*>(getContentComponent());
-    }
+    [[nodiscard]] SettingsComponent& content() noexcept { return *content_; }
 
     std::function<void()> on_close;
     void closeButtonPressed() override;
+
+private:
+    // The content's height changed: the window follows it, kept inside its
+    // monitor's work area.
+    void fit_height();
+
+    SettingsComponent* content_ = nullptr; // in the window's viewport, which owns it
 };
 
 // Debug (--demo-settings, issue #388, ADR 0402): SETTINGS as a picture
@@ -108,6 +133,7 @@ public:
     void resized() override;
     void parentHierarchyChanged() override;
     void parentSizeChanged() override;
+    void childBoundsChanged(juce::Component* child) override;
 
 private:
     void centre();

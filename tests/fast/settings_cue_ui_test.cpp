@@ -77,6 +77,11 @@ TEST_CASE("settings cue ui: CUE OUT lists the other output devices, picks throug
     REQUIRE(adapter.status().device_outputs == 2);
 
     SettingsComponent settings(adapter);
+    // CUE OUT right under the selector's last row, the content ending below
+    // it (issue #391).
+    CHECK(settings.cue_label().getY() >= settings.panel_bottom());
+    CHECK(settings.cue_label().getY() - settings.panel_bottom() <= 16);
+    CHECK(settings.getHeight() - settings.cue_label().getBottom() <= 16);
     // As the app wires it (Main.cpp: MASTER's pick, then the settings saved).
     int picks = 0;
     std::unique_ptr<juce::XmlElement> saved;

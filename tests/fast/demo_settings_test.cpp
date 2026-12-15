@@ -83,6 +83,21 @@ TEST_CASE("demo settings ui: SETTINGS on made-up drivers lists only the demo's d
     picture.setSize(picture.getWidth(), picture.getHeight()); // laid out
     CHECK(settings.demo_midi_list()->getHeight() > 0);
 
+    // CUE OUT sits right under the panel's last row, the MIDI inputs (issue
+    // #391), and SETTINGS ends below it: no empty room between them.
+    CHECK(settings.panel_bottom() == settings.demo_midi_list()->getBottom());
+    CHECK(settings.cue_label().getY() >= settings.panel_bottom());
+    CHECK(settings.cue_label().getY() - settings.panel_bottom() <= 16);
+    CHECK(settings.cue_box().getY() > settings.panel_bottom());
+    CHECK(settings.getHeight() - settings.cue_label().getBottom() <= 16);
+    CHECK(picture.getHeight() == settings.getHeight() + 34);
+    // Taller or shorter, the content keeps its own height (a parent's size
+    // doesn't stretch it), CUE OUT still right under the panel.
+    const int height = settings.getHeight();
+    settings.setSize(settings.getWidth(), height + 300);
+    CHECK(settings.getHeight() == height);
+    CHECK(settings.cue_label().getY() - settings.panel_bottom() <= 16);
+
     // Every device box lists the demo's devices only.
     std::set<std::string> devices{"<< none >>"};
     for (const auto d : u::demo_settings::output_devices) {
