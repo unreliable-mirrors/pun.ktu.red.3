@@ -5,6 +5,7 @@
 
 #include "TextCache.h"
 #include "Theme.h"
+#include "WindowPlacement.h"
 
 #include "PunLicence.h"
 
@@ -348,6 +349,9 @@ void LicencePanel::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWhee
 
 bool LicencePanel::keyPressed(const juce::KeyPress& key)
 {
+    if (window_placement::is_window_key(key)) {
+        return false; // Alt+Enter and Alt+F4 go on to the frame (issue #374)
+    }
     const int code = key.getKeyCode();
     const int page = std::max(line_h, list_bounds().getHeight() - line_h);
     if (code == juce::KeyPress::escapeKey || code == juce::KeyPress::returnKey) {

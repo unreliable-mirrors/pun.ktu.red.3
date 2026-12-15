@@ -163,6 +163,10 @@ TEST_CASE("mappings panel ui: open MAPPINGS, FORGET one row, CLEAR LEARNED; the 
 
     // Esc closes it (the panel has the keys while open).
     CHECK(panel.getWantsKeyboardFocus());
+    // Alt+Enter and Alt+F4 are the window's (issue #374): not the panel's.
+    CHECK_FALSE(panel.keyPressed(juce::KeyPress(juce::KeyPress::returnKey, juce::ModifierKeys::altModifier, 0)));
+    CHECK_FALSE(panel.keyPressed(juce::KeyPress(juce::KeyPress::F4Key, juce::ModifierKeys::altModifier, 0)));
+    CHECK(panel.isVisible());
     CHECK(panel.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
     CHECK(closed);
     CHECK_FALSE(panel.isVisible());

@@ -5,6 +5,7 @@
 
 #include "TextCache.h"
 #include "Theme.h"
+#include "WindowPlacement.h"
 
 #include <algorithm>
 
@@ -384,6 +385,9 @@ void MappingsPanel::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWhe
 
 bool MappingsPanel::keyPressed(const juce::KeyPress& key)
 {
+    if (window_placement::is_window_key(key)) {
+        return false; // Alt+Enter and Alt+F4 go on to the frame (issue #374)
+    }
     const int code = key.getKeyCode();
     const int page = std::max(row_h, list_bounds().getHeight() - row_h);
     if (code == juce::KeyPress::escapeKey || code == juce::KeyPress::returnKey) {

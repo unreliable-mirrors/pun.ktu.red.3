@@ -1541,6 +1541,10 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
         }
         return true;
     }
+    // Alt+F4 is the window's (issue #374): the OS closes it, through the unsaved box.
+    if (window_placement::is_window_key(key)) {
+        return false;
+    }
     // HUM TO CLIP's preview (issue #356): Esc closes it, nothing is written.
     if (key.getKeyCode() == juce::KeyPress::escapeKey && !top_bar_.learn().on() && hum_panel_.isVisible()) {
         hum_panel_.close();

@@ -202,6 +202,11 @@ TEST_CASE("own sounds ui: MINE with two categories, tap loads, broken, rename, d
     }
     type("uno");
     CHECK(picker.rename_text() == "UNO");
+    // Alt+Enter and Alt+F4 are the window's (issue #374): not typed, not taken.
+    CHECK_FALSE(picker.keyPressed(juce::KeyPress(juce::KeyPress::returnKey, juce::ModifierKeys::altModifier, 0)));
+    CHECK_FALSE(picker.keyPressed(juce::KeyPress(juce::KeyPress::F4Key, juce::ModifierKeys::altModifier, 0)));
+    CHECK(picker.renaming());
+    CHECK(picker.rename_text() == "UNO");
     CHECK(picker.keyPressed(juce::KeyPress(juce::KeyPress::returnKey)));
     CHECK_FALSE(picker.renaming());
     CHECK_FALSE(picker.hasKeyboardFocus(true));

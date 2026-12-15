@@ -130,6 +130,10 @@ TEST_CASE("licence panel ui: header, wrapped tabs, only the lines in view drawn,
     // Other keys are eaten (nothing plays under it).
     CHECK(peer->handleKeyPress(juce::KeyPress('A')));
     CHECK(panel.is_open());
+    // Alt+Enter and Alt+F4 are the window's (issue #374): through the panel.
+    CHECK_FALSE(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::returnKey, juce::ModifierKeys::altModifier, 0)));
+    CHECK_FALSE(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::F4Key, juce::ModifierKeys::altModifier, 0)));
+    CHECK(panel.is_open());
 
     // Right: the content licence, at its top; Left back.
     CHECK(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::rightKey)));

@@ -109,6 +109,15 @@ bool is_fullscreen_key(const juce::KeyPress& key) noexcept
     return ui::window::toggles_fullscreen(key.getKeyCode() == juce::KeyPress::returnKey, alt, ctrl);
 }
 
+bool is_window_key(const juce::KeyPress& key) noexcept
+{
+    const auto mods = key.getModifiers();
+    const bool alt = mods.isAltDown() || real_key_down(RealKey::alt); // as is_fullscreen_key
+    const bool ctrl = mods.isCtrlDown() || real_key_down(RealKey::ctrl);
+    return ui::window::is_window_key(key.getKeyCode() == juce::KeyPress::returnKey,
+                                     key.getKeyCode() == juce::KeyPress::F4Key, alt, ctrl);
+}
+
 FullScreen::~FullScreen()
 {
     if (on_ && juce::Desktop::getInstance().getKioskModeComponent() == &window_) {

@@ -179,6 +179,10 @@ TEST_CASE("save sound ui: SAVE SOUND in SHAPE, name it, a new category; the file
     REQUIRE(panel.is_open());
     erase(8);
     type("OTHER");
+    // Alt+Enter and Alt+F4 are the window's (issue #374): not typed, not taken.
+    CHECK_FALSE(panel.keyPressed(juce::KeyPress(juce::KeyPress::returnKey, juce::ModifierKeys::altModifier, 0)));
+    CHECK_FALSE(panel.keyPressed(juce::KeyPress(juce::KeyPress::F4Key, juce::ModifierKeys::altModifier, 0)));
+    CHECK(panel.is_open());
     CHECK(panel.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
     CHECK_FALSE(panel.is_open());
     CHECK_FALSE(fs::exists(folder / "PADS" / "OTHER.punk3sound"));

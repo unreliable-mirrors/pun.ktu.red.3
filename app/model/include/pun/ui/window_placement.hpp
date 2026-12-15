@@ -84,4 +84,19 @@ struct State {
     return is_enter && alt && !ctrl;
 }
 
+// Alt+F4 closes the window (the OS's, through the unsaved box): F4 with Alt
+// and without Ctrl.
+[[nodiscard]] constexpr bool closes_window(bool is_f4, bool alt, bool ctrl) noexcept
+{
+    return is_f4 && alt && !ctrl;
+}
+
+// The window's own keys, Alt+Enter and Alt+F4 (issue #374): every panel,
+// box and typing capture lets them through, whatever it does with the
+// other keys.
+[[nodiscard]] constexpr bool is_window_key(bool is_enter, bool is_f4, bool alt, bool ctrl) noexcept
+{
+    return toggles_fullscreen(is_enter, alt, ctrl) || closes_window(is_f4, alt, ctrl);
+}
+
 } // namespace pun::ui::window

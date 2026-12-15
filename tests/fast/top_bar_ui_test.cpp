@@ -184,6 +184,9 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
         // (here the host, which leaves it), and the typing goes on.
         CHECK_FALSE(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::returnKey, juce::ModifierKeys::altModifier, 0)));
         CHECK(host.bar.typing());
+        // Alt+F4 too (issue #374): the window's close, through the capture.
+        CHECK_FALSE(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::F4Key, juce::ModifierKeys::altModifier, 0)));
+        CHECK(host.bar.typing());
         CHECK(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::returnKey)));
         CHECK_FALSE(host.bar.typing());
         CHECK(model.state().transport.tempo_bpm == 98.0);

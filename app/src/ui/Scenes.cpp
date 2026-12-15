@@ -183,8 +183,8 @@ public:
 
     bool keyPressed(const juce::KeyPress& key) override
     {
-        if (window_placement::is_fullscreen_key(key)) {
-            return false; // Alt+Enter goes on to the frame (issue #99)
+        if (window_placement::is_window_key(key)) {
+            return false; // Alt+Enter and Alt+F4 go on to the frame (issues #99, #374)
         }
         owner_.typing_key(key);
         return true;

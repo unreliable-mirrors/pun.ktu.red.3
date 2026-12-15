@@ -371,8 +371,8 @@ bool SaveSoundPanel::keyPressed(const juce::KeyPress& key)
     if (!open_) {
         return false;
     }
-    if (window_placement::is_fullscreen_key(key)) {
-        return false; // Alt+Enter goes on to the frame
+    if (window_placement::is_window_key(key)) {
+        return false; // Alt+Enter and Alt+F4 go on to the frame (issue #374)
     }
     const int code = key.getKeyCode();
     if (code == juce::KeyPress::returnKey) {

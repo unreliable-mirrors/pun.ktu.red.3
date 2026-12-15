@@ -377,6 +377,9 @@ TEST_CASE("set session: the unsaved box asks before NEW, OPEN and quitting", "[u
     CHECK(s.prompt().detail() == "SAVE THEM BEFORE THE NEW SET?");
     CHECK(s.menu_state().asking);
     CHECK(s.prompt().keyPressed(juce::KeyPress('a'))); // every key is eaten
+    // but the window's own (issue #374): Alt+Enter and Alt+F4 go on.
+    CHECK_FALSE(s.prompt().keyPressed(juce::KeyPress(juce::KeyPress::returnKey, juce::ModifierKeys::altModifier, 0)));
+    CHECK_FALSE(s.prompt().keyPressed(juce::KeyPress(juce::KeyPress::F4Key, juce::ModifierKeys::altModifier, 0)));
     CHECK(s.prompt().asking());
     CHECK(s.prompt().keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
     CHECK_FALSE(s.prompt().asking());

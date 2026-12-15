@@ -51,8 +51,7 @@ void TextField::set_hint(const juce::String& text)
 
 bool TextField::keyPressed(const juce::KeyPress& key)
 {
-    if (window_placement::is_fullscreen_key(key) ||
-        (key.getKeyCode() == juce::KeyPress::F4Key && key.getModifiers().isAltDown())) {
+    if (window_placement::is_window_key(key)) { // Alt+Enter, Alt+F4 (issue #374)
         return false;
     }
     if (key.isKeyCode(juce::KeyPress::escapeKey) || key.isKeyCode(juce::KeyPress::returnKey)) {

@@ -126,3 +126,17 @@ TEST_CASE("window placement: Alt+Enter is the full-screen key, AltGr+Enter is no
     CHECK_FALSE(win::toggles_fullscreen(true, true, true));   // Ctrl+Alt (AltGr)
     CHECK_FALSE(win::toggles_fullscreen(false, true, false)); // Alt + another key
 }
+
+TEST_CASE("window placement: Alt+Enter and Alt+F4 are the window's keys (issue #374)")
+{
+    CHECK(win::closes_window(true, true, false));
+    CHECK_FALSE(win::closes_window(true, false, false)); // F4 alone (a tab key)
+    CHECK_FALSE(win::closes_window(true, true, true));   // Ctrl+Alt (AltGr)
+    CHECK_FALSE(win::closes_window(false, true, false));
+    CHECK(win::is_window_key(true, false, true, false));  // Alt+Enter
+    CHECK(win::is_window_key(false, true, true, false));  // Alt+F4
+    CHECK_FALSE(win::is_window_key(true, false, false, false)); // Enter
+    CHECK_FALSE(win::is_window_key(false, true, false, false)); // F4
+    CHECK_FALSE(win::is_window_key(false, false, true, false)); // Alt + another key
+    CHECK_FALSE(win::is_window_key(true, false, true, true));   // AltGr+Enter
+}

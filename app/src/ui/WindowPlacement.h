@@ -41,6 +41,10 @@ void place_restored(juce::ResizableWindow& window, const std::optional<ui::Rect>
 
 // Alt+Enter (ui::window::toggles_fullscreen).
 [[nodiscard]] bool is_fullscreen_key(const juce::KeyPress& key) noexcept;
+// Alt+Enter or Alt+F4 (ui::window::is_window_key, issue #374): a panel or
+// capture that takes the keys returns false for these, so they reach the
+// frame and the window (full screen; the OS's close).
+[[nodiscard]] bool is_window_key(const juce::KeyPress& key) noexcept;
 
 // Whether is_fullscreen_key also reads the real Alt and Ctrl keys
 // (GetKeyState, on by default). Tests turn it off (issue #166): the real
