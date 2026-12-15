@@ -11,14 +11,17 @@
 # -Version  x.y.z, numbers only (Windows Installer compares just these three)
 # -Files    the folder with the files to ship: pun.ktu.red.3.exe, LICENSE,
 #           THIRD-PARTY-NOTICES, CONTENT-LICENSE (each with or without .txt;
-#           installed with it, as in the zip) and SOURCE.txt. Anything else in
-#           it is left out
+#           installed with it, as in the zip) and SOURCE.txt; and, if it's
+#           there, the manual, pun.ktu.red.3-manual.pdf (ADR 0405, issue #376:
+#           without it the MSI is made without the manual, and says so).
+#           Anything else in it is left out
 # -Out      the MSI to write (replaced if it exists)
 #
 # What the MSI does:
 # - For the current user only, without an admin prompt: the files go into
 #   %LOCALAPPDATA%\Programs\pun.ktu.red.3, plus a Start menu shortcut,
-#   "pun.ktu.red.3" (a file name can't hold the "/" of pun.ktu.red/3).
+#   "pun.ktu.red.3" (a file name can't hold the "/" of pun.ktu.red/3). With the
+#   manual, a second one opens it: "pun.ktu.red.3 manual".
 # - Or into another folder, chosen in its first window, or silently with
 #   msiexec /i <msi> /qn APPDIR="D:\Music". A folder that isn't named
 #   pun.ktu.red.3 gets one of that name inside. The folder is kept in HKCU, so
@@ -36,7 +39,7 @@
 #   (a double click) it asks to close the app and try again. Silent (/qn), the
 #   new version goes in while the running app plays on from the old exe, set
 #   aside by Windows and deleted at the next restart.
-# - Uninstalling removes these files, the shortcut and our registry
+# - Uninstalling removes these files, the shortcuts and our registry
 #   entries; the folder only if it's empty. Settings, sounds, packs and sets stay.
 #
 # Tested by scripts\test-msi.ps1: installing, on GitHub's runner only; with
@@ -97,12 +100,17 @@ $payload = @(
     @{ Key = 'notices'; From = @('THIRD-PARTY-NOTICES.txt', 'THIRD-PARTY-NOTICES'); Name = 'NOTICES.TXT|THIRD-PARTY-NOTICES.txt' }
     @{ Key = 'content'; From = @('CONTENT-LICENSE.txt', 'CONTENT-LICENSE'); Name = 'CONTENT.TXT|CONTENT-LICENSE.txt' }
     @{ Key = 'source'; From = @('SOURCE.txt'); Name = 'SOURCE.txt' }
+    # Optional: CI's builds and older callers have no manual.
+    @{ Key = 'manual'; From = @('pun.ktu.red.3-manual.pdf'); Name = 'MANUAL.PDF|pun.ktu.red.3-manual.pdf'; Optional = $true }
 )
 foreach ($f in $payload) {
     $f.Path = $f.From | ForEach-Object { Join-Path $Files $_ } |
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-    if (-not $f.Path) { throw "no $($f.From[-1]) in $Files" }
+    if (-not $f.Path -and -not $f.Optional) { throw "no $($f.From[-1]) in $Files" }
 }
+$manual = [bool]($payload | Where-Object { $_.Key -eq 'manual' -and $_.Path })
+$payload = @($payload | Where-Object { $_.Path })
+if (-not $manual) { Write-Host "No pun.ktu.red.3-manual.pdf in ${Files}: the MSI is made without the manual and its shortcut." }
 
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
@@ -257,6 +265,8 @@ try {
     )
     Add-Table 'Shortcut' 1 @('Shortcut CHAR(72) NOT NULL', 'Directory_ CHAR(72) NOT NULL', 'Name CHAR(128) NOT NULL LOCALIZABLE', 'Component_ CHAR(72) NOT NULL', 'Target CHAR(72) NOT NULL', 'Arguments CHAR(255)', 'Description CHAR(255) LOCALIZABLE', 'Hotkey SHORT', 'Icon_ CHAR(72)', 'IconIndex SHORT', 'ShowCmd SHORT', 'WkDir CHAR(72)') @(
         , @('StartMenu', 'ProgramMenuFolder', "PUN3|$shortcut", 'App', '[#app.exe]', $null, $name, $null, $null, $null, 1, 'APPDIR')
+        # The PDF's own icon, from the program that opens PDFs.
+        if ($manual) { , @('Manual', 'ProgramMenuFolder', "PUN3MAN|$shortcut manual", 'App', '[#manual]', $null, "The $name manual", $null, $null, $null, 1, 'APPDIR') }
     )
     # On uninstall, our folder goes if it's empty. Never "Programs" itself.
     Add-Table 'RemoveFile' 1 @('FileKey CHAR(72) NOT NULL', 'Component_ CHAR(72) NOT NULL', 'FileName CHAR(255) LOCALIZABLE', 'DirProperty CHAR(72) NOT NULL', 'InstallMode SHORT NOT NULL') @(

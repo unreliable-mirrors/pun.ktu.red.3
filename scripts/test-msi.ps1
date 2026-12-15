@@ -17,6 +17,8 @@
 #
 # The dummies are tiny windowed programs that all have the same file version,
 # so each test also shows that the new exe lands whatever its version says.
+# All but the first MSI carry a stand-in for the manual (#376, ADR 0405), so the
+# tests see it and its Start menu shortcut come, go and come back on upgrades.
 
 param(
     [string]$Exe = '',
@@ -45,6 +47,8 @@ $programs = Join-Path $env:LOCALAPPDATA 'Programs'
 $appDir = Join-Path $programs 'pun.ktu.red.3'
 $appExe = Join-Path $appDir 'pun.ktu.red.3.exe'
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'pun.ktu.red.3.lnk'
+$manualName = 'pun.ktu.red.3-manual.pdf' # ADR 0405, issue #376
+$manualLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'pun.ktu.red.3 manual.lnk'
 $settings = Join-Path $env:APPDATA 'pun.ktu.red.3\test-msi-settings.xml'
 $note = Join-Path $appDir 'my own file.txt'
 $classes = 'HKCU:\Software\Classes'
@@ -284,6 +288,16 @@ function Test-Installed([string]$from, [string]$version) {
     $target = $shortcut.TargetPath
     Assert ($target -eq $appExe) "the shortcut opens $target"
     Assert ($shortcut.IconLocation -eq ',0') "and shows the exe's icon"
+    # The manual, in the MSIs that were given one (not in the first's, as before #376).
+    $pdf = Join-Path $appDir $manualName
+    if (Test-Path -LiteralPath (Join-Path $from $manualName)) {
+        Assert ((Test-Path -LiteralPath $pdf) -and (Get-Hash $pdf) -eq (Get-Hash (Join-Path $from $manualName))) "the manual is $version's own"
+        Assert (Test-Path -LiteralPath $manualLink) "the Start menu has $manualLink"
+        $target = (New-Object -ComObject WScript.Shell).CreateShortcut($manualLink).TargetPath
+        Assert ($target -eq $pdf) "it opens $target"
+    } else {
+        Assert (-not (Test-Path -LiteralPath $pdf) -and -not (Test-Path -LiteralPath $manualLink)) "$version has no manual and no shortcut to it"
+    }
     $shown = [Environment]::ExpandEnvironmentVariables((Use-Com $installer GetProperty ProductInfo @($codes[0], 'ProductIcon')))
     Assert ($shown -and (Get-Hash $shown) -eq (Get-Hash (Join-Path $root 'assets\icon\pun.ktu.red.3.ico'))) "Windows' list of apps has our icon: $shown"
     $stored = (Get-ItemProperty 'HKCU:\Software\unreliable-mirrors\pun.ktu.red.3').InstallFolder
@@ -350,11 +364,15 @@ function Test-Uninstalled {
     Assert ((Get-Product).Count -eq 0) 'nothing is installed'
     Assert (-not (Test-Path -LiteralPath $appExe)) 'the exe is gone'
     Assert (-not (Test-Path -LiteralPath $link)) 'the shortcut is gone'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $appDir $manualName))) 'the manual is gone'
+    Assert (-not (Test-Path -LiteralPath $manualLink)) "the manual's shortcut is gone"
     Assert (-not (Test-Path 'HKCU:\Software\unreliable-mirrors\pun.ktu.red.3')) 'the registry key is gone'
 }
 
-# A payload folder and its MSI; without an exe given, a dummy of its own.
-function New-Version([string]$tag, [string]$version, [string]$exe = '') {
+# A payload folder and its MSI; without an exe given, a dummy of its own. A
+# stand-in for the manual (the site's release makes the real one), unless
+# -NoManual: an MSI as the first ones were, or from a caller without it.
+function New-Version([string]$tag, [string]$version, [string]$exe = '', [switch]$NoManual) {
     $dir = Join-Path $work $tag
     New-Item -ItemType Directory -Force $dir | Out-Null
     $target = Join-Path $dir 'pun.ktu.red.3.exe'
@@ -368,6 +386,11 @@ public static class Dummy_$tag { public static void Main(string[] args) {
     }
     foreach ($f in @('LICENSE', 'THIRD-PARTY-NOTICES', 'CONTENT-LICENSE')) { Copy-Item (Join-Path $root $f) $dir }
     Set-Content (Join-Path $dir 'SOURCE.txt') "source of $tag" -Encoding Ascii
+    if (-not $NoManual) {
+        $pdf = "%PDF-1.4`n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj`n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj`n" +
+            "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj`ntrailer<</Root 1 0 R>>`n% manual of $tag`n%%EOF`n"
+        [IO.File]::WriteAllText((Join-Path $dir $manualName), $pdf, [Text.Encoding]::ASCII)
+    }
     $msi = Join-Path $work "$tag.msi"
     & (Join-Path $PSScriptRoot 'make-msi.ps1') -Version $version -Files $dir -Out $msi
     [pscustomobject]@{ Dir = $dir; Msi = "`"$msi`""; Path = $msi; Version = $version }
@@ -384,8 +407,9 @@ function Get-Row($db, [string]$sql, [int]$columns) {
     [void](Use-Com $view InvokeMethod Close)
     [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
 }
-# What's in an MSI, opened read-only; returns its upgrade code.
-function Test-Tables([string]$path) {
+# What's in an MSI, opened read-only; returns its upgrade code. $manual: it was
+# given the manual ($true) or not ($false); $null: either (an MSI from elsewhere).
+function Test-Tables([string]$path, $manual = $null) {
     Write-Host "In ${path}: for the user, no elevation"
     $db = Use-Com $installer InvokeMethod OpenDatabase @($path, 0)
     $summary = Use-Com $db GetProperty SummaryInformation @(0)
@@ -417,6 +441,16 @@ function Test-Tables([string]$path) {
     Assert (-not @($rows | Where-Object { $_[4] -ne 'App' })) 'they come and go with the app'
     $file = @(Get-Row $db 'SELECT `File`, `Component_`, `FileName` FROM `File`' 3 | Where-Object { $_[0] -eq 'app.exe' })
     Assert ($file.Count -eq 1 -and $file[0][1] -eq 'App' -and $file[0][2] -like '*|pun.ktu.red.3.exe') '[#app.exe] is the exe, where it gets installed'
+    $file = @(Get-Row $db 'SELECT `File`, `Component_`, `FileName` FROM `File`' 3 | Where-Object { $_[0] -eq 'manual' })
+    $links = @(Get-Row $db 'SELECT `Shortcut`, `Directory_`, `Name`, `Component_`, `Target` FROM `Shortcut`' 5 | ForEach-Object { $_ -join ' | ' })
+    $expected = @('StartMenu | ProgramMenuFolder | PUN3|pun.ktu.red.3 | App | [#app.exe]')
+    if ($null -eq $manual) { $manual = $file.Count -gt 0 }
+    if ($manual) {
+        Assert ($file.Count -eq 1 -and $file[0][1] -eq 'App' -and $file[0][2] -ceq "MANUAL.PDF|$manualName") "[#manual] is the manual, $($file[0][2])"
+        $expected += 'Manual | ProgramMenuFolder | PUN3MAN|pun.ktu.red.3 manual | App | [#manual]'
+    } else { Assert ($file.Count -eq 0) 'no manual' }
+    foreach ($line in $expected) { Assert ($links -ccontains $line) "the shortcut $line" }
+    Assert ($links.Count -eq $expected.Count) "and no others ($($links.Count))"
     $at = @{}
     foreach ($r in Get-Row $db 'SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`' 2) { $at[$r[0]] = [int]$r[1] }
     Assert ($at.RemoveExistingProducts -lt $at.RemoveRegistryValues -and $at.RemoveRegistryValues -lt $at.WriteRegistryValues) "an upgrade removes the old version's entries, then writes its own"
@@ -426,9 +460,12 @@ function Test-Tables([string]$path) {
 
 if ($TablesOnly) {
     try {
-        if (-not $Msi) { $Msi = (New-Version 'tables' '1.0.0' $Exe).Path }
         $installer = New-Object -ComObject WindowsInstaller.Installer
-        [void](Test-Tables (Resolve-Path -LiteralPath $Msi).Path)
+        if ($Msi) { [void](Test-Tables (Resolve-Path -LiteralPath $Msi).Path) }
+        else {
+            [void](Test-Tables (New-Version 'tables' '1.0.0' $Exe).Path $true)
+            [void](Test-Tables (New-Version 'bare' '1.0.0' $Exe -NoManual).Path $false)
+        }
         Write-Host 'The tables are right. Nothing was installed.'
     } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     exit 0
@@ -436,7 +473,7 @@ if ($TablesOnly) {
 
 $watch = [Diagnostics.Stopwatch]::StartNew()
 try {
-    $a = New-Version 'a' '1.0.1'
+    $a = New-Version 'a' '1.0.1' -NoManual # as before #376; the others have one
     $b = New-Version 'b' '1.0.2'
     $c = New-Version 'c' '1.0.2'
     $d = New-Version 'd' '1.0.10' # a number, not text: after 1.0.2
@@ -445,7 +482,8 @@ try {
     $realArguments = if ($Exe) { '--no-opengl' } else { '' }
 
     $installer = New-Object -ComObject WindowsInstaller.Installer
-    $upgradeCode = Test-Tables $e.Path
+    [void](Test-Tables $a.Path $false)
+    $upgradeCode = Test-Tables $e.Path $true
     [TypesChanged]::Listen()
 
     New-Item -ItemType Directory -Force (Split-Path $settings), $programs | Out-Null
@@ -474,7 +512,7 @@ try {
     Test-Installed $c.Dir '1.0.2'
 
     Set-Content $appExe 'broken'
-    Remove-Item (Join-Path $appDir 'LICENSE.txt'), $link
+    Remove-Item (Join-Path $appDir 'LICENSE.txt'), (Join-Path $appDir $manualName), $link, $manualLink
     Remove-Item "$classes\$setType" -Recurse
     Invoke-Msi 'The very same MSI again' "/i $($c.Msi) /qn"
     Test-Installed $c.Dir '1.0.2'
