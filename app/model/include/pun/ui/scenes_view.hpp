@@ -114,6 +114,11 @@ struct ScenesLayout {
 [[nodiscard]] std::string scene_tempo_mark(const engine::SceneContents& contents);
 // "02 VERSE A".
 [[nodiscard]] std::string scene_title(const ViewModel::ScenesView& view, engine::SceneId scene);
+// The scenes a clip is in, as SCENES numbers them (issue #368): "SC 02",
+// one per scene in the order (a scene with the clip on several tracks once),
+// a scene not in the store last as "SC ?".
+[[nodiscard]] std::vector<std::string> scene_tags(const ViewModel::ScenesView& view,
+                                                  const std::vector<engine::SceneSlot>& slots);
 
 // The quantize point's distance in beats from the grid's last beat: bar
 // (bpb - beat), beat 1, now 0.

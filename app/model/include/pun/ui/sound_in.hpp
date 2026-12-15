@@ -26,6 +26,7 @@
 // Message thread only.
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/engine/sound_shape.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/top_bar.hpp>
@@ -102,6 +103,10 @@ struct LoadInfo {
     bool capped = false;      // a REC take the 30 s limit stopped
     bool converted = false;   // its rate was converted to the engine's
     double file_rate = 0.0;
+    // How it was shaped (the checklist's SHAPED line): takes SPEED 1x (ADR
+    // 0148), files the same (0149), a RECENT SOUNDS pick as it comes back.
+    engine::TimeMode mode = engine::TimeMode::speed;
+    double speed = 1.0;
 };
 
 struct SoundInTrack {

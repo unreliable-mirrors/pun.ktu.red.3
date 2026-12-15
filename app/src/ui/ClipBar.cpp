@@ -9,6 +9,7 @@
 #include "UiClock.h"
 
 #include <pun/ui/note_name.hpp>
+#include <pun/ui/scenes_view.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -860,8 +861,8 @@ juce::String ClipBarComponent::tracks_line() const
     }
     if (!v.usage.scenes.empty()) {
         juce::String sc;
-        for (const auto& slot : v.usage.scenes) {
-            sc << (sc.isEmpty() ? "" : " ") << "SC " << static_cast<int>(slot.scene);
+        for (const auto& tag : ui::scene_tags(model_.scenes(), v.usage.scenes)) { // as SCENES numbers them (#368)
+            sc << (sc.isEmpty() ? "" : " ") << str(tag);
         }
         line << utf8(" \xc2\xb7 ") << sc;
     }
@@ -2400,8 +2401,8 @@ void ClipBarComponent::report(const engine::ClipEditResult& r, const std::string
         for (const auto t : r.kept_by) {
             kept.push_back(track_label ? track_label(t).toStdString() : "T" + std::to_string(t + 1));
         }
-        for (const auto& slot : r.kept_in) {
-            kept.push_back("SC " + std::to_string(slot.scene));
+        for (auto& tag : ui::scene_tags(model_.scenes(), r.kept_in)) { // as SCENES numbers them (#368)
+            kept.push_back(std::move(tag));
         }
         ui_.copied(r.clip, label, original_name, kept);
         ui_.continue_with(r.clip); // the drag goes on in the copy, on the same page

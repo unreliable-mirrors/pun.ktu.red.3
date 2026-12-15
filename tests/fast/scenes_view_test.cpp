@@ -157,6 +157,15 @@ TEST_CASE("scenes: texts, scene edits and the actions' names", "[ui][scenes]")
     v.scenes[0].length_bars = 4;
     CHECK(follow_text(v.scenes[0], v) == "AUTO 4 BARS");
     CHECK(scene_title(v, 11) == "02 S1");
+    // The CLIP BAR's scene tags (issue #368): by position, not by id; in
+    // the order, once per scene; one not in the store last.
+    CHECK(scene_tags(v, {}).empty());
+    CHECK(scene_tags(v, {{12, 0}, {10, 3}, {12, 5}, {99, 1}}) ==
+          std::vector<std::string>{"SC 01", "SC 03", "SC ?"});
+    std::swap(v.scenes[0], v.scenes[2]); // MOVE: the ids keep, the numbers follow the order
+    CHECK(scene_tags(v, {{12, 0}}) == std::vector<std::string>{"SC 01"});
+    CHECK(scene_tags(v, {{10, 0}}) == std::vector<std::string>{"SC 03"});
+    std::swap(v.scenes[0], v.scenes[2]);
 
     // Length: AUTO starts from its length now; 1..256.
     auto e = with_length(c, 4, +1);

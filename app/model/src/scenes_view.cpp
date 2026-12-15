@@ -147,6 +147,21 @@ std::string scene_title(const ViewModel::ScenesView& view, engine::SceneId scene
     return scene_number(i) + " " + view.scenes[i].contents.name;
 }
 
+std::vector<std::string> scene_tags(const ViewModel::ScenesView& view, const std::vector<engine::SceneSlot>& slots)
+{
+    std::vector<std::size_t> at;
+    for (const auto& slot : slots) {
+        at.push_back(view.index_of(slot.scene)); // scenes.size(): not in the store
+    }
+    std::sort(at.begin(), at.end());
+    at.erase(std::unique(at.begin(), at.end()), at.end());
+    std::vector<std::string> tags;
+    for (const auto i : at) {
+        tags.push_back(i < view.scenes.size() ? "SC " + scene_number(i) : std::string("SC ?"));
+    }
+    return tags;
+}
+
 int beats_to_go(engine::LaunchQuantize quantize, const TransportView& transport) noexcept
 {
     switch (quantize) {

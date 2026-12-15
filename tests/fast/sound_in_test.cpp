@@ -793,6 +793,33 @@ TEST_CASE("sound in: a file, a broken file and a RECENT SOUNDS pick load end to 
     const auto picked = engine.playing_sound(3, pun::engine::SoundSlot::a);
     REQUIRE(picked != nullptr);
     CHECK(picked->frames() == engine.last_take(0).frames);
+    // Takes start at SPEED 1x (ADR 0148), a pick too; the lines say so.
+    REQUIRE(engine.track_zone(3).has_value());
+    CHECK(engine.track_zone(3)->shape.mode == pun::engine::TimeMode::speed);
+    const auto pick_steps = pun::ui::checklist(si.track(3), model.state().tracks[3]);
+    CHECK(pick_steps.size() >= 2);
+    CHECK(pick_steps[1].text == "SHAPED: SPEED X1, SNAP 1/16");
+    // The take itself (track 1's): SPEED 1x, and its line on a take's checklist.
+    REQUIRE(engine.track_zone(0).has_value());
+    CHECK(engine.track_zone(0)->shape.mode == pun::engine::TimeMode::speed);
+    CHECK(engine.track_zone(0)->shape.speed == 1.0);
+    pun::ui::SoundInTrack take;
+    take.load.origin = LoadOrigin::take;
+    take.load.bars = 1.0;
+    const auto take_steps = pun::ui::checklist(take, model.state().tracks[0]);
+    CHECK(take_steps[0].text == "KEPT 1 BAR");
+    CHECK(take_steps[1].text == "SHAPED: SPEED X1, SNAP 1/16");
+    // A pick with a shape of its own says that one.
+    pun::ui::SoundInTrack shaped;
+    shaped.load.origin = LoadOrigin::recent;
+    shaped.load.bars = 2.0;
+    shaped.load.mode = pun::engine::TimeMode::bars;
+    CHECK(pun::ui::checklist(shaped, model.state().tracks[3])[1].text == "SHAPED: BARS, SNAP 1/16");
+    shaped.load.mode = pun::engine::TimeMode::speed;
+    shaped.load.speed = 1.5;
+    CHECK(pun::ui::checklist(shaped, model.state().tracks[3])[1].text == "SHAPED: SPEED X1.5, SNAP 1/16");
+    shaped.load.mode = pun::engine::TimeMode::seconds;
+    CHECK(pun::ui::checklist(shaped, model.state().tracks[3])[1].text == "SHAPED: SECONDS, ZERO-X");
 
     // A newer load on the same track: the older result is dropped.
     REQUIRE(loader.load_file(folder.path / "first.mp3", 4, ms));

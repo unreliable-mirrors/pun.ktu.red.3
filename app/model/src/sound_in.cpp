@@ -24,6 +24,27 @@ std::string fixed(double v, int decimals)
     return buf;
 }
 
+// The checklist's SHAPED line: the time mode and the trim snap it brings
+// (SHAPE's sound_snap: ZERO-X in SECONDS, 1/16 otherwise).
+std::string shaped_text(const LoadInfo& l)
+{
+    switch (l.mode) {
+    case engine::TimeMode::speed: {
+        std::string x = fixed(l.speed, 3);
+        while (x.back() == '0') {
+            x.pop_back();
+        }
+        if (x.back() == '.') {
+            x.pop_back();
+        }
+        return "SHAPED: SPEED X" + x + ", SNAP 1/16";
+    }
+    case engine::TimeMode::bars: return "SHAPED: BARS, SNAP 1/16";
+    case engine::TimeMode::seconds: break;
+    }
+    return "SHAPED: SECONDS, ZERO-X";
+}
+
 bool holds_sound_in(SoundInPhase p) noexcept
 {
     return p == SoundInPhase::loading || p == SoundInPhase::analyzing || p == SoundInPhase::loaded;
@@ -318,14 +339,14 @@ std::vector<ChecklistStep> checklist(const SoundInTrack& s, const TrackView& tra
             steps.push_back({StepMark::done, "RECORDED " + fixed(l.seconds, 2) + " S" +
                                                  (l.capped ? " (STOPPED AT THE 30 S LIMIT)" : "")});
         }
-        steps.push_back({StepMark::done, "SHAPED: BAR, PLAYS AS IS"});
+        steps.push_back({StepMark::done, shaped_text(l)}); // ADR 0148
         break;
     case LoadOrigin::recent:
         steps.push_back({StepMark::done, "READ " + bars_text(l.bars)});
         if (l.converted) {
             steps.push_back({StepMark::done, "CONVERTED FROM " + fixed(l.file_rate / 1000.0, 1) + " KHZ"});
         }
-        steps.push_back({StepMark::done, "SHAPED: BAR, PLAYS AS IS"});
+        steps.push_back({StepMark::done, shaped_text(l)}); // ADR 0148
         break;
     case LoadOrigin::file: {
         std::string read = "READ " + l.format;
@@ -337,7 +358,7 @@ std::vector<ChecklistStep> checklist(const SoundInTrack& s, const TrackView& tra
         if (l.converted) {
             steps.push_back({StepMark::done, "CONVERTED FROM " + fixed(l.file_rate / 1000.0, 1) + " KHZ"});
         }
-        steps.push_back({StepMark::done, "SHAPED: SPEED X1, SNAP 1/16"}); // ADR 0149
+        steps.push_back({StepMark::done, shaped_text(l)}); // ADR 0149
         break;
     }
     }

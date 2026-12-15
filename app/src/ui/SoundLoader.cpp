@@ -160,6 +160,8 @@ void SoundLoader::loaded(std::size_t track, std::uint32_t serial, const platform
     info.bits = sound.bits;
     info.seconds = sound.shape.seconds;
     info.bars = sound.shape.bars;
+    info.mode = sound.shape.mode; // a RECENT SOUNDS pick may come back with a shape of its own (0045, 0148)
+    info.speed = sound.shape.speed;
     info.converted = sound.resampled;
     info.file_rate = sound.file_rate;
     sound_in_.load_done(track, serial, std::move(info), model_.state(), now_ms);
