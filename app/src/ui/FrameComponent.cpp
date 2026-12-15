@@ -1802,7 +1802,7 @@ void FrameComponent::tick()
     }
     if (sets_ != nullptr) { // issue #140: the set thread, an open's steps, the name and the dot
         sets_->tick(start);
-        top_bar_.set_set_name(juce::String(sets_->name()), sets_->dirty());
+        show_set_name();
     }
     top_bar_.tick(dirty, start);
     mappings_.tick(start); // issue #181: the two-step arms, the lit row
@@ -2869,6 +2869,19 @@ void FrameComponent::open_mappings()
     mappings_.open(&inputs_->mapper().mapping());
 }
 
+void FrameComponent::show_set_name()
+{
+    if (!options_.demo_set_name.empty()) {
+        // debug: --demo-set-name (issue #386): a named set with unsaved
+        // changes, shown only; the session's own name and state are untouched.
+        top_bar_.set_set_name(juce::String(options_.demo_set_name), true);
+        return;
+    }
+    if (sets_ != nullptr) {
+        top_bar_.set_set_name(juce::String(sets_->name()), sets_->dirty());
+    }
+}
+
 void FrameComponent::open_licence()
 {
     // LICENCE... (issue #210): over everything under the bar, MAPPINGS... too.
@@ -2978,7 +2991,7 @@ void FrameComponent::attach_sets(engine::Engine& engine, std::filesystem::path f
             sets_->clear_recent();
         }
     };
-    top_bar_.set_set_name(juce::String(sets_->name()), sets_->dirty());
+    show_set_name();
 }
 
 void FrameComponent::attach_export(std::filesystem::path settings_file)

@@ -111,7 +111,11 @@ public:
         // debug: the logo menu (logo) or the ? held's menu (help) open, inside the
         // frame so a snapshot shows it (--demo-menu=logo|help, issue #382)
         std::string demo_menu;
-        bool sounds = false;     // debug: SOUNDS... open on the selected track (--sounds, issue #182)
+        // debug: the set shown as named this and changed (unsaved), in the
+        // logo's small line and the logo menu's head; nothing is saved
+        // (--demo-set-name=<name>, issue #386)
+        std::string demo_set_name;
+        bool sounds = false;    // debug: SOUNDS... open on the selected track (--sounds, issue #182)
         bool sounds_mine = false; // debug: ... on its MINE tab (--sounds-mine, issue #195)
         bool sounds_instruments = false; // debug: ... on its INSTRUMENTS tab (--sounds-instruments, issue #245)
         bool save_sound = false; // debug: SAVE SOUND's box open (--save-sound, issue #194)
@@ -371,6 +375,7 @@ private:
     void what_is_mapped(const engine::ControlEvent& e);
     void open_mappings();
     void open_licence(); // LICENCE... (issue #210)
+    void show_set_name(); // the logo's set name and dot (or --demo-set-name's, issue #386)
     void toggle_hum(); // the CLIP BAR's HUM (issue #360): opens the panel, or closes it
     [[nodiscard]] ui::HumTrackSound hum_track_sound();
     void raise_hum();

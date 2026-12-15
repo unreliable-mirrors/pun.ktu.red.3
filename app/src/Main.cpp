@@ -50,6 +50,8 @@
 //   --demo-licence       debug: start with LICENCE... open (the set menu's AGPLv3 notices, issue #210)
 //   --demo-menu=<m>      debug: a menu open inside the frame, for the manual's pictures: logo (the logo menu)
 //                        or help (the ? held's MANUAL ... OPEN LOG FOLDER), issue #382
+//   --demo-set-name=<n>  debug: the set shown as named <n> and changed (unsaved), in the logo's small line
+//                        and the logo menu's head; nothing is saved or written (issue #386)
 //   --sounds             debug: start with SOUNDS... open on the selected track (the factory sounds, issue #182)
 //   --sounds-mine        debug: start with SOUNDS... open on its MINE tab (your own sounds, issue #195)
 //   --sounds-instruments debug: start with SOUNDS... open on its INSTRUMENTS tab (issue #245)
@@ -816,6 +818,7 @@ public:
         frame_options.mappings = args.containsOption("--mappings");
         frame_options.licence = args.containsOption("--demo-licence"); // issue #210
         frame_options.demo_menu = args.getValueForOption("--demo-menu").toStdString(); // issue #382: logo, help
+        frame_options.demo_set_name = args.getValueForOption("--demo-set-name").toStdString(); // issue #386
         frame_options.sounds = args.containsOption("--sounds");
         frame_options.sounds_mine = args.containsOption("--sounds-mine");
         frame_options.sounds_instruments = args.containsOption("--sounds-instruments"); // issue #245
