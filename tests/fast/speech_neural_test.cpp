@@ -239,7 +239,11 @@ TEST_CASE("speech neural: a model that is missing or damaged is a clean error", 
     std::string error;
     CHECK(neural::open_model(tmp.dir / "missing.onnx", &error) == nullptr);
     CHECK(error.find("isn't there") != std::string::npos);
-    write(tmp.dir / "damaged.onnx", std::string(4096, '\x7f') + "not a model");
+    // 4096 bytes of 0x7f, then "not a model" (built by insert: GCC 13 takes
+    // a temporary string + "..." for an out-of-bounds copy, -Warray-bounds).
+    std::string damaged = "not a model";
+    damaged.insert(0, 4096, '\x7f');
+    write(tmp.dir / "damaged.onnx", damaged);
     error.clear();
     CHECK(neural::open_model(tmp.dir / "damaged.onnx", &error) == nullptr);
     CHECK_FALSE(error.empty());
@@ -275,8 +279,8 @@ TEST_CASE("speech neural: the alignment finds one voice's syllables in another's
     double worst = 0.0;
     double before = -1.0;
     for (std::size_t i = 0; i < a.speech.syllables.size(); ++i) {
-        for (const auto [from, to] : {std::pair{a.speech.syllables[i].start, b.speech.syllables[i].start},
-                                      std::pair{a.speech.syllables[i].vowel_start, b.speech.syllables[i].vowel_start}}) {
+        for (const auto& [from, to] : {std::pair{a.speech.syllables[i].start, b.speech.syllables[i].start},
+                                       std::pair{a.speech.syllables[i].vowel_start, b.speech.syllables[i].vowel_start}}) {
             const double t = map(static_cast<double>(from - a0) / a.speech.sample_rate);
             CHECK(t >= before);
             before = t;
@@ -474,7 +478,7 @@ TEST_CASE("speech neural: the marks come from the model's own durations; alignin
     for (std::size_t i = 0; i < aligned.size(); ++i) {
         const auto& m = r.speech.syllables[i];
         const auto& a = aligned[i];
-        for (const auto [x, y] : {std::pair{m.start, a.start}, std::pair{m.vowel_start, a.vowel_start}}) {
+        for (const auto& [x, y] : {std::pair{m.start, a.start}, std::pair{m.vowel_start, a.vowel_start}}) {
             const double off = std::abs(static_cast<double>(x) - static_cast<double>(y)) / r.speech.sample_rate;
             total += off;
             worst = std::max(worst, off);

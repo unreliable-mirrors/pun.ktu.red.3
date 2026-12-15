@@ -68,7 +68,7 @@ std::vector<std::array<float, coefficients>> mfccs(std::span<const float> audio,
     std::size_t size = 1;
     while (size < window)
         size <<= 1;
-    const std::size_t frames = audio.size() < window ? 1 : 1 + static_cast<std::size_t>((audio.size() - window) / hop);
+    const std::size_t frames = audio.size() < window ? 1 : 1 + static_cast<std::size_t>(static_cast<double>(audio.size() - window) / hop);
 
     std::vector<double> hamming(window);
     for (std::size_t i = 0; i < window; ++i)
