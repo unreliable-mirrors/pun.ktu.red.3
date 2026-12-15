@@ -188,6 +188,13 @@
 //                        opens for it (issue #384; the manual's pictures run with --driver=none)
 //   --demo-help-tap      debug: after 1 s the bar's message as after a tap on ?, MANUAL: <topic> for
 //                        what is on screen (e.g. TRACK FX with --demo-track-fx); no browser (issue #387)
+//   --demo-settings     debug: SETTINGS drawn inside the frame (so --snapshot shows it) on made-up
+//                        drivers, devices, MIDI inputs and CUE OUT; nothing real is listed or opened
+//                        (issue #388). The set menu's SETTINGS still opens the real window
+//   --demo-recover       debug: the recovery offer (RECOVER LATE SET (23:41)) in the top bar; nothing
+//                        is read, written or deleted (issue #388)
+//   --demo-rt-warning    debug: NO REAL-TIME PRIORITY: SEE UTILITY WINDOW in the top bar, as Linux says
+//                        it, on any platform (issue #388)
 //   --demo-change        debug: a change (tempo 128) after 0.8 s, no box: the dot shows (autosave)
 //   --meter=3|4          debug: the set's meter at start, 3/4 or 4/4 (ADR 0323)
 //   --take-library=<dir> where kept takes are written and RECENT SOUNDS lists them
@@ -798,6 +805,7 @@ public:
         if (args.containsOption("--demo-spectrum")) {
             view_model_->use_demo_spectrum(); // issue #225: the spectrum's taps read a made-up mix
         }
+        demo_rt_warning_ = args.containsOption("--demo-rt-warning"); // issue #388
         demo_device_ = args.containsOption("--demo-device");
         if (demo_device_) {
             view_model_->use_demo_device(); // issue #384: a made-up open device's CPU load
@@ -842,6 +850,7 @@ public:
         frame_options.licence = args.containsOption("--demo-licence"); // issue #210
         frame_options.demo_menu = args.getValueForOption("--demo-menu").toStdString(); // issue #382: logo, help
         frame_options.demo_set_name = args.getValueForOption("--demo-set-name").toStdString(); // issue #386
+        frame_options.demo_recover = args.containsOption("--demo-recover");                    // issue #388
         frame_options.sounds = args.containsOption("--sounds");
         frame_options.sounds_mine = args.containsOption("--sounds-mine");
         frame_options.sounds_instruments = args.containsOption("--sounds-instruments"); // issue #245
@@ -984,6 +993,13 @@ public:
             std::make_unique<FrameWindow>(visible_name, *view_model_, frame_options, width, height, placement);
         main_window_->on_state_changed = [this] { save_window_state(); };
         auto& frame = main_window_->content();
+        if (args.containsOption("--demo-settings")) {
+            // Issue #388: inside the frame, on made-up drivers (its own engine
+            // and adapter; nothing real is listed or opened).
+            demo_settings_ = std::make_unique<DemoSettingsPicture>(visible_name);
+            frame.addAndMakeVisible(*demo_settings_);
+            log("--demo-settings: SETTINGS drawn in the frame on made-up devices (none opened)");
+        }
         log_window_placement(placement);
         frame.on_first_paint = [] { log("window painted at " + since_start()); };
         frame.on_tick = [this](double now) {
@@ -1299,7 +1315,8 @@ public:
             main_window_->content().detach_sets(); // a save in flight is written first
         }
         settings_window_.reset();
-        inputs_.reset();      // stops the sources (key listener, MIDI callback) and releases held notes
+        demo_settings_.reset();
+        inputs_.reset();     // stops the sources (key listener, MIDI callback) and releases held notes
         keyboard_ = nullptr;
         if (view_model_ != nullptr) {
             view_model_->set_event_tap({});
@@ -1560,6 +1577,10 @@ private:
             main_window_->content().post_message(juce::String(message.data(), message.size()),
                                                  ui::MessageKind::failure);
         }
+        if (demo_rt_warning_ && main_window_ != nullptr) {
+            // Issue #388: the bar's line as Linux says it, on any platform.
+            main_window_->content().post_message(platform::demo_rt_notice().bar, ui::MessageKind::info);
+        }
         juce::StringArray midi_inputs;
         for (const auto& info : juce::MidiInput::getAvailableDevices()) {
             midi_inputs.add(info.name
@@ -1728,6 +1749,8 @@ private:
     std::unique_ptr<UtilityWindow> utility_window_;   // --utility only
     std::unique_ptr<GalleryWindow> gallery_window_;   // --gallery only
     std::unique_ptr<SettingsWindow> settings_window_; // the set menu's SETTINGS (issue #79)
+    std::unique_ptr<DemoSettingsPicture> demo_settings_; // --demo-settings (issue #388)
+    bool demo_rt_warning_ = false;                       // --demo-rt-warning (issue #388)
     double device_poll_ms_ = 0.0;
     bool demo_tracks_ = false; // --demo-tracks: the row's demo sets the inputs
     bool demo_master_ = false; // --demo-master: its demo sets the outputs

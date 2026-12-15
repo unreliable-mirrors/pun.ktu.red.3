@@ -178,6 +178,14 @@ TEST_CASE("RT priority: on Linux a thread without it gets the problem, the usual
     CHECK(jack.log == "audio thread: NO real-time priority, SCHED_OTHER (RLIMIT_RTPRIO 0). " + jack.fix);
 }
 
+TEST_CASE("RT priority: --demo-rt-warning's notice is Linux's refused ALSA one, on any platform", "[platform][rt-priority]")
+{
+    const auto demo = pun::platform::demo_rt_notice();
+    CHECK(demo == pun::platform::rt_notice(Os::gnu_linux, refused(), 0, "ALSA"));
+    CHECK(demo.problem);
+    CHECK(demo.bar == "NO REAL-TIME PRIORITY: SEE UTILITY WINDOW");
+}
+
 TEST_CASE("RT priority: the log line is said once per change, the bar message once per session",
           "[platform][rt-priority]")
 {

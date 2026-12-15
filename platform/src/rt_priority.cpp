@@ -192,6 +192,16 @@ RtNotice rt_notice(Os os, const RtCheck& check, std::optional<int> limit, const 
     return n;
 }
 
+RtNotice demo_rt_notice()
+{
+    RtCheck check;
+    check.schedule = {true, sched::other, 0};
+    check.asked = true;
+    check.granted = false;
+    check.asked_priority = default_realtime_priority;
+    return rt_notice(Os::gnu_linux, check, 0, "ALSA");
+}
+
 juce::String RtNoticeWatch::log_line(const RtNotice& notice)
 {
     if (!notice.known || notice.log == last_logged_) {

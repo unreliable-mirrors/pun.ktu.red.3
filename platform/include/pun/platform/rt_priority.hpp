@@ -136,6 +136,11 @@ struct RtNotice {
 [[nodiscard]] RtNotice rt_notice(Os os, const RtCheck& check, std::optional<int> limit,
                                  const juce::String& device_type);
 
+// Debug (--demo-rt-warning, issue #388): the notice for an ALSA thread left at
+// SCHED_OTHER, SCHED_FIFO 50 asked for and refused, RLIMIT_RTPRIO 0: what
+// Linux says, on any platform, for the manual's picture.
+[[nodiscard]] RtNotice demo_rt_notice();
+
 // Says it once (message thread): the log line when it is new, the bar's
 // message the first time there is a problem in the session.
 class RtNoticeWatch {

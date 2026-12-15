@@ -31,7 +31,10 @@ namespace pun::app {
 
 class SettingsComponent final : public juce::Component, private juce::ChangeListener {
 public:
-    explicit SettingsComponent(platform::AudioDeviceAdapter& adapter);
+    // `demo_midi` (--demo-settings, issue #388): the MIDI inputs listed are
+    // ui::demo_settings::midi_inputs, drawn as the selector draws its own,
+    // never the system's (nothing is enabled or opened by a click).
+    explicit SettingsComponent(platform::AudioDeviceAdapter& adapter, bool demo_midi = false);
     ~SettingsComponent() override;
 
     // A pick from CUE OUT; returns the adapter's error (empty: none). The app
@@ -46,17 +49,24 @@ public:
     [[nodiscard]] juce::ComboBox& cue_box() noexcept { return cue_box_; }
     [[nodiscard]] const juce::Label& cue_note() const noexcept { return cue_note_; }
     [[nodiscard]] const std::vector<ui::OutputChoice>& cue_choices() const noexcept { return cue_choices_; }
+    // For tests: the demo's MIDI list (nullptr without demo_midi).
+    [[nodiscard]] const juce::ListBox* demo_midi_list() const noexcept { return demo_midi_list_.get(); }
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    void childBoundsChanged(juce::Component* child) override;
 
 private:
     void changeListenerCallback(juce::ChangeBroadcaster*) override;
     void pick(int id);
+    void place_demo_midi();
 
     platform::AudioDeviceAdapter& adapter_;
     std::unique_ptr<juce::LookAndFeel_V4> look_;
     juce::AudioDeviceSelectorComponent selector_;
+    std::unique_ptr<juce::ListBoxModel> demo_midi_model_; // --demo-settings (issue #388)
+    std::unique_ptr<juce::ListBox> demo_midi_list_;
+    std::unique_ptr<juce::Label> demo_midi_label_;
     juce::Label cue_label_;
     juce::ComboBox cue_box_;
     juce::Label cue_note_;
@@ -77,6 +87,35 @@ public:
 
     std::function<void()> on_close;
     void closeButtonPressed() override;
+};
+
+// Debug (--demo-settings, issue #388, ADR 0402): SETTINGS as a picture
+// inside the frame, so --snapshot shows it (a window of its own is not in
+// the frame's snapshot): a title strip like the window's and the real
+// SettingsComponent on made-up drivers (its own engine and device adapter;
+// the devices are ui::demo_settings', never run a callback and touch no
+// hardware), the demo's MIDI inputs, CUE OUT on outputs 3/4. Centred in its
+// parent.
+class DemoSettingsPicture final : public juce::Component {
+public:
+    explicit DemoSettingsPicture(const juce::String& name);
+    ~DemoSettingsPicture() override;
+
+    [[nodiscard]] SettingsComponent& content() noexcept { return *content_; }
+    [[nodiscard]] platform::AudioDeviceAdapter& adapter() noexcept { return *adapter_; }
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+    void parentHierarchyChanged() override;
+    void parentSizeChanged() override;
+
+private:
+    void centre();
+
+    juce::String title_;
+    std::unique_ptr<engine::Engine> engine_;
+    std::unique_ptr<platform::AudioDeviceAdapter> adapter_;
+    std::unique_ptr<SettingsComponent> content_;
 };
 
 } // namespace pun::app

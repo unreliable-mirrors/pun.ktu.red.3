@@ -16,6 +16,7 @@
 #include <pun/platform/mapping_file.hpp>
 #include <pun/engine/version.hpp>
 #include <pun/ui/demo_learn.hpp>
+#include <pun/ui/demo_settings.hpp>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1820,6 +1821,12 @@ void FrameComponent::tick()
         demo_menu_opened_ = true;
         // debug: --demo-menu (issue #382): inside the frame, so a snapshot shows it.
         top_bar_.show_menu_picture(options_.demo_menu == "help", *this);
+    }
+    if (options_.demo_recover && !demo_recover_shown_ && isShowing()) {
+        demo_recover_shown_ = true;
+        // debug: --demo-recover (issue #388): the offer alone; the session
+        // has none, so RECOVER and DISCARD do nothing.
+        top_bar_.show_offer(juce::String(ui::demo_settings::recover_offer()), true);
     }
     sound_picker_.tick(start, !layout_.sound.empty() && !options_.fullscreen); // issue #182
     save_sound_.tick(!layout_.sound.empty() && !options_.fullscreen);           // issue #194

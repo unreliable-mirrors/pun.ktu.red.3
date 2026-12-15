@@ -122,6 +122,9 @@ public:
         // logo's small line and the logo menu's head; nothing is saved
         // (--demo-set-name=<name>, issue #386)
         std::string demo_set_name;
+        // debug: the recovery offer for a made-up set (ui::demo_settings) in
+        // the top bar; nothing read, written or deleted (--demo-recover, issue #388)
+        bool demo_recover = false;
         bool sounds = false;    // debug: SOUNDS... open on the selected track (--sounds, issue #182)
         bool sounds_mine = false; // debug: ... on its MINE tab (--sounds-mine, issue #195)
         bool sounds_instruments = false; // debug: ... on its INSTRUMENTS tab (--sounds-instruments, issue #245)
@@ -507,6 +510,7 @@ private:
     LicencePanel licence_;     // LICENCE... (issue #210, ADR 0241)
     bool demo_licence_opened_ = false;
     bool demo_menu_opened_ = false; // --demo-menu (issue #382)
+    bool demo_recover_shown_ = false; // --demo-recover (issue #388)
     bool demo_hum_opened_ = false;
     bool export_open_ = false;
     bool demo_export_started_ = false;
