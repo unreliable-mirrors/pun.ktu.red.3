@@ -202,6 +202,7 @@ private:
     void paint_position(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_tempo(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_meter(juce::Graphics& g, juce::Rectangle<int> r) const;
+    void paint_launch_q(juce::Graphics& g, juce::Rectangle<int> r, bool down) const;
     void paint_message(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_keys(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_master(juce::Graphics& g, juce::Rectangle<int> r) const;

@@ -1688,6 +1688,11 @@ void DeviceSetupComponent::timerCallback()
         (void)engine_.panic(true);
     }
     panic_.setToggleState(engine_.panic_holding(), juce::dontSendNotification);
+    // The set's launch quantize: the top bar's Q tile, a learned control or
+    // an opened set change it too (issue #371); follow the engine.
+    if (const int q = static_cast<int>(engine_.launch_quantize()); launch_quantize_.getSelectedId() != q) {
+        launch_quantize_.setSelectedId(q, juce::dontSendNotification);
+    }
     if (chord_capture_.getToggleState()) { // issue #56: armed until a chord is taken (shape turns CUSTOM)
         update_chord_controls();
     }

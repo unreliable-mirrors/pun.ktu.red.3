@@ -22,6 +22,7 @@
 //
 // Message thread only.
 
+#include <pun/engine/clip.hpp>
 #include <pun/engine/control_event.hpp>
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/frame_layout.hpp>
@@ -157,6 +158,13 @@ struct SongPosition {
 }
 
 // ---------------------------------------------------------------------------
+// The Q tile (ADR 0404, issue #371): the set's launch quantize beside the
+// meter, Q over BAR, BEAT or NOW; a tap cycles BAR -> BEAT -> NOW -> BAR.
+
+[[nodiscard]] std::string_view launch_q_text(engine::LaunchQuantize q) noexcept; // project reads as BAR
+[[nodiscard]] engine::LaunchQuantize next_launch_q(engine::LaunchQuantize q) noexcept;
+
+// ---------------------------------------------------------------------------
 // KEYS readout (0071)
 
 struct KeyChip {
@@ -217,6 +225,7 @@ inline constexpr std::string_view tempo_down = "tempo_down";
 inline constexpr std::string_view tempo_up = "tempo_up";
 inline constexpr std::string_view tap = "tap";             // \ (backslash)
 inline constexpr std::string_view meter = "meter";         // 4/4 <-> 3/4 from the next bar line (ADR 0323)
+inline constexpr std::string_view launch_q = "launch_q";   // the set's launch quantize, a press cycles (ADR 0404)
 inline constexpr std::string_view click = "click";
 inline constexpr std::string_view vis = "vis";             // F11
 inline constexpr std::string_view panic = "panic";         // press: PANIC; held 1 s: PANIC HOLD
@@ -302,6 +311,7 @@ enum class BarPart : std::uint8_t {
     tempo_up,
     tap,
     meter,      // the set's meter, 4/4 or 3/4; a tap switches it (ADR 0323)
+    launch_q,   // Q: the set's launch quantize, BAR / BEAT / NOW; a tap cycles (ADR 0404, issue #371)
     click,
     sync,       // INT, dotted (0012's sync comes later); folded into the tempo below 2560 (ADR 0323)
     message,

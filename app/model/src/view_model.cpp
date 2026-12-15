@@ -124,6 +124,11 @@ std::uint32_t ViewModel::update(double now_ms)
         state_.transport.set_beats_per_bar = meter;
         dirty |= dirty_transport | dirty_clip_bar;
     }
+    // The set's launch quantize (issue #371): the Q tile, the utility window, a set opened.
+    if (const auto q = engine_.launch_quantize(); q != state_.transport.launch_quantize) {
+        state_.transport.launch_quantize = q;
+        dirty |= dirty_transport | dirty_clip_bar;
+    }
     // A tempo per scene (issue #340): where the tempo is going, and the set's own.
     if (const double song = engine_.song_tempo_bpm(), own = engine_.set_tempo_bpm();
         song != state_.transport.song_tempo_bpm || own != state_.transport.own_tempo_bpm) {
@@ -442,6 +447,15 @@ bool ViewModel::set_beats_per_bar(std::uint32_t beats_per_bar)
     state_.transport.set_beats_per_bar = beats_per_bar;
     pending_dirty_ |= dirty_transport | dirty_clip_bar;
     return true;
+}
+
+void ViewModel::set_launch_quantize(engine::LaunchQuantize quantize)
+{
+    engine_.set_launch_quantize(quantize); // control thread: an atomic, bumps the set's revision on a change
+    if (const auto q = engine_.launch_quantize(); q != state_.transport.launch_quantize) {
+        state_.transport.launch_quantize = q;
+        pending_dirty_ |= dirty_transport | dirty_clip_bar; // the CLIP BAR's GLOBAL follows it
+    }
 }
 
 void ViewModel::report_xruns(int total, std::uint64_t device_start)

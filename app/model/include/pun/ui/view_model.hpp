@@ -100,6 +100,10 @@ public:
     // The set's meter (ADR 0323), 3 or 4 beats a bar, from the grid's next
     // bar line; state().transport.set_beats_per_bar shows it at once.
     bool set_beats_per_bar(std::uint32_t beats_per_bar);
+    // The set's launch quantize (ADR 0404, issue #371): BAR, BEAT or NOW (project
+    // reads as BAR), set on the engine at once (saved with the set; a change
+    // marks it changed); state().transport.launch_quantize shows it at once.
+    void set_launch_quantize(engine::LaunchQuantize quantize);
     bool select_track(std::size_t track);
     bool panic(bool hold = false);
     void clear_master_clip();

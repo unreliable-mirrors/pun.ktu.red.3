@@ -182,6 +182,31 @@ std::optional<double> TapTempo::tap(double now_ms) noexcept
 }
 
 // ---------------------------------------------------------------------------
+// The Q tile
+
+std::string_view launch_q_text(engine::LaunchQuantize q) noexcept
+{
+    switch (q) {
+    case engine::LaunchQuantize::beat: return "BEAT";
+    case engine::LaunchQuantize::immediate: return "NOW";
+    case engine::LaunchQuantize::project:
+    case engine::LaunchQuantize::bar: break;
+    }
+    return "BAR";
+}
+
+engine::LaunchQuantize next_launch_q(engine::LaunchQuantize q) noexcept
+{
+    switch (q) {
+    case engine::LaunchQuantize::beat: return engine::LaunchQuantize::immediate;
+    case engine::LaunchQuantize::immediate: return engine::LaunchQuantize::bar;
+    case engine::LaunchQuantize::project:
+    case engine::LaunchQuantize::bar: break;
+    }
+    return engine::LaunchQuantize::beat;
+}
+
+// ---------------------------------------------------------------------------
 // KEYS
 
 KeysView keys_view(const engine::InputMapper& mapper)
@@ -384,30 +409,31 @@ struct PartSpec {
 constexpr int grow = -1;
 
 // Left to right (0070), by how often you reach for things.
-constexpr std::array<PartSpec, 23> part_specs{{
-    {BarPart::logo, {64, 96, 124, 124}, 0},
-    {BarPart::view_a, {64, 56, 124, 124}, 1},
-    {BarPart::view_b, {0, 56, 92, 92}, 1},
-    {BarPart::play, {56, 56, 64, 64}, 2},
-    {BarPart::stop, {56, 56, 64, 64}, 2},
-    {BarPart::position, {112, 112, 136, 136}, 2},
+constexpr std::array<PartSpec, 24> part_specs{{
+    {BarPart::logo, {64, 88, 124, 124}, 0},
+    {BarPart::view_a, {56, 56, 112, 112}, 1},
+    {BarPart::view_b, {0, 48, 84, 84}, 1},
+    {BarPart::play, {52, 56, 56, 56}, 2},
+    {BarPart::stop, {52, 56, 56, 56}, 2},
+    {BarPart::position, {108, 108, 136, 136}, 2},
     {BarPart::tempo_down, {44, 44, 44, 44}, 3},
     {BarPart::tempo, {84, 88, 104, 104}, 3},
     {BarPart::tempo_up, {44, 44, 44, 44}, 3},
     {BarPart::tap, {48, 48, 56, 56}, 3},
     {BarPart::meter, {48, 48, 56, 56}, 3}, // ADR 0323: beside the tempo
-    {BarPart::click, {56, 56, 72, 72}, 4},
+    {BarPart::launch_q, {44, 48, 56, 56}, 3}, // ADR 0404: beside the meter
+    {BarPart::click, {48, 48, 64, 64}, 4},
     {BarPart::sync, {0, 0, 0, 72}, 5}, // folded into the tempo below 2560: the meter tile took its room (ADR 0323)
     {BarPart::message, {grow, grow, grow, grow}, 6},
     {BarPart::help, {44, 44, 48, 48}, 14}, // issue #366: beside the message, which covers it below 1920
     {BarPart::time, {0, 0, 0, 176}, 7},
     {BarPart::scene, {0, 0, 0, 176}, 8},
-    {BarPart::keys, {150, 150, 220, 280}, 9},
-    {BarPart::master, {96, 96, 152, 180}, 10},
+    {BarPart::keys, {150, 150, 196, 256}, 9},
+    {BarPart::master, {88, 88, 140, 168}, 10},
     {BarPart::cpu_history, {0, 0, 0, 96}, 11},
-    {BarPart::cpu, {72, 72, 120, 120}, 11},
+    {BarPart::cpu, {64, 64, 104, 104}, 11},
     {BarPart::vis, {48, 48, 56, 56}, 12},
-    {BarPart::panic, {76, 80, 96, 96}, 13},
+    {BarPart::panic, {72, 72, 80, 80}, 13},
 }};
 
 Rect part_rect(int x, int w)
@@ -444,6 +470,7 @@ bool is_pressable(BarPart part) noexcept
     case BarPart::tempo_up:
     case BarPart::tap:
     case BarPart::meter:
+    case BarPart::launch_q:
     case BarPart::click:
     case BarPart::message:
     case BarPart::help:

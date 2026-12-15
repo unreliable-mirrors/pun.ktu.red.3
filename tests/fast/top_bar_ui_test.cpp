@@ -144,6 +144,26 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     click(BarPart::meter);
     CHECK(sent.back().payload.set_beats_per_bar.beats_per_bar == 4);
     CHECK_FALSE(model.state().transport.meter_pending());
+    // The Q tile (ADR 0404, issue #371): each tap sets the set's launch
+    // quantize on the engine, BAR -> BEAT -> NOW -> BAR; the set changes.
+    REQUIRE(engine.launch_quantize() == pun::engine::LaunchQuantize::bar);
+    const auto revision = engine.set_revision();
+    click(BarPart::launch_q);
+    CHECK(engine.launch_quantize() == pun::engine::LaunchQuantize::beat);
+    CHECK(model.state().transport.launch_quantize == pun::engine::LaunchQuantize::beat);
+    CHECK(engine.set_revision() != revision);
+    click(BarPart::launch_q);
+    CHECK(engine.launch_quantize() == pun::engine::LaunchQuantize::immediate);
+    click(BarPart::launch_q);
+    CHECK(engine.launch_quantize() == pun::engine::LaunchQuantize::bar);
+    // A learned control (the app action `launch_q`): a press cycles, a release does nothing.
+    host.bar.perform(pun::ui::bar_action::launch_q, true, 0.0);
+    CHECK(engine.launch_quantize() == pun::engine::LaunchQuantize::beat);
+    host.bar.perform(pun::ui::bar_action::launch_q, false, 0.0);
+    CHECK(engine.launch_quantize() == pun::engine::LaunchQuantize::beat);
+    host.bar.perform(pun::ui::bar_action::launch_q, true, 0.0);
+    host.bar.perform(pun::ui::bar_action::launch_q, true, 0.0);
+    CHECK(engine.launch_quantize() == pun::engine::LaunchQuantize::bar);
     // The ? (issue #366): the frame opens the manual's page.
     int helps = 0;
     host.bar.on_help = [&] { ++helps; };
@@ -221,6 +241,10 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     const auto learned = host.bar.learn().take(pun::engine::ControlEvent::press("midi:ch1:note:36", 1.0f));
     REQUIRE(learned.has_value());
     CHECK(learned->app == "play");
+    // The Q tile is learnable: a tap picks `launch_q` and changes nothing.
+    click(BarPart::launch_q);
+    CHECK(host.bar.learn().target() == "launch_q");
+    CHECK(engine.launch_quantize() == pun::engine::LaunchQuantize::bar);
     // Esc leaves learn mode.
     CHECK(key(juce::KeyPress(juce::KeyPress::escapeKey)));
     CHECK_FALSE(host.bar.learn().on());

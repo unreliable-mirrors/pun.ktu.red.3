@@ -362,7 +362,10 @@ TEST_CASE("top bar: the layout at 1280, 1366, 1920 and 2560 keeps every part at 
     CHECK(full[BarPart::sync].empty()); // folded into the tempo below 2560 (the meter tile, ADR 0323)
     CHECK_FALSE(full[BarPart::view_b].empty());
     CHECK(full[BarPart::time].empty());
-    CHECK(full[BarPart::message].w >= 150);
+    // Issue #371: with the ? and the Q tile, as wide as before the ?: the
+    // startup line (NO AUDIO DEVICE: SETTINGS IN THE LOGO MENU) fits.
+    CHECK(full[BarPart::message].w >= 214);
+    CHECK(layout_top_bar({2560, false, false, false})[BarPart::message].w >= 226);
     // The ? (issue #366): right of the message slot at every width, 44 px
     // or more; at 1920 and over a message leaves it, in full-screen visuals
     // it is not in the strip.
@@ -388,9 +391,10 @@ TEST_CASE("top bar: the layout at 1280, 1366, 1920 and 2560 keeps every part at 
     CHECK(medium[BarPart::master].w < full[BarPart::master].w); // shorter, never dropped
     CHECK(medium[BarPart::master].w > 0);
     CHECK(medium[BarPart::panic].right() == 1362);
-    // The meter tile (ADR 0323) takes 50 px of it and the ? (issue #366)
-    // 50; below 1920 a message covers ? and KEYS anyway, so the slot is
-    // empty space until one shows.
+    // The meter tile (ADR 0323) takes 50 px of it, the ? (issue #366) 50
+    // and the Q tile (issue #371) 50, the last paid for by narrower tiles;
+    // below 1920 a message covers ? and KEYS anyway, so the slot is empty
+    // space until one shows.
     CHECK(medium[BarPart::message].w >= 28);
     // Below 1920 a message covers ? and KEYS until it clears: as wide as it
     // was before the ?.
@@ -600,6 +604,65 @@ TEST_CASE("top bar: the meter tile reads 4/4 or 3/4, the new one pending until t
     }
     CHECK(pun::ui::is_pressable(BarPart::meter));
     CHECK(pun::ui::layout_top_bar({1920, true, false, false})[BarPart::meter].empty()); // not in the full-screen strip
+}
+
+TEST_CASE("top bar: the Q tile shows the set's launch quantize and a tap cycles BAR, BEAT, NOW (ADR 0404)")
+{
+    using pun::engine::LaunchQuantize;
+    using pun::ui::launch_q_text;
+    using pun::ui::next_launch_q;
+    CHECK(launch_q_text(LaunchQuantize::bar) == "BAR");
+    CHECK(launch_q_text(LaunchQuantize::beat) == "BEAT");
+    CHECK(launch_q_text(LaunchQuantize::immediate) == "NOW");
+    CHECK(launch_q_text(LaunchQuantize::project) == "BAR"); // the project's is BAR
+    CHECK(next_launch_q(LaunchQuantize::bar) == LaunchQuantize::beat);
+    CHECK(next_launch_q(LaunchQuantize::beat) == LaunchQuantize::immediate);
+    CHECK(next_launch_q(LaunchQuantize::immediate) == LaunchQuantize::bar);
+    CHECK(next_launch_q(LaunchQuantize::project) == LaunchQuantize::beat);
+    CHECK(pun::ui::bar_action::launch_q == "launch_q");
+
+    // A tile after the meter, before CLICK, at every width class; pressable;
+    // not in the full-screen strip.
+    for (const int width : {1280, 1366, 1600, 1920, 2560, 3440}) {
+        const auto bar = pun::ui::layout_top_bar({width, false, false, false});
+        INFO(width);
+        CHECK(bar[BarPart::launch_q].w >= 44);
+        CHECK(bar[BarPart::launch_q].x > bar[BarPart::meter].right());
+        CHECK(bar[BarPart::launch_q].right() < bar[BarPart::click].x);
+        CHECK(pun::ui::layout_top_bar({width, false, false, true})[BarPart::launch_q] == bar[BarPart::launch_q]);
+    }
+    CHECK(pun::ui::is_pressable(BarPart::launch_q));
+    CHECK(pun::ui::layout_top_bar({1920, true, false, false})[BarPart::launch_q].empty());
+}
+
+TEST_CASE("view model: the set's launch quantize is set on the engine and followed from it (ADR 0404)")
+{
+    using pun::engine::LaunchQuantize;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    const auto& tr = model.state().transport;
+    (void)model.update(0.0);
+    CHECK(tr.launch_quantize == LaunchQuantize::bar);
+
+    // From the Q tile: on the engine at once, shown at once, the set changed.
+    const auto revision = engine.set_revision();
+    model.set_launch_quantize(LaunchQuantize::beat);
+    CHECK(engine.launch_quantize() == LaunchQuantize::beat);
+    CHECK(tr.launch_quantize == LaunchQuantize::beat);
+    CHECK(engine.set_revision() != revision);
+    CHECK((model.update(16.0) & pun::ui::dirty_transport) != 0);
+    // The same again changes nothing.
+    const auto same = engine.set_revision();
+    model.set_launch_quantize(LaunchQuantize::beat);
+    CHECK(engine.set_revision() == same);
+
+    // From elsewhere (the utility window, an opened set): the next update shows it.
+    engine.set_launch_quantize(LaunchQuantize::immediate);
+    CHECK((model.update(32.0) & pun::ui::dirty_transport) != 0);
+    CHECK(tr.launch_quantize == LaunchQuantize::immediate);
+    // Saved with the set.
+    CHECK(engine.capture_set().transport.launch_quantize == LaunchQuantize::immediate);
 }
 
 TEST_CASE("view model: the meter switches at the bar line and the song position counts from it (ADR 0323)")

@@ -10,6 +10,7 @@
 // first blocks need (meters, clips and launches, REC and STOP, transport
 // and grid, key, CPU, MAIN, scenes).
 
+#include <pun/engine/clip.hpp>
 #include <pun/engine/event.hpp>
 #include <pun/engine/oscillator.hpp>
 #include <pun/engine/track.hpp>
@@ -202,6 +203,9 @@ struct TransportView {
     double song_meter_beat = 0.0;
     std::uint32_t song_meter_bar = 0;
     std::uint32_t song_beats_per_bar = 4;
+    // The set's launch quantize (ADR 0404, issue #371), polled: BAR, BEAT or
+    // NOW (Engine::launch_quantize; never project). The top bar's Q tile.
+    engine::LaunchQuantize launch_quantize = engine::LaunchQuantize::bar;
     // Issue #357: the last bar lines (beat events), by bar number.
     std::array<GridBarLine, 16> bar_lines{};
     [[nodiscard]] const GridBarLine* bar_line(std::uint32_t grid_bar) const noexcept

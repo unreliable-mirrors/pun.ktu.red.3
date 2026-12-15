@@ -63,6 +63,7 @@ std::string_view action_of(BarPart part) noexcept
     case BarPart::tempo_up: return ui::bar_action::tempo_up;
     case BarPart::tap: return ui::bar_action::tap;
     case BarPart::meter: return ui::bar_action::meter;
+    case BarPart::launch_q: return ui::bar_action::launch_q; // ADR 0404
     case BarPart::click: return ui::bar_action::click;
     case BarPart::vis: return ui::bar_action::vis;
     case BarPart::panic: return ui::bar_action::panic;
@@ -588,6 +589,7 @@ juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
         break;
     case BarPart::click: k << b(s.click.on) << static_cast<int>(s.click.count_in_left); break;
     case BarPart::meter: k << static_cast<int>(tr.beats_per_bar) << "/" << static_cast<int>(tr.set_beats_per_bar); break;
+    case BarPart::launch_q: k << static_cast<int>(tr.launch_quantize); break;
     case BarPart::message:
         k << static_cast<int>(message_.serial()) << b(learn_.on()) << str(learn_.target()) << "|"
           << static_cast<int>(note_serial_) << b(learn_note_shown()) << b(offer_shown_)
@@ -786,6 +788,9 @@ void TopBarComponent::perform(std::string_view action, bool pressed, double now_
         // ADR 0323: the other meter, from the grid's next bar line (a second
         // tap before it goes back).
         (void)model_.set_beats_per_bar(ui::switched_meter(model_.state().transport.set_beats_per_bar));
+    } else if (action == a::launch_q) {
+        // ADR 0404: the set's launch quantize, BAR -> BEAT -> NOW -> BAR.
+        model_.set_launch_quantize(ui::next_launch_q(model_.state().transport.launch_quantize));
     } else if (action == a::click) {
         model_.toggle_click();
     } else if (action == a::vis) {
@@ -1066,6 +1071,7 @@ void TopBarComponent::paint_part(juce::Graphics& g, const BarTile& t)
     case BarPart::tempo_up: paint_word(g, r, "+", false, down, theme::green); break;
     case BarPart::tap: paint_word(g, r, "TAP", false, down, theme::green); break;
     case BarPart::meter: paint_meter(g, r); break;
+    case BarPart::launch_q: paint_launch_q(g, r, down); break;
     case BarPart::click: {
         paint_word(g, r, narrow ? "CLK" : "CLICK", s.click.on, down, theme::green);
         if (s.click.count_in_left > 0) {
@@ -1299,6 +1305,21 @@ void TopBarComponent::paint_meter(juce::Graphics& g, juce::Rectangle<int> r) con
     }
     text(g, pending ? "NEXT BAR" : "METER", in.removeFromTop(13), pending ? theme::lavender : theme::dim(theme::green), 10.0f);
     text(g, str(ui::meter_tile_text(tr)), in, theme::green, 20.0f);
+}
+
+void TopBarComponent::paint_launch_q(juce::Graphics& g, juce::Rectangle<int> r, bool down) const
+{
+    // The set's launch quantize (ADR 0404), as the meter: Q over BAR, BEAT or NOW.
+    const auto value = str(ui::launch_q_text(model_.state().transport.launch_quantize));
+    if (down) {
+        g.setColour(theme::green);
+        g.fillRect(r);
+    } else {
+        theme::draw_frame(g, r, theme::green);
+    }
+    auto in = r.reduced(5, 3);
+    text(g, "Q", in.removeFromTop(13), down ? theme::background : theme::dim(theme::green), 10.0f);
+    text(g, value, in, down ? theme::background : theme::green, 20.0f);
 }
 
 void TopBarComponent::paint_message(juce::Graphics& g, juce::Rectangle<int> r) const
