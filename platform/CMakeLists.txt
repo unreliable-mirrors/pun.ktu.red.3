@@ -10,6 +10,7 @@ add_subdirectory(lame)
 add_library(platform STATIC
     src/platform.cpp
     src/app_folders.cpp
+    src/home_path.cpp
     src/document_copy.cpp
     src/input_permission.cpp
     src/process_clock.cpp

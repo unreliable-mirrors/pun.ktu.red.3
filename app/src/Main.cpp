@@ -196,6 +196,7 @@
 #include <pun/platform/audio_device_adapter.hpp>
 #include <pun/platform/clip_library.hpp>
 #include <pun/platform/computer_keyboard_source.hpp>
+#include <pun/platform/home_path.hpp>
 #include <pun/platform/input_manager.hpp>
 #include <pun/platform/input_permission.hpp>
 #include <pun/platform/mapping_file.hpp>
@@ -667,9 +668,12 @@ public:
             settings_arg.isNotEmpty() ? juce::File::getCurrentWorkingDirectory().getChildFile(settings_arg)
                                       : platform::SettingsFile::default_location());
         (void)settings_->file().getParentDirectory().createDirectory();
-        logger_ = std::make_unique<juce::FileLogger>(
+        // Issue #381 (ADR 0408): the home folder is written as ~, so a pasted
+        // log doesn't carry the user's name.
+        logger_ = std::make_unique<platform::HomeTildeFileLogger>(
             settings_->file().getSiblingFile(getApplicationName() + ".log"),
-            visible_name + " " + getApplicationVersion() + " (" + platform::describe() + ")", 256 * 1024);
+            visible_name + " " + getApplicationVersion() + " (" + platform::describe() + ")", 256 * 1024,
+            platform::this_home_folder(), platform::this_path_style());
         juce::Logger::setCurrentLogger(logger_.get());
         log("initialise at " + since_start());
 
@@ -1642,7 +1646,7 @@ private:
     std::unique_ptr<InstanceLink> instance_; // issue #341: the first start's lock and listener
     ui::OutsideSets outside_sets_;           // issue #344: a set that arrives while the app starts
     std::unique_ptr<platform::SettingsFile> settings_;
-    std::unique_ptr<juce::FileLogger> logger_;
+    std::unique_ptr<platform::HomeTildeFileLogger> logger_;
     std::unique_ptr<platform::ClipLibrary> clips_;   // KEEP and RECENT CLIPS (issue #38)
     std::unique_ptr<platform::RecentSounds> recent_; // outlives the library (its listener)
     std::unique_ptr<platform::TakeLibrary> library_; // outlives the engine (its take sink)

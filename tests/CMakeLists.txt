@@ -274,6 +274,7 @@ if(TARGET platform)
     add_executable(tests_platform_fast
         fast/audio_device_adapter_test.cpp
         fast/app_folders_test.cpp
+        fast/home_path_test.cpp
         fast/document_copy_test.cpp
         fast/input_permission_test.cpp
         fast/audio_device_opening_test.cpp
