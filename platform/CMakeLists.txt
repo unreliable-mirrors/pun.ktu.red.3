@@ -6,6 +6,7 @@
 
 add_subdirectory(juce)
 add_subdirectory(lame)
+add_subdirectory(opus)
 
 add_library(platform STATIC
     src/platform.cpp
@@ -34,6 +35,7 @@ add_library(platform STATIC
     src/export_resampler.cpp
     src/export_writer.cpp
     src/mp3_encoder.cpp
+    src/opus_encoder.cpp
     src/sfz_import.cpp)
 add_library(pun::platform ALIAS platform)
 
@@ -52,7 +54,8 @@ target_link_libraries(platform
         engine
         juce_modules
     PRIVATE
-        lame_mp3)
+        lame_mp3
+        opus_file)
 
 pun_target_defaults(platform)
 pun_precompile_juce(platform)

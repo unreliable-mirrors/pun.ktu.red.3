@@ -275,11 +275,13 @@ TEST_CASE("export panel: MP3 320 has no 96 kHz, says when SET is brought down, a
         const bool mp3 = format == ExportFormatChoice::mp3_320;
         CHECK(ui::export_is_mp3(format) == mp3);
         CHECK_FALSE((mp3 && ui::export_is_flac(format)));
-        // 96 is dim for MP3 and goes out at 48; the rest are offered.
+        // 96 is dim for MP3 and goes out at 48; the rest are offered (Opus
+        // below).
         for (std::size_t k = 0; k < ui::export_rate_count; ++k) {
             const auto rate_choice = static_cast<ExportRateChoice>(k);
-            const bool dim = mp3 && rate_choice == ExportRateChoice::r96000;
-            CHECK(ui::export_rate_reason(format, rate_choice) == (dim ? "MAX 48" : ""));
+            const bool opus = ui::export_is_opus(format) && rate_choice != ExportRateChoice::r48000;
+            const bool dim = (mp3 && rate_choice == ExportRateChoice::r96000) || opus;
+            CHECK(ui::export_rate_reason(format, rate_choice) == (dim ? (opus ? "ONLY 48" : "MAX 48") : ""));
             CHECK(ui::export_effective_rate(format, rate_choice) == (dim ? ExportRateChoice::r48000 : rate_choice));
         }
     }
@@ -313,12 +315,103 @@ TEST_CASE("export panel: MP3 320 has no 96 kHz, says when SET is brought down, a
     c.rate = ExportRateChoice::r96000;
     CHECK(ui::export_choices_text(c).find("format=mp3_320\nrate=96000\n") != std::string::npos);
     CHECK(ui::parse_export_choices(ui::export_choices_text(c)) == c);
+}
 
-    // The format row fits the panel at 1280x800 (1096 px wide), in touch sizes.
+// Issue #383, ADR 0409.
+TEST_CASE("export panel: OPUS 128 / 192 / 256 after MP3 320, always 48 kHz, its size an estimate", "[ui][export]")
+{
+    using ui::ExportFormatChoice;
+    using ui::ExportRateChoice;
+    // Three lines after MP3 320, the old ones where they were.
+    CHECK(ui::export_format_count == 9);
+    CHECK(static_cast<std::size_t>(ExportFormatChoice::mp3_320) == 5);
+    const std::array<ExportFormatChoice, 3> opus{ExportFormatChoice::opus128, ExportFormatChoice::opus192,
+                                                 ExportFormatChoice::opus256};
+    const std::array<std::string_view, 3> words{"OPUS 128", "OPUS 192", "OPUS 256"};
+    const std::array<int, 3> kbps{128, 192, 256};
+    for (std::size_t i = 0; i < opus.size(); ++i) {
+        CHECK(static_cast<std::size_t>(opus[i]) == 6 + i);
+        CHECK(ui::export_format_word(opus[i]) == words[i]);
+        CHECK(ui::export_opus_kbps(opus[i]) == kbps[i]);
+        CHECK(ui::export_is_opus(opus[i]));
+        CHECK(ui::export_is_lossy(opus[i]));
+        CHECK_FALSE(ui::export_is_mp3(opus[i]));
+        CHECK_FALSE(ui::export_is_flac(opus[i]));
+        CHECK(ui::export_format_bits(opus[i]) == 32); // the floats
+        // 48 lit, the others dim, whatever was chosen.
+        for (std::size_t k = 0; k < ui::export_rate_count; ++k) {
+            const auto choice = static_cast<ExportRateChoice>(k);
+            CHECK(ui::export_effective_rate(opus[i], choice) == ExportRateChoice::r48000);
+            CHECK(ui::export_rate_reason(opus[i], choice) == (choice == ExportRateChoice::r48000 ? "" : "ONLY 48"));
+        }
+    }
+    for (std::size_t f = 0; f < 6; ++f) {
+        const auto format = static_cast<ExportFormatChoice>(f);
+        CHECK_FALSE(ui::export_is_opus(format));
+        CHECK(ui::export_opus_kbps(format) == 0);
+        CHECK(ui::export_is_lossy(format) == (format == ExportFormatChoice::mp3_320));
+    }
+
+    // The line, with the writer's own rate.
+    ExportChoices c;
+    c.format = ExportFormatChoice::opus192;
+    const auto line = [&](double set_rate) {
+        const platform::ExportFormat f{platform::ExportType::opus, platform::ExportDepth::float32,
+                                       ui::export_rate_hz(ui::export_effective_rate(c.format, c.rate)),
+                                       ui::export_opus_kbps(c.format)};
+        return ui::export_rate_note(c, set_rate, platform::export_rate(f, set_rate));
+    };
+    CHECK(line(44100.0) == "OPUS AT 48 KHZ (SET IS 44.1)");
+    CHECK(line(96000.0) == "OPUS AT 48 KHZ (SET IS 96)");
+    CHECK(line(48000.0).empty());
+    CHECK(line(0.0).empty());
+    c.rate = ExportRateChoice::r44100; // dim, 48 lit: nothing more to say
+    CHECK(line(96000.0).empty());
+
+    // No add-up promise for the stems.
+    CHECK(ui::export_stems_note(true, true, true, ui::export_is_lossy(c.format)).empty());
+
+    // The size: the bit rate over the length, the same from any set rate, with ~.
+    for (std::size_t i = 0; i < opus.size(); ++i) {
+        const platform::ExportFormat f{platform::ExportType::opus, platform::ExportDepth::float32, 48000.0, kbps[i]};
+        const auto minute = platform::estimate_export_bytes(60.0, 2, f, 44100.0, 0);
+        CHECK(minute == platform::estimate_export_bytes(60.0, 2, f, 96000.0, 0));
+        CHECK(std::abs(static_cast<double>(minute) - 60.0 * kbps[i] * 125.0) < 6000.0);
+    }
+    const platform::ExportFormat opus128{platform::ExportType::opus, platform::ExportDepth::float32, 48000.0, 128};
+    CHECK(ui::export_size_text(platform::estimate_export_bytes(60.0, 2, opus128, 48000.0, 0), true) == "~943 KB");
+
+    // Remembered, with the rate that was chosen; an older file still reads.
+    for (const auto format : opus) {
+        c.format = format;
+        c.rate = ExportRateChoice::r96000;
+        CHECK(ui::parse_export_choices(ui::export_choices_text(c)) == c);
+    }
+    CHECK(ui::export_choices_text(c).find("format=opus256\nrate=96000\n") != std::string::npos);
+    CHECK(ui::parse_export_choices("format=opus128\n").format == ExportFormatChoice::opus128);
+    CHECK(ui::parse_export_choices("format=opus192\n").format == ExportFormatChoice::opus192);
+    CHECK(ui::parse_export_choices("format=mp3_320\nrate=96000\n").format == ExportFormatChoice::mp3_320);
+    CHECK(ui::parse_export_choices("format=flac24\n").format == ExportFormatChoice::flac24);
+    CHECK(ui::parse_export_choices("format=opus\n").format == ExportFormatChoice::wav24); // unknown: the default
+
+    // The panel at 1280x800 (1096 px wide): the nine formats on their own
+    // line, the rate, STEMS and NORMALIZE under them, then the tail and RENDER,
+    // then the folder; touch sizes, nothing off the panel or overlapping.
     const auto l = ui::layout_export_panel(1096);
-    CHECK(l.format.back().w >= 88);
-    CHECK(l.rate_label.x >= l.format.back().right());
-    CHECK(l.rate.back().right() <= 1096 - ui::export_panel::pad);
+    const int right = 1096 - ui::export_panel::pad;
+    CHECK(l.format.back().w >= 96);
+    CHECK(l.format.back().right() <= right);
+    CHECK(l.rate_label.y > l.format_label.y);
+    CHECK(l.rate.front().y == l.rate_label.y);
+    CHECK(l.stems.y == l.rate_label.y);
+    CHECK(l.stems.x > l.rate.back().right());
+    CHECK(l.normalize.right() <= right);
+    CHECK(l.tail_label.y > l.rate_label.y);
+    CHECK(l.tail.back().right() < l.render.x);
+    CHECK(l.render.y == l.tail_label.y);
+    CHECK(l.render.bottom() == l.folder.bottom());
+    CHECK(l.folder_label.y > l.tail_label.y);
+    CHECK(l.render.bottom() + ui::export_panel::pad == ui::export_panel::height);
 }
 
 TEST_CASE("export panel: the settings file round trip; the defaults; bad lines ignored", "[ui][export]")
@@ -495,6 +588,28 @@ TEST_CASE("export job: a small set end to end, the stems without the silent trac
             const auto bytes = std::filesystem::file_size(f);
             CHECK(bytes > 80000); // 40,000 bytes a second
             CHECK(bytes < 84000);
+        }
+    }
+
+    // Opus (issue #383): the same, as .opus files at 48 kHz.
+    {
+        const auto folder = root / "opus" / "exports";
+        auto spec = spec_for(set, folder, true);
+        spec.write.format = {platform::ExportType::opus, platform::ExportDepth::float32, 0.0, 128};
+        spec.write.normalize = true;
+        app::ExportJob job(std::move(spec));
+        job.start();
+        REQUIRE(wait_for([&] { return job.finished(); }, 60.0));
+        const auto& o = job.outcome();
+        REQUIRE(o.status == app::ExportOutcome::Status::done);
+        CHECK(o.silent == 14);
+        CHECK(o.seconds == 2.0);
+        CHECK(names_in(folder) == std::vector<std::string>{"TEST SET 2026-11-26 1430", "TEST SET 2026-11-26 1430.opus"});
+        CHECK(names_in(o.stems_folder) == std::vector<std::string>{"01 KICK.opus", "02 SINE.opus", "MASTER.opus"});
+        for (const auto& f : o.files) {
+            const auto bytes = std::filesystem::file_size(f);
+            CHECK(bytes > 2000); // VBR: a bare sine takes more than 16,000 bytes a second
+            CHECK(bytes < 100000);
         }
     }
 

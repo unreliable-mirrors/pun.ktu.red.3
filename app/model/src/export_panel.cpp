@@ -18,14 +18,15 @@ namespace {
 
 constexpr std::array<std::string_view, export_range_count> range_words{"SONG", "FROM SEL", "STEP", "SCENE"};
 constexpr std::array<std::string_view, export_format_count> format_words{"WAV 16", "WAV 24", "WAV 32F", "FLAC 16",
-                                                                         "FLAC 24", "MP3 320"};
+                                                                         "FLAC 24", "MP3 320", "OPUS 128", "OPUS 192",
+                                                                         "OPUS 256"};
 constexpr std::array<std::string_view, export_rate_count> rate_words{"SET", "44.1", "48", "96"};
 constexpr std::array<std::string_view, export_tail_count> tail_words{"OFF", "2 S", "4 S", "UNTIL SILENCE"};
 
 // The settings file's values.
 constexpr std::array<std::string_view, export_range_count> range_keys{"song", "from_sel", "step", "scene"};
 constexpr std::array<std::string_view, export_format_count> format_keys{"wav16", "wav24", "wav32f", "flac16", "flac24",
-                                                                        "mp3_320"};
+                                                                        "mp3_320", "opus128", "opus192", "opus256"};
 constexpr std::array<std::string_view, export_rate_count> rate_keys{"set", "44100", "48000", "96000"};
 constexpr std::array<std::string_view, export_tail_count> tail_keys{"off", "2", "4", "until_silence"};
 
@@ -121,6 +122,20 @@ bool export_is_flac(ExportFormatChoice c) noexcept
 
 bool export_is_mp3(ExportFormatChoice c) noexcept { return c == ExportFormatChoice::mp3_320; }
 
+bool export_is_opus(ExportFormatChoice c) noexcept { return export_opus_kbps(c) != 0; }
+
+bool export_is_lossy(ExportFormatChoice c) noexcept { return export_is_mp3(c) || export_is_opus(c); }
+
+int export_opus_kbps(ExportFormatChoice c) noexcept
+{
+    switch (c) {
+    case ExportFormatChoice::opus128: return 128;
+    case ExportFormatChoice::opus192: return 192;
+    case ExportFormatChoice::opus256: return 256;
+    default: return 0;
+    }
+}
+
 int export_format_bits(ExportFormatChoice c) noexcept
 {
     switch (c) {
@@ -129,7 +144,10 @@ int export_format_bits(ExportFormatChoice c) noexcept
     case ExportFormatChoice::wav24:
     case ExportFormatChoice::flac24: return 24;
     case ExportFormatChoice::wav32f:
-    case ExportFormatChoice::mp3_320: return 32;
+    case ExportFormatChoice::mp3_320:
+    case ExportFormatChoice::opus128:
+    case ExportFormatChoice::opus192:
+    case ExportFormatChoice::opus256: return 32;
     }
     return 24;
 }
@@ -147,17 +165,23 @@ double export_rate_hz(ExportRateChoice c) noexcept
 
 ExportRateChoice export_effective_rate(ExportFormatChoice format, ExportRateChoice rate) noexcept
 {
+    if (export_is_opus(format)) {
+        return ExportRateChoice::r48000;
+    }
     return export_is_mp3(format) && rate == ExportRateChoice::r96000 ? ExportRateChoice::r48000 : rate;
 }
 
 std::string_view export_rate_reason(ExportFormatChoice format, ExportRateChoice rate) noexcept
 {
-    return export_effective_rate(format, rate) == rate ? std::string_view{} : std::string_view("MAX 48");
+    if (export_effective_rate(format, rate) == rate) {
+        return {};
+    }
+    return export_is_opus(format) ? std::string_view("ONLY 48") : std::string_view("MAX 48");
 }
 
 std::string export_rate_note(const ExportChoices& choices, double set_rate, double out_rate)
 {
-    if (!export_is_mp3(choices.format) || choices.rate != ExportRateChoice::set || !(set_rate > 0.0) ||
+    if (!export_is_lossy(choices.format) || choices.rate != ExportRateChoice::set || !(set_rate > 0.0) ||
         std::llround(set_rate) == std::llround(out_rate)) {
         return {};
     }
@@ -166,7 +190,8 @@ std::string export_rate_note(const ExportChoices& choices, double set_rate, doub
         std::snprintf(buf, sizeof buf, "%.6g", hz / 1000.0);
         return std::string(buf);
     };
-    return "MP3 AT " + khz(out_rate) + " KHZ (SET IS " + khz(set_rate) + ")";
+    const std::string format = export_is_opus(choices.format) ? "OPUS" : "MP3";
+    return format + " AT " + khz(out_rate) + " KHZ (SET IS " + khz(set_rate) + ")";
 }
 
 double export_tail_seconds(ExportTailChoice c) noexcept
@@ -363,9 +388,9 @@ std::string export_solo_note(bool any_solo)
     return any_solo ? "SOLO ON" : "";
 }
 
-std::string export_stems_note(bool stems, bool master_comp_on, bool master_limit_on, bool mp3)
+std::string export_stems_note(bool stems, bool master_comp_on, bool master_limit_on, bool lossy)
 {
-    if (!stems || mp3 || (!master_comp_on && !master_limit_on)) {
+    if (!stems || lossy || (!master_comp_on && !master_limit_on)) {
         return {};
     }
     const char* what = master_comp_on && master_limit_on ? "COMP AND LIMIT" : (master_comp_on ? "COMP" : "LIMIT");
@@ -486,6 +511,7 @@ ExportPanelLayout layout_export_panel(int width) noexcept
     const int y2 = y1 + line_h + pad;
     const int y3 = y2 + line_h + pad;
     const int y4 = y3 + line_h + pad;
+    const int y5 = y4 + line_h + pad;
     const auto row = [&](int y, Rect& label, int label_width, int x) {
         label = Rect{x, y, label_width, line_h};
         return label.right() + gap;
@@ -510,34 +536,35 @@ ExportPanelLayout layout_export_panel(int width) noexcept
     x += group_gap - gap;
     l.info = Rect{x, y1, std::max(0, l.close.x - gap - x), line_h};
 
-    // Line 2: the format and the rate.
+    // Line 2: the formats (issue #383: nine, a line of their own).
     x = row(y2, l.format_label, label_w, pad);
     for (std::size_t i = 0; i < export_format_count; ++i) {
         l.format[i] = put(x, y2, format_w);
     }
-    x += group_gap - gap;
-    x = row(y2, l.rate_label, rate_label_w, x);
+
+    // Line 3: the rate, STEMS, NORMALIZE.
+    x = row(y3, l.rate_label, label_w, pad);
     constexpr std::array<int, export_rate_count> rate_w{80, 72, 72, 72};
     for (std::size_t i = 0; i < export_rate_count; ++i) {
-        l.rate[i] = put(x, y2, rate_w[i]);
-    }
-
-    // Line 3: the tail, STEMS, NORMALIZE; RENDER at the right of lines 3-4.
-    l.render = Rect{width - pad - render_w, y3, render_w, 2 * line_h + pad};
-    x = row(y3, l.tail_label, label_w, pad);
-    constexpr std::array<int, export_tail_count> tail_w{80, 72, 72, 184};
-    for (std::size_t i = 0; i < export_tail_count; ++i) {
-        l.tail[i] = put(x, y3, tail_w[i]);
+        l.rate[i] = put(x, y3, rate_w[i]);
     }
     x += group_gap - gap;
     l.stems = put(x, y3, stems_w);
     l.normalize = put(x, y3, normalize_w);
 
-    // Line 4: the folder, CHANGE, CANCEL (while it renders).
-    x = row(y4, l.folder_label, label_w, pad);
-    l.cancel = Rect{l.render.x - gap - cancel_w, y4, cancel_w, line_h};
-    l.change = Rect{l.cancel.x - gap - change_w, y4, change_w, line_h};
-    l.folder = Rect{x, y4, std::max(0, l.change.x - gap - x), line_h};
+    // Line 4: the tail; RENDER at the right of lines 4-5.
+    l.render = Rect{width - pad - render_w, y4, render_w, 2 * line_h + pad};
+    x = row(y4, l.tail_label, label_w, pad);
+    constexpr std::array<int, export_tail_count> tail_w{80, 72, 72, 184};
+    for (std::size_t i = 0; i < export_tail_count; ++i) {
+        l.tail[i] = put(x, y4, tail_w[i]);
+    }
+
+    // Line 5: the folder, CHANGE, CANCEL (while it renders).
+    x = row(y5, l.folder_label, label_w, pad);
+    l.cancel = Rect{l.render.x - gap - cancel_w, y5, cancel_w, line_h};
+    l.change = Rect{l.cancel.x - gap - change_w, y5, change_w, line_h};
+    l.folder = Rect{x, y5, std::max(0, l.change.x - gap - x), line_h};
     return l;
 }
 

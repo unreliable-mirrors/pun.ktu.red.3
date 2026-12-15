@@ -29,8 +29,16 @@
 // the LAME header holds the encoder's delay and padding, so a player that
 // reads it plays the render's exact length.
 //
+// Opus (issue #383, ADR 0409; libopus through libopusenc, an Ogg Opus file):
+// VBR at 128, 192 or 256 kbps (ExportFormat::kbps), complexity 10, signal
+// MUSIC. Always 48 kHz: any other rate goes through ExportResampler first,
+// never libopusenc's resampler. The floats go in without dither, clipped at
+// full scale. Vorbis comments hold TITLE, ALBUM (as MP3's tag) and ENCODER;
+// the header's pre-skip and the last page's granule position trim the
+// encoder's delay and padding, so a decoder plays the render's exact length.
+//
 // Normalize: the mix's peak (sample peak, measured after the rate
-// conversion) goes to -0.3 dBFS (MP3: -1, as decoding can raise it) over the
+// conversion) goes to -0.3 dBFS (MP3, Opus: -1, as decoding can raise it) over the
 // whole export, and every stem gets the same gain, so they still add up (MP3:
 // roughly, each file being coded apart). That needs the whole export first:
 // the first pass converts the rate and writes 32-bit float temporary files
@@ -67,13 +75,14 @@
 
 namespace pun::platform {
 
-enum class ExportType : std::uint8_t { wav, flac, mp3 };
-enum class ExportDepth : std::uint8_t { int16, int24, float32 }; // FLAC: 16 or 24; MP3 has none
+enum class ExportType : std::uint8_t { wav, flac, mp3, opus };
+enum class ExportDepth : std::uint8_t { int16, int24, float32 }; // FLAC: 16 or 24; MP3 and Opus have none
 
 struct ExportFormat {
     ExportType type = ExportType::wav;
     ExportDepth depth = ExportDepth::int24; // default: WAV 24 (ADR 0182)
     double rate = 0.0;                      // Hz; 0: the source's rate
+    int kbps = 0;                           // Opus: 128, 192 or 256 (0: 192)
 };
 
 // One stem file.
@@ -121,6 +130,7 @@ namespace export_reason {
 inline constexpr std::string_view cancelled = "CANCELLED";
 inline constexpr std::string_view bad_format = "FLAC IS 16 OR 24-BIT";
 inline constexpr std::string_view bad_rate = "BAD SAMPLE RATE";
+inline constexpr std::string_view bad_bit_rate = "BAD BIT RATE"; // Opus: not 128, 192 or 256
 inline constexpr std::string_view cant_make_folder = "CAN'T MAKE THE FOLDER";
 inline constexpr std::string_view cant_write = "CAN'T WRITE THE FILE";
 inline constexpr std::string_view cant_rename = "CAN'T RENAME THE FILE";
@@ -128,13 +138,24 @@ inline constexpr std::string_view file_exists = "THE FILE ALREADY EXISTS";
 inline constexpr std::string_view not_started = "NOT STARTED";
 } // namespace export_reason
 
-// The target peak of normalize: -0.3 dBFS, -1 dBFS for MP3.
+// The target peak of normalize: -0.3 dBFS, -1 dBFS for MP3 and Opus.
 inline constexpr double export_normalize_db = -0.3;
 inline constexpr double mp3_normalize_db = -1.0;
 [[nodiscard]] double export_normalize_target_db(ExportType type) noexcept;
 
 // MP3's one bit rate.
 inline constexpr int mp3_kbps = 320;
+
+// Opus: its bit rates, the one used for kbps 0, and its one rate.
+inline constexpr int opus_kbps[] = {128, 192, 256};
+inline constexpr int opus_default_kbps = 192;
+inline constexpr double opus_rate = 48000.0;
+// The Opus estimate's overheads: the header packets (OpusHead, OpusTags with
+// libopusenc's 512 bytes of padding) and the Ogg pages' headers.
+inline constexpr std::uint64_t opus_header_bytes = 800;
+inline constexpr double opus_page_bytes_per_second = 80.0;
+// The format's Opus bit rate: kbps, or opus_default_kbps when 0.
+[[nodiscard]] int export_opus_kbps(const ExportFormat& format) noexcept;
 
 // FLAC's size in the estimate, as a share of the PCM size: a rough figure
 // for music (lossless FLAC at level 5 typically gives 50-70%; silence and
@@ -144,17 +165,20 @@ inline constexpr double flac_size_ratio = 0.6;
 // kept for an RF64 upgrade, fmt, data).
 inline constexpr std::uint64_t wav_header_bytes = 104;
 
-// ".wav", ".flac" or ".mp3".
+// ".wav", ".flac", ".mp3" or ".opus".
 [[nodiscard]] std::string_view export_extension(ExportType type);
 [[nodiscard]] int export_bits(ExportDepth depth);
 // The output's rate: the format's, or the source's when 0. MP3 goes out at
-// 44.1 kHz for 44.1 and its multiples (88.2, 176.4), at 48 for the rest.
+// 44.1 kHz for 44.1 and its multiples (88.2, 176.4), at 48 for the rest;
+// Opus always at 48.
 [[nodiscard]] double export_rate(const ExportFormat& format, double source_rate);
 
 // The files' size in bytes: `seconds` of audio at the output rate, the mix
 // plus `stems` stem files. WAV is exact (header and samples); FLAC is
 // flac_size_ratio of the PCM size; MP3 is exact to within a frame (40,000
-// bytes a second, and LAME's header and padding), its small tag left out.
+// bytes a second, and LAME's header and padding), its small tag left out;
+// Opus is the bit rate times the length and the headers (VBR: an estimate,
+// real files differ by a few per cent).
 [[nodiscard]] std::uint64_t estimate_export_bytes(double seconds, int channels, const ExportFormat& format,
                                                   double source_rate, int stems);
 

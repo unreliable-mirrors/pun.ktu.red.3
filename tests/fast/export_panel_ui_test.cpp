@@ -206,6 +206,31 @@ TEST_CASE("export panel ui: EXPORT opens it, the choices, CHANGE, RENDER's progr
           panel.choices());
     tap(*panel.button("format1"));
     CHECK_FALSE(panel.button("rate3")->unavailable());
+    // OPUS 128 / 192 / 256 (issue #383): 48 lit, the others dim; the choice
+    // (here 44.1) is kept for the others; the size is an estimate.
+    tap(*panel.button("rate1"));
+    for (const int i : {6, 7, 8}) {
+        const auto key = "format" + std::to_string(i);
+        tap(*panel.button(key));
+        CHECK(panel.button(key)->selected());
+        CHECK(static_cast<int>(panel.choices().format) == i);
+        CHECK(panel.button("rate2")->selected());
+        CHECK_FALSE(panel.button("rate2")->unavailable());
+        for (const char* dim : {"rate0", "rate1", "rate3"}) {
+            CHECK(panel.button(dim)->unavailable());
+            CHECK_FALSE(panel.button(dim)->selected());
+        }
+        CHECK(panel.info_text().contains(juce::CharPointer_UTF8("\xc2\xb7 ~")));
+        tap(*panel.button("rate3")); // dim: nothing happens
+        CHECK(panel.choices().rate == pun::ui::ExportRateChoice::r44100);
+    }
+    CHECK(panel.choices().format == pun::ui::ExportFormatChoice::opus256);
+    CHECK(pun::ui::parse_export_choices(juce::File(settings.wstring().c_str()).loadFileAsString().toStdString()) ==
+          panel.choices());
+    tap(*panel.button("format1"));
+    CHECK(panel.button("rate1")->selected());
+    CHECK_FALSE(panel.button("rate1")->unavailable());
+    tap(*panel.button("rate0"));
 
     // Back to WAV 24 without stems, no tail (a short render).
     tap(*panel.button("format1"));
@@ -302,4 +327,8 @@ TEST_CASE("export panel ui: with MP3, a line says when the set's rate is brought
     CHECK(panel.note_text() == "MP3 AT 48 KHZ (SET IS 96)");
     panel.button("rate1")->on_tap();
     CHECK(panel.note_text().isEmpty()); // 44.1 was asked for
+    // Opus (issue #383): always 48.
+    panel.button("rate0")->on_tap();
+    panel.button("format7")->on_tap();
+    CHECK(panel.note_text() == "OPUS AT 48 KHZ (SET IS 96)");
 }

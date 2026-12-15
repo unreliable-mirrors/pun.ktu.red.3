@@ -58,9 +58,11 @@ std::string path_utf8(const std::filesystem::path& p)
 platform::ExportFormat platform_format(const ui::ExportChoices& c)
 {
     platform::ExportFormat f;
-    f.type = ui::export_is_mp3(c.format)    ? platform::ExportType::mp3
+    f.type = ui::export_is_opus(c.format)   ? platform::ExportType::opus
+             : ui::export_is_mp3(c.format)  ? platform::ExportType::mp3
              : ui::export_is_flac(c.format) ? platform::ExportType::flac
                                             : platform::ExportType::wav;
+    f.kbps = ui::export_opus_kbps(c.format); // Opus only; 0 for the others
     switch (ui::export_format_bits(c.format)) {
     case 16: f.depth = platform::ExportDepth::int16; break;
     case 32: f.depth = platform::ExportDepth::float32; break;
@@ -532,7 +534,8 @@ void ExportPanel::refresh(bool force)
     const int stems = choices_.stems ? static_cast<int>(hooks_.track_count ? hooks_.track_count() : 0) + 1 : 0; // and MASTER
     const auto bytes = platform::estimate_export_bytes(ui::export_estimate_seconds(music, choices_.tail), 2,
                                                        platform_format(choices_), master.sample_rate, stems);
-    const bool approx = ui::export_is_flac(choices_.format) || choices_.tail == ui::ExportTailChoice::until_silence;
+    const bool approx = ui::export_is_flac(choices_.format) || ui::export_is_opus(choices_.format) ||
+                        choices_.tail == ui::ExportTailChoice::until_silence;
     info_ = "LENGTH " + str(ui::export_length_text(music, choices_.tail)) + utf8(" \xc2\xb7 ") +
             str(ui::export_size_text(bytes, approx));
     if (choices_.stems) {
@@ -542,7 +545,7 @@ void ExportPanel::refresh(bool force)
         info_ << utf8(" \xc2\xb7 ") << str(solo); // the render is the set as captured, solo included (0203)
     }
     note_ = str(ui::export_stems_note(choices_.stems, master.comp.on, master.limit.on,
-                                      ui::export_is_mp3(choices_.format)));
+                                      ui::export_is_lossy(choices_.format)));
     if (note_.isEmpty()) {
         note_ = str(ui::export_rate_note(choices_, master.sample_rate,
                                          platform::export_rate(platform_format(choices_), master.sample_rate)));

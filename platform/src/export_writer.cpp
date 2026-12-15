@@ -4,6 +4,7 @@
 #include <pun/platform/export_writer.hpp>
 
 #include "mp3_encoder.hpp"
+#include "opus_encoder.hpp"
 
 #include <pun/platform/app_folders.hpp>
 #include <pun/platform/export_resampler.hpp>
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <system_error>
 #include <utility>
 
@@ -99,7 +101,8 @@ private:
     juce::FileOutputStream& to_;
 };
 
-// A final file being written (WAV or FLAC through JUCE, MP3 through LAME).
+// A final file being written (WAV or FLAC through JUCE, MP3 through LAME, Opus
+// through libopusenc).
 class FinalFile {
 public:
     bool open(const fs::path& path, const ExportFormat& format, double rate, const std::string& title,
@@ -114,6 +117,10 @@ public:
         if (format.type == ExportType::mp3) {
             mp3_ = std::make_unique<Mp3Encoder>();
             return mp3_->open(*file_, rate, title, album);
+        }
+        if (format.type == ExportType::opus) {
+            opus_ = std::make_unique<OpusFileEncoder>();
+            return opus_->open(*file_, rate, export_opus_kbps(format), title, album);
         }
         std::unique_ptr<juce::OutputStream> stream = std::make_unique<Forwarding>(*file_);
         auto options = juce::AudioFormatWriterOptions{}
@@ -132,10 +139,10 @@ public:
         return writer_ != nullptr;
     }
 
-    // `frames` frames times `gain`, quantised (16-bit: with dither; MP3: not).
+    // `frames` frames times `gain`, quantised (16-bit: with dither; MP3, Opus: not).
     bool write(const float* left, const float* right, std::size_t frames, float gain, Dither& dither)
     {
-        if (writer_ == nullptr && mp3_ == nullptr) {
+        if (writer_ == nullptr && mp3_ == nullptr && opus_ == nullptr) {
             return false;
         }
         const float* in[2] = {left, right};
@@ -150,6 +157,8 @@ public:
             bool ok = false;
             if (mp3_ != nullptr) {
                 ok = mp3_->write(floats_[0].data(), floats_[1].data(), n);
+            } else if (opus_ != nullptr) {
+                ok = opus_->write(floats_[0].data(), floats_[1].data(), n);
             } else if (is_float_) {
                 const float* chans[3] = {floats_[0].data(), floats_[1].data(), nullptr};
                 ok = writer_->writeFromFloatArrays(chans, channel_count, static_cast<int>(n));
@@ -179,8 +188,9 @@ public:
         if (file_ == nullptr) {
             return false;
         }
-        const bool encoded = mp3_ == nullptr || mp3_->finish();
+        const bool encoded = (mp3_ == nullptr || mp3_->finish()) && (opus_ == nullptr || opus_->finish());
         mp3_.reset();
+        opus_.reset();
         writer_.reset();
         file_->flush();
         const bool ok = encoded && file_->getStatus().wasOk();
@@ -191,6 +201,7 @@ public:
     void abandon()
     {
         mp3_.reset();
+        opus_.reset();
         writer_.reset();
         file_.reset();
     }
@@ -199,6 +210,7 @@ private:
     std::unique_ptr<juce::FileOutputStream> file_;
     std::unique_ptr<juce::AudioFormatWriter> writer_;
     std::unique_ptr<Mp3Encoder> mp3_; // MP3: instead of writer_
+    std::unique_ptr<OpusFileEncoder> opus_; // Opus: instead of writer_
     std::array<std::vector<float>, 2> floats_;
     std::array<std::vector<int>, 2> ints_;
     int bits_ = 24;
@@ -246,8 +258,8 @@ struct ExportWriter::Output {
     fs::path final_path; // the finished file
     fs::path tmp_path;   // the final format, until the rename
     fs::path raw_path;   // the first pass's floats (two passes)
-    std::string title;   // MP3's tag: the set's name, or a stem's track
-    std::string album;   // MP3's tag: for a stem, the set's name
+    std::string title;   // MP3 and Opus tags: the set's name, or a stem's track
+    std::string album;   // MP3 and Opus tags: for a stem, the set's name
     std::unique_ptr<ExportResampler> resampler;
     FinalFile file;
     std::ofstream raw;
@@ -270,6 +282,7 @@ std::string_view export_extension(ExportType type)
     switch (type) {
     case ExportType::flac: return ".flac";
     case ExportType::mp3: return ".mp3";
+    case ExportType::opus: return ".opus";
     case ExportType::wav: break;
     }
     return ".wav";
@@ -277,7 +290,7 @@ std::string_view export_extension(ExportType type)
 
 double export_normalize_target_db(ExportType type) noexcept
 {
-    return type == ExportType::mp3 ? mp3_normalize_db : export_normalize_db;
+    return type == ExportType::mp3 || type == ExportType::opus ? mp3_normalize_db : export_normalize_db;
 }
 
 int export_bits(ExportDepth depth)
@@ -290,8 +303,16 @@ int export_bits(ExportDepth depth)
     return 24;
 }
 
+int export_opus_kbps(const ExportFormat& format) noexcept
+{
+    return format.kbps == 0 ? opus_default_kbps : format.kbps;
+}
+
 double export_rate(const ExportFormat& format, double source_rate)
 {
+    if (format.type == ExportType::opus) {
+        return opus_rate;
+    }
     const double rate = format.rate > 0.0 ? format.rate : source_rate;
     if (format.type != ExportType::mp3 || !(rate > 0.0) || rate > 768000.0) {
         return rate;
@@ -310,7 +331,15 @@ std::uint64_t estimate_export_bytes(double seconds, int channels, const ExportFo
     const std::uint64_t pcm = frames * static_cast<std::uint64_t>(channels) *
                               static_cast<std::uint64_t>(export_bits(format.depth) / 8);
     std::uint64_t per_file = 0;
-    if (format.type == ExportType::mp3) {
+    if (format.type == ExportType::opus) {
+        // The bit rate over the length (VBR: the encoder's average), the
+        // Ogg pages' headers (about one page a second) and the two header
+        // packets with libopusenc's comment padding.
+        const double audio = static_cast<double>(frames) / std::round(rate);
+        per_file = static_cast<std::uint64_t>(
+            std::llround(audio * (export_opus_kbps(format) * 1000.0 / 8.0 + opus_page_bytes_per_second)) +
+            opus_header_bytes);
+    } else if (format.type == ExportType::mp3) {
         // LAME's header frame, then the audio with the encoder's delay (576)
         // and at least as much padding, in whole frames of 1152.
         const std::uint64_t count = 1 + (frames + 2 * 576 + 1151) / 1152;
@@ -440,8 +469,12 @@ ExportResult ExportWriter::begin()
     if (flac && settings_.format.depth == ExportDepth::float32) {
         return fail(export_reason::bad_format);
     }
+    if (settings_.format.type == ExportType::opus &&
+        std::find(std::begin(opus_kbps), std::end(opus_kbps), export_opus_kbps(settings_.format)) == std::end(opus_kbps)) {
+        return fail(export_reason::bad_bit_rate);
+    }
     const double out_rate = output_rate();
-    if (!(settings_.source_rate > 0.0) || !(out_rate > 0.0) || out_rate > 768000.0) {
+    if (!(settings_.source_rate > 0.0) || settings_.source_rate > 768000.0 || !(out_rate > 0.0) || out_rate > 768000.0) {
         return fail(export_reason::bad_rate);
     }
 

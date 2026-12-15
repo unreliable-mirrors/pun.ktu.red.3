@@ -119,6 +119,34 @@ if(PUN_BUILD_APP)
     FetchContent_MakeAvailable(lame)
 endif()
 
+# Opus (BSD-3-Clause): EXPORT's OPUS 128 / 192 / 256 (issue #383, ADR 0409).
+# libopus 1.5.2 (the codec), libopusenc 0.2.1 (its Ogg Opus file writer) and
+# libogg 1.3.6 (Ogg pages; only the tests' decoder reads them). The release
+# archives from Xiph.Org; the hashes are the ones in their SHA256SUMS. Their
+# own builds aren't used: platform/opus/CMakeLists.txt compiles the library
+# sources alone (no programs, docs, DNN or SIMD extras).
+if(PUN_BUILD_APP)
+    FetchContent_Declare(opus
+        URL https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+        URL_HASH SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR not-its-cmake
+        SYSTEM)
+    FetchContent_Declare(libopusenc
+        URL https://downloads.xiph.org/releases/opus/libopusenc-0.2.1.tar.gz
+        URL_HASH SHA256=8298db61a8d3d63e41c1a80705baa8ce9ff3f50452ea7ec1c19a564fe106cbb9
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR not-its-cmake
+        SYSTEM)
+    FetchContent_Declare(libogg
+        URL https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.gz
+        URL_HASH SHA256=83e6704730683d004d20e21b8f7f55dcb3383cdf84c0daedf30bde175f774638
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR not-its-cmake
+        SYSTEM)
+    FetchContent_MakeAvailable(opus libopusenc libogg)
+endif()
+
 # Signalsmith Stretch (MIT): the pitch shifter (ADR 0002, 0024, 0027; issue
 # #9), for the pitch cache's renders and the live shifters. Header-only; the
 # engine uses it in one source file (engine/src/pitch_shifter.cpp). It needs
