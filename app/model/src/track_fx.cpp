@@ -1232,6 +1232,10 @@ std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::si
         default: return fixed(v, 0) + "%";
         }
     }
+    if (slot.type == EffectType::distortion && (key == "drive" || key == "out")) { // issue #369: "+18.0 DB", "-6.0 DB"
+        const auto spec = track_fx_ctl_value_spec(slot, ctl);
+        return signed_fixed(std::clamp(value, spec.min, spec.max), 1) + " DB";
+    }
     if (key == "lowpass" || key == "highpass") {
         return lofi_band_text(key == "lowpass", value / 100.0f);
     }

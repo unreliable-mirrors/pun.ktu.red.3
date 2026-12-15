@@ -282,6 +282,12 @@ TEST_CASE("track fx: each effect's controls show and write its parameters", "[ui
     CHECK(pun::ui::track_fx_ctl_state(dist, ctl(EffectType::distortion, "autogain")).index == 1); // on by default (0060)
     CHECK(pun::ui::track_fx_set_value(dist, ctl(EffectType::distortion, "drive"), 99.0f) ==
           pun::ui::TfxWrites{{DistortionEffect::drive, 48.0f}}); // clamped
+    // Drive and Out in dB, signed (issue #369); a narrow tile drops the DB.
+    CHECK(pun::ui::track_fx_value_text(dist, ctl(EffectType::distortion, "drive"), 18.0f, 48000.0) == std::string("+18.0 DB"));
+    CHECK(pun::ui::track_fx_value_text(dist, ctl(EffectType::distortion, "drive"), 0.0f, 48000.0) == std::string("+0.0 DB"));
+    CHECK(pun::ui::track_fx_value_text(dist, ctl(EffectType::distortion, "out"), -6.0f, 48000.0) == std::string("-6.0 DB"));
+    CHECK(pun::ui::track_fx_value_text(dist, ctl(EffectType::distortion, "out"), 40.0f, 48000.0) == std::string("+12.0 DB"));
+    CHECK(pun::ui::fit_tile_text("+18.0 DB", 44) == "+18.0");
 
     // BITCRUSHER: whole bits; the rate at the engine's sample rate.
     auto crush = slot(EffectType::bitcrusher);
@@ -640,7 +646,9 @@ TEST_CASE("track fx: the edit strip says where things go; a tap on a head swaps 
     // A learned control's value on its peek head.
     auto dist = slot(EffectType::distortion);
     dist.params.values[DistortionEffect::drive] = 18.0f;
-    CHECK(pun::ui::track_fx_flash_text(dist, ctl(EffectType::distortion, "drive"), 48000.0).starts_with("DRIVE "));
+    CHECK(pun::ui::track_fx_flash_text(dist, ctl(EffectType::distortion, "drive"), 48000.0) == "DRIVE +18.0 DB"); // issue #369
+    dist.params.values[DistortionEffect::output] = -6.0f;
+    CHECK(pun::ui::track_fx_flash_text(dist, ctl(EffectType::distortion, "out"), 48000.0) == "OUT -6.0 DB");
     dist.params.values[DistortionEffect::type] = 1.0f;
     CHECK(pun::ui::track_fx_flash_text(dist, ctl(EffectType::distortion, "type"), 48000.0) == "TYPE HARD");
 }
