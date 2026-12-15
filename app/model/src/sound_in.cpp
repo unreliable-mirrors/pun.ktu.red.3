@@ -337,7 +337,7 @@ std::vector<ChecklistStep> checklist(const SoundInTrack& s, const TrackView& tra
         if (l.converted) {
             steps.push_back({StepMark::done, "CONVERTED FROM " + fixed(l.file_rate / 1000.0, 1) + " KHZ"});
         }
-        steps.push_back({StepMark::done, "SHAPED: SECONDS, ZERO-X"});
+        steps.push_back({StepMark::done, "SHAPED: SPEED X1, SNAP 1/16"}); // ADR 0149
         break;
     }
     }

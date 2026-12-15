@@ -751,6 +751,11 @@ TEST_CASE("sound in: a file, a broken file and a RECENT SOUNDS pick load end to 
     const auto steps = pun::ui::checklist(si.track(1), model.state().tracks[1]);
     CHECK(steps[0].text == "READ WAV 32-BIT, 1.00 S");
     CHECK(steps[1].text == "CONVERTED FROM 44.1 KHZ");
+    // A file loads at SPEED 1x with a 1/16 snap (ADR 0149), and the line says so.
+    CHECK(steps[2].text == "SHAPED: SPEED X1, SNAP 1/16");
+    REQUIRE(engine.track_zone(1).has_value());
+    CHECK(engine.track_zone(1)->shape.mode == pun::engine::TimeMode::speed);
+    CHECK(engine.track_zone(1)->shape.speed == 1.0);
     // The shaper and the analyser are manual here (their threads are off).
     while (engine.render_shape_next(1, pun::engine::SoundSlot::a) || engine.analyze_key_next(1, pun::engine::SoundSlot::a)) {
     }
