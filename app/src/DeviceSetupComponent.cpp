@@ -955,10 +955,14 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     for (const int bars : {1, 2, 4, 8}) {
         add_last_bars_.addItem("NEW: " + juce::String(bars) + (bars == 1 ? " BAR" : " BARS"), bars);
     }
-    add_last_bars_.setSelectedId(2, juce::dontSendNotification);
+    // The set's length (issue #372): the CLIP BAR's picker sets the same one.
+    add_last_bars_.setSelectedId(static_cast<int>(engine_.add_last_bars()), juce::dontSendNotification);
+    add_last_bars_.onChange = [this] {
+        engine_.set_add_last_bars(static_cast<std::uint32_t>(std::max(1, add_last_bars_.getSelectedId())));
+    };
     add_last_.onClick = [this] {
         engine::AddLastOptions options;
-        options.new_bars = static_cast<std::uint32_t>(std::max(1, add_last_bars_.getSelectedId()));
+        options.new_bars = engine_.add_last_bars();
         const engine::AddLastResult r = engine_.add_last(instrument_, options);
         if (r.clip == engine::no_clip) {
             add_last_last_ = "nothing played";
@@ -990,7 +994,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         engine::RecordOptions options;
         options.mode = rec_mode_.getSelectedId() == 2 ? engine::RecordMode::replace : engine::RecordMode::overdub;
         options.quantize = rec_quantize_.getToggleState();
-        options.new_bars = static_cast<std::uint32_t>(std::max(1, add_last_bars_.getSelectedId()));
+        options.new_bars = engine_.add_last_bars();
         (void)engine_.press_rec(instrument_, options);
     };
     addAndMakeVisible(step_grid_); // issue #37
@@ -1692,6 +1696,10 @@ void DeviceSetupComponent::timerCallback()
     // an opened set change it too (issue #371); follow the engine.
     if (const int q = static_cast<int>(engine_.launch_quantize()); launch_quantize_.getSelectedId() != q) {
         launch_quantize_.setSelectedId(q, juce::dontSendNotification);
+    }
+    // + ADD LAST's length follows the set's (the CLIP BAR's picker, a set opened; issue #372).
+    if (add_last_bars_.getSelectedId() != static_cast<int>(engine_.add_last_bars()) && !add_last_bars_.isPopupActive()) {
+        add_last_bars_.setSelectedId(static_cast<int>(engine_.add_last_bars()), juce::dontSendNotification);
     }
     if (chord_capture_.getToggleState()) { // issue #56: armed until a chord is taken (shape turns CUSTOM)
         update_chord_controls();

@@ -504,6 +504,10 @@ public:
     // + ADD LAST on the selected track; a clip it makes is launched there
     // (at the project's quantize).
     engine::AddLastResult add_last();
+    // + ADD LAST's length for a new clip (issue #372, ADR 0404): the set's,
+    // kept by the engine (1, 2, 4 or 8 bars; a change marks the set changed).
+    [[nodiscard]] std::uint32_t add_last_bars() const noexcept { return engine_.add_last_bars(); }
+    void set_add_last_bars(std::uint32_t bars) noexcept { engine_.set_add_last_bars(bars); }
     // ● REC on the selected track (options for the press that arms).
     bool press_rec(const engine::RecordOptions& options);
     // The shown clip launched on the selected track at its quantize (0065),

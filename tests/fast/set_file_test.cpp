@@ -2979,3 +2979,36 @@ TEST_CASE("A modulator's GATE and its targets round-trip through set.json; an ol
     REQUIRE(old.state.has_value());
     CHECK(old.state->modulators == expected);
 }
+
+TEST_CASE("+ ADD LAST's length round-trips through a set file; an older set reads 2 bars (issue #372)", "[sets][file]")
+{
+    TempDir t;
+    for (const std::uint32_t bars : pun::engine::add_last_lengths) {
+        SetState s;
+        s.transport.add_last_bars = bars;
+        const fs::path path = t.dir / ("len" + std::to_string(bars) + ".punk3");
+        REQUIRE(SetFile::write(path, s).ok);
+        const auto read = SetFile::read(path);
+        REQUIRE(read.state.has_value());
+        CHECK(read.state->transport.add_last_bars == bars);
+        CHECK(*read.state == s);
+        const std::string text = entry_text(path, "set.json");
+        const juce::var json = juce::JSON::parse(juce::String::fromUTF8(text.c_str()));
+        CHECK(static_cast<int>(json["transport"]["add_last_bars"]) == static_cast<int>(bars));
+    }
+
+    // An older set has no add_last_bars: 2 bars.
+    const auto old = SetFile::from_json(
+        R"({ "format": 2, "transport": { "tempo_bpm": 120, "beats_per_bar": 4, "beat_unit": 4, "launch_quantize": "bar" } })");
+    REQUIRE(old.state.has_value());
+    CHECK(old.state->transport.add_last_bars == 2);
+    // Not 1, 2, 4 or 8, or not a number: 2 bars.
+    for (const char* v : {"3", "0", "-4", "16", "\"four\"", "1000000000"}) {
+        const auto odd = SetFile::from_json(std::string(R"({ "format": 2, "transport": { "add_last_bars": )") + v + " } }");
+        REQUIRE(odd.state.has_value());
+        CHECK(odd.state->transport.add_last_bars == 2);
+    }
+    const auto eight = SetFile::from_json(R"({ "format": 2, "transport": { "add_last_bars": 8 } })");
+    REQUIRE(eight.state.has_value());
+    CHECK(eight.state->transport.add_last_bars == 8);
+}

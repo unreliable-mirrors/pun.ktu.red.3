@@ -3,6 +3,8 @@
 
 #include <pun/ui/clip_bar.hpp>
 
+#include <pun/engine/add_last.hpp>
+
 #include <pun/ui/controls.hpp>
 #include <pun/ui/note_name.hpp>
 #include <pun/ui/view_state.hpp>
@@ -193,6 +195,7 @@ ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells,
         l.height_tile = {width - pad - 72, pad, 72, inner};
         l.add_last = {l.height_tile.x - tile_gap - 120, pad, 120, inner};
         l.rec = {l.add_last.x - tile_gap - 88, pad, 88, inner};
+        l.add_last_len = {l.rec.x, pad, l.add_last.right() - l.rec.x, inner}; // issue #372
         l.hum = {l.rec.x - tile_gap - 72, pad, 72, inner};
         const int ox = l.name.right() + gap;
         l.overview = {ox, pad, std::max(0, l.hum.x - gap - ox), inner};
@@ -255,6 +258,7 @@ ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells,
     y -= tile_gap;
     l.rec = {rx, y0, rhalf, std::max(min_target_px, y - y0)};
     l.add_last = {rx + rhalf + tile_gap, y0, right - rhalf - tile_gap, l.rec.h};
+    l.add_last_len = {rx, y0, right, l.rec.h}; // issue #372
 
     // The grid.
     const int gx = x0 + left + gap;
@@ -821,6 +825,79 @@ void ClipBarUi::update(double now_ms) noexcept
         armed_by_press_ = true;
         held_.reset();
     }
+    if (add_last_held_ && now_ms - *add_last_held_ >= add_last_hold_ms) {
+        add_last_open_ = true; // issue #372
+        add_last_opened_by_press_ = true;
+        add_last_held_.reset();
+    }
+}
+
+void ClipBarUi::add_last_down(double now_ms) noexcept
+{
+    add_last_held_.reset();
+    add_last_opened_by_press_ = false;
+    if (!add_last_open_) {
+        add_last_held_ = now_ms;
+    }
+}
+
+ClipBarUi::AddLastTap ClipBarUi::add_last_up(bool tap) noexcept
+{
+    const bool opened_now = add_last_opened_by_press_;
+    add_last_held_.reset();
+    add_last_opened_by_press_ = false;
+    if (opened_now || add_last_open_ || !tap) {
+        return AddLastTap::none;
+    }
+    return AddLastTap::add;
+}
+
+std::optional<std::uint32_t> ClipBarUi::add_last_pick(bool tap, std::optional<std::uint32_t> bars) noexcept
+{
+    const bool opened_now = add_last_opened_by_press_;
+    add_last_held_.reset();
+    add_last_opened_by_press_ = false;
+    if (!add_last_open_ || opened_now || !tap || !bars) {
+        return std::nullopt;
+    }
+    add_last_open_ = false;
+    return bars;
+}
+
+Rect add_last_length_cell(const Rect& area, std::size_t i) noexcept
+{
+    using clip_bar::tile_gap;
+    const int n = static_cast<int>(engine::add_last_lengths.size());
+    const int k = static_cast<int>(std::min(i, engine::add_last_lengths.size() - 1));
+    const int x0 = area.x + (area.w + tile_gap) * k / n;
+    const int x1 = area.x + (area.w + tile_gap) * (k + 1) / n - tile_gap;
+    return {x0, area.y, std::max(0, x1 - x0), area.h};
+}
+
+std::optional<std::uint32_t> add_last_length_at(const Rect& area, int x, int y) noexcept
+{
+    for (std::size_t i = 0; i < engine::add_last_lengths.size(); ++i) {
+        const Rect r = add_last_length_cell(area, i);
+        if (x >= r.x && x < r.right() && y >= r.y && y < r.bottom()) {
+            return engine::add_last_lengths[i];
+        }
+    }
+    return std::nullopt;
+}
+
+std::string add_last_line(bool has_clip, std::uint32_t new_bars, std::size_t heard)
+{
+    if (!has_clip) {
+        std::string s = "NEW " + std::to_string(new_bars) + (new_bars == 1 ? " BAR" : " BARS");
+        if (heard > 0) {
+            s += " \xc2\xb7 " + std::to_string(heard) + " HEARD";
+        }
+        return s;
+    }
+    if (heard > 0) {
+        return std::to_string(heard) + (heard == 1 ? " NOTE HEARD" : " NOTES HEARD");
+    }
+    return "PLAY SOMETHING FIRST";
 }
 
 void ClipBarUi::label_down(std::uint8_t pitch, bool plus, double now_ms) noexcept
@@ -1094,6 +1171,8 @@ std::optional<ClipBarDemo> parse_clip_bar_demo(std::string_view name)
     } else if (name == "veldrag-lane") {
         d.vel_drag = true;
         d.vel_drag_lane = true;
+    } else if (name == "addlastlen") { // issue #372
+        d.add_last_len = true;
     } else if (name == "clearrow") { // issue #370
         d.clear_row = true;
     } else if (name.starts_with("text")) { // issue #354

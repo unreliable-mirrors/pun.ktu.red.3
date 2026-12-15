@@ -62,6 +62,7 @@ public:
         name, info, share, launch_q, hum, new_clip, keep, recent, header, ruler, rec, add_last, undo_line, mode, input_q,
         undo, redo, lane_toggle, height, overview,
         text, text_line, // issue #354
+        add_last_len, // + ADD LAST's length picker (issue #372)
         grid, lane, // the rows and the lane: one part each, painting their elements
         label, cell, lane_label, lane_cell, hint // elements of grid and lane (not parts)
     };
@@ -239,6 +240,9 @@ private:
     void message(const juce::String& text, bool error = false);
     void rec_press();
     void add_last_press();
+    // Issue #372: the length picker shown as the model has it (open or not).
+    void sync_add_last_picker();
+    ClipPart* add_last_len_ = nullptr;
     void keep_clip();
     void load_recent(std::size_t row);
     void poll_library();
@@ -364,7 +368,8 @@ private:
     std::size_t laid_cells_ = 0;
     bool laid_lane_ = true;
     // Issue #370 (ADR 0404): a press anywhere but on the armed label
-    // disarms CLEAR ROW? (a global mouse listener; last, so it goes first).
+    // disarms CLEAR ROW? (a global mouse listener; last, so it goes first);
+    // one anywhere but on + ADD LAST's open length picker closes it (#372).
     void press_anywhere(const juce::MouseEvent& e);
     struct OutsidePress;
     std::unique_ptr<OutsidePress> outside_;

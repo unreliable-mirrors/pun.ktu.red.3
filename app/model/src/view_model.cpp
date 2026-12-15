@@ -1881,7 +1881,9 @@ engine::ClipEditResult ViewModel::redo_clip()
 engine::AddLastResult ViewModel::add_last()
 {
     const std::size_t sel = state_.selected;
-    engine::AddLastResult r = engine_.add_last(sel);
+    engine::AddLastOptions options;
+    options.new_bars = engine_.add_last_bars(); // the set's (issue #372)
+    engine::AddLastResult r = engine_.add_last(sel, options);
     if (r.clip == engine::no_clip) {
         return r;
     }

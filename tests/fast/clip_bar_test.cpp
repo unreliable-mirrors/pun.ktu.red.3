@@ -1335,3 +1335,148 @@ TEST_CASE("clip bar: CLEAR ROW through the view model is one undo step", "[ui][c
     CHECK(model.undo_clip());
     CHECK(model.clip_bar().shown->notes().size() == 3);
 }
+
+TEST_CASE("clip bar: + ADD LAST held opens its length picker, a tap picks (ADR 0404)", "[ui][clip_bar]")
+{
+    using Tap = ClipBarUi::AddLastTap;
+    ClipBarUi ui;
+    CHECK(ClipBarUi::add_last_hold_ms == 400.0);
+
+    // A short press is a plain tap: + ADD LAST, as before.
+    ui.add_last_down(0.0);
+    CHECK(ui.add_last_holding());
+    ui.update(399.0);
+    CHECK_FALSE(ui.add_last_picker_open());
+    CHECK(ui.add_last_up(true) == Tap::add);
+    CHECK_FALSE(ui.add_last_holding());
+    // A drag adds nothing and opens nothing.
+    ui.add_last_down(1000.0);
+    ui.add_last_moved();
+    ui.update(2000.0);
+    CHECK_FALSE(ui.add_last_picker_open());
+    CHECK(ui.add_last_up(false) == Tap::none);
+
+    // Held 400 ms: open; the release of that press adds nothing.
+    ui.add_last_down(3000.0);
+    ui.update(3400.0);
+    CHECK(ui.add_last_picker_open());
+    CHECK(ui.add_last_up(true) == Tap::none);
+    CHECK(ui.add_last_picker_open());
+    // Released on the picker by the press that opened it: no pick.
+    ui.close_add_last_picker();
+    ui.add_last_down(4000.0);
+    ui.update(4400.0);
+    CHECK_FALSE(ui.add_last_pick(true, 8u));
+    CHECK(ui.add_last_picker_open());
+    // A tap on a length picks it and closes the picker.
+    CHECK(ui.add_last_pick(true, 4u) == std::optional<std::uint32_t>(4u));
+    CHECK_FALSE(ui.add_last_picker_open());
+    // Closed: a release on where the picker was picks nothing.
+    CHECK_FALSE(ui.add_last_pick(true, 4u));
+
+    // A drag on the picker, or a release off a length, keeps it open.
+    ui.add_last_down(5000.0);
+    ui.update(5400.0);
+    (void)ui.add_last_up(true);
+    CHECK_FALSE(ui.add_last_pick(false, 1u));
+    CHECK_FALSE(ui.add_last_pick(true, std::nullopt));
+    CHECK(ui.add_last_picker_open());
+    // A press elsewhere or Esc (close_add_last_picker), another set.
+    ui.close_add_last_picker();
+    CHECK_FALSE(ui.add_last_picker_open());
+    ui.add_last_down(6000.0);
+    ui.update(6400.0);
+    (void)ui.add_last_up(true);
+    ui.forget_set();
+    CHECK_FALSE(ui.add_last_picker_open());
+    // It doesn't close by itself.
+    ui.add_last_down(7000.0);
+    ui.update(7400.0);
+    (void)ui.add_last_up(true);
+    ui.update(60000.0);
+    CHECK(ui.add_last_picker_open());
+}
+
+TEST_CASE("clip bar: + ADD LAST's length picker: 1, 2, 4, 8 over REC and + ADD LAST; NEW n BARS (ADR 0404)",
+          "[ui][clip_bar]")
+{
+    using pun::ui::add_last_length_at;
+    using pun::ui::add_last_length_cell;
+    for (const auto height : {BottomHeight::folded, BottomHeight::normal, BottomHeight::grown}) {
+        for (const int width : {1280, 1920, 2560}) {
+            const auto l = pun::ui::layout_clip_bar(width, height);
+            const auto& a = l.add_last_len;
+            CAPTURE(width, static_cast<int>(height));
+            // Over the tile and REC beside it.
+            CHECK(a.x == l.rec.x);
+            CHECK(a.right() == l.add_last.right());
+            CHECK(a.y == l.add_last.y);
+            CHECK(a.h == l.add_last.h);
+            int last_right = a.x - pun::ui::clip_bar::tile_gap;
+            for (std::size_t i = 0; i < 4; ++i) {
+                const auto c = add_last_length_cell(a, i);
+                CHECK(c.x == last_right + pun::ui::clip_bar::tile_gap);
+                CHECK(c.w >= 48); // big enough to hit on stage
+                last_right = c.right();
+                CHECK(add_last_length_at(a, c.x + c.w / 2, c.y + c.h / 2) == pun::engine::add_last_lengths[i]);
+            }
+            CHECK(last_right == a.right());
+            CHECK_FALSE(add_last_length_at(a, a.x - 1, a.y + 1));
+            CHECK_FALSE(add_last_length_at(a, a.x + 1, a.bottom()));
+            const auto gap = add_last_length_cell(a, 0).right(); // between 1 and 2
+            CHECK_FALSE(add_last_length_at(a, gap, a.y + 1));
+        }
+    }
+
+    // The tile's small line: with no clip, the new clip's length.
+    using pun::ui::add_last_line;
+    CHECK(add_last_line(false, 2, 0) == "NEW 2 BARS");
+    CHECK(add_last_line(false, 1, 0) == "NEW 1 BAR");
+    CHECK(add_last_line(false, 8, 3) == "NEW 8 BARS \xc2\xb7 3 HEARD");
+    CHECK(add_last_line(true, 8, 0) == "PLAY SOMETHING FIRST");
+    CHECK(add_last_line(true, 8, 1) == "1 NOTE HEARD");
+    CHECK(add_last_line(true, 2, 5) == "5 NOTES HEARD");
+
+    CHECK(pun::ui::parse_clip_bar_demo("addlastlen")->add_last_len);
+    CHECK_FALSE(pun::ui::parse_clip_bar_demo("clearrow")->add_last_len);
+}
+
+TEST_CASE("clip bar: + ADD LAST makes a new clip of the set's length (ADR 0404)", "[ui][clip_bar]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    double now = 0.0;
+    std::vector<float> buffer(512);
+    const auto run = [&](std::int64_t frames) {
+        float* out = buffer.data();
+        while (frames > 0) {
+            const auto n = static_cast<std::uint32_t>(std::min<std::int64_t>(512, frames));
+            engine.render(&out, 1, n);
+            frames -= n;
+            now += n / 48.0;
+            (void)model.update(now);
+        }
+    };
+    CHECK(model.add_last_bars() == 2);
+    const auto rev = engine.set_revision();
+    model.set_add_last_bars(4); // the picker's tap
+    CHECK(engine.add_last_bars() == 4);
+    CHECK(engine.set_revision() != rev); // the set changed
+    CHECK(engine.capture_set().transport.add_last_bars == 4);
+
+    // 120 BPM: a beat is 24000 frames. A note on beat 2, then the bar line.
+    REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
+    run(24000);
+    REQUIRE(engine.push_command(Command::make_note_on(60, 0.8f)));
+    run(6000);
+    REQUIRE(engine.push_command(Command::make_note_off(60)));
+    run(24000 * 3 + 2048);
+    CHECK(model.clip_bar().on_track.current() == pun::engine::no_clip);
+    const auto added = model.add_last();
+    REQUIRE(added.clip != pun::engine::no_clip);
+    CHECK(added.created);
+    const auto clip = engine.clip_store().get(added.clip);
+    REQUIRE(clip != nullptr);
+    CHECK(clip->beats() == 16); // 4 bars of 4/4
+}

@@ -14,7 +14,8 @@
 // set.json has one object per SetState section (set_state.hpp):
 //   { "format": 2, "app": "pun.ktu.red.3",
 //     "transport": { "tempo_bpm": 120.0, "beats_per_bar": 4, "beat_unit": 4,
-//                    "launch_quantize": "bar" | "beat" | "now" },
+//                    "launch_quantize": "bar" | "beat" | "now",
+//                    "add_last_bars": 1 | 2 | 4 | 8 },  issue #372; absent: 2
 //     "samples": [ { "name": "0001.wav", "sample_rate": 48000.0,
 //                    "channels": 2, "frames": 96000 }, ... ],
 //     "tracks": [ <track>, ... ],       track 1 first

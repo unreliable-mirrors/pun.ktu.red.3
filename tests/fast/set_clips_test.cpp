@@ -429,3 +429,34 @@ TEST_CASE("edits to clips and scenes bump the set revision; the same value again
     REQUIRE(engine.clip_store().remove(clip));
     CHECK(bumped());
 }
+
+TEST_CASE("+ ADD LAST's length is set state: captured, restored, marks the set changed (issue #372)", "[sets][clips]")
+{
+    Engine e;
+    CHECK(e.add_last_bars() == 2);
+    CHECK(e.capture_set().transport.add_last_bars == 2);
+    const auto rev = e.set_revision();
+    e.set_add_last_bars(8);
+    CHECK(e.add_last_bars() == 8);
+    CHECK(e.set_revision() != rev);
+    const auto rev8 = e.set_revision();
+    e.set_add_last_bars(8); // no change: no bump
+    CHECK(e.set_revision() == rev8);
+    e.set_add_last_bars(3); // not a length: 2
+    CHECK(e.add_last_bars() == 2);
+    e.set_add_last_bars(4);
+    const SetState s = e.capture_set();
+    CHECK(s.transport.add_last_bars == 4);
+
+    Engine restored;
+    REQUIRE(restored.restore_set(s));
+    CHECK(restored.add_last_bars() == 4);
+    // A default set (an older one, read) puts it back to 2.
+    REQUIRE(restored.restore_set(SetState{}));
+    CHECK(restored.add_last_bars() == 2);
+
+    SetState odd;
+    odd.transport.add_last_bars = 5;
+    pun::engine::clamp_set_state(odd);
+    CHECK(odd.transport.add_last_bars == 2);
+}

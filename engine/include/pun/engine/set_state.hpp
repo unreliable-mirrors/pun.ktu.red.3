@@ -32,6 +32,7 @@
 // detected root, the pitch caches) is worked out again on restore, off the
 // audio thread, through the normal publish path.
 
+#include <pun/engine/add_last.hpp>
 #include <pun/engine/amp_envelope.hpp>
 #include <pun/engine/clip.hpp>
 #include <pun/engine/effect.hpp>
@@ -86,6 +87,9 @@ struct SetTransport {
     // The project's launch quantize (issue #138; Engine::set_launch_quantize):
     // bar, beat or immediate (project reads as bar).
     LaunchQuantize launch_quantize = LaunchQuantize::bar;
+    // + ADD LAST's length for a new clip (ADR 0404, issue #372;
+    // Engine::add_last_bars): 1, 2, 4 or 8 bars (anything else reads as 2).
+    std::uint32_t add_last_bars = add_last_default_bars;
 
     bool operator==(const SetTransport&) const = default;
 };

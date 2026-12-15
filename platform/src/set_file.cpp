@@ -126,6 +126,7 @@ juce::var transport_to_json(const engine::SetTransport& t)
     o->setProperty("beats_per_bar", static_cast<int>(t.beats_per_bar));
     o->setProperty("beat_unit", static_cast<int>(t.beat_unit));
     o->setProperty("launch_quantize", quantize_name(t.launch_quantize));
+    o->setProperty("add_last_bars", static_cast<int>(t.add_last_bars)); // issue #372
     return juce::var(o);
 }
 
@@ -138,6 +139,7 @@ void transport_from_json(const juce::var& o, engine::SetTransport& t)
     t.beats_per_bar = count_or(o, "beats_per_bar", t.beats_per_bar);
     t.beat_unit = count_or(o, "beat_unit", t.beat_unit);
     t.launch_quantize = quantize_or(o, "launch_quantize", t.launch_quantize);
+    t.add_last_bars = count_or(o, "add_last_bars", t.add_last_bars); // issue #372; absent (older sets): 2
 }
 
 // ---- samples (issue #136) ------------------------------------------------------

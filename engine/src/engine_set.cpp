@@ -538,6 +538,7 @@ void clamp_set_state(SetState& state)
     if (t.launch_quantize != LaunchQuantize::beat && t.launch_quantize != LaunchQuantize::immediate) {
         t.launch_quantize = LaunchQuantize::bar;
     }
+    t.add_last_bars = add_last_length_or_default(t.add_last_bars); // issue #372
     clamp_clips_and_scenes(state);
     clamp_chain(state);
     clamp_set_modulators(state.modulators);
@@ -1185,6 +1186,7 @@ SetState Engine::capture_set() const
     state.transport.beats_per_bar = set_beats_per_bar_; // the meter asked for (ADR 0323), as the tempo
     state.transport.beat_unit = 4; // a beat is a quarter note (ADR 0323)
     state.transport.launch_quantize = launch_quantize();
+    state.transport.add_last_bars = add_last_bars(); // issue #372
     {
         std::lock_guard lock(shape_mutex_);
         state.tracks.reserve(track_count_);
@@ -1276,6 +1278,7 @@ bool Engine::restore_set(const SetState& state)
         }
     }
     set_launch_quantize(s.transport.launch_quantize); // bumps only on a change
+    set_add_last_bars(s.transport.add_last_bars); // issue #372; likewise
     // Clips and scenes (issue #138) first: what plays stops before the
     // tracks' sounds change under it.
     ok = restore_clips_and_scenes(s) && ok;

@@ -191,8 +191,18 @@ TEST_CASE("keymap set: a set without keymaps writes set.json and its samples exa
     // 0323, clip lengths in beats; this set has no clips) only "format"
     // differs: with it put back to 1, the same bytes. Since the pitch
     // envelope (ADR 0367, issue #333) each track has a "pitch_env": with it
-    // taken out, the same bytes.
+    // taken out, the same bytes. Since + ADD LAST's length (ADR 0404, issue
+    // #372) the transport ends with "add_last_bars": with it taken out, the
+    // same bytes.
     std::string json_v1 = json;
+    {
+        const std::string len = "\"add_last_bars\": 2";
+        const auto p = json_v1.find(len);
+        REQUIRE(p != std::string::npos);
+        const auto from = json_v1.rfind(',', p);
+        REQUIRE(from != std::string::npos);
+        json_v1.erase(from, p + len.size() - from);
+    }
     for (auto p = json_v1.find("\"pitch_env\": {"); p != std::string::npos; p = json_v1.find("\"pitch_env\": {")) {
         const auto from = json_v1.rfind('\n', p);
         const auto to = json_v1.find("},", p);

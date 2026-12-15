@@ -162,6 +162,9 @@ struct ClipBarLayout {
     Rect lane_toggle;
     Rect height_tile;                   // at 64 (at 220 / 400 it is a header tile)
     Rect overview;                      // at 64: every step of the clip in one lane
+    // + ADD LAST's length picker (issue #372, ADR 0404), open over the tile:
+    // REC and + ADD LAST together, so its four cells are big enough to hit.
+    Rect add_last_len;
 
     // x of cell `i` (0-based on the page): a wider gap before each beat.
     [[nodiscard]] int cell_x(std::size_t i) const noexcept;
@@ -176,6 +179,16 @@ struct ClipBarLayout {
 // velocity lane at 400. `text`: room for the clip's TEXT.
 [[nodiscard]] ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells = 16,
                                             bool lane = true, bool text = false) noexcept;
+
+// + ADD LAST's length picker (issue #372, ADR 0404): 1, 2, 4, 8
+// (engine::add_last_lengths) left to right across `area`, tile_gap apart.
+[[nodiscard]] Rect add_last_length_cell(const Rect& area, std::size_t i) noexcept;
+// The length under a point of `area` (nullopt: outside, or in a gap).
+[[nodiscard]] std::optional<std::uint32_t> add_last_length_at(const Rect& area, int x, int y) noexcept;
+// + ADD LAST's small line: the flash aside, with no clip on the track the
+// new clip's length ("NEW 2 BARS", "NEW 1 BAR · 3 HEARD"), else what was
+// heard ("3 NOTES HEARD", "PLAY SOMETHING FIRST").
+[[nodiscard]] std::string add_last_line(bool has_clip, std::uint32_t new_bars, std::size_t heard);
 // The gap before cell i (0: none): beats wider than steps.
 [[nodiscard]] int cell_gap(std::size_t i, std::size_t cells, bool compact) noexcept;
 
@@ -470,6 +483,33 @@ public:
         armed_by_press_ = false;
     }
 
+    // + ADD LAST's length (issue #372, ADR 0404): a tap on + ADD LAST adds;
+    // a press held add_last_hold_ms without moving opens the picker (1, 2,
+    // 4, 8) and its release does nothing more. With the picker open a tap
+    // on a length picks it and closes the picker; a press elsewhere or Esc
+    // closes it (close_add_last_picker). The length itself is the set's
+    // (the engine's), not kept here.
+    static constexpr double add_last_hold_ms = EdgeHold::hold_ms; // the bar's hold time
+    enum class AddLastTap : std::uint8_t {
+        none, // nothing: the press that opened the picker, a drag, or the picker open
+        add,  // a plain tap: + ADD LAST
+    };
+    void add_last_down(double now_ms) noexcept;
+    void add_last_moved() noexcept { add_last_held_.reset(); } // a drag: no hold
+    AddLastTap add_last_up(bool tap) noexcept;
+    // A release on the open picker (`tap`: the release was a tap; `bars`:
+    // the length under it). The length picked (the picker closes), or
+    // nullopt (the press that opened it, a drag, or off a length).
+    std::optional<std::uint32_t> add_last_pick(bool tap, std::optional<std::uint32_t> bars) noexcept;
+    [[nodiscard]] bool add_last_picker_open() const noexcept { return add_last_open_; }
+    [[nodiscard]] bool add_last_holding() const noexcept { return add_last_held_.has_value(); }
+    void close_add_last_picker() noexcept
+    {
+        add_last_open_ = false;
+        add_last_held_.reset();
+        add_last_opened_by_press_ = false;
+    }
+
     // ● REC's options for the next arm; INPUT Q on: to the clip's step.
     [[nodiscard]] engine::RecordMode rec_mode() const noexcept { return rec_mode_; }
     void toggle_rec_mode() noexcept;
@@ -504,6 +544,7 @@ public:
         clear_armed_ = false;
         plus_row_armed_ = false;
         disarm_row();
+        close_add_last_picker();
     }
 
 private:
@@ -523,6 +564,9 @@ private:
     std::optional<LabelHold> held_;        // a label press timing its hold
     std::optional<std::uint8_t> row_armed_; // CLEAR ROW? on this row
     bool armed_by_press_ = false;           // the press still down armed it: its release does nothing
+    std::optional<double> add_last_held_;   // + ADD LAST pressed at (timing its hold; issue #372)
+    bool add_last_open_ = false;            // the length picker is open
+    bool add_last_opened_by_press_ = false; // the press still down opened it: its release does nothing
     engine::RecordMode rec_mode_ = engine::RecordMode::overdub;
     bool input_q_ = true;
     bool lane_ = true;
@@ -636,6 +680,9 @@ struct ClipBarDemo {
     bool vel_drag_lane = false;
     // Issue #370 (ADR 0404): "clearrow", a row's label held: CLEAR ROW?.
     bool clear_row = false;
+    // Issue #372 (ADR 0404): "addlastlen", + ADD LAST held: its length
+    // picker open, on a track with no clip (the tile reads NEW n BARS).
+    bool add_last_len = false;
     // Issue #354: a SPEECH sound, its words on the notes. "text" playing,
     // "textdefault" the sound's own, "textmany" / "textfew" more / fewer
     // syllables than notes, "textja" kana, "textphrase" PHRASE, "textedit"

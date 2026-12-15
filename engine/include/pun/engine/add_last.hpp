@@ -42,6 +42,7 @@
 #include <pun/engine/clip.hpp>
 #include <pun/engine/played_notes.hpp>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -63,9 +64,25 @@ struct TrackClip {
     [[nodiscard]] ClipId current() const noexcept { return playing != no_clip ? playing : pending; }
 };
 
+// + ADD LAST's length for a new clip (ADR 0404, issue #372): 1, 2, 4 or 8
+// bars, 2 by default. The set keeps it (SetTransport::add_last_bars,
+// Engine::add_last_bars).
+inline constexpr std::array<std::uint32_t, 4> add_last_lengths{1, 2, 4, 8};
+inline constexpr std::uint32_t add_last_default_bars = 2;
+// `bars` if it is one of add_last_lengths, else the default.
+[[nodiscard]] constexpr std::uint32_t add_last_length_or_default(std::uint32_t bars) noexcept
+{
+    for (const auto l : add_last_lengths) {
+        if (l == bars) {
+            return bars;
+        }
+    }
+    return add_last_default_bars;
+}
+
 struct AddLastOptions {
     ClipId clip = no_clip;                 // the clip to add to (no_clip: the track's current clip)
-    std::uint32_t new_bars = 2;            // with no clip: the new clip's length, in bars of the set's meter
+    std::uint32_t new_bars = add_last_default_bars; // with no clip: the new clip's length, in bars of the set's meter
     StepLength new_step = StepLength::sixteenth; // and its step length
 };
 

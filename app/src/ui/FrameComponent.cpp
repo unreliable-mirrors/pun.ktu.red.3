@@ -917,7 +917,10 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             zone.speech = engine::SpeechSound::make(settings);
         }
         (void)model_.publish_zone(sel, zone);
-        if (d.empty) {
+        if (d.add_last_len) {
+            // Issue #372: no clip on the track (+ ADD LAST reads NEW n
+            // BARS), its length picker open.
+        } else if (d.empty) {
             demo_contents.beats = engine::clip_beats_per_bar;
             demo_contents.name = "CLIP_013";
         } else {
@@ -926,25 +929,29 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             demo_contents.step = d.step; // the STEP is only the view (ADR 0152)
             demo_contents.text = d.text;
         }
-        demo_clip = model_.add_clip(demo_contents);
-        if (d.linked) {
+        if (!d.add_last_len) {
+            demo_clip = model_.add_clip(demo_contents);
+        }
+        if (demo_clip && d.linked) {
             (void)model_.launch_clip_on(sel + 1, *demo_clip); // a second use
             (void)model_.set_clip_linked(true);
         }
         // The launches land when the audio thread takes them; without a
         // device (snapshots) the demo shows them as landed, with its uses.
-        model_.set_clip_bar_overlay([sel, id = *demo_clip, linked = d.linked](engine::TrackClip* t, engine::ClipUsage* u) {
-            if (t != nullptr && t->current() == engine::no_clip) {
-                t->pending = id;
-            }
-            if (u != nullptr && u->tracks.empty()) {
-                u->tracks.push_back(static_cast<std::uint32_t>(sel));
-                if (linked) {
-                    u->tracks.push_back(static_cast<std::uint32_t>(sel + 1));
-                    u->linked = true;
+        if (demo_clip) {
+            model_.set_clip_bar_overlay([sel, id = *demo_clip, linked = d.linked](engine::TrackClip* t, engine::ClipUsage* u) {
+                if (t != nullptr && t->current() == engine::no_clip) {
+                    t->pending = id;
                 }
-            }
-        });
+                if (u != nullptr && u->tracks.empty()) {
+                    u->tracks.push_back(static_cast<std::uint32_t>(sel));
+                    if (linked) {
+                        u->tracks.push_back(static_cast<std::uint32_t>(sel + 1));
+                        u->linked = true;
+                    }
+                }
+            });
+        }
         demo_clip_at_ms_ = now_ms() + 900.0;
     }
     // --demo-shape (issue #82): a generated sound published to the selected

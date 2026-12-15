@@ -1694,6 +1694,18 @@ public:
     {
         return static_cast<LaunchQuantize>(launch_quantize_.load(std::memory_order_relaxed));
     }
+    // Control thread. + ADD LAST's length for a new clip (ADR 0404, issue
+    // #372): 1, 2, 4 or 8 bars (anything else: 2), saved with the set. The
+    // caller passes it as AddLastOptions::new_bars. A change bumps
+    // set_revision().
+    void set_add_last_bars(std::uint32_t bars) noexcept
+    {
+        const std::uint32_t v = add_last_length_or_default(bars);
+        if (add_last_bars_.exchange(v, std::memory_order_relaxed) != v) {
+            bump_set_revision();
+        }
+    }
+    [[nodiscard]] std::uint32_t add_last_bars() const noexcept { return add_last_bars_.load(std::memory_order_relaxed); }
 
     // Any thread but the audio thread: the track's clip as of the last
     // change the audio thread made (never blocks it; a seqlock it writes).
@@ -2625,6 +2637,7 @@ private:
     const ClipSet* clips_now_ = nullptr; // this block's
     std::uint32_t players_with_clip_ = 0; // tracks with a clip playing or a launch pending (issue #33)
     std::atomic<std::uint8_t> launch_quantize_{static_cast<std::uint8_t>(LaunchQuantize::bar)};
+    std::atomic<std::uint32_t> add_last_bars_{add_last_default_bars}; // issue #372
     // Scene launch (issue #59), audio thread: the one pending scene launch.
     struct ScenePending {
         bool active = false;   // a launch (or STOP ALL) waits

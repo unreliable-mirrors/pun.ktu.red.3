@@ -8,6 +8,7 @@
 #include "Theme.h"
 #include "UiClock.h"
 
+#include <pun/engine/add_last.hpp>
 #include <pun/ui/note_name.hpp>
 #include <pun/ui/scenes_view.hpp>
 
@@ -430,6 +431,7 @@ ClipBarComponent::ClipBarComponent(ui::ViewModel& model) : model_(model), colour
     // cost: a part per cell cost about 0.3 ms of a full repaint).
     grid_ = add(Kind::grid);
     lane_part_ = add(Kind::lane);
+    add_last_len_ = add(Kind::add_last_len); // over REC and + ADD LAST when open (issue #372)
     recent_.on_pick = [this](std::size_t row) { load_recent(row); };
     recent_.on_close = [this] { open_recent(false); };
     addChildComponent(text_strip_);
@@ -462,6 +464,11 @@ struct ClipBarComponent::OutsidePress final : juce::MouseListener {
 
 void ClipBarComponent::press_anywhere(const juce::MouseEvent& e)
 {
+    // Issue #372: + ADD LAST's open length picker closes on a press off it.
+    if (ui_.add_last_picker_open() && e.eventComponent != add_last_len_) {
+        ui_.close_add_last_picker();
+        sync_add_last_picker();
+    }
     const auto armed = ui_.row_clear_armed();
     if (!armed) {
         return;
@@ -616,6 +623,7 @@ void ClipBarComponent::apply_layout()
         case Kind::overview: place(p.get(), layout_.overview, folded); break;
         case Kind::text: place(p.get(), layout_.text, !folded); break;
         case Kind::text_line: place(p.get(), layout_.text_line, !folded); break;
+        case Kind::add_last_len: place(p.get(), layout_.add_last_len, ui_.add_last_picker_open()); break;
         }
     }
     if (layout_.text_field.empty()) {
@@ -675,8 +683,11 @@ void ClipBarComponent::tick(std::uint32_t dirty, double now_ms)
 {
     now_ms_ = now_ms;
     const auto row_armed = ui_.row_clear_armed();
-    ui_.update(now_ms); // a row label held arms CLEAR ROW? (issue #370)
+    // A row label held arms CLEAR ROW? (issue #370); + ADD LAST held opens
+    // its length picker (issue #372).
+    ui_.update(now_ms);
     const bool row_arm_changed = ui_.row_clear_armed() != row_armed;
+    sync_add_last_picker(); // shown as the model has it (a set opened closes it too)
     poll_library();
     // A length drag held at the grid's edge (ADR 0190): timed here, as the
     // pointer may not move.
@@ -1030,7 +1041,10 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
     case Kind::add_last:
         return colour + "|" + juce::String(static_cast<int>(heard().size())) + "|" +
                (now_ms < added_until_ms_ ? added_text_ : juce::String()) + "|" + juce::String(static_cast<int>(height_)) +
-               juce::String(static_cast<int>(s.tracks[std::min(s.selected, ui::max_tracks - 1)].recording));
+               juce::String(static_cast<int>(s.tracks[std::min(s.selected, ui::max_tracks - 1)].recording)) + "|" +
+               juce::String(static_cast<int>(v.on_track.current() != engine::no_clip)) + // issue #372: NEW n BARS
+               juce::String(static_cast<int>(model_.add_last_bars()));
+    case Kind::add_last_len: return colour + "|" + juce::String(static_cast<int>(model_.add_last_bars()));
     case Kind::undo_line: return str(ui_.undo_line(v.clip, v.undo));
     case Kind::overview: {
         juce::String l = colour + "|" + juce::String(static_cast<int>(v.clip)) + "|" +
@@ -1491,13 +1505,43 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         auto a = r.reduced(6, 4);
         g.setFont(theme::font(10.0f));
         const bool flash = now_ms_ < added_until_ms_;
-        const juce::String label = flash ? added_text_
-                                         : (n > 0 ? juce::String(static_cast<int>(n)) + (n == 1 ? " NOTE HEARD" : " NOTES HEARD")
-                                                  : juce::String("PLAY SOMETHING FIRST"));
+        // With no clip on the track: the new clip's length (issue #372).
+        const juce::String label =
+            flash ? added_text_
+                  : str(ui::add_last_line(v.on_track.current() != engine::no_clip, model_.add_last_bars(), n));
         text_cache::draw_fitted(g, label, a.removeFromTop(height_ == ui::BottomHeight::folded ? 12 : 24),
                                 juce::Justification::topLeft, 2, 0.8f, theme::lavender);
         g.setFont(theme::font(height_ == ui::BottomHeight::folded ? 15.0f : (r.getWidth() >= 100 ? 18.0f : 14.0f)));
         text_cache::draw_fitted(g, "+ ADD LAST", a, juce::Justification::centredLeft, 2, 0.8f, ink);
+        break;
+    }
+    case Kind::add_last_len: {
+        // Issue #372 (ADR 0404): + ADD LAST's length for a new clip, over REC
+        // and + ADD LAST. The length now filled in the track's colour, the
+        // others outlined; a tap picks.
+        const auto now = model_.add_last_bars();
+        const ui::Rect area{0, 0, r.getWidth(), r.getHeight()};
+        const bool folded = height_ == ui::BottomHeight::folded;
+        for (std::size_t i = 0; i < engine::add_last_lengths.size(); ++i) {
+            const auto bars = engine::add_last_lengths[i];
+            const auto cell = to_juce(ui::add_last_length_cell(area, i)) + r.getPosition();
+            const bool on = bars == now;
+            g.setColour(tc);
+            if (on) {
+                g.fillRect(cell);
+            } else {
+                g.drawRect(cell, 2);
+            }
+            const juce::Colour ink = on ? theme::background : tc;
+            auto a = cell.reduced(4, 4);
+            if (!folded) {
+                g.setFont(theme::font(11.0f));
+                text_cache::draw_fitted(g, bars == 1 ? "BAR" : "BARS", a.removeFromBottom(14),
+                                        juce::Justification::centred, 1, 0.8f, ink);
+            }
+            g.setFont(theme::font(folded ? 20.0f : 30.0f));
+            text_cache::draw_fitted(g, juce::String(static_cast<int>(bars)), a, juce::Justification::centred, 1, 0.8f, ink);
+        }
         break;
     }
     case Kind::undo_line: {
@@ -1618,6 +1662,10 @@ juce::String ClipBarComponent::learn_tag(std::string_view action) const
 void ClipBarComponent::apply_learn_mode()
 {
     const bool learn = learning();
+    if (learn && ui_.add_last_picker_open()) {
+        ui_.close_add_last_picker(); // LEARN maps + ADD LAST itself (issue #372)
+        sync_add_last_picker();
+    }
     for (auto& p : parts_) {
         const bool passive = p->kind() == Kind::info || p->kind() == Kind::ruler || p->kind() == Kind::lane_label ||
                              p->kind() == Kind::hint || p->kind() == Kind::undo_line || p->kind() == Kind::text_line;
@@ -1696,6 +1744,8 @@ void ClipBarComponent::part_down(const ClipPart& p, const juce::MouseEvent& e)
         if (pressed_) {
             element_down(*pressed_);
         }
+    } else if (p.kind() == Kind::add_last) {
+        ui_.add_last_down(now_ms_); // held: the length picker (issue #372; tick times it)
     }
 }
 
@@ -1703,6 +1753,8 @@ void ClipBarComponent::part_drag(const ClipPart& p, const juce::MouseEvent& e)
 {
     if ((p.kind() == Kind::grid || p.kind() == Kind::lane) && pressed_) {
         element_drag(*pressed_, e);
+    } else if (p.kind() == Kind::add_last) {
+        ui_.add_last_moved(); // moved: no hold
     }
 }
 
@@ -1715,7 +1767,26 @@ void ClipBarComponent::part_up(const ClipPart& p, const juce::MouseEvent& e, ui:
         pressed_.reset();
         return;
     }
-    if (release != ui::PressGesture::Release::tap) {
+    const bool tap = release == ui::PressGesture::Release::tap;
+    if (p.kind() == Kind::add_last) {
+        // Issue #372: the press that opened the length picker does nothing
+        // more; a plain tap adds, as before.
+        if (ui_.add_last_up(tap) == ui::ClipBarUi::AddLastTap::add) {
+            act(ClipBarAction::add_last);
+        }
+        return;
+    }
+    if (p.kind() == Kind::add_last_len) {
+        const auto at = e.getPosition();
+        const ui::Rect area{0, 0, p.getWidth(), p.getHeight()};
+        if (const auto bars = ui_.add_last_pick(tap, ui::add_last_length_at(area, at.x, at.y))) {
+            model_.set_add_last_bars(*bars); // the set's, saved with it
+            sync_add_last_picker();
+            refresh(now_ms_);
+        }
+        return;
+    }
+    if (!tap) {
         return;
     }
     if (p.kind() == Kind::overview) {
@@ -2016,6 +2087,12 @@ bool ClipBarComponent::key_pressed(const juce::KeyPress& key)
     if (key.getKeyCode() == juce::KeyPress::escapeKey && ui_.row_clear_armed() && !learning()) {
         ui_.disarm_row();
         refresh(now_ms_);
+        return true;
+    }
+    // Esc closes + ADD LAST's length picker (issue #372).
+    if (key.getKeyCode() == juce::KeyPress::escapeKey && ui_.add_last_picker_open() && !learning()) {
+        ui_.close_add_last_picker();
+        sync_add_last_picker();
         return true;
     }
     const auto mods = key.getModifiers();
@@ -2510,6 +2587,17 @@ void ClipBarComponent::rec_press()
     }
 }
 
+void ClipBarComponent::sync_add_last_picker()
+{
+    const bool open = ui_.add_last_picker_open() && !layout_.add_last_len.empty();
+    if (add_last_len_ != nullptr && add_last_len_->isVisible() != open) {
+        add_last_len_->setVisible(open);
+        if (open) {
+            add_last_len_->repaint();
+        }
+    }
+}
+
 void ClipBarComponent::add_last_press()
 {
     const auto r = model_.add_last();
@@ -2670,6 +2758,14 @@ void ClipBarComponent::show_demo(const ui::ClipBarDemo& demo)
             (void)drag_.decide(0.0f, dy);
             drag_velocity(dy);
         }
+    }
+    if (demo.add_last_len) {
+        // Issue #372 (ADR 0404): + ADD LAST held past the hold time, on a
+        // track with no clip: its length picker open.
+        ui_.add_last_down(now_ms_);
+        ui_.update(now_ms_ + ui::ClipBarUi::add_last_hold_ms);
+        (void)ui_.add_last_up(true); // the press that opened it: nothing
+        sync_add_last_picker();
     }
     if (demo.clear_row) {
         // Issue #370 (ADR 0404): the second row's label held past the hold
