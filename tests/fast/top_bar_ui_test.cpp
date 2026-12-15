@@ -23,6 +23,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <chrono>
+#include <cmath>
 #include <set>
 #include <vector>
 
@@ -153,6 +154,19 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     // SPACE plays (through the host's key handling); repeats are ignored.
     CHECK(key(juce::KeyPress(juce::KeyPress::spaceKey)));
     CHECK(count(sent, CommandType::transport) == 3);
+
+    // The tempo keys (issue #373): Shift+= types + (Windows reports the key
+    // '='): the 1.00 step, as - is; Shift+- (_) is the 0.10 step.
+    REQUIRE(model.state().transport.tempo_bpm == 121.0);
+    CHECK(key(juce::KeyPress('=', juce::ModifierKeys::shiftModifier, '+')));
+    CHECK(model.state().transport.tempo_bpm == 122.0);
+    host.bar.key_state_changed();
+    CHECK(key(juce::KeyPress('-', juce::ModifierKeys::shiftModifier, '_')));
+    CHECK(std::abs(model.state().transport.tempo_bpm - 121.9) < 1e-9);
+    host.bar.key_state_changed();
+    CHECK(key(juce::KeyPress('-', {}, '-')));
+    CHECK(std::abs(model.state().transport.tempo_bpm - 120.9) < 1e-9);
+    host.bar.key_state_changed();
 
     {
         // A tap on the tempo types: the capture holds the keys meanwhile, so

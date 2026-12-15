@@ -43,6 +43,36 @@ TEST_CASE("top bar: tempo nudges by 1.00 or 0.10 (Shift) within 20.00-300.00")
     CHECK(pun::ui::clamp_tempo(-5.0) == 20.0);
 }
 
+TEST_CASE("top bar: + is the 1.00 step where Shift types it; Shift with - and = is 0.10 (issue #373)")
+{
+    using pun::ui::tempo_key;
+    const auto is = [](std::optional<pun::ui::TempoKey> k, int direction, bool fine) {
+        return k && k->direction == direction && k->fine == fine;
+    };
+    // US layout: - and = plain are 1.00; Shift+- (_) is 0.10 down; Shift+= types
+    // + (Windows: the key '=', macOS: '+'), the 1.00 step up as - is down.
+    CHECK(is(tempo_key(U'-', U'-', false, false), -1, false));
+    CHECK(is(tempo_key(U'=', U'=', false, false), +1, false));
+    CHECK(is(tempo_key(U'-', U'_', true, false), -1, true));
+    CHECK(is(tempo_key(U'_', U'_', true, false), -1, true));
+    CHECK(is(tempo_key(U'=', U'+', true, false), +1, false));
+    CHECK(is(tempo_key(U'+', U'+', true, false), +1, false));
+    // A key that types = with Shift (no + on it): Shift is the fine step.
+    CHECK(is(tempo_key(U'=', U'=', true, false), +1, true));
+    CHECK(is(tempo_key(U'=', U'\0', true, false), +1, true));
+    // A layout with its own + key (German): plain 1.00; Shift (it types *) 0.10.
+    CHECK(is(tempo_key(U'+', U'+', false, false), +1, false));
+    CHECK(is(tempo_key(U'+', U'*', true, false), +1, true));
+    // The keypad's - and + need no Shift: with it, 0.10 both ways.
+    CHECK(is(tempo_key(U'+', U'+', false, true), +1, false));
+    CHECK(is(tempo_key(U'+', U'+', true, true), +1, true));
+    CHECK(is(tempo_key(U'-', U'-', true, true), -1, true));
+    // Other keys: nothing.
+    CHECK_FALSE(tempo_key(U'A', U'a', false, false));
+    CHECK_FALSE(tempo_key(U'1', U'!', true, false));
+    CHECK_FALSE(tempo_key(U'\0', U'\0', true, false));
+}
+
 TEST_CASE("top bar: typing a tempo replaces it, Enter sets it, Esc keeps the old one")
 {
     pun::ui::TempoTyping t;

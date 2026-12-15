@@ -804,6 +804,21 @@ void TopBarComponent::perform(std::string_view action, bool pressed, double now_
     sync_layout(now_ms);
 }
 
+namespace {
+
+// The tempo keys (ui::tempo_key) from a JUCE key press.
+std::optional<ui::TempoKey> tempo_key(const juce::KeyPress& key)
+{
+    const int code = key.getKeyCode();
+    const bool numpad = code == juce::KeyPress::numberPadAdd || code == juce::KeyPress::numberPadSubtract;
+    const char32_t own = numpad ? (code == juce::KeyPress::numberPadAdd ? U'+' : U'-')
+                         : code > 0 && code < 128 ? static_cast<char32_t>(code)
+                                                  : U'\0';
+    return ui::tempo_key(own, static_cast<char32_t>(key.getTextCharacter()), key.getModifiers().isShiftDown(), numpad);
+}
+
+} // namespace
+
 bool TopBarComponent::key_pressed(const juce::KeyPress& key)
 {
     const auto mods = key.getModifiers();
@@ -853,12 +868,9 @@ bool TopBarComponent::key_pressed(const juce::KeyPress& key)
         action = ui::bar_action::tap;
     } else if (code == juce::KeyPress::F11Key) {
         action = ui::bar_action::vis;
-    } else if (code == '-' || code == '_' || code == juce::KeyPress::numberPadSubtract) {
-        action = ui::bar_action::tempo_down;
-        fine = mods.isShiftDown();
-    } else if (code == '=' || code == '+' || code == juce::KeyPress::numberPadAdd) {
-        action = ui::bar_action::tempo_up;
-        fine = mods.isShiftDown();
+    } else if (const auto t = tempo_key(key)) { // - / + (issue #373: + is the 1.00 step)
+        action = t->direction < 0 ? ui::bar_action::tempo_down : ui::bar_action::tempo_up;
+        fine = t->fine;
     } else {
         return false;
     }

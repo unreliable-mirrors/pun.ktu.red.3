@@ -30,6 +30,21 @@ double nudge_tempo(double bpm, int direction, bool fine) noexcept
     return clamp_tempo(bpm + (direction < 0 ? -step : direction > 0 ? step : 0.0));
 }
 
+std::optional<TempoKey> tempo_key(char32_t key, char32_t typed, bool shift, bool numpad) noexcept
+{
+    int direction = 0;
+    if (key == U'-' || key == U'_' || (!numpad && typed == U'-')) {
+        direction = -1;
+    } else if (key == U'=' || key == U'+' || (!numpad && typed == U'+')) {
+        direction = 1;
+    } else {
+        return std::nullopt;
+    }
+    // A "+" typed with Shift off the keypad: Shift was what typed it.
+    const bool shift_typed_plus = !numpad && typed == U'+';
+    return TempoKey{direction, shift && !shift_typed_plus};
+}
+
 std::string tempo_text(double bpm)
 {
     char buffer[24];

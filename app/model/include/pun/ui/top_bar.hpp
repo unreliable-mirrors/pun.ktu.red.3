@@ -51,6 +51,19 @@ inline constexpr double tempo_fine_step = 0.1; // Shift with - / +
 // One step down (direction < 0) or up, fine with Shift.
 [[nodiscard]] double nudge_tempo(double bpm, int direction, bool fine) noexcept;
 
+// The tempo keys (issue #373): - (or _) steps down, = or + up; Shift makes
+// it the fine step, except where Shift only types the + (Shift+= on a US
+// layout): a typed "+" is the 1.00 step, as "-" is. `key` is the key's own
+// character (the unshifted one where the platform says it, '=' for Shift+=
+// on Windows), `typed` the character it typed (0 for none); `numpad` for the
+// keypad's - and +, which need no Shift (`key` '-' or '+'), so Shift there
+// is the fine step. Nothing for other keys.
+struct TempoKey {
+    int direction = 0; // -1 or +1
+    bool fine = false;
+};
+[[nodiscard]] std::optional<TempoKey> tempo_key(char32_t key, char32_t typed, bool shift, bool numpad) noexcept;
+
 // A tempo in as few digits as it needs: "140", "128.5", "123.45".
 [[nodiscard]] std::string tempo_text(double bpm);
 
