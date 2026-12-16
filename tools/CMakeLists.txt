@@ -36,9 +36,18 @@ if(TARGET platform)
 endif()
 
 if(TARGET platform)
+    # The builder itself a library (issue #400): the platform tests build a
+    # pack with it.
+    add_library(voices_pack_builder STATIC
+        voices/voices_pack_builder.cpp)
+    target_include_directories(voices_pack_builder PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/voices")
+    target_link_libraries(voices_pack_builder PUBLIC platform)
+    pun_target_defaults(voices_pack_builder)
+    pun_precompile_juce(voices_pack_builder)
+
     add_executable(make_voices_pack
         voices/make_voices_pack.cpp)
-    target_link_libraries(make_voices_pack PRIVATE platform)
+    target_link_libraries(make_voices_pack PRIVATE voices_pack_builder)
     pun_target_defaults(make_voices_pack)
     pun_precompile_juce(make_voices_pack)
 endif()

@@ -313,6 +313,11 @@ if(TARGET platform)
     # voices listed after an install (the ONNX Runtime this build ships).
     target_sources(tests_platform_fast PRIVATE fast/voice_pack_test.cpp fast/voice_downloads_test.cpp) # + issue #394
     target_include_directories(tests_platform_fast PRIVATE "${PROJECT_SOURCE_DIR}/tools")
+    # Issue #400: a pack of a voice with a non-ASCII name built with the builder.
+    if(TARGET voices_pack_builder)
+        target_link_libraries(tests_platform_fast PRIVATE voices_pack_builder)
+        target_compile_definitions(tests_platform_fast PRIVATE PUN_TEST_VOICES_BUILDER=1)
+    endif()
     if(TARGET speech)
         target_link_libraries(tests_platform_fast PRIVATE speech)
         target_compile_definitions(tests_platform_fast PRIVATE PUN_TEST_SPEECH=1)

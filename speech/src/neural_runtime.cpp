@@ -133,6 +133,14 @@ namespace {
 // VITS's durations, rounded up to whole frames, in Piper's export.
 constexpr const char* duration_tensor = "/Ceil_output_0";
 
+// A file's name as UTF-8 (issue #400): .string() is the ANSI code page's on
+// Windows, and throws on a name outside it.
+std::string name_of(const std::filesystem::path& file)
+{
+    const std::u8string s = file.filename().u8string();
+    return std::string(s.begin(), s.end());
+}
+
 void set_error(std::string* error, std::string message)
 {
     if (error != nullptr)
@@ -288,10 +296,10 @@ std::unique_ptr<Model> open_model(const std::filesystem::path& file, std::string
     try {
         std::error_code e;
         if (!std::filesystem::is_regular_file(file, e))
-            return fail("the voice's model isn't there: " + file.filename().string());
+            return fail("the voice's model isn't there: " + name_of(file));
         const auto data = read_file(file);
         if (!data)
-            return fail("the voice's model doesn't read: " + file.filename().string());
+            return fail("the voice's model doesn't read: " + name_of(file));
         // With the durations as an output, if the model has them.
         std::optional<std::string> patched = durations ? with_output(*data, duration_tensor) : std::nullopt;
         const std::string& model = patched ? *patched : *data;
@@ -336,7 +344,7 @@ std::unique_ptr<Model> open_model(const std::filesystem::path& file, std::string
                 durations_output = n;
         }
         if (!input || !output)
-            return fail("not a Piper voice's model (no input or output): " + file.filename().string());
+            return fail("not a Piper voice's model (no input or output): " + name_of(file));
         return std::make_unique<OrtModel>(std::move(session), std::move(inputs), std::move(durations_output));
     } catch (const std::exception& e) {
         return fail(std::string("the voice's model doesn't load: ") + e.what());

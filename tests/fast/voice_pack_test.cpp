@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// The VOICES pack (issue #349, #392; ADR 0413, 0415): pack.json's voices
+// The VOICES pack (issue #349, #392, #400; ADR 0413, 0415): pack.json's voices
 // round trip, a model's and a config's checks, writing, reading and checking
 // a pack, installing it into a voices folder (replace, repair, refuse), a pack
 // with a missing or damaged model refused, a licence's status (the base
@@ -9,12 +9,17 @@
 // and (with the speech library and its runtime) the voices listed at once
 // after an install, with their licences. With PUN_TEST_VOICE (a real Piper
 // voice's .onnx; skipped without it): that voice packed, installed, listed
-// and speaking. Platform test.
+// and speaking. Issue #400: a voice whose file name isn't ASCII built from
+// its recipe with the builder, installed and listed. Platform test.
 
 #include "support/temp_path.hpp"
 
 #include <pun/platform/pack_file.hpp>
 #include <pun/platform/voice_pack.hpp>
+
+#if PUN_TEST_VOICES_BUILDER
+ #include "voices/voices_pack_builder.hpp"
+#endif
 
 #if PUN_TEST_SPEECH
  #include <pun/speech/speech.hpp>
@@ -30,6 +35,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -82,13 +88,16 @@ const std::string tiny_config = R"({
   "dataset": "tiny_test"
 })";
 
+// A path from UTF-8 (issue #400): not through the ANSI code page on Windows.
+fs::path from_utf8(const std::string& text) { return fs::path(std::u8string(text.begin(), text.end())); }
+
 // A voice's files in `dir`: <stem>.onnx and <stem>.onnx.json.
 fs::path make_voice(const fs::path& dir, const std::string& stem, const std::string& model = tiny_model,
                     const std::string& config = tiny_config)
 {
-    const fs::path onnx = dir / (stem + ".onnx");
+    const fs::path onnx = dir / from_utf8(stem + ".onnx");
     write_file(onnx, model);
-    write_file(dir / (stem + ".onnx.json"), config);
+    write_file(dir / from_utf8(stem + ".onnx.json"), config);
     return onnx;
 }
 
@@ -732,3 +741,66 @@ TEST_CASE("voice pack: a data folder without its files is refused", "[voice_pack
     CHECK_FALSE(VoicePack::write(t / "w.punk3pack", info, {model}, {}, {src / "dic"}).ok);
     CHECK_FALSE(VoicePack::write(t / "w.punk3pack", info, {model}, {}, {}).ok);
 }
+
+#if PUN_TEST_VOICES_BUILDER
+// Issue #400: a voice whose file name isn't ASCII ("pt_PT-tugão-medium"), its
+// model card's too, in folders whose names aren't either: the builder finds
+// them from its recipe (UTF-8), the pack installs, and the voice is listed by
+// its own name.
+TEST_CASE("voice pack: a voice with a non-ASCII file name built from its recipe then installed and listed", "[voice_pack]")
+{
+    const TempDir t;
+    const std::string stem = "pt_PT-tug\xC3\xA3o-medium";             // tugão
+    const fs::path sources = t.dir / from_utf8("fontes-a\xC3\xA7\xC3\xA3o"); // fontes-ação
+    const fs::path out = t.dir / from_utf8("sa\xC3\xAD" "da");               // saída
+    const fs::path voices = t.dir / from_utf8("vozes-\xE5\xA3\xB0");         // vozes-声
+    fs::create_directories(sources);
+    std::string config = tiny_config;
+    config.replace(config.find("tiny_test"), 9, "piper"); // its name from its file name
+    make_voice(sources, stem, tiny_model, config);
+    write_file(sources / from_utf8("cart\xC3\xA3o.md"), "Model card: tug\xC3\xA3o\n");
+    write_file(sources / "pack.json", R"({"name": "VOICES PT", "version": "1.0.0", "credits": "test", "readme": "test",
+        "voices": [{"model": ")" + stem + R"(.onnx", "dataset": "test", "licence": "CC0-1.0",
+                    "licence_url": "https://example.org/cc0", "base": "none",
+                    "source": "https://example.org/tugão", "model_card": "cartão.md"}]})");
+
+    std::ostringstream report;
+    std::ostringstream err;
+    const int built = pun::tools::make_voices_pack(
+        {"--recipes", utf8(sources), "--sources", utf8(sources), "--out", utf8(out)}, report, err);
+    INFO(err.str());
+    REQUIRE(built == 0);
+    CHECK(report.str().find(stem + ".onnx") != std::string::npos);
+    const fs::path pack = out / "pun-voices-pt-1.0.0.punk3pack";
+    const auto checked = VoicePack::check(pack);
+    REQUIRE(checked);
+    REQUIRE(checked.pack->voices.size() == 1);
+    CHECK(checked.pack->voices[0].model == stem + ".onnx");
+    CHECK(checked.pack->voices[0].licence_file == stem + ".licence.txt");
+
+    const auto installed = pun::platform::install_voice_pack(pack, voices);
+    INFO(installed.reason + " " + installed.detail);
+    REQUIRE(installed.ok);
+    const fs::path folder = voices / VoicePack::installed_folder_name(*checked.pack);
+    CHECK(read_file(folder / from_utf8(stem + ".onnx")) == tiny_model);
+    CHECK(read_file(folder / from_utf8(stem + ".onnx.json")) == config);
+    CHECK(read_file(folder / from_utf8(stem + ".onnx.licence")) == "FREE\nCC0-1.0\n");
+    CHECK(read_file(folder / from_utf8(stem + ".licence.txt")).find("Model card: tug\xC3\xA3o") != std::string::npos);
+    const auto packs = pun::platform::installed_voice_packs(voices);
+    REQUIRE(packs.size() == 1);
+    CHECK(packs[0].folder == folder);
+    CHECK(packs[0].info.voices[0].model == stem + ".onnx");
+
+ #if PUN_TEST_SPEECH && defined(PUN_TEST_NEURAL_RUNTIME)
+    std::string error;
+    REQUIRE(pun::speech::load_neural_runtime(PUN_TEST_NEURAL_RUNTIME, &error));
+    pun::speech::set_neural_voice_folder(utf8(voices));
+    const auto listed = pun::speech::neural_voices();
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].id == "neural/" + stem);
+    CHECK(listed[0].name == "Tug\xC3\xA3o");
+    CHECK(listed[0].licence_status == "FREE");
+    CHECK(listed[0].licence == "CC0-1.0");
+ #endif
+}
+#endif
