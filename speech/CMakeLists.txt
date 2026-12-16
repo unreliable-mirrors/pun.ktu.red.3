@@ -209,6 +209,29 @@ else()
 endif()
 set_target_properties(piper_plus_ja PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
 
+# piper-plus's front ends for English, Mandarin, Spanish, French and Portuguese
+# (MIT, the same commit; issue #398, ADR 0418): English from the CMU
+# dictionary a VOICES pack installs (voices/piper-plus-en), Mandarin from
+# pypinyin's tables (voices/piper-plus-zh), the others by rule. With nlohmann's
+# JSON (MIT) and utfcpp (BSL-1.0), as piper-plus carries them. Compiled as they
+# came, without our warnings.
+add_library(piper_plus_g2p STATIC
+    third_party/piper-plus/english_phonemize.cpp
+    third_party/piper-plus/chinese_phonemize.cpp
+    third_party/piper-plus/spanish_phonemize.cpp
+    third_party/piper-plus/french_phonemize.cpp
+    third_party/piper-plus/portuguese_phonemize.cpp
+    third_party/piper-plus/non_ja_prosody.cpp
+    third_party/piper-plus/cjk_punctuation.cpp)
+target_include_directories(piper_plus_g2p SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/piper-plus")
+if(MSVC)
+    target_compile_definitions(piper_plus_g2p PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(piper_plus_g2p PRIVATE /w /utf-8 /EHsc)
+else()
+    target_compile_options(piper_plus_g2p PRIVATE -w)
+endif()
+set_target_properties(piper_plus_g2p PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+
 # --- The library ------------------------------------------------------------
 
 add_library(speech STATIC
@@ -220,12 +243,14 @@ add_library(speech STATIC
     src/neural_config.cpp
     src/neural_runtime.cpp
     # Japanese through OpenJTalk (issue #395, ADR 0417)
-    src/japanese.cpp)
+    src/japanese.cpp
+    # piper-plus's other languages (issue #398, ADR 0418)
+    src/plus_languages.cpp)
 add_library(pun::speech ALIAS speech)
 target_include_directories(speech
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/espeak")
-target_link_libraries(speech PRIVATE espeak_ng piper_plus_ja)
+target_link_libraries(speech PRIVATE espeak_ng piper_plus_ja piper_plus_g2p)
 if(UNIX)
     target_link_libraries(speech PRIVATE ${CMAKE_DL_LIBS})
 endif()

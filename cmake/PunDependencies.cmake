@@ -183,6 +183,54 @@ if(PUN_BUILD_SPEECH AND PUN_BUILD_TESTS)
     set(openjtalk_dic_SOURCE_DIR "${pun_dic_dir}")
 endif()
 
+# piper-plus's English and Mandarin front-end data (issue #398, ADR 0418): the
+# CMU dictionary as piper-plus's JSON (BSD-style, CMU; the VOICES packs'
+# piper-plus-en) and pypinyin's tables (MIT; piper-plus-zh), for the tests
+# only, as the OpenJTalk dictionary above: each file from piper-plus's
+# src/rust/piper-plus-g2p/data/ at the commit speech/third_party/piper-plus
+# is from, pinned by SHA-256, into _deps/piper_plus_data-src.
+if(PUN_BUILD_SPEECH AND PUN_BUILD_TESTS)
+    set(pun_pp_commit a09704d166d20d3570ec3efd0a59f45b9afbbb8c)
+    set(pun_pp_files
+        cmudict_data.json   f78ed3bfa40146b70b9de78a7c67ef3be6b6c11671bb2a050442f232252a3f01
+        pinyin_single.json  bb792f0978b9b7c1d677fb8caa58cd24116f7a625e4d31d82fa816e4c7296614
+        pinyin_phrases.json b246884cfea40bbf5d92d06250ed2d754ac21cf78cc894433656b78afee79858)
+    if(FETCHCONTENT_BASE_DIR)
+        set(pun_pp_dir "${FETCHCONTENT_BASE_DIR}/piper_plus_data-src")
+    else()
+        set(pun_pp_dir "${CMAKE_BINARY_DIR}/_deps/piper_plus_data-src")
+    endif()
+    file(MAKE_DIRECTORY "${pun_pp_dir}")
+    list(LENGTH pun_pp_files pun_pp_n)
+    math(EXPR pun_pp_last "${pun_pp_n} - 1")
+    foreach(i RANGE 0 ${pun_pp_last} 2)
+        math(EXPR j "${i} + 1")
+        list(GET pun_pp_files ${i} pun_pp_name)
+        list(GET pun_pp_files ${j} pun_pp_hash)
+        set(pun_pp_file "${pun_pp_dir}/${pun_pp_name}")
+        set(pun_pp_have "")
+        if(EXISTS "${pun_pp_file}")
+            file(SHA256 "${pun_pp_file}" pun_pp_have)
+        endif()
+        if(NOT pun_pp_have STREQUAL pun_pp_hash)
+            message(STATUS "Downloading piper-plus's ${pun_pp_name} (${pun_pp_commit})")
+            file(DOWNLOAD
+                "https://raw.githubusercontent.com/ayutaz/piper-plus/${pun_pp_commit}/src/rust/piper-plus-g2p/data/${pun_pp_name}"
+                "${pun_pp_file}.part"
+                EXPECTED_HASH SHA256=${pun_pp_hash}
+                TLS_VERIFY ON
+                STATUS pun_pp_status)
+            list(GET pun_pp_status 0 pun_pp_code)
+            if(NOT pun_pp_code EQUAL 0)
+                file(REMOVE "${pun_pp_file}.part")
+                message(FATAL_ERROR "piper-plus's ${pun_pp_name} didn't download: ${pun_pp_status}")
+            endif()
+            file(RENAME "${pun_pp_file}.part" "${pun_pp_file}")
+        endif()
+    endforeach()
+    set(piper_plus_data_SOURCE_DIR "${pun_pp_dir}")
+endif()
+
 # ONNX Runtime 1.32.0 (MIT): runs the NEURAL voices' models in speech/ (issue
 # #348, ADR 0374, 0412). Microsoft's prebuilt CPU packages from its GitHub
 # release; the hashes are the release's own (its assets' sha256 digests). Only

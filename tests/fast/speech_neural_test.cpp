@@ -677,20 +677,28 @@ TEST_CASE("speech neural: Japanese voices' configs, upstream Piper's and piper-p
     CHECK(plus->espeak_voice == "ja");
     CHECK(plus->noise_scale == 0.4);
 
-    // piper-plus speaking only other languages: not ours (yet, #398).
-    std::string english_only = plus_voice;
-    english_only.replace(english_only.find("\"ja\": 4"), 7, "\"zh\": 4");
-    CHECK_FALSE(neural::read_config(english_only, &error));
-    CHECK(error.find("Japanese") != std::string::npos);
+    // Its languages here (issue #398): Japanese first.
+    REQUIRE(plus->plus_languages.size() == 2);
+    CHECK(plus->plus_languages[0] == std::pair<std::string, std::int64_t>{"ja", 4});
+    CHECK(plus->plus_languages[1] == std::pair<std::string, std::int64_t>{"en", 1});
+
+    // piper-plus speaking only languages that aren't here: not ours.
+    std::string none_here = plus_voice;
+    none_here.replace(none_here.find("\"en\": 1, \"ja\": 4"), 16, "\"ko\": 1, \"sv\": 4");
+    CHECK_FALSE(neural::read_config(none_here, &error));
+    CHECK(error.find("none of the languages here") != std::string::npos);
 
     // The voices listed speak Japanese, named by their file when piper-plus's
-    // dataset says only "piper".
+    // dataset says only "piper"; piper-plus's also English (#398).
     const TempDir tmp;
     install(tmp.dir, "ja_JP-small-medium", japanese_voice);
     install(tmp.dir, "ja_JP-tsukuyomi-medium", plus_voice);
     install(tmp.dir, "tsukuyomi", plus_voice);
     const auto found = neural::find_voices(tmp.dir);
-    REQUIRE(found.size() == 3);
+    REQUIRE(found.size() == 5);
+    CHECK(found[3].voice.id == "neural/ja_JP-tsukuyomi-medium-en");
+    CHECK(found[4].voice.id == "neural/tsukuyomi-en");
+    CHECK(found[4].voice.language == "en-us");
     CHECK(found[0].voice.name == "Small Japanese");
     CHECK(found[0].voice.language == "ja");
     CHECK(found[1].voice.id == "neural/ja_JP-tsukuyomi-medium");
@@ -826,10 +834,14 @@ TEST_CASE("speech neural: a Japanese voice without the dictionary is listed as n
 
     pun::speech::set_japanese_dictionary("");
     auto voices = pun::speech::neural_voices();
-    REQUIRE(voices.size() == 3);
+    // The piper-plus voice also in English, without its data (issue #398).
+    const auto english_plus = [](const pun::speech::Voice& v) { return v.id.ends_with("-en"); };
+    REQUIRE(voices.size() == 4);
     for (const auto& v : voices) {
         CAPTURE(v.id);
-        CHECK(v.unavailable == (v.language == "ja" ? "NEEDS JAPANESE DICTIONARY" : ""));
+        CHECK(v.unavailable == (v.language == "ja" ? "NEEDS JAPANESE DICTIONARY"
+                                : english_plus(v) ? "NEEDS ENGLISH DATA"
+                                                  : ""));
     }
     const auto r = pun::speech::speak({"今日は", "ja", 175, "neural/ja_JP-small-medium"});
     CHECK(r.error == pun::speech::Error::unknown_voice);
@@ -842,9 +854,9 @@ TEST_CASE("speech neural: a Japanese voice without the dictionary is listed as n
 #if defined(PUN_TEST_OPENJTALK_DIC)
     pun::speech::set_japanese_dictionary(PUN_TEST_OPENJTALK_DIC);
     voices = pun::speech::neural_voices();
-    REQUIRE(voices.size() == 3);
+    REQUIRE(voices.size() == 4);
     for (const auto& v : voices)
-        CHECK(v.unavailable.empty());
+        CHECK(v.unavailable == (english_plus(v) ? "NEEDS ENGLISH DATA" : ""));
     // Its model is no model: a clean failure, no longer the dictionary's.
     const auto failed = pun::speech::speak({"今日は", "ja", 175, "neural/ja_JP-small-medium"});
     CHECK(failed.error == pun::speech::Error::engine_failed);

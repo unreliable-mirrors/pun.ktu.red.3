@@ -14,6 +14,7 @@
 
 #include <pun/speech/japanese.hpp>
 #include <pun/speech/speech.hpp>
+#include "plus_languages.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -77,13 +78,16 @@ std::optional<Json> parse_json(std::string_view text);
 enum class Phonemes {
     espeak,   // eSpeak NG's IPA (upstream Piper, "espeak" or none)
     japanese, // OpenJTalk's, as upstream Piper's Japanese voices read them ("japanese")
-    plus,     // piper-plus's tokens and prosody, its Japanese ("multilingual", "bilingual")
+    plus,     // piper-plus's tokens and prosody ("multilingual", "bilingual"): its Japanese, and its other languages (issue #398)
 };
 
 struct VoiceConfig {
     double sample_rate = 22050.0;
     Phonemes phonemes = Phonemes::espeak;
-    std::int64_t language_id = 0; // plus: its language_id_map's "ja", the model's `lid`
+    std::int64_t language_id = 0; // plus: its language_id_map's "ja" (else its first language here), the model's `lid`
+    // plus: the languages it speaks that are here (plus::languages()), by
+    // code, with their `lid`s from its language_id_map (issue #398, ADR 0418)
+    std::vector<std::pair<std::string, std::int64_t>> plus_languages;
     std::string espeak_voice = "en-us"; // the language its phonemes are in ("ja" for the Japanese ones)
     double noise_scale = 0.667;
     double length_scale = 1.0;
@@ -96,7 +100,8 @@ struct VoiceConfig {
 };
 // From the text of a .onnx.json. Nothing, with `error`, when it lacks what a
 // voice needs (the sample rate, the phoneme ids, Piper's ^ _ $), reads
-// phonemes of another kind, or is a piper-plus voice without Japanese.
+// phonemes of another kind, or is a piper-plus voice speaking none of the
+// languages here (plus::languages()).
 std::optional<VoiceConfig> read_config(std::string_view json, std::string* error = nullptr);
 
 // Phonemes (UTF-8) as Piper's ids: ^, then each code point followed by _
@@ -129,6 +134,22 @@ struct JapaneseIds {
 //   among them, then $. A token's ids carry its A1/A2/A3; the marks, the
 //   pads, ^ and $ 0.
 JapaneseIds japanese_ids(const VoiceConfig& config, const japanese::Sentence& sentence);
+
+// --- piper-plus's other languages (issue #398, ADR 0418) -------------------
+
+// One run of a plus voice's model in a language other than Japanese, as its
+// training data lays the ids out (prepare_multilingual_dataset's
+// _post_process_ids): ^ _, each token's ids followed by _ (none after an id
+// that is the pad itself; a token the voice has no id for left out, with no
+// pad), then $. A token's ids carry its prosody features; ^, the pads and $
+// zeros. `tokens`: where each token's ids and the pads after them are
+// ([begin, end); empty for one left out).
+struct PlusIds {
+    std::vector<std::int64_t> ids;
+    std::vector<std::int64_t> prosody; // 3 per id
+    std::vector<std::pair<std::size_t, std::size_t>> tokens;
+};
+PlusIds plus_ids(const VoiceConfig& config, const plus::Tokens& tokens);
 
 // --- The runtime and a model ------------------------------------------------
 
@@ -183,9 +204,19 @@ struct InstalledVoice {
     std::filesystem::path config_file; // .onnx.json
     VoiceConfig config;
     std::int64_t speaker = 0;
+    // A plus voice: the language this entry speaks ("ja", "en", ...; issue
+    // #398), config.language_id its `lid`. "" for the others.
+    std::string plus_language;
 };
 // The voices in `folder` and the folders in it, by name. Doesn't need the
 // runtime.
+//
+// A piper-plus voice is listed once for each language it speaks here (issue
+// #398, ADR 0418), or, with `<model>.language` beside its model (a VOICES
+// pack's install writes it from the voice's entry), once in that language:
+// in Japanese as "neural/<model stem>" named as before, in another as
+// "neural/<model stem>-<code>" named "<name> (EN)".
+inline constexpr std::string_view language_suffix = ".language";
 std::vector<InstalledVoice> find_voices(const std::filesystem::path& folder);
 
 // --- Alignment --------------------------------------------------------------

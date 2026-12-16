@@ -14,6 +14,8 @@
 //                                        "model": "en_US-ljspeech-medium.onnx",
 //                                        "licence": "public-domain",
 //                                        "source": "https://huggingface.co/...",
+//                                        "language": "en" (optional: a piper-plus voice's,
+//                                          the language this copy speaks; issue #398),
 //                                        "licence_file": "en_US-ljspeech-medium.licence.txt"
 //                                          (optional) }, ... ],
 //                          "data": [ { "folder": "openjtalk-dic",
@@ -110,6 +112,14 @@ enum class VoiceLicenceStatus : std::uint8_t {
 // hand has none.
 inline constexpr std::string_view voice_licence_suffix = ".licence";
 
+// The languages a piper-plus voice speaks in SPEECH (the speech library's
+// plus::languages(): Japanese, English, Mandarin, Spanish, French,
+// Portuguese; issue #398, ADR 0418), as its language_id_map names them, and
+// the file beside an installed model saying which one it speaks
+// (`<model>.language`, one line).
+inline constexpr std::string_view voice_pack_languages[] = {"ja", "en", "zh", "es", "fr", "pt"};
+inline constexpr std::string_view voice_language_suffix = ".language";
+
 inline constexpr std::size_t voice_pack_voices_max = 64;
 // A model is at most this big (Piper's are 20-120 MB).
 inline constexpr std::uint64_t voice_model_bytes_max = std::uint64_t{1} << 30;
@@ -122,6 +132,12 @@ struct PackVoice {
     std::string status;       // "FREE" ... (voice_licence_status_name); empty: worked out from `licence` at install
     std::string source;       // where it came from: a URL
     std::string licence_file; // the zip entry with the licence text; empty: none
+    // A piper-plus voice's: the language this copy speaks ("en"; one of
+    // voice_pack_languages), each language pack carrying its own copy (issue
+    // #398, ADR 0418). Installed, `<model>.language` beside the model says
+    // it, and the voice is listed in that language only. Empty: in each
+    // language it speaks here.
+    std::string language;
 
     [[nodiscard]] std::string config() const { return model + ".json"; }
 
@@ -211,10 +227,11 @@ public:
     [[nodiscard]] static std::string model_problem(std::string_view bytes);
     // Whether `json` reads as a Piper voice's config the speech library can
     // speak; empty when it does. Its phonemes: eSpeak NG's, upstream Piper's
-    // Japanese ("japanese") or piper-plus's ("multilingual", Japanese among
-    // its languages; issue #396): else PHONEMES OF ANOTHER KIND, NO JAPANESE
-    // IN ITS LANGUAGES.
-    [[nodiscard]] static std::string config_problem(std::string_view json);
+    // Japanese ("japanese") or piper-plus's ("multilingual", one of
+    // voice_pack_languages among its languages; issue #396, #398): else
+    // PHONEMES OF ANOTHER KIND, NO LANGUAGE OF ITS HERE. `language` (a pack
+    // voice's): a piper-plus voice must speak it (NO EN IN ITS LANGUAGES).
+    [[nodiscard]] static std::string config_problem(std::string_view json, std::string_view language = {});
 };
 
 // A VOICES pack in the voices folder: a folder in it holding its pack.json.

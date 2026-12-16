@@ -120,34 +120,77 @@ void add_model(const std::filesystem::path& model, std::vector<neural::Installed
         return;
     const std::string stem = to_utf8(model.stem()); // en_US-lessac-medium
     const std::string name = title(config->dataset.empty() || config->dataset == "piper" ? name_in(stem) : config->dataset);
-    // Its language as languages() has it: Piper's "en" (ljspeech, norman) is
-    // eSpeak NG's "en-gb", as eSpeak NG gives Piper (issue #392).
-    std::string language = language_id(config->espeak_voice);
-    if (language.empty())
-        language = config->espeak_voice;
-    std::ranges::transform(language, language.begin(),
-                           [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
-    neural::InstalledVoice v;
-    v.voice.kind = VoiceKind::neural;
-    v.voice.language = language;
-    std::tie(v.voice.licence_status, v.voice.licence) = licence_beside(model);
-    v.model = model;
-    v.config_file = config_file;
-    if (config->speakers > 1 && !config->speaker_ids.empty()) {
-        for (const auto& [speaker, id] : config->speaker_ids) {
-            neural::InstalledVoice one = v;
-            one.voice.id = std::string(neural_prefix) + stem + "/" + speaker;
-            one.voice.name = name + " " + title(speaker);
-            one.speaker = id;
-            one.config = *config;
-            out.push_back(std::move(one));
+    const auto licence = licence_beside(model);
+    // One entry speaking `spoken` (Voice::language's form or eSpeak NG's
+    // name), its id and name from `id` and `shown`; one per speaker.
+    const auto add = [&](const neural::VoiceConfig& c, const std::string& id, const std::string& shown,
+                         const std::string& spoken, const std::string& plus_language) {
+        // Its language as languages() has it: Piper's "en" (ljspeech, norman) is
+        // eSpeak NG's "en-gb", as eSpeak NG gives Piper (issue #392).
+        std::string language = language_id(spoken);
+        if (language.empty())
+            language = spoken;
+        std::ranges::transform(language, language.begin(),
+                               [](char ch) { return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch + 32) : ch; });
+        neural::InstalledVoice v;
+        v.voice.kind = VoiceKind::neural;
+        v.voice.language = language;
+        std::tie(v.voice.licence_status, v.voice.licence) = licence;
+        v.model = model;
+        v.config_file = config_file;
+        v.config = c;
+        v.plus_language = plus_language;
+        if (c.speakers > 1 && !c.speaker_ids.empty()) {
+            for (const auto& [speaker, speaker_id] : c.speaker_ids) {
+                neural::InstalledVoice one = v;
+                one.voice.id = std::string(neural_prefix) + id + "/" + speaker;
+                one.voice.name = shown + " " + title(speaker);
+                one.speaker = speaker_id;
+                out.push_back(std::move(one));
+            }
+            return;
         }
+        v.voice.id = std::string(neural_prefix) + id;
+        v.voice.name = shown;
+        out.push_back(std::move(v));
+    };
+    if (config->phonemes != neural::Phonemes::plus) {
+        add(*config, stem, name, config->espeak_voice, {});
         return;
     }
-    v.voice.id = std::string(neural_prefix) + stem;
-    v.voice.name = name;
-    v.config = std::move(*config);
-    out.push_back(std::move(v));
+    // A piper-plus voice (issue #398, ADR 0418): in the language its pack
+    // named, else in each it speaks here.
+    std::optional<std::string> named;
+    {
+        std::filesystem::path file = model;
+        file += neural::language_suffix;
+        std::error_code e;
+        if (std::filesystem::is_regular_file(file, e)) {
+            const auto text = read_small_file(file);
+            std::string code;
+            for (char ch : text.value_or(std::string()))
+                if (ch >= 'a' && ch <= 'z')
+                    code += ch;
+                else if (ch >= 'A' && ch <= 'Z')
+                    code += static_cast<char>(ch + 32);
+                else if (ch == '\n' || ch == '\r')
+                    break;
+            named = code;
+        }
+    }
+    for (const auto& [code, lid] : config->plus_languages) {
+        if (named && *named != code)
+            continue;
+        const plus::LanguageInfo* info = plus::find(code);
+        if (info == nullptr)
+            continue;
+        neural::VoiceConfig c = *config;
+        c.language_id = lid;
+        c.espeak_voice = code;
+        const bool japanese = code == "ja";
+        add(c, japanese ? stem : stem + "-" + code, japanese ? name : name + " (" + std::string(info->tag) + ")",
+            std::string(info->language), code);
+    }
 }
 
 // The cached model: one voice's, kept until another's is asked for.
@@ -227,11 +270,11 @@ std::pair<char, bool> punctuation_after(std::string_view gap)
     return {0, false};
 }
 
-std::vector<Chunk> chunks_of(const Request& request, const Speech& speech,
-                             const std::vector<std::vector<PiperPhoneme>>& phonemes, const neural::VoiceConfig& config)
+// The runs of words (a sentence, or a part of a long one), each with its
+// syllables, without ids; and each word's punctuation (`marks`).
+std::vector<Chunk> runs_of(const Request& request, const Speech& speech, std::vector<char>& marks)
 {
-    // The words' punctuation, and the runs of words.
-    std::vector<char> marks(speech.words.size(), 0);
+    marks.assign(speech.words.size(), 0);
     std::vector<Chunk> runs;
     Chunk open;
     for (std::size_t w = 0; w < speech.words.size(); ++w) {
@@ -263,6 +306,14 @@ std::vector<Chunk> chunks_of(const Request& request, const Speech& speech,
         chunks.push_back(c);
     }
     std::erase_if(chunks, [](const Chunk& c) { return c.end_syllable == c.first_syllable; });
+    return chunks;
+}
+
+std::vector<Chunk> chunks_of(const Request& request, const Speech& speech,
+                             const std::vector<std::vector<PiperPhoneme>>& phonemes, const neural::VoiceConfig& config)
+{
+    std::vector<char> marks;
+    std::vector<Chunk> chunks = runs_of(request, speech, marks);
     // Their ids: word, punctuation, a space between words.
     for (Chunk& c : chunks) {
         neural::begin_ids(config, c.ids);
@@ -365,14 +416,20 @@ std::vector<Voice> neural_voices()
         folder = voice_folder;
     }
     // A Japanese voice without the dictionary is listed, and says why it
-    // can't speak (issue #396, ADR 0417).
+    // can't speak (issue #396, ADR 0417); a piper-plus voice of another
+    // language whose data isn't installed, the same (issue #398, ADR 0418).
     std::optional<bool> dictionary;
     for (auto& v : neural::find_voices(folder)) {
-        if (v.config.phonemes != neural::Phonemes::espeak) {
+        const bool japanese = v.config.phonemes == neural::Phonemes::japanese
+                           || (v.config.phonemes == neural::Phonemes::plus && v.plus_language == "ja");
+        if (japanese) {
             if (!dictionary)
                 dictionary = japanese_available();
             if (!*dictionary)
                 v.voice.unavailable = needs_dictionary;
+        } else if (const plus::LanguageInfo* info = plus::find(v.plus_language);
+                   info != nullptr && !plus::data_installed(*info, folder)) {
+            v.voice.unavailable = plus::needs_data(*info);
         }
         list.push_back(std::move(v.voice));
     }
@@ -700,6 +757,359 @@ Result speak_japanese(const Request& request, const neural::InstalledVoice& voic
     return result;
 }
 
+// ---- piper-plus's other languages (issue #398, ADR 0418) -----------------------------
+
+// Whether a piper-plus token ends a word: a space or punctuation, as
+// piper-plus's runtime finds its words for the prosody.
+bool word_boundary(char32_t c) noexcept
+{
+    constexpr std::u32string_view marks = U" ,.!?;:、。，";
+    return marks.find(c) != std::u32string_view::npos;
+}
+
+// English, Spanish, French, Portuguese: the CLASSIC speech of the voice's
+// language gives the words and syllables (0412's), each run of its words read
+// by piper-plus's front end and spoken by the model in one run; the marks
+// carried over word by word by the model's durations, else by aligning the
+// two audios.
+Result speak_plus_latin(const Request& request, const neural::InstalledVoice& voice, const plus::LanguageInfo& info,
+                        const std::filesystem::path& folder, std::vector<Syllable>* aligned)
+{
+    const neural::VoiceConfig& config = voice.config;
+    Request classic = request;
+    classic.language = voice.voice.language;
+    classic.voice = plain_voice;
+    Result spoken = speak_classic(classic, nullptr);
+    if (!spoken.ok()) {
+        if (spoken.error == Error::unknown_language)
+            spoken.message = "the voice speaks a language that isn't here (" + classic.language + ")";
+        return spoken;
+    }
+    Result result;
+    result.speech.sample_rate = config.sample_rate;
+    if (spoken.speech.audio.empty())
+        return result; // nothing to say
+
+    const Speech& from = spoken.speech;
+    const double from_rate = from.sample_rate;
+    const double to_rate = config.sample_rate;
+    const int words_per_minute = std::clamp(request.words_per_minute, min_words_per_minute, max_words_per_minute);
+    const auto length_scale =
+        static_cast<float>(config.length_scale * static_cast<double>(default_words_per_minute) / words_per_minute);
+
+    std::vector<float> audio;
+    std::vector<Syllable> syllables = from.syllables;
+    if (aligned != nullptr)
+        *aligned = from.syllables;
+    std::size_t previous_end_from = 0;
+    std::size_t previous_end_to = 0;
+    std::vector<char> marks;
+    const std::vector<Chunk> chunks = runs_of(request, from, marks);
+
+    const std::lock_guard lock(model_mutex);
+    std::string load_error;
+    neural::Model* model = model_of(voice, load_error);
+    if (model == nullptr)
+        return failure(Error::engine_failed, load_error);
+    for (const Chunk& chunk : chunks) {
+        // Its text: its words and the punctuation after its last.
+        const std::size_t text_begin = from.words[chunk.first_word].begin;
+        const std::size_t text_end =
+            chunk.end_word < from.words.size() ? from.words[chunk.end_word].begin : request.text.size();
+        const plus::ReadResult read =
+            plus::read(info, std::string_view(request.text).substr(text_begin, std::max(text_begin, text_end) - text_begin), folder);
+        if (!read)
+            return failure(Error::engine_failed, read.message);
+        const neural::PlusIds ids = neural::plus_ids(config, read.tokens);
+
+        const std::size_t from_begin = from.syllables[chunk.first_syllable].start;
+        const std::size_t from_end = std::max(from_begin + 1, from.syllables[chunk.end_syllable - 1].end);
+        const bool says_something = std::ranges::any_of(ids.tokens, [](const auto& t) { return t.second > t.first; });
+        if (!says_something) { // nothing the voice can say: its syllables where the audio is
+            for (std::size_t s = chunk.first_syllable; s < chunk.end_syllable; ++s) {
+                Syllable& y = syllables[s];
+                y.start = y.end = y.vowel_start = y.vowel_end = audio.size();
+                if (aligned != nullptr)
+                    (*aligned)[s] = y;
+            }
+            continue;
+        }
+        neural::ModelInput input;
+        input.ids = ids.ids;
+        input.noise_scale = static_cast<float>(config.noise_scale);
+        input.length_scale = length_scale;
+        input.noise_w = static_cast<float>(config.noise_w);
+        input.speaker = voice.speaker;
+        input.language = config.language_id;
+        input.prosody = ids.prosody;
+        std::string error;
+        auto made = model->run(input, &error);
+        if (!made)
+            return failure(Error::engine_failed, error);
+        const auto [begin, end] = sounding(made->audio, to_rate);
+
+        // The pause before it as CLASSIC has it; the model's own silence counts.
+        std::size_t at = audio.size();
+        if (!audio.empty()) {
+            const double pause = static_cast<double>(from_begin - std::min(from_begin, previous_end_from)) / from_rate;
+            const auto wanted = static_cast<std::size_t>(pause * to_rate);
+            at = std::max(audio.size(), previous_end_to + wanted >= begin ? previous_end_to + wanted - begin : 0);
+        }
+        audio.resize(at, 0.0f);
+        audio.insert(audio.end(), made->audio.begin(), made->audio.end());
+
+        // The words the model said, where its durations put them: the runs
+        // of tokens between spaces and punctuation that have ids.
+        std::vector<std::pair<double, double>> model_words;
+        if (const auto times = by_durations(*made, ids.ids.size())) {
+            std::optional<std::pair<std::size_t, std::size_t>> open;
+            for (std::size_t t = 0; t <= read.tokens.phonemes.size(); ++t) {
+                const bool boundary = t == read.tokens.phonemes.size() || word_boundary(read.tokens.phonemes[t]);
+                if (!boundary && ids.tokens[t].second > ids.tokens[t].first) {
+                    if (!open)
+                        open = ids.tokens[t];
+                    open->second = ids.tokens[t].second;
+                } else if (boundary && open) {
+                    model_words.emplace_back((*times)[open->first], (*times)[open->second]);
+                    open.reset();
+                }
+            }
+        }
+        // CLASSIC's words with syllables, in the chunk: [first, end) syllables.
+        std::vector<std::pair<std::size_t, std::size_t>> classic_words;
+        for (std::size_t s = chunk.first_syllable; s < chunk.end_syllable; ++s)
+            if (classic_words.empty() || from.syllables[s].word != from.syllables[classic_words.back().first].word)
+                classic_words.emplace_back(s, s + 1);
+            else
+                classic_words.back().second = s + 1;
+
+        const bool by_words = !model_words.empty() && model_words.size() == classic_words.size();
+        const neural::TimeMap map =
+            !by_words || aligned != nullptr
+                ? neural::align(std::span(from.audio).subspan(from_begin, from_end - from_begin), from_rate,
+                                std::span(made->audio).subspan(begin, end - begin), to_rate)
+                : neural::TimeMap();
+        const auto by_alignment = [&](std::size_t sample) {
+            const double seconds = static_cast<double>(sample - std::min(sample, from_begin)) / from_rate;
+            return at + begin + static_cast<std::size_t>(std::lround(map(seconds) * to_rate));
+        };
+        if (by_words) {
+            for (std::size_t w = 0; w < classic_words.size(); ++w) {
+                const auto [first, last] = classic_words[w];
+                const double a = static_cast<double>(from.syllables[first].start);
+                const double b = std::max(a + 1.0, static_cast<double>(from.syllables[last - 1].end));
+                const auto [c, d] = model_words[w];
+                const auto place = [&](std::size_t sample) {
+                    const double x = std::clamp((static_cast<double>(sample) - a) / (b - a), 0.0, 1.0);
+                    return at + static_cast<std::size_t>(std::lround(c + x * (d - c)));
+                };
+                for (std::size_t s = first; s < last; ++s) {
+                    Syllable& y = syllables[s];
+                    y.start = place(y.start);
+                    y.end = place(y.end);
+                    y.vowel_start = place(y.vowel_start);
+                    y.vowel_end = place(y.vowel_end);
+                }
+            }
+        } else {
+            for (std::size_t s = chunk.first_syllable; s < chunk.end_syllable; ++s) {
+                Syllable& y = syllables[s];
+                y.start = by_alignment(y.start);
+                y.end = by_alignment(y.end);
+                y.vowel_start = by_alignment(y.vowel_start);
+                y.vowel_end = by_alignment(y.vowel_end);
+            }
+        }
+        if (aligned != nullptr)
+            for (std::size_t s = chunk.first_syllable; s < chunk.end_syllable; ++s) {
+                Syllable& y = (*aligned)[s];
+                y.start = by_alignment(y.start);
+                y.end = by_alignment(y.end);
+                y.vowel_start = by_alignment(y.vowel_start);
+                y.vowel_end = by_alignment(y.vowel_end);
+            }
+        previous_end_from = from_end;
+        previous_end_to = at + end;
+    }
+    if (audio.empty())
+        return result;
+
+    // As loud as the CLASSIC speech, never clipping.
+    const double level = rms(audio);
+    double gain = level > 0.0 ? rms(from.audio) / level : 1.0;
+    float peak = 0.0f;
+    for (float x : audio)
+        peak = std::max(peak, std::abs(x));
+    if (peak > 0.0f)
+        gain = std::min(gain, 0.95 / peak);
+    for (float& x : audio)
+        x = static_cast<float>(x * gain);
+
+    tidy(syllables, audio.size());
+    if (aligned != nullptr)
+        tidy(*aligned, audio.size());
+    result.speech.audio = std::move(audio);
+    result.speech.words = from.words;
+    result.speech.syllables = std::move(syllables);
+    return result;
+}
+
+// Whether a code point ends a Mandarin sentence.
+bool ends_chinese_sentence(char32_t c) noexcept
+{
+    constexpr std::u32string_view marks = U"。！？；!?;\n";
+    return marks.find(c) != std::u32string_view::npos;
+}
+
+// Mandarin (no CLASSIC Mandarin here): each sentence read by piper-plus's
+// front end and spoken by the model in one run; a syllable a Chinese
+// character, also a word; the marks from the model's durations, else spread
+// over each sentence's sound.
+Result speak_plus_chinese(const Request& request, const neural::InstalledVoice& voice, const plus::LanguageInfo& info,
+                          const std::filesystem::path& folder, std::vector<Syllable>* aligned)
+{
+    const neural::VoiceConfig& config = voice.config;
+    if (request.text.size() > max_text_bytes)
+        return failure(Error::text_too_long, "the text is longer than " + std::to_string(max_text_bytes) + " bytes");
+    const auto points = decode_utf8(request.text);
+    if (!points)
+        return failure(Error::invalid_text, "the text isn't valid UTF-8");
+    // The sentences, by bytes.
+    std::vector<std::pair<std::size_t, std::size_t>> sentences;
+    std::size_t open = 0;
+    for (std::size_t i = 0; i < points->size(); ++i)
+        if (ends_chinese_sentence((*points)[i].value) || i + 1 == points->size()) {
+            sentences.emplace_back(open, (*points)[i].end);
+            open = (*points)[i].end;
+        }
+
+    Result result;
+    Speech& speech = result.speech;
+    speech.sample_rate = config.sample_rate;
+    const int words_per_minute = std::clamp(request.words_per_minute, min_words_per_minute, max_words_per_minute);
+    const auto length_scale =
+        static_cast<float>(config.length_scale * static_cast<double>(default_words_per_minute) / words_per_minute);
+    std::vector<float> audio;
+    std::vector<Syllable> evenly;
+
+    const std::lock_guard lock(model_mutex);
+    std::string error;
+    neural::Model* model = nullptr;
+    for (const auto& [sentence_begin, sentence_end] : sentences) {
+        const plus::ReadResult read =
+            plus::read(info, std::string_view(request.text).substr(sentence_begin, sentence_end - sentence_begin), folder);
+        if (!read)
+            return failure(Error::engine_failed, read.message);
+        if (std::ranges::none_of(read.tokens.chars, &plus::CharSpan::chinese))
+            continue;
+        const neural::PlusIds ids = neural::plus_ids(config, read.tokens);
+        if (model == nullptr) {
+            model = model_of(voice, error);
+            if (model == nullptr)
+                return failure(Error::engine_failed, error);
+        }
+        neural::ModelInput input;
+        input.ids = ids.ids;
+        input.noise_scale = static_cast<float>(config.noise_scale);
+        input.length_scale = length_scale;
+        input.noise_w = static_cast<float>(config.noise_w);
+        input.speaker = voice.speaker;
+        input.language = config.language_id;
+        input.prosody = ids.prosody;
+        auto made = model->run(input, &error);
+        if (!made)
+            return failure(Error::engine_failed, error);
+        const std::size_t at = audio.size();
+        audio.insert(audio.end(), made->audio.begin(), made->audio.end());
+        const std::vector<double> even = spread(ids.ids.size(), sounding(made->audio, config.sample_rate));
+        const auto timed = by_durations(*made, ids.ids.size());
+        const std::vector<double>& times = timed ? *timed : even;
+
+        for (const plus::CharSpan& c : read.tokens.chars) {
+            if (!c.chinese)
+                continue;
+            // Its tokens' ids: from the first that has some to the last.
+            std::optional<std::pair<std::size_t, std::size_t>> first;
+            std::optional<std::pair<std::size_t, std::size_t>> last;
+            std::optional<std::pair<std::size_t, std::size_t>> second; // the final's, after an initial
+            for (std::size_t t = c.begin; t < c.end && t < ids.tokens.size(); ++t)
+                if (ids.tokens[t].second > ids.tokens[t].first) {
+                    if (!first)
+                        first = ids.tokens[t];
+                    else if (!second)
+                        second = ids.tokens[t];
+                    last = ids.tokens[t];
+                }
+            if (!first)
+                continue; // no ids for it: the voice can't say it
+            Word word;
+            word.begin = sentence_begin + c.byte;
+            word.end = sentence_begin + c.byte_end;
+            word.text = request.text.substr(word.begin, word.end - word.begin);
+            speech.words.push_back(word);
+            Syllable y;
+            y.text = word.text;
+            y.phonemes = c.pinyin;
+            y.word = speech.words.size() - 1;
+            const std::size_t vowel = c.initial && second ? second->first : first->first;
+            const auto mark = [&](const std::vector<double>& t, Syllable& s) {
+                const auto sample = [&](std::size_t id) { return at + static_cast<std::size_t>(std::lround(t[id])); };
+                s.start = sample(first->first);
+                s.end = sample(last->second);
+                s.vowel_start = sample(vowel);
+                s.vowel_end = s.end;
+            };
+            if (aligned != nullptr) {
+                Syllable z = y;
+                mark(even, z);
+                evenly.push_back(std::move(z));
+            }
+            mark(times, y);
+            speech.syllables.push_back(std::move(y));
+        }
+    }
+    if (audio.empty() || speech.syllables.empty()) {
+        speech.words.clear();
+        speech.syllables.clear();
+        speech.audio.clear();
+        if (aligned != nullptr)
+            aligned->clear();
+        return result; // nothing to say
+    }
+
+    const double level = rms(audio);
+    double gain = level > 0.0 ? japanese_level / level : 1.0;
+    float peak = 0.0f;
+    for (float x : audio)
+        peak = std::max(peak, std::abs(x));
+    if (peak > 0.0f)
+        gain = std::min(gain, 0.95 / peak);
+    for (float& x : audio)
+        x = static_cast<float>(x * gain);
+
+    tidy(speech.syllables, audio.size());
+    if (aligned != nullptr) {
+        tidy(evenly, audio.size());
+        *aligned = std::move(evenly);
+    }
+    speech.audio = std::move(audio);
+    return result;
+}
+
+Result speak_plus(const Request& request, const neural::InstalledVoice& voice, const std::filesystem::path& folder,
+                  std::vector<Syllable>* aligned)
+{
+    const plus::LanguageInfo* info = plus::find(voice.plus_language);
+    if (info == nullptr)
+        return failure(Error::unknown_voice, "no voice \"" + request.voice + "\": its language isn't here");
+    if (!plus::data_installed(*info, folder))
+        return failure(Error::unknown_voice, "no voice \"" + request.voice + "\": it needs the " +
+                                                 std::string(info->name) + " data (voices/" + std::string(info->folder) + ")");
+    if (info->code == "zh")
+        return speak_plus_chinese(request, voice, *info, folder, aligned);
+    return speak_plus_latin(request, voice, *info, folder, aligned);
+}
+
 } // namespace
 
 Result speak_neural(const Request& request, std::vector<Syllable>* aligned)
@@ -716,6 +1126,8 @@ Result speak_neural(const Request& request, std::vector<Syllable>* aligned)
     if (voice == voices.end())
         return failure(Error::unknown_voice, "no voice \"" + request.voice + "\": it isn't installed");
     const neural::VoiceConfig& config = voice->config;
+    if (config.phonemes == neural::Phonemes::plus && voice->plus_language != "ja")
+        return speak_plus(request, *voice, folder, aligned);
     if (config.phonemes != neural::Phonemes::espeak)
         return speak_japanese(request, *voice, aligned);
 

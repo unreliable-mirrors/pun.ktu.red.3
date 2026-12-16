@@ -301,8 +301,8 @@ std::optional<VoiceConfig> read_config(std::string_view json, std::string* error
     if (const std::string v = string_at(*root, {"espeak", "voice"}); !v.empty())
         c.espeak_voice = v;
     // The phonemes it reads (issue #396, ADR 0417): eSpeak NG's, OpenJTalk's
-    // (upstream Piper's Japanese voices) or piper-plus's, which speak
-    // Japanese here (its other languages are #398's).
+    // (upstream Piper's Japanese voices) or piper-plus's, in the languages of
+    // its language_id_map that are here (Japanese, and #398's others).
     const std::string type = string_at(*root, {"phoneme_type"});
     if (type == "japanese") {
         c.phonemes = Phonemes::japanese;
@@ -311,14 +311,18 @@ std::optional<VoiceConfig> read_config(std::string_view json, std::string* error
         c.phonemes = Phonemes::plus;
         c.espeak_voice = "ja";
         const Json* languages = root->find("language_id_map");
-        const Json* ja = languages != nullptr && languages->type == Json::Type::object ? languages->find("ja") : nullptr;
         if (languages == nullptr && type == "bilingual") {
-            c.language_id = 0; // piper-plus's ja+en default
-        } else if (ja != nullptr && ja->type == Json::Type::number && whole(ja->number)) {
-            c.language_id = static_cast<std::int64_t>(ja->number);
-        } else {
-            return fail("the voice doesn't speak Japanese (no \"ja\" in its language_id_map)");
+            c.plus_languages = {{"ja", 0}, {"en", 1}}; // piper-plus's ja+en default
+        } else if (languages != nullptr && languages->type == Json::Type::object) {
+            for (const plus::LanguageInfo& l : plus::languages())
+                if (const Json* id = languages->find(l.code); id != nullptr && id->type == Json::Type::number
+                                                              && whole(id->number) && id->number >= 0.0)
+                    c.plus_languages.emplace_back(std::string(l.code), static_cast<std::int64_t>(id->number));
         }
+        if (c.plus_languages.empty())
+            return fail("the voice speaks none of the languages here (ja, en, zh, es, fr, pt in its language_id_map)");
+        c.language_id = c.plus_languages.front().second;
+        c.espeak_voice = c.plus_languages.front().first;
     } else if (!type.empty() && type != "espeak") {
         return fail("the voice reads phonemes of another kind (" + type + "), not eSpeak NG's");
     }
@@ -484,6 +488,40 @@ JapaneseIds japanese_ids(const VoiceConfig& config, const japanese::Sentence& se
         else
             out.phones.emplace_back(0, 0);
     }
+    return out;
+}
+
+PlusIds plus_ids(const VoiceConfig& config, const plus::Tokens& tokens)
+{
+    PlusIds out;
+    static const std::vector<std::int64_t> nothing;
+    const auto ids_of = [&](char32_t symbol) -> const std::vector<std::int64_t>& {
+        const auto found = config.phoneme_ids.find(symbol);
+        return found != config.phoneme_ids.end() ? found->second : nothing;
+    };
+    const auto& pad = ids_of(U'_');
+    const auto add = [&](const std::vector<std::int64_t>& list, std::int64_t a1, std::int64_t a2, std::int64_t a3) {
+        out.ids.insert(out.ids.end(), list.begin(), list.end());
+        for (std::size_t i = 0; i < list.size(); ++i)
+            out.prosody.insert(out.prosody.end(), {a1, a2, a3});
+    };
+    add(ids_of(U'^'), 0, 0, 0);
+    if (!pad.empty())
+        add({pad.front()}, 0, 0, 0);
+    for (std::size_t t = 0; t < tokens.phonemes.size(); ++t) {
+        const std::size_t begin = out.ids.size();
+        const auto& list = ids_of(tokens.phonemes[t]);
+        const std::size_t p = 3 * t;
+        const bool features = p + 2 < tokens.prosody.size();
+        for (const std::int64_t id : list) {
+            add({id}, features ? tokens.prosody[p] : 0, features ? tokens.prosody[p + 1] : 0,
+                features ? tokens.prosody[p + 2] : 0);
+            if (std::ranges::find(pad, id) == pad.end())
+                add(pad, 0, 0, 0);
+        }
+        out.tokens.emplace_back(begin, out.ids.size());
+    }
+    add(ids_of(U'$'), 0, 0, 0);
     return out;
 }
 

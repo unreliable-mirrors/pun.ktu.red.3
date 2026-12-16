@@ -353,7 +353,8 @@ if(TARGET speech)
         fast/speech_render_test.cpp # issue #350: with the engine
         fast/speech_neural_test.cpp # issue #348: NEURAL voices
         fast/speech_japanese_test.cpp # issue #395: Japanese through OpenJTalk
-        fast/speech_japanese_classic_test.cpp) # issue #397: CLASSIC reads kanji through it
+        fast/speech_japanese_classic_test.cpp # issue #397: CLASSIC reads kanji through it
+        fast/speech_plus_languages_test.cpp) # issue #398: piper-plus's other languages
     target_link_libraries(tests_speech_fast PRIVATE speech speech_render Catch2::Catch2WithMain)
     # The ONNX Runtime this build ships, loaded by its path in the download.
     if(PUN_NEURAL_RUNTIME)
@@ -363,6 +364,12 @@ if(TARGET speech)
     if(DEFINED openjtalk_dic_SOURCE_DIR)
         target_compile_definitions(tests_speech_fast PRIVATE "PUN_TEST_OPENJTALK_DIC=\"${openjtalk_dic_SOURCE_DIR}\"")
     endif()
+    # piper-plus's English and Mandarin data fetched for the tests (issue #398),
+    # and its golden fixtures (tests/data/piper-plus).
+    if(DEFINED piper_plus_data_SOURCE_DIR)
+        target_compile_definitions(tests_speech_fast PRIVATE "PUN_TEST_PIPER_PLUS_DATA=\"${piper_plus_data_SOURCE_DIR}\"")
+    endif()
+    target_compile_definitions(tests_speech_fast PRIVATE PUN_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
     # syllables.hpp, the split without the voice.
     target_include_directories(tests_speech_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/speech/src")
     pun_target_defaults(tests_speech_fast)

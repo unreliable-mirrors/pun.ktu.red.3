@@ -273,7 +273,7 @@ std::string check_voice(juce::ZipFile& zip, const PackVoice& v)
     if (!json) {
         return upper(v.config()) + ": TOO BIG";
     }
-    if (auto problem = VoicePack::config_problem(*json); !problem.empty()) {
+    if (auto problem = VoicePack::config_problem(*json, v.language); !problem.empty()) {
         return upper(v.config()) + ": " + problem;
     }
     std::unique_ptr<juce::InputStream> stream(zip.createStreamForEntry(*model));
@@ -467,6 +467,9 @@ std::string VoicePack::to_json(const VoicePackInfo& info)
         if (!v.licence_file.empty()) {
             o->setProperty("licence_file", str(v.licence_file));
         }
+        if (!v.language.empty()) {
+            o->setProperty("language", str(v.language));
+        }
         voices.add(held);
     }
     root->setProperty("voices", voices);
@@ -542,6 +545,7 @@ VoicePackReadResult VoicePack::from_json(std::string_view json)
             v.source = text("source");
             v.licence_file = text("licence_file");
             v.status = text("status");
+            v.language = text("language");
             if (!plain_name(v.model) || !v.model.ends_with(".onnx") || v.model.size() <= 5) {
                 return failed(pack_reason::broken_pack_json, "A VOICE WITHOUT ITS MODEL");
             }
@@ -553,6 +557,10 @@ VoicePackReadResult VoicePack::from_json(std::string_view json)
             }
             if (!v.licence_file.empty() && (!plain_name(v.licence_file) || v.licence_file == pack_json_name)) {
                 return failed(pack_reason::broken_pack_json, upper(v.model) + ": A BAD LICENCE FILE NAME");
+            }
+            if (!v.language.empty() && std::find(std::begin(voice_pack_languages), std::end(voice_pack_languages),
+                                                 v.language) == std::end(voice_pack_languages)) {
+                return failed(pack_reason::broken_pack_json, upper(v.model) + ": A LANGUAGE NOT HERE");
             }
             const bool twice = std::any_of(info.voices.begin(), info.voices.end(),
                                            [&v](const PackVoice& w) { return lower(w.model) == lower(v.model); });
@@ -628,7 +636,7 @@ std::string VoicePack::model_problem(std::string_view bytes)
     }
 }
 
-std::string VoicePack::config_problem(std::string_view json)
+std::string VoicePack::config_problem(std::string_view json, std::string_view language)
 {
     try {
         juce::var root;
@@ -640,13 +648,20 @@ std::string VoicePack::config_problem(std::string_view json)
             return "NO SAMPLE RATE";
         }
         // eSpeak NG's phonemes, or Japanese (issue #396, ADR 0417): upstream
-        // Piper's OpenJTalk voices, and piper-plus's with Japanese among its
-        // languages.
+        // Piper's OpenJTalk voices; and piper-plus's, speaking one of the
+        // languages here (issue #398, ADR 0418), the pack's if it names one.
         if (const juce::var& type = root["phoneme_type"]; !type.isVoid()) {
             const juce::String t = type.isString() ? type.toString() : juce::String();
             if (t == "multilingual" || (t == "bilingual" && root.hasProperty("language_id_map"))) {
-                if (!is_number(root["language_id_map"]["ja"])) {
-                    return "NO JAPANESE IN ITS LANGUAGES";
+                const juce::var& map = root["language_id_map"];
+                const auto speaks = [&map](std::string_view code) {
+                    return is_number(map[juce::Identifier(str(code))]);
+                };
+                if (!language.empty() && !speaks(language)) {
+                    return "NO " + upper(std::string(language)) + " IN ITS LANGUAGES";
+                }
+                if (std::none_of(std::begin(voice_pack_languages), std::end(voice_pack_languages), speaks)) {
+                    return "NO LANGUAGE OF ITS HERE";
                 }
             } else if (t != "espeak" && t != "japanese" && t != "bilingual") {
                 return "PHONEMES OF ANOTHER KIND";
@@ -960,6 +975,15 @@ VoicePackInstallResult install_voice_pack(const fs::path& pack, const fs::path& 
                 remove_quietly(tmp);
                 remove_data_tmps();
                 return fail(pack_reason::cant_write, upper(v.model + std::string(voice_licence_suffix)));
+            }
+            // The language this copy speaks (issue #398, ADR 0418).
+            if (!v.language.empty()) {
+                const juce::File language = dir.getChildFile(str(v.model + std::string(voice_language_suffix)));
+                if (!language.replaceWithText(str(v.language + "\n"), false, false, "\n")) {
+                    remove_quietly(tmp);
+                    remove_data_tmps();
+                    return fail(pack_reason::cant_write, upper(v.model + std::string(voice_language_suffix)));
+                }
             }
         }
 

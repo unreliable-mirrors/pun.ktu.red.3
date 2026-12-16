@@ -18,7 +18,9 @@
 //                   "base": "none" | { "voice": "...", "licence": "CC0-1.0" },
 //                   "source": "https://huggingface.co/...",
 //                   "attribution": "..." (optional),
-//                   "model_card": "<file in the sources>" (optional) }, ... ],
+//                   "model_card": "<file in the sources>" (optional),
+//                   "language": "en" (optional: a piper-plus voice's, the language
+//                                 this pack's copy speaks; issue #398, ADR 0418) }, ... ],
 //     "data": [ { "folder": "openjtalk-dic",           (optional; issue #395, ADR 0417)
 //                 "from": "<folder in the sources>",
 //                 "description": "...", "licence": "BSD-3-Clause", "licence_url": "https://...",
@@ -183,6 +185,7 @@ int make_voices_pack(const std::vector<std::string>& args, std::ostream& report_
         voice.name = text_of(v, "name");
         voice.licence = text_of(v, "licence");
         voice.source = text_of(v, "source");
+        voice.language = text_of(v, "language"); // a piper-plus voice's (issue #398)
         const std::string stem = voice.model.size() > 5 ? voice.model.substr(0, voice.model.size() - 5) : voice.model;
         if (!only.empty() && std::find(only.begin(), only.end(), lower(stem)) == only.end() &&
             std::find(only.begin(), only.end(), lower(voice.name)) == only.end()) {

@@ -14,7 +14,7 @@ namespace {
 
 // THIRD-PARTY-NOTICES' sections, in order. A library added there is added
 // here (licence_panel_ui_test compares the file's index with this table).
-constexpr std::array<Credit, 18> credit_table{{
+constexpr std::array<Credit, 22> credit_table{{
     {"JUCE 8.0.15", "Raw Material Software Limited", "AGPLv3 (as used here)"},
     {"ASIO SDK (Steinberg)", "Steinberg Media Technologies GmbH", "GPLv3 (as used here)"},
     {"Signalsmith Stretch 1.4.0", "Geraint Luff / Signalsmith Audio Ltd.", "MIT"},
@@ -39,6 +39,12 @@ constexpr std::array<Credit, 18> credit_table{{
     {"Japanese dictionary (VOICES JAPANESE)",
      "Nara Institute of Science and Technology, The UniDic Consortium, Nagoya Institute of Technology",
      "BSD 3-clause style, three notices"},
+    // piper-plus's other languages (issue #398, ADR 0418): the two its front
+    // ends compile in, then the data their packs carry.
+    {"JSON for Modern C++ 3.11.2", "Niels Lohmann", "MIT"},
+    {"UTF8-CPP", "Nemanja Trifunovic", "Boost Software License 1.0"},
+    {"English dictionary (VOICES ENGLISH)", "Carnegie Mellon University", "BSD-style (CMU)"},
+    {"Pinyin tables (VOICES CHINESE)", "mozillazg and the pypinyin authors", "MIT"},
 }};
 
 // The index's columns: the licence from column 46, lines up to 79.

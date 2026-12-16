@@ -247,12 +247,19 @@ TEST_CASE("voice pack: a model reads as ONNX to its end, a config as a Piper voi
               R"({"audio": {"sample_rate": 22050}, "phoneme_type": "multilingual", "language_id_map": {"ja": 0, "en": 1},
                   "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})")
               .empty());
+    // Issue #398: piper-plus's other languages; the one a pack's copy speaks
+    // must be among its languages.
+    const char* english_plus = R"({"audio": {"sample_rate": 22050}, "phoneme_type": "multilingual", "language_id_map": {"en": 0},
+                  "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})";
+    CHECK(VoicePack::config_problem(english_plus).empty());
+    CHECK(VoicePack::config_problem(english_plus, "en").empty());
+    CHECK(VoicePack::config_problem(english_plus, "zh") == "NO ZH IN ITS LANGUAGES");
     CHECK(VoicePack::config_problem(
-              R"({"audio": {"sample_rate": 22050}, "phoneme_type": "multilingual", "language_id_map": {"en": 0},
-                  "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})") == "NO JAPANESE IN ITS LANGUAGES");
+              R"({"audio": {"sample_rate": 22050}, "phoneme_type": "multilingual", "language_id_map": {"ko": 0, "sv": 1},
+                  "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})") == "NO LANGUAGE OF ITS HERE");
     CHECK(VoicePack::config_problem(
               R"({"audio": {"sample_rate": 22050}, "phoneme_type": "multilingual", "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})") ==
-          "NO JAPANESE IN ITS LANGUAGES");
+          "NO LANGUAGE OF ITS HERE");
 }
 
 TEST_CASE("voice pack: written, read and checked; an instruments pack it isn't", "[voice_pack]")
@@ -481,6 +488,65 @@ TEST_CASE("voice pack: each voice's licence status and id kept beside its model 
     fs::remove(folder / "en_US-b-low.onnx.licence");
     REQUIRE(pun::platform::install_voice_pack(pack, voices).ok);
     CHECK(read_file(folder / "en_US-b-low.onnx.licence") == "RESEARCH\nCC0-1.0\n");
+}
+
+// Issue #398, ADR 0418: a piper-plus voice in a language pack names the
+// language its copy speaks.
+const std::string plus_config = R"({
+  "audio": {"sample_rate": 22050, "quality": "experimental"},
+  "phoneme_type": "multilingual",
+  "phoneme_id_map": {"_": [0], "^": [1], "$": [2], "a": [10]},
+  "num_speakers": 1,
+  "num_languages": 6,
+  "language_id_map": {"ja": 0, "en": 1, "zh": 2, "es": 3, "fr": 4, "pt": 5},
+  "dataset": "piper"
+})";
+
+TEST_CASE("voice pack: a piper-plus voice's language round trips, is checked, and is kept beside its model",
+          "[voice_pack]")
+{
+    auto info = info_of({"tsukuyomi"});
+    info.voices[0].language = "en";
+    auto r = VoicePack::from_json(VoicePack::to_json(info));
+    REQUIRE(r);
+    CHECK(r.pack->voices[0].language == "en");
+    const std::string head = R"({"format": 1, "name": "VOICES", "version": "1.0", "voices": [)";
+    CHECK(VoicePack::from_json(head + R"({"model": "a.onnx", "licence": "x", "source": "y", "language": "ko"}]})").detail ==
+          "A.ONNX: A LANGUAGE NOT HERE");
+
+    const TempDir t;
+    const fs::path sources = t / "src";
+    fs::create_directories(sources);
+    const fs::path model = make_voice(sources, "tsukuyomi", tiny_model, plus_config);
+    const fs::path pack = t / "english.punk3pack";
+    info.name = "VOICES ENGLISH";
+    REQUIRE(VoicePack::write(pack, info, {model}, {{"tsukuyomi.licence.txt", "Licence\n"}}).ok);
+    const fs::path voices = t / "voices";
+    REQUIRE(pun::platform::install_voice_pack(pack, voices).ok);
+    CHECK(read_file(voices / "voices-english" / "tsukuyomi.onnx.language") == "en\n");
+
+    // A language the voice doesn't speak: damaged.
+    std::string korean_only = plus_config;
+    korean_only.replace(korean_only.find("\"en\": 1"), 7, "\"ko\": 1");
+    make_voice(sources, "tsukuyomi", tiny_model, korean_only);
+    const fs::path bad = t / "bad.punk3pack";
+    REQUIRE(VoicePack::write(bad, info, {model}, {{"tsukuyomi.licence.txt", "Licence\n"}}).ok);
+    r = VoicePack::check(bad);
+    CHECK(r.reason == pun::platform::voice_pack_reason::bad_voice);
+    CHECK(r.detail == "TSUKUYOMI.ONNX.JSON: NO EN IN ITS LANGUAGES");
+
+#if PUN_TEST_SPEECH && defined(PUN_TEST_NEURAL_RUNTIME)
+    // Listed once, in its language: "Tsukuyomi (EN)".
+    std::string error;
+    REQUIRE(pun::speech::load_neural_runtime(PUN_TEST_NEURAL_RUNTIME, &error));
+    pun::speech::set_neural_voice_folder(utf8(voices));
+    const auto listed = pun::speech::neural_voices();
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].id == "neural/tsukuyomi-en");
+    CHECK(listed[0].name == "Tsukuyomi (EN)");
+    CHECK(listed[0].unavailable == "NEEDS ENGLISH DATA");
+    pun::speech::set_neural_voice_folder("");
+#endif
 }
 
 #if PUN_TEST_SPEECH && defined(PUN_TEST_NEURAL_RUNTIME)
