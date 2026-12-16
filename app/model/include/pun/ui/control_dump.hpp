@@ -27,7 +27,8 @@ struct DumpedRange {
     float min = 0.0f;       // in the control's own units (some are steps or 0..1 of a log scale:
     float max = 1.0f;       // the texts are what the screen says)
     std::string unit;       // "%", "MS", "DB" (as printed; "" when the text has none)
-    std::string min_text;   // the readout at min and at max: "0%", "95%"
+    std::string min_text;   // the readout at min and at max: "0%", "95%" (min: the control's bottom;
+                            // a reversed one's is its largest value, issue #405)
     std::string max_text;
     int decimals = 0;
     std::string curve;      // "linear", "exponential"

@@ -70,6 +70,7 @@ SamplerZone zone_of(std::shared_ptr<const SpeechAudio> speech)
     SamplerZone zone;
     zone.speech = SpeechSound::make(pun::test::speech_settings("x"), {{"x", std::move(speech)}});
     zone.amp = AmpEnvelopeSettings{0.0, 0.0, 1.0f, 0.0};
+    zone.speech_controls.correct_ms = 0.0; // hard on the note (a new sound's 40 ms, issue #405, lets it move)
     return zone;
 }
 

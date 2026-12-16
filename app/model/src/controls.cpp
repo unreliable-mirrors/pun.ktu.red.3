@@ -43,15 +43,14 @@ float to_normal(const ValueSpec& spec, float value) noexcept
         return 0.0f;
     }
     const float v = std::clamp(value, spec.min, spec.max);
-    if (exponential(spec)) {
-        return clamp01(std::log(v / spec.min) / std::log(spec.max / spec.min));
-    }
-    return clamp01((v - spec.min) / (spec.max - spec.min));
+    const float n = exponential(spec) ? clamp01(std::log(v / spec.min) / std::log(spec.max / spec.min))
+                                      : clamp01((v - spec.min) / (spec.max - spec.min));
+    return spec.reversed ? 1.0f - n : n; // issue #405
 }
 
 float from_normal(const ValueSpec& spec, float normal) noexcept
 {
-    const float n = clamp01(normal);
+    const float n = spec.reversed ? 1.0f - clamp01(normal) : clamp01(normal); // issue #405
     if (exponential(spec)) {
         return std::clamp(spec.min * std::pow(spec.max / spec.min, n), spec.min, spec.max);
     }

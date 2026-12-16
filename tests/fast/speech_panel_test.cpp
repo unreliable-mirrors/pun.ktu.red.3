@@ -205,6 +205,21 @@ TEST_CASE("speech panel: each control sets its own, in its range; CORRECT reads 
     CHECK(set_shape_value(z, ShapeCtl::speech_correct, 1000.0f, c).speech_controls.correct_ms == 1000.0);
     CHECK(shape_ctl_value_text(ShapeCtl::speech_correct, 1000.0f) == "OFF");
     CHECK(shape_ctl_value_text(ShapeCtl::speech_correct, 1.0f) == "0 MS");
+    // Issue #405: the control runs from OFF at the bottom to 0 ms at the top
+    // (up: more correction), and the knob, MIDI learn and fill agree, all
+    // through to_normal/from_normal; 40 ms by default.
+    const auto spec = shape_ctl_value_spec(ShapeCtl::speech_correct);
+    CHECK(spec.reversed);
+    CHECK(spec.def == 40.0f);
+    CHECK(to_normal(spec, 1000.0f) == 0.0f);
+    CHECK(to_normal(spec, 1.0f) == 1.0f);
+    CHECK(to_normal(spec, 120.0f) < to_normal(spec, 40.0f));
+    CHECK(shape_ctl_value_text(ShapeCtl::speech_correct, from_normal(spec, 0.0f)) == "OFF");
+    CHECK(shape_ctl_value_text(ShapeCtl::speech_correct, from_normal(spec, 1.0f)) == "0 MS");
+    const float back = from_normal(spec, to_normal(spec, 40.0f));
+    CHECK(back > 39.99f);
+    CHECK(back < 40.01f);
+    CHECK(pun::engine::SpeechControls{}.correct_ms == 40.0);
     CHECK(set_shape_value(z, ShapeCtl::speech_bands, 99.0f, c).speech_controls.bands == 32);
     CHECK(set_shape_value(z, ShapeCtl::speech_bands, 1.0f, c).speech_controls.bands == 8);
     CHECK(set_shape_value(z, ShapeCtl::speech_shift, -7.2f, c).speech_controls.shift == -7.0);

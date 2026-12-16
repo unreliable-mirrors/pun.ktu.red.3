@@ -96,6 +96,10 @@ DumpedRange range_of(const ValueSpec& spec, Text&& text)
     r.max = spec.max;
     r.min_text = trimmed(text(spec.min));
     r.max_text = trimmed(text(spec.max));
+    if (spec.reversed) { // issue #405: bottom to top, as the control runs (CORRECT: OFF .. 0 MS)
+        std::swap(r.min, r.max);
+        std::swap(r.min_text, r.max_text);
+    }
     r.decimals = spec.decimals;
     r.curve = spec.curve == Curve::exponential ? "exponential" : "linear";
     r.unit = trimmed(spec.unit);

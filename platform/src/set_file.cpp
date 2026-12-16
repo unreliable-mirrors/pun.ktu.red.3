@@ -482,7 +482,9 @@ void speech_from_json(const juce::var& o, engine::SetSound& sound)
     s.on = true;
     s.words = enum_or(o, "words", speech_words, s.words);
     s.mode = enum_or(o, "mode", speech_modes, s.mode); // issue #351
-    sound.speech_controls.correct_ms = number_or(o, "correct_ms", sound.speech_controls.correct_ms);
+    // Issue #405 (ADR 0433): a set saved before CORRECT was stored had it at
+    // 0 ms, at once; it keeps that (a new sound starts at 40).
+    sound.speech_controls.correct_ms = number_or(o, "correct_ms", 0.0);
     sound.speech_controls.bands =
         static_cast<int>(std::clamp<std::int64_t>(int_or(o, "bands", sound.speech_controls.bands), 0, 1000)); // issue #352
     sound.speech_controls.shift = number_or(o, "shift", sound.speech_controls.shift);

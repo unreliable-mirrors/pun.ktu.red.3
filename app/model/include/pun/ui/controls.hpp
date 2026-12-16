@@ -49,6 +49,11 @@ struct ValueSpec {
     // The fill grows from 0 in the middle (Pan, Offset), not from min; on an
     // exponential range from the default (VARI's x1, issue #297).
     bool centred = false;
+    // Issue #405 (ADR 0433): the control runs from max at the bottom (or
+    // left) to min at the top. to_normal and from_normal turn it round, so
+    // the knob, its fill, MIDI learn and modulation agree (CORRECT: OFF at
+    // the bottom, 0 ms at the top). min < max still.
+    bool reversed = false;
 };
 
 // The value as 0..1 along the control (clamped), and back.

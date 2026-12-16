@@ -703,7 +703,8 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
         return spec;
     }
     // Issue #353: CORRECT from 1 ms, where it reads 0 (at once), to 1000,
-    // where it reads OFF; the short times have most of the travel.
+    // where it reads OFF; the short times have most of the travel. Issue
+    // #405: the control runs from OFF at the bottom to 0 at the top.
     using engine::SpeechControls;
     using engine::SpeechSettings;
     switch (ctl) {
@@ -712,7 +713,10 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
                 static_cast<float>(SpeechSettings::max_words_per_minute),
                 static_cast<float>(SpeechSettings::default_words_per_minute), 0, Curve::linear, ""};
     case ShapeCtl::speech_correct:
-        return {1.0f, static_cast<float>(SpeechControls::max_correct_ms), 1.0f, 0, Curve::exponential, "MS"};
+        // Issue #405 (ADR 0433): turned round, OFF at the bottom and 0 ms at
+        // the top (up: more correction); 40 ms by default.
+        return {1.0f, static_cast<float>(SpeechControls::max_correct_ms),
+                static_cast<float>(SpeechControls::default_correct_ms), 0, Curve::exponential, "MS", false, true};
     case ShapeCtl::speech_bands:
         return {static_cast<float>(SpeechControls::min_bands), static_cast<float>(SpeechControls::max_bands),
                 static_cast<float>(SpeechControls{}.bands), 0, Curve::linear, ""};

@@ -174,6 +174,34 @@ TEST_CASE("speech set: a set without SPEECH or TEXTs says nothing of them; a dam
     CHECK(damaged.state->tracks[1].b.speech_controls.blend == 0.0);
 }
 
+TEST_CASE("speech set: a new sound's CORRECT is 40 ms; a set saved without one keeps 0 ms", "[speech][set]")
+{
+    // Issue #405 (ADR 0433): a new SPEECH sound starts at 40 ms ...
+    SetState s = speech_set();
+    CHECK(s.tracks[1].b.speech_controls.correct_ms == 40.0); // never set: the default
+    const std::string json = SetFile::to_json(s);
+    const auto read = SetFile::from_json(json);
+    REQUIRE(read.state);
+    CHECK(read.state->tracks[0].a.speech_controls.correct_ms == 120.0);
+    CHECK(read.state->tracks[1].b.speech_controls.correct_ms == 40.0);
+
+    // ... and a set from before CORRECT was stored (issue #351) had it at
+    // 0 ms, at once: it reads 0, not the new default.
+    std::string old = json;
+    std::size_t removed = 0;
+    for (auto at = old.find("\"correct_ms\""); at != std::string::npos; at = old.find("\"correct_ms\"")) {
+        old.replace(at, 12, "\"unknown_ms\"");
+        ++removed;
+    }
+    CHECK(removed == 2);
+    const auto before = SetFile::from_json(old);
+    REQUIRE(before.state);
+    CHECK(before.state->tracks[0].a.speech_controls.correct_ms == 0.0);
+    CHECK(before.state->tracks[1].b.speech_controls.correct_ms == 0.0);
+    CHECK(before.state->tracks[0].a.speech == s.tracks[0].a.speech); // the rest as saved
+    CHECK(before.state->tracks[1].b.speech_controls.bands == 11);
+}
+
 TEST_CASE("speech set: every sound keeps its voice; one without a voice in the file is the plain one", "[speech][set]")
 {
     SetState s = speech_set();

@@ -77,7 +77,10 @@ struct SpeechControls {
     // note, the time constant in ms. 0: at once, flat on the note (hard
     // autotune); at the maximum never: the voice's own intonation, moved so
     // that its middle (its vowel's, PHRASE: the text's) is on the note.
-    double correct_ms = 0.0;
+    // A new sound: 40 ms, a soft pull (ADR 0433, issue #405); a set saved
+    // without it reads 0 (platform's set_file).
+    static constexpr double default_correct_ms = 40.0;
+    double correct_ms = default_correct_ms;
 
     // ROBOT (issue #352). BANDS: into how many the speech's spectrum is
     // split; few sound coarser. SHIFT: the formants up or down, in semitones;
