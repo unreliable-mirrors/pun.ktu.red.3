@@ -48,7 +48,8 @@ inline constexpr std::size_t licence_tab_count = 5;
 // The next / previous tab, wrapping round.
 [[nodiscard]] LicenceTab next_licence_tab(LicenceTab tab, int step) noexcept;
 
-// A text's lines wrapped to `columns` characters (UTF-8 code points): CR LF
+// A text's lines wrapped to `columns` characters (UTF-8 code points; an East
+// Asian wide one, kana or kanji, counts two, issue #403): CR LF
 // and CR are line ends, a tab goes to the next multiple of 8, a line too long
 // breaks at its last space within `columns` (the rest keeps the line's
 // indent, when the indent leaves room), else hard at `columns`. Blank lines

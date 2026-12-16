@@ -16,8 +16,10 @@
 //   RUNNING (driver, device, rate, block, MIDI inputs), CREDITS and LINKS.
 //   COPY puts the BUILD and RUNNING lines on the clipboard.
 // - The VOICES tab's text: each installed NEURAL voice with its language,
-//   licence status (ADR 0415), licence, the credit it asks for and where it
-//   came from; one line when there are none.
+//   licence status (ADR 0415), licence, the credit it asks for and its model
+//   page's link; one line when there are none. Its key LICENCE TEXTS shows
+//   instead each voice's full licence text, its conditions of use (issue
+//   #403, ADR 0429).
 //
 // Message thread only.
 
@@ -125,17 +127,21 @@ struct VoiceCredit {
     std::string status;   // "FREE"; "" unknown (by hand)
     std::string licence;  // "" not given
     std::string credit;   // the credit it asks for; "" none
-    std::string source;   // "" not known
+    std::string source;   // its model page's link; "" not known
     std::size_t speakers = 1;
+    std::string licence_text; // its full licence text from its pack (its conditions); "" none
     friend bool operator==(const VoiceCredit&, const VoiceCredit&) = default;
 };
 
 // The "Attribution:" line of a voice's licence text (the builder writes it),
 // trimmed; "" without one.
 [[nodiscard]] std::string voice_attribution(std::string_view licence_text);
+// The licence text's "Source:" line (the model's page), trimmed; "" without.
+[[nodiscard]] std::string voice_licence_source(std::string_view licence_text);
 // Each model's row, in the speech library's order: its name (a voice of
 // several speakers: the pack's name for it, else its model's stem), and from
-// its pack (matched by model) the source, the credit and, where the library
+// its pack (matched by model) the source (pack.json's, else the licence
+// text's Source line), the credit, the licence text and, where the library
 // has none, the licence and status.
 [[nodiscard]] std::vector<VoiceCredit> voice_credits(const std::vector<InstalledVoiceFacts>& voices,
                                                      const std::vector<PackVoiceFacts>& packs);
@@ -145,10 +151,20 @@ struct VoiceCredit {
 [[nodiscard]] std::string_view voice_status_meaning(std::string_view status) noexcept;
 inline constexpr std::string_view no_voices_text = "NO NEURAL VOICES INSTALLED.";
 // The VOICES tab's text: the disclaimer, then each voice (its name in
-// capitals, then Language, Status, Licence, Credit, Source); with none,
-// no_voices_text and where to get some.
+// capitals, then Language, Status, Licence, Credit, Link, Conditions); with
+// none, no_voices_text and where to get some.
 [[nodiscard]] std::string voices_text(const std::vector<VoiceCredit>& voices);
-// Made-up rows for the demo state (--demo-about=voices): one of each kind.
+// VOICES' second view (issue #403, ADR 0429): what it is, then each voice's
+// name and its full licence text as its pack wrote it (its conditions of
+// use), or a line saying it has none. With no voices: voices_text's.
+[[nodiscard]] std::string voice_licence_texts(const std::vector<VoiceCredit>& voices);
+// VOICES' second key: shows the licence texts, then the list again.
+inline constexpr std::string_view voice_texts_key_label = "LICENCE TEXTS";
+inline constexpr std::string_view voice_list_key_label = "VOICE LIST";
+// Made-up rows for the demo state (--demo-about=voices): one of each kind,
+// and the two real credits written in Japanese and with the copyright sign
+// (issue #403): "Piper Plus:" with Tsukuyomi-chan's name in hiragana, and
+// "(c) Yuki Shindo (AITuber OnAir)" with the sign itself.
 [[nodiscard]] std::vector<VoiceCredit> demo_voice_credits();
 
 } // namespace pun::ui

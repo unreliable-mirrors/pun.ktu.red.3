@@ -182,6 +182,8 @@
 //   --sets-folder=<dir>  where OPEN... and SAVE AS... start (default Documents/pun.ktu.red.3/sets)
 //   --sounds-folder=<dir> where SAVE SOUND writes and MINE lists (default Documents/pun.ktu.red.3/sounds; #194, #195)
 //   --packs-folder=<dir> where packs install and INSTRUMENTS lists them (default Documents/pun.ktu.red.3/packs; #245)
+//   --voices-folder=<dir> where the NEURAL voices and VOICES packs are (default Documents/pun.ktu.red.3/voices;
+//                        a test run's, issue #403)
 //   --voices-index=<url or file>  where GET VOICES... reads the VOICES packs' index (default
 //                        https://dl.ktu.red/voices/index.json; a path is relative to the working folder; #394)
 //   --demo-unsaved[=new|quit][:<n>]  debug: a change, then NEW (or quitting): the unsaved box
@@ -212,6 +214,7 @@
 #include "ui/CueOutputs.h"
 #include "ui/FrameComponent.h"
 #include "ui/SettingsWindow.h"
+#include "ui/SpeechKit.h"
 #include "ui/LayerCache.h"
 #include "ui/TextCache.h"
 #include "ui/Theme.h"
@@ -998,6 +1001,11 @@ public:
         save_window_state_ = !placement.exact && !placement.fullscreen;
         if (save_window_state_) {
             placement.saved = window_placement::load_state(window_state_file_);
+        }
+        // Issue #403: a test run's voices folder, before the frame lists the voices.
+        if (const juce::String voices_arg = args.getValueForOption("--voices-folder"); voices_arg.isNotEmpty()) {
+            set_voices_folder(std::filesystem::path(
+                juce::File::getCurrentWorkingDirectory().getChildFile(voices_arg).getFullPathName().toWideCharPointer()));
         }
         main_window_ =
             std::make_unique<FrameWindow>(visible_name, *view_model_, frame_options, width, height, placement);

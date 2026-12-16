@@ -111,6 +111,7 @@ void LicencePanel::open(ui::LicenceTab tab)
     tab_ = tab;
     scroll_ = 0;
     copied_ = false;
+    licence_texts_ = false;
     refresh();
     rewrap(true);
     setVisible(true);
@@ -147,7 +148,19 @@ void LicencePanel::show_tab(ui::LicenceTab tab)
     tab_ = tab;
     scroll_ = 0;
     copied_ = false;
+    licence_texts_ = false;
     refresh();
+    rewrap(true);
+    repaint();
+}
+
+void LicencePanel::show_licence_texts(bool on)
+{
+    if (tab_ != ui::LicenceTab::voices || on == licence_texts_) {
+        return;
+    }
+    licence_texts_ = on;
+    scroll_ = 0;
     rewrap(true);
     repaint();
 }
@@ -161,6 +174,7 @@ void LicencePanel::refresh()
     } else if (tab_ == ui::LicenceTab::voices) {
         voices_ = list_voices ? list_voices() : std::vector<ui::VoiceCredit>{};
         voices_text_ = ui::voices_text(voices_);
+        voice_texts_ = ui::voice_licence_texts(voices_);
     }
 }
 
@@ -168,7 +182,7 @@ std::string_view LicencePanel::text_of(ui::LicenceTab tab) const
 {
     switch (tab) {
     case ui::LicenceTab::about: return about_text_;
-    case ui::LicenceTab::voices: return voices_text_;
+    case ui::LicenceTab::voices: return licence_texts_ ? voice_texts_ : voices_text_;
     case ui::LicenceTab::notices: return notices_text_;
     case ui::LicenceTab::content:
     case ui::LicenceTab::agpl: return licence_text(tab);
@@ -255,6 +269,18 @@ juce::Rectangle<int> LicencePanel::get_voices_bounds() const
         return {};
     }
     return footer_bounds().withWidth(std::min(320, footer_bounds().getWidth()));
+}
+
+juce::Rectangle<int> LicencePanel::texts_key_bounds() const
+{
+    // Beside GET VOICES..., only with voices to read.
+    if (tab_ != ui::LicenceTab::voices || voices_.empty()) {
+        return {};
+    }
+    const auto get = get_voices_bounds();
+    const auto row = footer_bounds();
+    const int x = get.getRight() + 12;
+    return {x, row.getY(), std::max(0, std::min(320, row.getRight() - x)), row.getHeight()};
 }
 
 juce::Rectangle<int> LicencePanel::list_bounds() const
@@ -348,6 +374,12 @@ void LicencePanel::paint(juce::Graphics& g)
         g.setColour(theme::green);
         g.fillRect(r);
         text(g, "GET VOICES...", r.reduced(8, 2), theme::background, 22.0f, juce::Justification::centred);
+        if (const auto t = texts_key_bounds(); !t.isEmpty()) {
+            g.setColour(theme::green);
+            g.drawRect(t, 2);
+            text(g, str(licence_texts_ ? ui::voice_list_key_label : ui::voice_texts_key_label), t.reduced(8, 2),
+                 theme::green, 22.0f, juce::Justification::centred);
+        }
     }
 
     // The text: only the lines in view, each a cached image.
@@ -449,6 +481,10 @@ void LicencePanel::mouseDown(const juce::MouseEvent& e)
         if (get) {
             get();
         }
+        return;
+    }
+    if (texts_key_bounds().contains(p)) {
+        show_licence_texts(!licence_texts_);
         return;
     }
     if (list_bounds().contains(p)) {

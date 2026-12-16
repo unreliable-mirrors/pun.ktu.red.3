@@ -10,6 +10,7 @@
 
 #include "BuildInfo.h"
 #include "LicencePanel.h"
+#include "Theme.h"
 
 #include "support/headless_window.hpp"
 
@@ -157,7 +158,7 @@ TEST_CASE("about panel ui: ABOUT, COPY, the links, VOICES and GET VOICES..., the
     panel.open(u::LicenceTab::voices);
     CHECK(panel.voice_count() == voices.size());
     CHECK(has_line("AURORA"));
-    CHECK(has_line("  Credit:    Meridian voice by the Example Choir (CC BY 4.0)"));
+    CHECK(has_line("  Credit:     Meridian voice by the Example Choir (CC BY 4.0)"));
     CHECK(has_line("EXAMPLE-CHORUS-MEDIUM (120 SPEAKERS)"));
 
     // The licence tabs: their texts, no keys, the list down to the box.
@@ -196,4 +197,130 @@ TEST_CASE("about panel ui: ABOUT, COPY, the links, VOICES and GET VOICES..., the
     paint();
     CHECK(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey)));
     CHECK_FALSE(panel.is_open());
+}
+
+namespace {
+
+// The characters of `s` drawn in `font` (with its fallbacks) as the missing
+// glyph (glyph 0, .notdef: a box, or nothing in OCR A, which JUCE then calls
+// whitespace), the real spaces aside.
+std::vector<juce::juce_wchar> missing_glyphs(const juce::Font& font, const juce::String& s)
+{
+    juce::GlyphArrangement a;
+    a.addLineOfText(font, s, 0.0f, 0.0f);
+    std::vector<juce::juce_wchar> missing;
+    for (int i = 0; i < a.getNumGlyphs(); ++i) {
+        const auto& g = a.getGlyph(i);
+        if (g.getGlyphIndex() == 0 && !juce::CharacterFunctions::isWhitespace(g.getCharacter())) {
+            missing.push_back(g.getCharacter());
+        }
+    }
+    return missing;
+}
+
+} // namespace
+
+TEST_CASE("about panel ui: VOICES draws Japanese and the copyright sign as written, LICENCE TEXTS (issue #403)",
+          "[ui][about]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+
+    const auto font = pun::app::theme::font(LicencePanel::text_size);
+    const auto kana = juce::String::fromUTF8("\xe3\x81\xa4"); // tsu
+    const auto has_japanese = font.findSuitableFontForText(kana).getTypefacePtr() != font.getTypefacePtr();
+    // The UI font (OCR A) lacks both: they come from a fallback, never a box.
+    const auto tsukuyomi = juce::String::fromUTF8(u::demo_voice_credits()[0].credit.c_str());
+    const auto miko = juce::String::fromUTF8(u::demo_voice_credits()[1].credit.c_str());
+    CHECK(tsukuyomi.contains(kana));
+    CHECK(miko.startsWithChar(0xa9));
+    // The check sees a box: OCR A alone, no fallback, has no kana.
+    auto alone = font;
+    alone.setFallbackEnabled(false);
+    alone.setPreferredFallbackFamilies({});
+    CHECK(missing_glyphs(alone, tsukuyomi).size() == 7);
+    CHECK(missing_glyphs(alone, miko).size() == 1); // nor the copyright sign
+    CHECK(missing_glyphs(font, miko).empty());
+    if (has_japanese) {
+        CHECK(missing_glyphs(font, tsukuyomi).empty());
+    } else {
+#if JUCE_LINUX
+        WARN("no font with Japanese installed: not checked");
+#else
+        FAIL("no fallback font draws Japanese");
+#endif
+    }
+
+    pun::test::HeadlessWindow window;
+    LicencePanel panel;
+    const auto voices = u::demo_voice_credits();
+    panel.list_voices = [&] { return voices; };
+    window.setSize(1280, 672);
+    panel.setBounds(window.getLocalBounds());
+    window.addChildComponent(panel);
+    window.show();
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto tap = [&](juce::Rectangle<int> r) {
+        REQUIRE_FALSE(r.isEmpty());
+        const auto at = window.getLocalPoint(&panel, r.getCentre()).toFloat();
+        time += 1000;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at,
+                               juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time + 20);
+    };
+    const auto has_line = [&](const juce::String& s) {
+        return std::find(panel.lines().begin(), panel.lines().end(), s) != panel.lines().end();
+    };
+
+    // The list: the credits as written, the links, the conditions' key.
+    panel.open(u::LicenceTab::voices);
+    CHECK(has_line("TSUKUYOMI CHAN"));
+    CHECK(has_line("  Credit:     " + tsukuyomi));
+    CHECK(has_line("  Credit:     " + miko));
+    CHECK(has_line(juce::String("  Link:       ") + voices[0].source));
+    for (const auto& line : panel.lines()) {
+        if (has_japanese) {
+            CHECK(missing_glyphs(font, line).empty());
+        }
+    }
+    const auto get = panel.get_voices_bounds();
+    const auto texts = panel.texts_key_bounds();
+    CHECK(texts.getHeight() >= 44);
+    CHECK(texts.getWidth() >= 120);
+    CHECK_FALSE(texts.intersects(get));
+    CHECK_FALSE(texts.intersects(panel.list_bounds()));
+    CHECK(panel.box_bounds().contains(texts));
+    CHECK_FALSE(panel.showing_licence_texts());
+
+    // LICENCE TEXTS: each voice's full text, its conditions; VOICE LIST back.
+    tap(texts);
+    CHECK(panel.showing_licence_texts());
+    CHECK(panel.is_open());
+    CHECK(panel.scroll() == 0);
+    CHECK(has_line("==== TSUKUYOMI CHAN ===="));
+    CHECK(has_line("- Do not publish intense content without zoning."));
+    CHECK(has_line("Attribution: " + tsukuyomi));
+    for (const auto& line : panel.lines()) {
+        CHECK(line.length() <= static_cast<int>(panel.columns()));
+    }
+    {
+        juce::Image image(juce::Image::RGB, panel.getWidth(), panel.getHeight(), true, juce::SoftwareImageType());
+        juce::Graphics g(image);
+        panel.paint(g);
+        CHECK(panel.lines_drawn() > 5);
+    }
+    tap(panel.texts_key_bounds());
+    CHECK_FALSE(panel.showing_licence_texts());
+    CHECK(has_line("  Credit:     " + miko));
+    // Another tab and back: the list again.
+    tap(texts);
+    CHECK(panel.showing_licence_texts());
+    tap(panel.tab_bounds(u::LicenceTab::about));
+    CHECK(panel.texts_key_bounds().isEmpty());
+    tap(panel.tab_bounds(u::LicenceTab::voices));
+    CHECK_FALSE(panel.showing_licence_texts());
 }

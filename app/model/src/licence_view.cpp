@@ -14,21 +14,55 @@ bool continuation(char c) noexcept
     return (static_cast<unsigned char>(c) & 0xc0u) == 0x80u;
 }
 
-std::size_t code_points(std::string_view s) noexcept
+// The code point starting at s[i] (a broken sequence: its first byte).
+char32_t code_point_at(std::string_view s, std::size_t i) noexcept
 {
-    return static_cast<std::size_t>(std::count_if(s.begin(), s.end(), [](char c) { return !continuation(c); }));
+    const auto b = static_cast<unsigned char>(s[i]);
+    const std::size_t n = b >= 0xf0u ? 4 : b >= 0xe0u ? 3 : b >= 0xc0u ? 2 : 1;
+    if (n == 1 || i + n > s.size()) {
+        return b;
+    }
+    char32_t c = b & (0x7fu >> n);
+    for (std::size_t k = 1; k < n; ++k) {
+        c = (c << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3fu);
+    }
+    return c;
 }
 
-// The byte offset after the first `n` code points (s.size() if it has fewer).
-std::size_t offset_of(std::string_view s, std::size_t n) noexcept
+// The text's own width in columns: an East Asian wide character (kana,
+// kanji, hangul, full-width forms) takes two (issue #403: a fallback font
+// draws it about twice OCR A's advance).
+std::size_t columns_of(char32_t c) noexcept
 {
-    std::size_t i = 0;
-    for (std::size_t seen = 0; i < s.size(); ++i) {
+    const bool wide = (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0x303e) || (c >= 0x3041 && c <= 0x33ff) ||
+                      (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0xa000 && c <= 0xa4cf) ||
+                      (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) ||
+                      (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x20000 && c <= 0x3fffd);
+    return wide ? 2 : 1;
+}
+
+std::size_t width_of(std::string_view s) noexcept
+{
+    std::size_t w = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
         if (!continuation(s[i])) {
-            if (seen == n) {
+            w += columns_of(code_point_at(s, i));
+        }
+    }
+    return w;
+}
+
+// The byte offset of the first character that would go past `columns`
+// (s.size() if it all fits; at least one character).
+std::size_t offset_of(std::string_view s, std::size_t columns) noexcept
+{
+    std::size_t w = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (!continuation(s[i])) {
+            w += columns_of(code_point_at(s, i));
+            if (w > columns && i > 0) {
                 return i;
             }
-            ++seen;
         }
     }
     return s.size();
@@ -59,7 +93,7 @@ void wrap_line(std::string line, std::size_t columns, std::vector<std::string>& 
     const std::size_t indent = std::min(line.find_first_not_of(' '), line.size());
     // The rest of a broken line keeps the indent while it leaves room.
     const std::string prefix(indent <= columns / 2 ? indent : 0, ' ');
-    for (bool first = true; code_points(line) > columns; first = false) {
+    for (bool first = true; width_of(line) > columns; first = false) {
         const std::size_t lead = first ? indent : prefix.size();
         const std::size_t cut = offset_of(line, columns);
         // The last space within the width, past the indent: a break there.

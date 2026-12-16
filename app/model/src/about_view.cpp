@@ -332,15 +332,29 @@ std::string_view about_key_url(AboutKey key) noexcept
 // ---------------------------------------------------------------------------
 // VOICES
 
-std::string voice_attribution(std::string_view licence_text)
+namespace {
+
+// A "Key:" line of a voice's licence text, trimmed; "" without one.
+std::string licence_field(std::string_view licence_text, std::string_view key)
 {
-    constexpr std::string_view key = "Attribution:";
     for (const auto line : lines_of(licence_text)) {
         if (line.starts_with(key)) {
             return trim(line.substr(key.size()));
         }
     }
     return {};
+}
+
+} // namespace
+
+std::string voice_attribution(std::string_view licence_text)
+{
+    return licence_field(licence_text, "Attribution:");
+}
+
+std::string voice_licence_source(std::string_view licence_text)
+{
+    return licence_field(licence_text, "Source:");
 }
 
 std::vector<VoiceCredit> voice_credits(const std::vector<InstalledVoiceFacts>& voices,
@@ -367,8 +381,9 @@ std::vector<VoiceCredit> voice_credits(const std::vector<InstalledVoiceFacts>& v
             row.name = v.name;
         }
         if (pack != packs.end()) {
-            row.source = pack->source;
+            row.source = pack->source.empty() ? voice_licence_source(pack->licence_text) : pack->source;
             row.credit = voice_attribution(pack->licence_text);
+            row.licence_text = pack->licence_text;
             if (row.licence.empty()) {
                 row.licence = pack->licence;
             }
@@ -417,7 +432,7 @@ std::string voices_text(const std::vector<VoiceCredit>& voices)
         return join(lines);
     }
     lines.emplace_back("VOICE LICENCES VARY: READ A VOICE'S BEFORE RELEASING A SONG MADE WITH IT.");
-    constexpr std::size_t w = 11;
+    constexpr std::size_t w = 12; // "  Conditions: "
     for (const auto& v : voices) {
         lines.emplace_back();
         lines.push_back(v.speakers > 1 ? v.name + " (" + std::to_string(v.speakers) + " SPEAKERS)" : v.name);
@@ -426,14 +441,70 @@ std::string voices_text(const std::vector<VoiceCredit>& voices)
         lines.push_back(field("  Status", status + ": " + std::string(voice_status_meaning(v.status)), w + 2));
         lines.push_back(field("  Licence", v.licence.empty() ? std::string("not given") : v.licence, w + 2));
         lines.push_back(field("  Credit", v.credit.empty() ? std::string("none asked") : v.credit, w + 2));
-        lines.push_back(field("  Source", v.source.empty() ? std::string("not known") : v.source, w + 2));
+        lines.push_back(field("  Link", v.source.empty() ? std::string("not known") : v.source, w + 2));
+        lines.push_back(field("  Conditions",
+                              v.licence_text.empty() ? std::string("no licence text (not from a pack)")
+                                                     : "its full licence text: " + std::string(voice_texts_key_label),
+                              w + 2));
+    }
+    return join(lines);
+}
+
+std::string voice_licence_texts(const std::vector<VoiceCredit>& voices)
+{
+    if (voices.empty()) {
+        return voices_text(voices);
+    }
+    std::vector<std::string> lines;
+    lines.emplace_back("EACH VOICE'S LICENCE TEXT, AS ITS PACK WROTE IT: ITS CONDITIONS OF USE.");
+    for (const auto& v : voices) {
+        lines.emplace_back();
+        lines.emplace_back(std::string(4, '=') + ' ' + v.name + ' ' + std::string(4, '='));
+        if (v.licence_text.empty()) {
+            lines.emplace_back("No licence text: a voice copied in by hand, or its pack had none.");
+            continue;
+        }
+        for (const auto l : lines_of(v.licence_text)) {
+            lines.emplace_back(l);
+        }
+        while (lines.back().empty()) {
+            lines.pop_back();
+        }
     }
     return join(lines);
 }
 
 std::vector<VoiceCredit> demo_voice_credits()
 {
+    // Issue #403: the two Japanese pack voices with their real credits, as
+    // their packs write them (Tsukuyomi Chan's conditions shortened).
+    const std::string tsukuyomi_credit = "Piper Plus:\xe3\x81\xa4\xe3\x81\x8f\xe3\x82\x88\xe3\x81\xbf"
+                                         "\xe3\x81\xa1\xe3\x82\x83\xe3\x82\x93";
+    const std::string tsukuyomi_link = "https://huggingface.co/ayousanz/piper-plus-tsukuyomi-chan";
+    const std::string miko_credit = "\xc2\xa9 Yuki Shindo (AITuber OnAir)";
+    const std::string miko_link = "https://huggingface.co/shinshin86/miko-voice-piper-plus";
+    const std::string tsukuyomi_text =
+        "ja_JP-tsukuyomi_chan-medium.onnx\n\n"
+        "Dataset:     Tsukuyomi-chan corpus (CV: \xe5\xa4\xa2\xe5\x89\x8d\xe9\xbb\x8e Rei Yumesaki)\n"
+        "Licence:     LicenseRef-tsukuyomi-chan-corpus https://tyc.rei-yumesaki.net/material/corpus/\n"
+        "Base voice:  piper-plus zs-v1, unknown\n"
+        "Source:      " + tsukuyomi_link + "\n"
+        "Status:      UNKNOWN: ITS LICENCE ISN'T DOCUMENTED\n"
+        "Attribution: " + tsukuyomi_credit + "\n\n"
+        "Conditions of use (the corpus terms, section 3):\n"
+        "- Do not use its audio to criticise or attack people.\n"
+        "- Do not use it to call for support of, or opposition to, a political, religious or ideological position.\n"
+        "- Do not publish intense content without zoning.\n"
+        "- Do not publish its audio as material others may reuse.\n"
+        "These conditions pass on to derived and redistributed copies.\n";
+    const std::string miko_text = "ja_JP-miko-medium.onnx\n\n"
+                                  "Licence:     LicenseRef-miko-character-usage-guidelines https://miko.aituberonair.com/#terms\n"
+                                  "Source:      " + miko_link + "\n"
+                                  "Attribution: " + miko_credit + "\n";
     return {
+        {"TSUKUYOMI CHAN", "ja", "UNKNOWN", "LicenseRef-tsukuyomi-chan-corpus", tsukuyomi_credit, tsukuyomi_link, 1,
+         tsukuyomi_text},
+        {"MIKO", "ja", "UNKNOWN", "LicenseRef-miko-character-usage-guidelines", miko_credit, miko_link, 1, miko_text},
         {"AURORA", "en-gb", "FREE", "public-domain", "", "https://example.org/voices/aurora", 1},
         {"MERIDIAN", "es", "CREDIT", "CC-BY-4.0", "Meridian voice by the Example Choir (CC BY 4.0)",
          "https://example.org/voices/meridian", 1},

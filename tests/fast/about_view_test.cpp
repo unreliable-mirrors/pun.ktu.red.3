@@ -210,10 +210,11 @@ TEST_CASE("about view: VOICES rows, a model a row, its pack's source and credit,
     };
     const auto rows = u::voice_credits(voices, packs);
     REQUIRE(rows.size() == 4);
-    CHECK(rows[0] == u::VoiceCredit{"LJSPEECH", "en-gb", "FREE", "public-domain", "", "https://example.org/ljspeech", 1});
+    CHECK(rows[0] == u::VoiceCredit{"LJSPEECH", "en-gb", "FREE", "public-domain", "", "https://example.org/ljspeech", 1,
+                                    "Licence: x\n"});
     CHECK(rows[1] == u::VoiceCredit{"LIBRITTS", "en-us", "CREDIT", "CC-BY-4.0", "", "https://example.org/libritts", 2});
     CHECK(rows[2] == u::VoiceCredit{"TSUKUYOMI", "ja", "CREDIT", "custom-tsukuyomi", "Piper Plus:tsukuyomi",
-                                    "https://example.org/tsukuyomi", 1});
+                                    "https://example.org/tsukuyomi", 1, "Attribution: Piper Plus:tsukuyomi\n"});
     CHECK(rows[3] == u::VoiceCredit{"MINE", "en-us", "", "", "", "", 1});
 
     const auto text = u::voices_text(rows);
@@ -221,14 +222,14 @@ TEST_CASE("about view: VOICES rows, a model a row, its pack's source and credit,
     CHECK(contains(l[0], "VOICE LICENCES VARY"));
     CHECK(std::ranges::find(l, std::string("LJSPEECH")) != l.end());
     CHECK(std::ranges::find(l, std::string("LIBRITTS (2 SPEAKERS)")) != l.end());
-    CHECK(contains(text, "  Status:    FREE: FREE TO USE"));
-    CHECK(contains(text, "  Credit:    Piper Plus:tsukuyomi"));
-    CHECK(contains(text, "  Source:    https://example.org/tsukuyomi"));
-    CHECK(contains(text, "  Language:  ja"));
-    CHECK(contains(text, "  Licence:   custom-tsukuyomi"));
-    CHECK(contains(text, "  Status:    ?: NOT KNOWN: A VOICE COPIED IN BY HAND"));
-    CHECK(contains(text, "  Licence:   not given"));
-    CHECK(contains(text, "  Credit:    none asked"));
+    CHECK(contains(text, "  Status:     FREE: FREE TO USE"));
+    CHECK(contains(text, "  Credit:     Piper Plus:tsukuyomi"));
+    CHECK(contains(text, "  Link:       https://example.org/tsukuyomi"));
+    CHECK(contains(text, "  Language:   ja"));
+    CHECK(contains(text, "  Licence:    custom-tsukuyomi"));
+    CHECK(contains(text, "  Status:     ?: NOT KNOWN: A VOICE COPIED IN BY HAND"));
+    CHECK(contains(text, "  Licence:    not given"));
+    CHECK(contains(text, "  Credit:     none asked"));
 
     // None: one line first, and where to get some.
     const auto empty = lines(u::voices_text({}));
@@ -240,5 +241,67 @@ TEST_CASE("about view: VOICES rows, a model a row, its pack's source and credit,
         CHECK(u::voice_status_meaning(s) != u::voice_status_meaning(""));
     }
     CHECK(u::voice_status_meaning("NC") == "NON-COMMERCIAL: A SONG MADE WITH IT MAY NOT BE SOLD");
-    CHECK(u::demo_voice_credits().size() == 5);
+    CHECK(u::demo_voice_credits().size() == 7);
+}
+
+TEST_CASE("about view: a voice's link and its full licence text, its conditions (issue #403)", "[ui][about]")
+{
+    // The credit holds Japanese and the copyright sign, kept byte for byte.
+    const std::string credit = "Piper Plus:\xe3\x81\xa4\xe3\x81\x8f\xe3\x82\x88\xe3\x81\xbf\xe3\x81\xa1\xe3\x82\x83\xe3\x82\x93";
+    const std::string text = "ja_JP-tsukuyomi_chan-medium.onnx\n\n"
+                             "Source:      https://example.org/tsukuyomi-page\r\n"
+                             "Attribution: " + credit + "\n\n"
+                             "Conditions of use:\n- Do not use its audio to attack people.\n\n";
+    CHECK(u::voice_licence_source(text) == "https://example.org/tsukuyomi-page");
+    CHECK(u::voice_licence_source("Licence: MIT\n").empty());
+
+    const std::vector<u::InstalledVoiceFacts> voices{
+        {"neural/ja_JP-tsukuyomi_chan-medium", "Tsukuyomi Chan", "ja", "UNKNOWN", "LicenseRef-tsukuyomi"},
+        {"neural/ja_JP-miko-medium", "Miko", "ja", "UNKNOWN", "LicenseRef-miko"},
+        {"neural/mine", "Mine", "en-us", "", ""}, // copied in by hand
+    };
+    const std::vector<u::PackVoiceFacts> packs{
+        // No source in pack.json: the licence text's Source line is the link.
+        {"ja_JP-tsukuyomi_chan-medium.onnx", "", "LicenseRef-tsukuyomi", "UNKNOWN", "", text},
+        {"ja_JP-miko-medium.onnx", "", "LicenseRef-miko", "UNKNOWN", "https://example.org/miko",
+         "Source: https://example.org/other\nAttribution: \xc2\xa9 Yuki Shindo (AITuber OnAir)\n"},
+    };
+    const auto rows = u::voice_credits(voices, packs);
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0].source == "https://example.org/tsukuyomi-page");
+    CHECK(rows[0].credit == credit);
+    CHECK(rows[0].licence_text == text);
+    CHECK(rows[1].source == "https://example.org/miko"); // pack.json's first
+    CHECK(rows[1].credit == "\xc2\xa9 Yuki Shindo (AITuber OnAir)");
+    CHECK(rows[2].licence_text.empty());
+
+    // The list: the link, and where the conditions are.
+    const auto list = u::voices_text(rows);
+    CHECK(contains(list, "  Credit:     " + credit + "\n"));
+    CHECK(contains(list, "  Credit:     \xc2\xa9 Yuki Shindo (AITuber OnAir)\n"));
+    CHECK(contains(list, "  Link:       https://example.org/tsukuyomi-page\n"));
+    CHECK(contains(list, "  Conditions: its full licence text: LICENCE TEXTS\n"));
+    CHECK(contains(list, "  Conditions: no licence text (not from a pack)\n"));
+
+    // The licence texts: each voice's name, then its text as written.
+    const auto full = u::voice_licence_texts(rows);
+    const auto l = lines(full);
+    CHECK(contains(l[0], "CONDITIONS OF USE"));
+    const auto at = std::ranges::find(l, std::string("==== TSUKUYOMI CHAN ===="));
+    REQUIRE(at != l.end());
+    CHECK(*(at + 1) == "ja_JP-tsukuyomi_chan-medium.onnx");
+    CHECK(contains(full, "Attribution: " + credit + "\n"));
+    CHECK(contains(full, "- Do not use its audio to attack people.\n\n==== MIKO ===="));
+    CHECK(contains(full, "==== MINE ====\nNo licence text"));
+    CHECK(u::voice_licence_texts({}) == u::voices_text({}));
+    CHECK(u::voice_texts_key_label == "LICENCE TEXTS");
+    CHECK(u::voice_list_key_label == "VOICE LIST");
+
+    // The demo voices carry the two credits, as written.
+    const auto demo = u::demo_voice_credits();
+    REQUIRE(demo.size() >= 2);
+    CHECK(demo[0].credit == credit);
+    CHECK(demo[1].credit == "\xc2\xa9 Yuki Shindo (AITuber OnAir)");
+    CHECK(contains(demo[0].licence_text, "Conditions of use"));
+    CHECK_FALSE(demo[0].source.empty());
 }

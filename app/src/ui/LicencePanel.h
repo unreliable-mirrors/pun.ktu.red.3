@@ -19,7 +19,9 @@
 //     keys COPY (BUILD and RUNNING to the clipboard), WEBSITE, SOURCE,
 //     DISCUSSIONS and ITCH.IO (each opens in the browser).
 //   - VOICES: each installed NEURAL voice with its licence status, licence,
-//     credit and source (read when the tab is shown); under it GET VOICES....
+//     credit and model page link (read when the tab is shown); under it GET
+//     VOICES... and LICENCE TEXTS, which shows each voice's full licence
+//     text, its conditions of use, instead (VOICE LIST goes back; #403).
 //   - The three licence tabs: texts compiled into the exe (works offline).
 // - Each text is wrapped to the width once (OCR A is monospaced) and only
 //   the lines in view are drawn, each from the text image cache.
@@ -96,6 +98,11 @@ public:
     [[nodiscard]] juce::Rectangle<int> key_bounds(ui::AboutKey key) const;
     // VOICES' GET VOICES...; empty on another tab.
     [[nodiscard]] juce::Rectangle<int> get_voices_bounds() const;
+    // VOICES' LICENCE TEXTS / VOICE LIST (issue #403): the voices' full
+    // licence texts instead of their list, and back; empty on another tab.
+    [[nodiscard]] juce::Rectangle<int> texts_key_bounds() const;
+    [[nodiscard]] bool showing_licence_texts() const noexcept { return licence_texts_; }
+    void show_licence_texts(bool on);
     [[nodiscard]] const ui::LicenceHeader& header() const noexcept { return header_; }
     [[nodiscard]] const ui::BuildInfo& build() const noexcept { return build_; }
     [[nodiscard]] const std::vector<juce::String>& lines() const noexcept { return lines_; }
@@ -131,6 +138,8 @@ private:
     std::vector<ui::VoiceCredit> voices_;
     std::string about_text_;
     std::string voices_text_;
+    std::string voice_texts_;   // VOICES' licence texts (issue #403)
+    bool licence_texts_ = false; // VOICES shows them
     std::string notices_text_; // the file with its index from the credits table
     ui::LicenceTab tab_ = ui::LicenceTab::about;
     std::vector<juce::String> lines_;

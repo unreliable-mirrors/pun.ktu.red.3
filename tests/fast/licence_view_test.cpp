@@ -129,3 +129,23 @@ TEST_CASE("licence view: the lines in view for a scroll", "[ui][licence]")
     r = u::visible_licence_lines(10, 28, 0, 0);
     CHECK(r.first == r.end);
 }
+
+TEST_CASE("licence view: kana and kanji take two columns when wrapping (issue #403)", "[ui][licence]")
+{
+    // Ten hiragana (つ, 3 bytes each) are 20 columns: at 12 they break after six.
+    std::string kana;
+    for (int i = 0; i < 10; ++i) {
+        kana += "\xe3\x81\xa4";
+    }
+    const auto a = pun::ui::wrap_licence_text(kana, 12);
+    REQUIRE(a.size() == 2);
+    CHECK(a[0].size() == 6 * 3);
+    CHECK(a[1].size() == 4 * 3);
+    // Mixed: "Piper Plus:" (11) and three kana (6) are 17 columns, not 14.
+    const std::string credit = "Piper Plus:\xe3\x81\xa4\xe3\x81\x8f\xe3\x82\x88";
+    CHECK(pun::ui::wrap_licence_text(credit, 17) == std::vector<std::string>{credit});
+    CHECK(pun::ui::wrap_licence_text(credit, 16).size() == 2);
+    // The copyright sign is one column, never split.
+    const std::string c = "\xc2\xa9 Yuki Shindo (AITuber OnAir)";
+    CHECK(pun::ui::wrap_licence_text(c, 30) == std::vector<std::string>{c});
+}

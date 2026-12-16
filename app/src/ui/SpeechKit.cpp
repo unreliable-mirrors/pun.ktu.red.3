@@ -3,20 +3,19 @@
 
 #include "SpeechKit.h"
 
+#include <pun/platform/app_folders.hpp>
 #include <pun/platform/voice_pack.hpp>
 
 #if PUN_SPEECH_RENDER
- #include <pun/platform/app_folders.hpp>
  #include <pun/speech/japanese.hpp>
  #include <pun/speech/render_set.hpp>
  #include <pun/speech/speech.hpp>
 
  #include <juce_core/juce_core.h>
-
- #include <filesystem>
 #endif
 
 #include <atomic>
+#include <filesystem>
 #include <string>
 #include <utility>
 
@@ -36,7 +35,26 @@ std::string upper(std::string s) // ASCII: an accent stays as it is
 // set (CLASSIC then reads kanji).
 std::atomic<bool> dictionary_installed{false};
 
+// Issue #403: another voices folder for a test run (--voices-folder); empty:
+// AppFolder::voices. Set once at start, before any thread reads it.
+std::filesystem::path& voices_folder_override()
+{
+    static std::filesystem::path folder;
+    return folder;
+}
+
 } // namespace
+
+std::filesystem::path voices_folder()
+{
+    const auto& o = voices_folder_override();
+    return o.empty() ? platform::app_folder(platform::AppFolder::voices) : o;
+}
+
+void set_voices_folder(std::filesystem::path folder)
+{
+    voices_folder_override() = std::move(folder);
+}
 
 bool japanese_dictionary_installed() noexcept
 {
@@ -111,7 +129,7 @@ void use_japanese_dictionary(const std::filesystem::path& voices)
 
 void find_neural_voices()
 {
-    const auto folder = platform::app_folder(platform::AppFolder::voices);
+    const auto folder = voices_folder();
     speech::set_neural_voice_folder(utf8_of(folder));
     use_japanese_dictionary(folder);
     const std::string file = speech::neural_runtime_file();
@@ -163,7 +181,7 @@ std::vector<ui::VoiceCredit> neural_voice_credits()
     }
     std::vector<ui::PackVoiceFacts> packs;
     if (!voices.empty()) {
-        for (const auto& pack : platform::installed_voice_packs(platform::app_folder(platform::AppFolder::voices))) {
+        for (const auto& pack : platform::installed_voice_packs(voices_folder())) {
             for (const auto& pv : pack.info.voices) {
                 std::string text;
                 if (!pv.licence_file.empty()) {
@@ -180,7 +198,7 @@ std::vector<ui::VoiceCredit> neural_voice_credits()
 platform::DataFolderUse speech_data_folder_use()
 {
     return {[] { speech::set_japanese_dictionary(""); },
-            [] { use_japanese_dictionary(platform::app_folder(platform::AppFolder::voices)); }};
+            [] { use_japanese_dictionary(voices_folder()); }};
 }
 
 SpeechKit speech_kit()

@@ -11,6 +11,7 @@
 #include <pun/ui/about_view.hpp>
 #include <pun/ui/speech_panel.hpp>
 
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,6 +25,11 @@ struct SpeechKit {
 };
 
 [[nodiscard]] SpeechKit speech_kit();
+// Where the NEURAL voices and VOICES packs are: AppFolder::voices, or the
+// folder set_voices_folder gave (--voices-folder, a test run's; issue #403).
+// Set it at start, before the frame is made (it lists the voices then).
+[[nodiscard]] std::filesystem::path voices_folder();
+void set_voices_folder(std::filesystem::path folder);
 // Issue #349: every voice, the NEURAL ones read again from the voices folder
 // (after a VOICES pack is installed; any thread but the audio thread).
 [[nodiscard]] std::vector<ui::PickItem> speech_voice_items();
