@@ -47,6 +47,10 @@ struct SpeechKit {
 // speech library lets go of the Japanese dictionary and takes it again
 // (Windows can't replace a folder whose files are open). Nothing without speech.
 [[nodiscard]] platform::DataFolderUse speech_data_folder_use();
+// Issue #397 (ADR 0417): the voices folder has the Japanese dictionary (as
+// the voices were last listed), so CLASSIC reads kanji too: kanji don't ask
+// for kana (SpeechLineInput::japanese_dictionary). False without speech.
+[[nodiscard]] bool japanese_dictionary_installed() noexcept;
 [[nodiscard]] std::string_view licence_mark(std::string_view licence_status) noexcept;
 
 } // namespace pun::app

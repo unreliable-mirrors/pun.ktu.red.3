@@ -4,6 +4,7 @@
 #include "ClipBar.h"
 
 #include "Shortcut.h"
+#include "SpeechKit.h"
 #include "TextCache.h"
 #include "Theme.h"
 #include "UiClock.h"
@@ -2287,6 +2288,7 @@ bool ClipBarComponent::update_text()
         }
         in.error = error;
         in.syllables = render != nullptr ? render->speech->syllables().size() : 0;
+        in.japanese_dictionary = japanese_dictionary_installed(); // issue #397: CLASSIC reads kanji
         const std::pair of(v.clip, v.shown->version());
         if (of != places_of_) {
             places_of_ = of;

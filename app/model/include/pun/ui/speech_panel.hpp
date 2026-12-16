@@ -164,12 +164,17 @@ struct SpeechLineInput {
     std::size_t syllables = 0; // of the rendered text
     bool clip_text = false;    // the playing clip sings its own text
     bool voice_missing = false; // the sound's voice isn't here (a NEURAL one not installed, issue #348)
+    // The Japanese dictionary is installed: CLASSIC reads kanji too (issue
+    // #397), so only Latin letters ask for kana.
+    bool japanese_dictionary = false;
 };
 [[nodiscard]] SpeechLine speech_line(const SpeechLineInput& in);
 // The speech library's error in plain words.
 [[nodiscard]] std::string speech_error_text(std::string_view error);
-// A Japanese text with kanji (silent) or Latin letters (spelled out).
-[[nodiscard]] bool needs_kana(std::string_view language, std::string_view text) noexcept;
+// A Japanese text with kanji (silent) or Latin letters (spelled out). With
+// `kanji_read` (the Japanese dictionary installed: CLASSIC reads kanji through
+// OpenJTalk, issue #397) only the Latin letters.
+[[nodiscard]] bool needs_kana(std::string_view language, std::string_view text, bool kanji_read = false) noexcept;
 // A voice that reads kanji itself: a NEURAL one (its Japanese voices read
 // through OpenJTalk, issue #396), so no kana hint.
 [[nodiscard]] bool reads_kanji(std::string_view voice) noexcept;

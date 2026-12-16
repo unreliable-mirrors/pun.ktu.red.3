@@ -347,7 +347,8 @@ if(TARGET speech)
         fast/speech_hold_test.cpp # issue #364
         fast/speech_render_test.cpp # issue #350: with the engine
         fast/speech_neural_test.cpp # issue #348: NEURAL voices
-        fast/speech_japanese_test.cpp) # issue #395: Japanese through OpenJTalk
+        fast/speech_japanese_test.cpp # issue #395: Japanese through OpenJTalk
+        fast/speech_japanese_classic_test.cpp) # issue #397: CLASSIC reads kanji through it
     target_link_libraries(tests_speech_fast PRIVATE speech speech_render Catch2::Catch2WithMain)
     # The ONNX Runtime this build ships, loaded by its path in the download.
     if(PUN_NEURAL_RUNTIME)

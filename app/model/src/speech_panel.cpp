@@ -261,7 +261,7 @@ std::vector<std::size_t> sounding_syllables(std::span<const engine::SpeechSyllab
 // ---------------------------------------------------------------------------
 // The line
 
-bool needs_kana(std::string_view language, std::string_view text) noexcept
+bool needs_kana(std::string_view language, std::string_view text, bool kanji_read) noexcept
 {
     if (!is_japanese(language)) {
         return false;
@@ -271,6 +271,9 @@ bool needs_kana(std::string_view language, std::string_view text) noexcept
         const unsigned c = byte(i);
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
             return true;
+        }
+        if (kanji_read) {
+            continue;
         }
         if (c == 0xf0 && byte(i + 1) >= 0xa0) { // U+20000 on: rare kanji (emoji are U+1Fxxx)
             return true;
@@ -322,7 +325,7 @@ SpeechLine speech_line(const SpeechLineInput& in)
     if (in.settings == nullptr) {
         return {};
     }
-    if (needs_kana(in.settings->language, in.text) && !reads_kanji(in.settings->voice)) {
+    if (needs_kana(in.settings->language, in.text, in.japanese_dictionary) && !reads_kanji(in.settings->voice)) {
         return {std::string(kana_hint), Kind::hint};
     }
     if (engine::speech_text_id(in.text) == 0) {

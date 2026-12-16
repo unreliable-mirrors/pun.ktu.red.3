@@ -4,6 +4,7 @@
 #include "SpeechPanel.h"
 
 #include "ShapeControls.h"
+#include "SpeechKit.h"
 #include "TextCache.h"
 #include "Theme.h"
 #include "UiClock.h"
@@ -625,6 +626,7 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
         in.syllables = render != nullptr ? render->speech->syllables().size() : 0;
         // The clip's own words: what sounds isn't in these boxes.
         in.clip_text = !clip.empty() && clip != text;
+        in.japanese_dictionary = japanese_dictionary_installed(); // issue #397: CLASSIC reads kanji
         // A set from elsewhere: its NEURAL voice isn't installed here (issue #348).
         in.voice_missing =
             !voices_.empty() && std::ranges::find(voices_, s.voice, &ui::PickItem::id) == voices_.end();

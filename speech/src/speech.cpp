@@ -6,6 +6,8 @@
 
 #include <pun/speech/speech.hpp>
 
+#include <pun/speech/japanese.hpp>
+
 #include "embedded_files.h"
 #include "neural.hpp"
 #include "phoneme_events.h"
@@ -256,6 +258,194 @@ bool is_readable(char32_t c)
     return c == U'\n' || std::ranges::any_of(ranges, [&](const Range& range) { return c >= range.first && c <= range.last; });
 }
 
+// ---------------------------------------------------------------------------
+// Japanese with kanji (issue #397, ADR 0417): with the OpenJTalk dictionary
+// set, each typed word (between spaces) with a character only OpenJTalk reads
+// (needs_reading: kanji, half-width kana) has the words OpenJTalk finds in it
+// replaced by their reading in hiragana, as pronounced (は as わ, long vowels
+// as ー); everything else stays as typed, spaces and punctuation included,
+// so eSpeak NG's words are the typed ones. Typed words without such a
+// character (kana) are never rewritten.
+
+bool is_japanese(std::string_view language)
+{
+    return same_id(language, "ja") || (language.size() > 3 && same_id(language.substr(0, 3), "ja-"));
+}
+
+// The text eSpeak NG reads, in pieces of the typed text: a run as typed, or
+// a word replaced by its reading.
+struct Piece {
+    std::size_t said_begin = 0; // bytes in Reading::said
+    std::size_t said_end = 0;
+    std::size_t begin = 0; // bytes in the typed text
+    std::size_t end = 0;
+    bool read = false; // a reading, not the typed bytes
+};
+
+struct Reading {
+    std::string said;
+    std::vector<Piece> pieces; // in order, together all of `said`
+    std::size_t typed_size = 0;
+
+    // A word that starts at `at` in `said` starts here in the typed text. A
+    // reading belongs to the word (or syllable) that has its first byte.
+    std::size_t begin_of(std::size_t at) const
+    {
+        for (const Piece& p : pieces)
+            if (at >= p.said_begin && at < p.said_end)
+                return !p.read ? p.begin + (at - p.said_begin) : at == p.said_begin ? p.begin : p.end;
+        return typed_size;
+    }
+    // ... and one that ends at `at` ends here.
+    std::size_t end_of(std::size_t at) const
+    {
+        for (const Piece& p : pieces)
+            if (at > p.said_begin && at <= p.said_end)
+                return p.read ? p.end : p.begin + (at - p.said_begin);
+        return 0;
+    }
+    // The typed text of [from, to) in `said`: a reading's whole word where
+    // its first byte is, nothing where the rest of it is.
+    std::string typed(const std::string& text, std::size_t from, std::size_t to) const
+    {
+        std::string out;
+        for (const Piece& p : pieces) {
+            if (p.said_end <= from || p.said_begin >= to)
+                continue;
+            if (p.read) {
+                if (from <= p.said_begin)
+                    out.append(text, p.begin, p.end - p.begin);
+            } else {
+                const std::size_t a = std::max(from, p.said_begin);
+                const std::size_t b = std::min(to, p.said_end);
+                out.append(text, p.begin + (a - p.said_begin), b - a);
+            }
+        }
+        return out;
+    }
+};
+
+// What eSpeak NG can't read and OpenJTalk can: kanji (with 々 〆 〇),
+// half-width kana, full-width letters and digits. Not punctuation (！).
+bool needs_reading(char32_t c)
+{
+    return (c >= 0x3005 && c <= 0x3007) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF)
+        || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0x20000 && c <= 0x3FFFF) || (c >= 0xFF10 && c <= 0xFF19)
+        || (c >= 0xFF21 && c <= 0xFF3A) || (c >= 0xFF41 && c <= 0xFF5A) || (c >= 0xFF66 && c <= 0xFF9F);
+}
+
+std::string to_hiragana(std::string_view katakana)
+{
+    std::string out;
+    const auto characters = decode_utf8(katakana);
+    if (!characters)
+        return out;
+    for (const CodePoint& c : *characters) {
+        if (c.value < 0x30A1 || c.value > 0x30F6) { // ー, and anything else, as it is
+            out.append(katakana, c.begin, c.end - c.begin);
+            continue;
+        }
+        const char32_t v = c.value - 0x60;
+        out += static_cast<char>(0xE0 | (v >> 12));
+        out += static_cast<char>(0x80 | ((v >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (v & 0x3F));
+    }
+    return out;
+}
+
+// Nothing when there is nothing to replace: no dictionary, no character that
+// needs reading, or none of them in a word OpenJTalk read.
+std::optional<Reading> read_kanji(const std::string& text, const std::vector<CodePoint>& characters)
+{
+    if (std::ranges::none_of(characters, [](const CodePoint& c) { return needs_reading(c.value); }))
+        return std::nullopt;
+    const japanese::Result read = japanese::read(text);
+    if (!read)
+        return std::nullopt;
+
+    // A typed word (between spaces) with a character that needs reading is
+    // read whole, its particles too (は as わ); one all in kana stays as typed.
+    std::vector<bool> kanji_word(characters.size(), false);
+    const auto is_gap = [](char32_t c) { return c <= U' ' || c == 0x3000; };
+    for (std::size_t i = 0; i < characters.size();) {
+        std::size_t j = i;
+        while (j < characters.size() && !is_gap(characters[j].value))
+            ++j;
+        const bool any = std::any_of(characters.begin() + static_cast<std::ptrdiff_t>(i),
+                                     characters.begin() + static_cast<std::ptrdiff_t>(j),
+                                     [](const CodePoint& c) { return needs_reading(c.value); });
+        std::fill(kanji_word.begin() + static_cast<std::ptrdiff_t>(i), kanji_word.begin() + static_cast<std::ptrdiff_t>(j), any);
+        i = std::max(j, i + 1);
+    }
+    const auto in_kanji_word = [&](std::size_t byte) {
+        const auto c = std::ranges::lower_bound(characters, byte, {}, &CodePoint::begin);
+        return c != characters.end() && kanji_word[static_cast<std::size_t>(c - characters.begin())];
+    };
+
+    struct Replace {
+        std::size_t begin;
+        std::size_t end;
+        std::string kana;
+    };
+    std::vector<Replace> replaced;
+    // The characters to be read in [from, to).
+    const auto to_read = [&](std::size_t from, std::size_t to) {
+        std::optional<std::pair<std::size_t, std::size_t>> span;
+        auto c = std::ranges::lower_bound(characters, from, {}, &CodePoint::begin);
+        for (; c != characters.end() && c->end <= to; ++c)
+            if (needs_reading(c->value))
+                span = span ? std::pair{span->first, c->end} : std::pair{c->begin, c->end};
+        return span;
+    };
+    for (const japanese::Sentence& sentence : read.sentences) {
+        // Words OpenJTalk didn't find as written (half-width kana, read as
+        // full-width) take what needs reading between their neighbours.
+        std::string waiting;
+        std::size_t after = sentence.bytes.begin;
+        const auto place_waiting = [&](std::size_t before) {
+            if (waiting.empty())
+                return;
+            if (const auto span = to_read(after, before))
+                replaced.push_back({span->first, span->second, to_hiragana(waiting)});
+            waiting.clear();
+        };
+        for (const japanese::Word& word : sentence.words) {
+            if (word.bytes.empty()) {
+                waiting += word.reading;
+                continue;
+            }
+            if (word.bytes.begin < after)
+                continue; // not in order: left as typed
+            place_waiting(word.bytes.begin);
+            if (in_kanji_word(word.bytes.begin))
+                replaced.push_back({word.bytes.begin, word.bytes.end, to_hiragana(word.reading)});
+            after = word.bytes.end;
+        }
+        place_waiting(sentence.bytes.end);
+    }
+    std::erase_if(replaced, [](const Replace& r) { return r.kana.empty(); });
+    if (replaced.empty())
+        return std::nullopt;
+
+    Reading reading;
+    reading.typed_size = text.size();
+    std::size_t at = 0;
+    const auto add = [&](std::size_t begin, std::size_t end, std::string_view said, bool is_read) {
+        if (said.empty())
+            return;
+        const std::size_t from = reading.said.size();
+        reading.said += said;
+        reading.pieces.push_back({from, reading.said.size(), begin, end, is_read});
+    };
+    for (const Replace& r : replaced) {
+        add(at, r.begin, std::string_view(text).substr(at, r.begin - at), false);
+        add(r.begin, r.end, r.kana, true);
+        at = r.end;
+    }
+    add(at, text.size(), std::string_view(text).substr(at), false);
+    return reading;
+}
+
 struct SpokenWord {
     std::size_t position = 0; // characters
     std::vector<Phoneme> phonemes;
@@ -333,10 +523,30 @@ bool has_vowel(const std::vector<Phoneme>& phonemes)
     return std::ranges::any_of(phonemes, [](const Phoneme& phoneme) { return phoneme.sound == Sound::vowel; });
 }
 
-void add_syllables(std::span<const Phoneme> phonemes, const std::string& before, std::size_t word, Speech& speech)
+// What eSpeak NG read, when it isn't the typed text (Japanese with kanji).
+struct Said {
+    const Reading& reading;
+    const std::string& typed;
+    std::vector<std::size_t> word_begins; // each word's first byte in Reading::said
+    std::vector<std::string> words;       // ... and its text there
+};
+
+void add_syllables(std::span<const Phoneme> phonemes, const std::string& before, std::size_t word, Speech& speech,
+                   const Said* said)
 {
     std::vector<std::size_t> starts = syllable_starts(phonemes);
-    const std::vector<std::string> texts = split_spelling(speech.words[word].text, starts.size() + 1);
+    std::vector<std::string> texts =
+        split_spelling(said != nullptr ? said->words[word] : speech.words[word].text, starts.size() + 1);
+    if (said != nullptr) {
+        // The reading's parts back to the typed text: a kanji word's
+        // spelling on its first syllable, as "20" is.
+        std::size_t at = said->word_begins[word];
+        for (std::string& part : texts) {
+            const std::size_t size = part.size();
+            part = said->reading.typed(said->typed, at, at + size);
+            at += size;
+        }
+    }
     starts.insert(starts.begin(), 0);
     starts.push_back(phonemes.size());
     for (std::size_t i = 0; i + 1 < starts.size(); ++i) {
@@ -359,8 +569,10 @@ void add_syllables(std::span<const Phoneme> phonemes, const std::string& before,
     }
 }
 
+// `text` is what eSpeak NG read; with `said`, the words and syllables are
+// given back in the typed text.
 void mark(const std::string& text, const std::vector<CodePoint>& characters, Capture& captured, Speech& speech,
-          std::vector<std::vector<PiperPhoneme>>* word_phonemes)
+          std::vector<std::vector<PiperPhoneme>>* word_phonemes, Said* said)
 {
     const std::vector<SpokenWord> spoken = spoken_words(captured, characters);
     if (spoken.empty())
@@ -389,6 +601,14 @@ void mark(const std::string& text, const std::vector<CodePoint>& characters, Cap
         word.begin = begin < characters.size() ? characters[begin].begin : text.size();
         word.end = begin < end ? characters[end - 1].end : word.begin;
         word.text = text.substr(word.begin, word.end - word.begin);
+        if (said != nullptr) {
+            said->word_begins.push_back(word.begin);
+            const std::size_t typed_begin = said->reading.begin_of(word.begin);
+            word.end = word.end > word.begin ? std::max(typed_begin, said->reading.end_of(word.end)) : typed_begin;
+            word.begin = typed_begin;
+            said->words.push_back(std::move(word.text));
+            word.text = said->typed.substr(word.begin, word.end - word.begin);
+        }
         speech.words.push_back(std::move(word));
     }
 
@@ -400,7 +620,7 @@ void mark(const std::string& text, const std::vector<CodePoint>& characters, Cap
         const bool last = i + 1 == spoken.size();
         if (has_vowel(spoken[i].phonemes) || (last && speech.syllables.empty())) {
             waiting.insert(waiting.end(), spoken[i].phonemes.begin(), spoken[i].phonemes.end());
-            add_syllables(waiting, waiting_text, i, speech);
+            add_syllables(waiting, waiting_text, i, speech, said);
             waiting.clear();
             waiting_text.clear();
             continue;
@@ -443,11 +663,25 @@ Result speak_classic(const Request& request, std::vector<std::vector<PiperPhonem
     if (voice == std::end(voice_table))
         return failure(Error::unknown_voice, "no voice \"" + request.voice + "\"");
 
+    // Japanese with kanji, the dictionary set (issue #397): eSpeak NG reads
+    // their reading. Read before eSpeak NG is locked: OpenJTalk has its own.
+    std::optional<Reading> reading;
+    if (is_japanese(language->language.id))
+        reading = read_kanji(request.text, *characters);
+    std::optional<std::vector<CodePoint>> read_characters;
+    if (reading) {
+        read_characters = decode_utf8(reading->said);
+        if (!read_characters)
+            reading.reset(); // can't be: a reading is UTF-8
+    }
+    const std::string& said = reading ? reading->said : request.text;
+    const std::vector<CodePoint>& said_characters = reading ? *read_characters : *characters;
+
     // One character for one character: eSpeak NG's positions count them.
     std::string text;
-    for (const CodePoint& character : *characters) {
+    for (const CodePoint& character : said_characters) {
         if (is_readable(character.value))
-            text.append(request.text, character.begin, character.end - character.begin);
+            text.append(said, character.begin, character.end - character.begin);
         else
             text += ' ';
     }
@@ -468,7 +702,12 @@ Result speak_classic(const Request& request, std::vector<std::vector<PiperPhonem
 
     Result result;
     result.speech.sample_rate = espeak_ng_GetSampleRate();
-    mark(request.text, *characters, captured, result.speech, word_phonemes);
+    if (reading) {
+        Said back{*reading, request.text, {}, {}};
+        mark(said, said_characters, captured, result.speech, word_phonemes, &back);
+    } else {
+        mark(request.text, *characters, captured, result.speech, word_phonemes, nullptr);
+    }
     return result;
 }
 

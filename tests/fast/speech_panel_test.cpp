@@ -438,6 +438,27 @@ TEST_CASE("speech panel: Japanese with kanji or Latin letters asks for kana", "[
           SpeechLine{"THIS VOICE NEEDS THE JAPANESE DICTIONARY: GET VOICES JAPANESE", SpeechLine::Kind::error});
 }
 
+TEST_CASE("speech panel: with the Japanese dictionary, CLASSIC's kanji don't ask for kana", "[speech]")
+{
+    // Issue #397: CLASSIC reads kanji through OpenJTalk; Latin letters are
+    // still spelled out in English, so they still ask.
+    CHECK_FALSE(needs_kana("ja", "\xe4\xb8\x96\xe7\x95\x8c", true));           // sekai, kanji
+    CHECK_FALSE(needs_kana("ja", "\xf0\xa0\xae\xb7", true));                   // a rare kanji
+    CHECK(needs_kana("ja", "\xe4\xb8\x96\xe7\x95\x8c konnichiwa", true));      // romaji
+    CHECK_FALSE(needs_kana("en-us", "hello", true));
+    SpeechSettings s;
+    s.language = "ja";
+    SpeechLineInput in;
+    in.settings = &s;
+    in.text = "\xe4\xb8\x96\xe7\x95\x8c";
+    in.syllables = 2;
+    CHECK(speech_line(in).text == std::string(pun::ui::kana_hint));
+    in.japanese_dictionary = true;
+    CHECK(speech_line(in).text == "2 SYLLABLES: ONE A NOTE");
+    in.text = "konnichiwa";
+    CHECK(speech_line(in).text == std::string(pun::ui::kana_hint));
+}
+
 TEST_CASE("speech panel: a list opens at the chosen one, is searched and paged; next goes round", "[speech]")
 {
     std::vector<PickItem> items;

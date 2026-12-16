@@ -16,6 +16,7 @@
  #include <filesystem>
 #endif
 
+#include <atomic>
 #include <string>
 #include <utility>
 
@@ -31,7 +32,16 @@ std::string upper(std::string s) // ASCII: an accent stays as it is
     return s;
 }
 
+// Issue #397: whether the voices folder has the Japanese dictionary, as last
+// set (CLASSIC then reads kanji).
+std::atomic<bool> dictionary_installed{false};
+
 } // namespace
+
+bool japanese_dictionary_installed() noexcept
+{
+    return dictionary_installed.load(std::memory_order_relaxed);
+}
 
 std::string_view licence_mark(std::string_view licence_status) noexcept
 {
@@ -94,7 +104,9 @@ void use_japanese_dictionary(const std::filesystem::path& voices)
 {
     const auto folder = voices / speech::japanese_dictionary_folder_name;
     std::error_code e;
-    speech::set_japanese_dictionary(std::filesystem::is_directory(folder, e) ? utf8_of(folder) : std::string());
+    const bool here = std::filesystem::is_directory(folder, e);
+    speech::set_japanese_dictionary(here ? utf8_of(folder) : std::string());
+    dictionary_installed.store(here, std::memory_order_relaxed);
 }
 
 void find_neural_voices()
