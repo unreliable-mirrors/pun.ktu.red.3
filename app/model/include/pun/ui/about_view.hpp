@@ -136,6 +136,10 @@ struct VoiceCredit {
 // The "Attribution:" line of a voice's licence text (the builder writes it),
 // trimmed; "" without one.
 [[nodiscard]] std::string voice_attribution(std::string_view licence_text);
+// The credit ABOUT shows for a voice: the licence text's short "Credit:" line
+// (the builder writes it when the voice asks for one, issue #404), else its
+// "Attribution:" line; "" without either.
+[[nodiscard]] std::string voice_credit(std::string_view licence_text);
 // The licence text's "Source:" line (the model's page), trimmed; "" without.
 [[nodiscard]] std::string voice_licence_source(std::string_view licence_text);
 // Each model's row, in the speech library's order: its name (a voice of

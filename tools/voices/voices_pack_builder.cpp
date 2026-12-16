@@ -17,6 +17,7 @@
 //                   "licence_url": "https://...",
 //                   "base": "none" | { "voice": "...", "licence": "CC0-1.0" },
 //                   "source": "https://huggingface.co/...",
+//                   "credit": "..." (optional: the short credit line ABOUT shows; issue #404),
 //                   "attribution": "..." (optional),
 //                   "model_card": "<file in the sources>" (optional),
 //                   "language": "en" (optional: a piper-plus voice's, the language
@@ -230,6 +231,9 @@ int make_voices_pack(const std::vector<std::string>& args, std::ostream& report_
                 << "\n"
                 << "Source:      " << voice.source << "\n";
         licence << "Status:      " << voice.status << ": " << meaning << "\n";
+        if (const auto credit = text_of(v, "credit"); !credit.empty()) {
+            licence << "Credit:      " << credit << "\n";
+        }
         if (const auto attribution = text_of(v, "attribution"); !attribution.empty()) {
             licence << "Attribution: " << attribution << "\n";
         }

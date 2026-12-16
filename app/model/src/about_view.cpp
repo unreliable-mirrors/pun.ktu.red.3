@@ -352,6 +352,14 @@ std::string voice_attribution(std::string_view licence_text)
     return licence_field(licence_text, "Attribution:");
 }
 
+std::string voice_credit(std::string_view licence_text)
+{
+    if (auto credit = licence_field(licence_text, "Credit:"); !credit.empty()) {
+        return credit;
+    }
+    return voice_attribution(licence_text);
+}
+
 std::string voice_licence_source(std::string_view licence_text)
 {
     return licence_field(licence_text, "Source:");
@@ -382,7 +390,7 @@ std::vector<VoiceCredit> voice_credits(const std::vector<InstalledVoiceFacts>& v
         }
         if (pack != packs.end()) {
             row.source = pack->source.empty() ? voice_licence_source(pack->licence_text) : pack->source;
-            row.credit = voice_attribution(pack->licence_text);
+            row.credit = voice_credit(pack->licence_text);
             row.licence_text = pack->licence_text;
             if (row.licence.empty()) {
                 row.licence = pack->licence;

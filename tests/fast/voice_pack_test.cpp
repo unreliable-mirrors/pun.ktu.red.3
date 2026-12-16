@@ -828,7 +828,8 @@ TEST_CASE("voice pack: a voice with a non-ASCII file name built from its recipe 
     write_file(sources / "pack.json", R"({"name": "VOICES PT", "version": "1.0.0", "credits": "test", "readme": "test",
         "voices": [{"model": ")" + stem + R"(.onnx", "dataset": "test", "licence": "CC0-1.0",
                     "licence_url": "https://example.org/cc0", "base": "none",
-                    "source": "https://example.org/tugão", "model_card": "cartão.md"}]})");
+                    "source": "https://example.org/tugão", "model_card": "cartão.md",
+                    "credit": "Tugão (c) test", "attribution": "Tugão (c) test, with its long terms."}]})");
 
     std::ostringstream report;
     std::ostringstream err;
@@ -852,6 +853,11 @@ TEST_CASE("voice pack: a voice with a non-ASCII file name built from its recipe 
     CHECK(read_file(folder / from_utf8(stem + ".onnx.json")) == config);
     CHECK(read_file(folder / from_utf8(stem + ".onnx.licence")) == "FREE\nCC0-1.0\n");
     CHECK(read_file(folder / from_utf8(stem + ".licence.txt")).find("Model card: tug\xC3\xA3o") != std::string::npos);
+    // The short credit line comes before the long attribution (issue #404).
+    const std::string licence_text = read_file(folder / from_utf8(stem + ".licence.txt"));
+    const auto credit_at = licence_text.find("Credit:      Tug\xC3\xA3o (c) test\n");
+    REQUIRE(credit_at != std::string::npos);
+    CHECK(credit_at < licence_text.find("Attribution: Tug\xC3\xA3o (c) test, with its long terms."));
     const auto packs = pun::platform::installed_voice_packs(voices);
     REQUIRE(packs.size() == 1);
     CHECK(packs[0].folder == folder);

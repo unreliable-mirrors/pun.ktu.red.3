@@ -193,6 +193,17 @@ TEST_CASE("about view: a voice's credit is its licence text's Attribution line",
     CHECK(u::voice_attribution("").empty());
 }
 
+TEST_CASE("about view: a voice's Credit line wins over its long Attribution line (issue #404)", "[ui][about]")
+{
+    const std::string text = "x.onnx\n\nStatus:      UNKNOWN: ...\n"
+                             "Credit:      Piper Plus:\xe3\x81\xa4\xe3\x81\x8f\n"
+                             "Attribution: Piper Plus:\xe3\x81\xa4\xe3\x81\x8f (credit required: ...). Model page: ...\n";
+    CHECK(u::voice_credit(text) == "Piper Plus:\xe3\x81\xa4\xe3\x81\x8f");
+    // Without a Credit line, the Attribution line as before.
+    CHECK(u::voice_credit("Attribution: CC BY 4.0\n") == "CC BY 4.0");
+    CHECK(u::voice_credit("Licence: MIT\n").empty());
+}
+
 TEST_CASE("about view: VOICES rows, a model a row, its pack's source and credit, by hand without", "[ui][about]")
 {
     const std::vector<u::InstalledVoiceFacts> voices{
