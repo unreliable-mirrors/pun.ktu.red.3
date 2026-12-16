@@ -354,8 +354,10 @@ if(TARGET speech)
         fast/speech_neural_test.cpp # issue #348: NEURAL voices
         fast/speech_japanese_test.cpp # issue #395: Japanese through OpenJTalk
         fast/speech_japanese_classic_test.cpp # issue #397: CLASSIC reads kanji through it
-        fast/speech_plus_languages_test.cpp) # issue #398: piper-plus's other languages
-    target_link_libraries(tests_speech_fast PRIVATE speech speech_render Catch2::Catch2WithMain)
+        fast/speech_plus_languages_test.cpp # issue #398: piper-plus's other languages
+        fast/speech_world_test.cpp) # issue #419: WORLD analysis and resynthesis
+    # The allocation hook: the WORLD voice's guard test (issue #419).
+    target_link_libraries(tests_speech_fast PRIVATE speech speech_render engine_alloc_hook Catch2::Catch2WithMain)
     # The ONNX Runtime this build ships, loaded by its path in the download.
     if(PUN_NEURAL_RUNTIME)
         target_compile_definitions(tests_speech_fast PRIVATE "PUN_TEST_NEURAL_RUNTIME=\"${PUN_NEURAL_RUNTIME}\"")
@@ -374,10 +376,7 @@ if(TARGET speech)
     target_include_directories(tests_speech_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/speech/src")
     pun_target_defaults(tests_speech_fast)
     pun_precompile_tests(tests_speech_fast)
-    catch_discover_tests(tests_speech_fast
-        TEST_PREFIX "fast."
-        PROPERTIES LABELS fast
-        DISCOVERY_MODE PRE_TEST)
+    pun_discover_tests(tests_speech_fast fast SPLIT_RT_GUARD)
 endif()
 
 # UI model tests (issue #76): the frame layout, the switcher and the view

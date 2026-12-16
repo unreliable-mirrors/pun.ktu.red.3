@@ -123,6 +123,21 @@ if(PUN_BUILD_SPEECH)
     FetchContent_MakeAvailable(openjtalk)
 endif()
 
+# WORLD (Modified BSD), M. Morise's vocoder: analyses speech into its pitch,
+# spectral envelope and aperiodicity, and makes speech again from them at any
+# pitch and length (issue #419, ADR 0433: MODE WORLD's evaluation). v1.0.1,
+# pinned by commit, as GitHub's archive of it. Only its sources are used:
+# speech/CMakeLists.txt compiles them.
+if(PUN_BUILD_SPEECH)
+    FetchContent_Declare(world
+        URL https://github.com/mmorise/World/archive/d625e7608ca23a870018f01e7c562ac683d9847f.tar.gz
+        URL_HASH SHA256=4df012b972586b0579ef47ecc7f6b2841b420829e41585498c8cf64d41bddfa8
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR not-its-cmake
+        SYSTEM)
+    FetchContent_MakeAvailable(world)
+endif()
+
 # The OpenJTalk dictionary: pyopenjtalk-plus's compiled one (NAIST-JDIC with
 # jpreprocess's fixes and UniDic-CSJ entries; BSD-3-Clause notices, its
 # COPYING), the one the VOICES JAPANESE pack carries (ADR 0424, issue #402):

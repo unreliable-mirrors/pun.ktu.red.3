@@ -35,6 +35,16 @@ if(TARGET platform)
     pun_precompile_juce(make_instruments_pack)
 endif()
 
+# WORLD's evaluation (issue #419, ADR 0433): analysis and synthesis costs and
+# the sing-lab line through WORLD and TUNE; see tools/world_eval/world_eval.cpp.
+if(TARGET platform AND TARGET speech_render)
+    add_executable(world_eval world_eval/world_eval.cpp)
+    target_link_libraries(world_eval PRIVATE platform speech speech_render world_vocoder)
+    pun_target_defaults(world_eval)
+    target_compile_definitions(world_eval PRIVATE _CRT_SECURE_NO_WARNINGS)
+    pun_precompile_juce(world_eval)
+endif()
+
 if(TARGET platform)
     # The builder itself a library (issue #400): the platform tests build a
     # pack with it.

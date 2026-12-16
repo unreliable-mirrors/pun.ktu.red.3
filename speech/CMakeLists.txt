@@ -12,7 +12,9 @@
 #   make_speech_data  a build tool: the same sources with real file access.
 #                     Compiles eSpeak NG's phoneme tables and dictionaries and
 #                     writes them as one C file.
-#   speech            the library: include/pun/speech/speech.hpp
+#   world_vocoder     WORLD (issue #419), compiled here from its sources
+#   speech            the library: include/pun/speech/speech.hpp (and
+#                     world.hpp: WORLD's analysis and real-time voice)
 
 set(es "${espeak-ng_SOURCE_DIR}")
 set(es_lib "${es}/src/libespeak-ng")
@@ -232,6 +234,31 @@ else()
 endif()
 set_target_properties(piper_plus_g2p PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
 
+# WORLD (Modified BSD, PunDependencies.cmake; issue #419): the vocoder of MODE
+# WORLD. Its library sources as they came (not its CMakeLists, which also
+# builds its examples), without our warnings.
+set(world_src "${world_SOURCE_DIR}/src")
+add_library(world_vocoder STATIC
+    "${world_src}/cheaptrick.cpp"
+    "${world_src}/codec.cpp"
+    "${world_src}/common.cpp"
+    "${world_src}/d4c.cpp"
+    "${world_src}/dio.cpp"
+    "${world_src}/fft.cpp"
+    "${world_src}/harvest.cpp"
+    "${world_src}/matlabfunctions.cpp"
+    "${world_src}/stonemask.cpp"
+    "${world_src}/synthesis.cpp"
+    "${world_src}/synthesisrealtime.cpp")
+target_include_directories(world_vocoder SYSTEM PUBLIC "${world_src}")
+if(MSVC)
+    target_compile_definitions(world_vocoder PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(world_vocoder PRIVATE /w)
+else()
+    target_compile_options(world_vocoder PRIVATE -w)
+endif()
+set_target_properties(world_vocoder PROPERTIES CXX_STANDARD 17 CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+
 # --- The library ------------------------------------------------------------
 
 add_library(speech STATIC
@@ -245,12 +272,14 @@ add_library(speech STATIC
     # Japanese through OpenJTalk (issue #395, ADR 0417)
     src/japanese.cpp
     # piper-plus's other languages (issue #398, ADR 0418)
-    src/plus_languages.cpp)
+    src/plus_languages.cpp
+    # WORLD analysis and resynthesis (issue #419)
+    src/world.cpp)
 add_library(pun::speech ALIAS speech)
 target_include_directories(speech
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/espeak")
-target_link_libraries(speech PRIVATE espeak_ng piper_plus_ja piper_plus_g2p)
+target_link_libraries(speech PRIVATE espeak_ng piper_plus_ja piper_plus_g2p world_vocoder)
 if(UNIX)
     target_link_libraries(speech PRIVATE ${CMAKE_DL_LIBS})
 endif()
