@@ -199,6 +199,13 @@ set(pun_plist [=[
 </plist>]=])
 string(CONFIGURE "${pun_plist}" pun_plist @ONLY)
 
+# Issue #394: GET VOICES... downloads over https; on Linux JUCE's URL needs curl,
+# and juce_modules defines JUCE_USE_CURL=1 there: the app's own define (from
+# NEEDS_CURL) must say the same.
+set(pun_app_needs_curl FALSE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(pun_app_needs_curl TRUE)
+endif()
 juce_add_gui_app(app
     ${pun_app_icon}
     PLIST_TO_MERGE "${pun_plist}"
@@ -211,7 +218,8 @@ juce_add_gui_app(app
     # silent. Not signed (ad hoc at most) until there's an Apple Developer
     # account (before-a-paid-release.md).
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "pun.ktu.red.3 records and plays live input.")
+    MICROPHONE_PERMISSION_TEXT "pun.ktu.red.3 records and plays live input."
+    NEEDS_CURL ${pun_app_needs_curl})
 
 target_sources(app PRIVATE
     src/Main.cpp
