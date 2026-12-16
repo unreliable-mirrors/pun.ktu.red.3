@@ -526,9 +526,15 @@ TEST_CASE("speech robot: GLIDE's legato note says its own syllable, its carrier 
           "[speech][robot]")
 {
     const std::array vowels{pun::test::vowel_a, pun::test::vowel_i};
+    const auto speech = sung_speech(118.0, 0.0, 0.0, vowels);
+    // Issue #411: the slide waits through the hiss for the vowel (its first
+    // voiced frame, at 48 kHz), as in TUNE.
+    const auto lead = static_cast<std::size_t>(
+        std::lround((speech->pitch().voiced()[1].from - static_cast<double>(speech->syllables()[1].start)) * 2.0));
+    CHECK(lead > 5000);
     for (const bool carried : {false, true}) {
         CAPTURE(carried);
-        SamplerZone z = zone_of(sung_speech(118.0, 0.0, 0.0, vowels));
+        SamplerZone z = zone_of(speech);
         z.b.osc.wave = carried ? OscWave::saw : OscWave::none;
         Pool p(z);
         (void)p.on(43);
@@ -536,8 +542,15 @@ TEST_CASE("speech robot: GLIDE's legato note says its own syllable, its carrier 
         CHECK_FALSE(p.pool.legato(0, p.zone, nullptr, 43, 55, 24000, 48000)); // a fresh note, then
         (void)p.on(55, 1);
         p.off(43);
+        for (std::size_t s = 0; s < p.pool.voice_count(); ++s) {
+            for (const SoundSlot layer : {SoundSlot::a, SoundSlot::b}) {
+                if (const VoiceInfo v = p.pool.info(s, layer); v.note == 55 && v.stage != AmpEnvelope::Stage::idle) {
+                    CHECK(v.glide_left == static_cast<std::int64_t>(lead) + 24000); // the speech, and its carrier
+                }
+            }
+        }
         p.render(72000);
-        const auto half = pitch_near(part(p.out, 48000 + 11000, 48000 + 13000), osc_frequency(49), 1.10);
+        const auto half = pitch_near(part(p.out, 48000 + lead + 11000, 48000 + lead + 13000), osc_frequency(49), 1.10);
         CHECK(std::abs(cents_between(half, osc_frequency(49))) < 80.0);
         const auto there = part(p.out, 84000, 120000);
         CHECK(std::abs(cents_between(pitch_near(there, osc_frequency(55)), osc_frequency(55))) < 2.0);

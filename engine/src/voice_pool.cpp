@@ -240,6 +240,9 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
             p.channels = SoundChannels::left; // one signal
             p.shift = static_cast<double>(note) - 60.0; // the root: C3
             p.tuned = sound.speech->settings().mode == SpeechMode::tune;
+            // Issue #411: in output frames (the speech is read at its own speed).
+            p.voiced_lead = static_cast<std::uint32_t>(
+                std::lround(p.speech.unvoiced_lead() * sample_rate_ / speech->sample().sample_rate()));
         }
         return p; // not rendered yet, or nothing to say: silent
     }
@@ -325,6 +328,7 @@ void VoicePool::pair_up(Pick& a, Pick& b) noexcept
         if (sounds(other.source)) {
             p->carried = true;
             other.carrier = true;
+            other.voiced_lead = p->voiced_lead; // issue #411
         }
     }
 }
@@ -831,6 +835,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
             v.envelope.start(AmpEnvelopeTimes{});
             if (v.source == KeySource::osc && speech_slide_[layer] > 0) { // GLIDE, from legato()
                 start_glide(v, speech_from_[layer] - v.shift, speech_slide_[layer]);
+                wait_for_voice(v, p.voiced_lead); // issue #411
             }
         }
         return started;
@@ -887,6 +892,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         v.unbalanced = p.unbalanced;
         if (speech_slide_[layer] > 0) { // issue #351: GLIDE, from legato()
             start_glide(v, speech_from_[layer] - v.shift, speech_slide_[layer]);
+            wait_for_voice(v, p.voiced_lead); // issue #411
         }
         v.position = v.speech.position();
         v.mix = v.unbalanced ? 1.0f : z.mix_target[layer];

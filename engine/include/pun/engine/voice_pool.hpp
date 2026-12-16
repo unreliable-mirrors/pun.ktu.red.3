@@ -288,7 +288,10 @@
 //   envelope,
 // plus what CORRECT (set_speech) leaves of the voice's intonation. A legato is
 // a fresh note with its own syllable that slides from the pitch of the one it
-// follows (GLIDE). FM moves the grains' reads, one period of the note sung.
+// follows (GLIDE); the slide waits at that pitch until the syllable is first
+// voiced (issue #411: over an onset like "t" or "s" it would go unheard), in
+// ROBOT too, its carrier with it. FM moves the grains' reads, one period of
+// the note sung.
 // MODE ROBOT (issue #352, vocoder.hpp): the speech in a carrier. If the note's
 // other layer sounds and isn't SPEECH, it is the carrier: rendered first, mono,
 // with no amp envelope, velocity or balance of its own (the speech's layer has
@@ -1056,6 +1059,15 @@ private:
         v.glide_at = v.frames_played;
         v.glide_len = slides ? frames : 0u;
     }
+    // GLIDE on SPEECH (issue #411): the slide just started waits `frames`
+    // frames at its first pitch, for the new syllable's voice: a slide over
+    // its onset consonants would be over before anything sung is heard.
+    static void wait_for_voice(Voice& v, std::uint32_t frames) noexcept
+    {
+        if (v.glide_len > 0) {
+            v.glide_at += frames;
+        }
+    }
     // A root or cached voice onto the live shifter it holds, at the shift
     // `semitones`, aligned with what it plays now (GLIDE).
     void to_live(Voice& v, const Sample* sample, const void* owner, double semitones) noexcept;
@@ -1456,6 +1468,9 @@ private:
         bool carried = false; // issue #352, as Voice's
         bool unbalanced = false;
         bool carrier = false;
+        // GLIDE (issue #411): frames from the note's start to where its speech
+        // (a carrier: the speech it carries) is first voiced; a slide waits for it.
+        std::uint32_t voiced_lead = 0;
         // The tape doesn't hold it: a slice, or SPEECH.
         [[nodiscard]] bool off_tape() const noexcept { return slice || source == KeySource::speech; }
     };

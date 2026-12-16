@@ -50,6 +50,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <span>
 
 namespace pun::engine {
 
@@ -110,6 +111,7 @@ public:
             hold_ = speech.hold(static_cast<std::size_t>(syllable_));
             now_.position = static_cast<double>(s.start);
             now_.holds = hold_.on();
+            vowel_start_ = static_cast<double>(s.vowel_start);
             vowel_end_ = static_cast<double>(s.vowel_end);
             end_ = static_cast<double>(s.end);
             start_ = now_.position;
@@ -259,6 +261,23 @@ public:
     [[nodiscard]] bool done() const noexcept { return now_.position >= end_; }
 
     [[nodiscard]] double position() const noexcept { return now_.position; }
+    // GLIDE (issue #411): frames of the speech from its start to where it is
+    // first voiced, where a slide is heard: TUNE's pitch, or without one the
+    // syllable's vowel. 0: voiced at once, or nowhere.
+    [[nodiscard]] double unvoiced_lead() const noexcept
+    {
+        const auto voiced = pitch_ != nullptr ? pitch_->voiced() : std::span<const SpeechPitch::Voiced>{};
+        if (voiced.empty()) {
+            return syllable_ >= 0 ? std::clamp(vowel_start_ - start_, 0.0, end_ - start_) : 0.0;
+        }
+        // The first voiced part that ends after the start (in order, apart).
+        const auto it = std::partition_point(voiced.begin(), voiced.end(),
+                                             [this](const SpeechPitch::Voiced& v) noexcept { return v.to <= start_; });
+        if (it == voiced.end() || it->from >= end_) {
+            return 0.0;
+        }
+        return std::max(it->from - start_, 0.0);
+    }
     [[nodiscard]] std::int32_t syllable() const noexcept { return syllable_; } // -1: the whole text
     [[nodiscard]] bool holding() const noexcept { return now_.holds && (now_.went_round || now_.position >= hold_.start); }
     [[nodiscard]] bool leaving() const noexcept { return leaving_; }
@@ -589,6 +608,7 @@ private:
     Head old_; // fading out, fade_left_ frames more
     SpeechHold hold_;
     double frames_ = 0.0;
+    double vowel_start_ = 0.0;
     double vowel_end_ = 0.0;
     double end_ = 0.0;
     double start_ = 0.0;

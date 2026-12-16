@@ -3,7 +3,7 @@
 
 // The speech library and the engine together (issue #350, ADR 0374): a set
 // with a SPEECH sound and a clip's TEXT, its missing speech rendered for real,
-// exported: each note sounds, held notes too.
+// exported: each note sounds, held notes too; GLIDE on a real voice (issue #411).
 
 #include "support/signal_analysis.hpp"
 #include "support/test_samples.hpp"
@@ -11,9 +11,11 @@
 
 #include <pun/engine/engine.hpp>
 #include <pun/engine/export_render.hpp>
+#include <pun/engine/midi_fx.hpp>
 #include <pun/engine/voice_pool.hpp>
 #include <pun/speech/render_set.hpp>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -26,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+using Catch::Approx;
 using namespace pun::engine;
 
 namespace {
@@ -431,5 +434,140 @@ TEST_CASE("speech render: an engine's missing speech; what fails is reported, an
     const auto dots = pun::speech::render({"classic", "en-us", 175, "..."});
     if (dots.ok()) {
         CHECK(dots.speech->syllables().empty());
+    }
+}
+
+namespace {
+
+// The F0 of `v` round [from, from + 1440) (30 ms at 48 kHz), from its
+// normalised autocorrelation between 70 and 700 Hz: 0 where nothing is voiced.
+double f0_at(const std::vector<float>& v, std::size_t from)
+{
+    constexpr std::size_t n = 1440;
+    if (from + n + 700 > v.size()) {
+        return 0.0;
+    }
+    const auto corr = [&](std::size_t lag) {
+        double xy = 0.0;
+        double xx = 0.0;
+        double yy = 0.0;
+        for (std::size_t i = from; i < from + n; ++i) {
+            xy += static_cast<double>(v[i]) * v[i + lag];
+            xx += static_cast<double>(v[i]) * v[i];
+            yy += static_cast<double>(v[i + lag]) * v[i + lag];
+        }
+        return xx > 0.0 && yy > 0.0 ? xy / std::sqrt(xx * yy) : 0.0;
+    };
+    std::size_t best = 0;
+    double most = 0.6;
+    for (std::size_t lag = 68; lag <= 686; ++lag) {
+        if (const double c = corr(lag); c > most) {
+            most = c;
+            best = lag;
+        }
+    }
+    if (best == 0) {
+        return 0.0;
+    }
+    // The shortest lag nearly as good as the best: not an octave down.
+    for (std::size_t div = 4; div >= 2; --div) {
+        const std::size_t lag = best / div;
+        if (lag >= 68) {
+            std::size_t near = lag;
+            double c = corr(lag);
+            for (std::size_t l = lag - 2; l <= lag + 2; ++l) {
+                if (const double x = corr(l); x > c) {
+                    c = x;
+                    near = l;
+                }
+            }
+            if (c > most * 0.92) {
+                best = near;
+                break;
+            }
+        }
+    }
+    const double a = corr(best - 1);
+    const double b = corr(best);
+    const double d = corr(best + 1);
+    const double shift = (a - d) / (2.0 * (a - 2.0 * b + d));
+    return 48000.0 / (static_cast<double>(best) + (std::isfinite(shift) ? std::clamp(shift, -0.5, 0.5) : 0.0));
+}
+
+} // namespace
+
+TEST_CASE("speech render: GLIDE slides a legato note's voice from the last one's pitch, in TUNE and ROBOT",
+          "[speech][tune][robot][glide]")
+{
+    // Issue #411: a CLASSIC voice on a GLIDE track, "sing" held on G3, then
+    // "to" on D4 (a 5th up) with G3 still down. "to" begins with a "t": the
+    // slide waits at G3 for its vowel, then is heard going up over TIME.
+    const auto r = pun::speech::render({"classic", "en-us", 175, "sing to me"});
+    REQUIRE(r.ok());
+    REQUIRE(r.speech->syllables().size() == 3);
+    const SpeechSyllable& to = r.speech->syllables()[1];
+    const auto voiced = std::ranges::find_if(r.speech->pitch().voiced(),
+                                             [&](const SpeechPitch::Voiced& v) { return v.to > static_cast<double>(to.start); });
+    REQUIRE(voiced != r.speech->pitch().voiced().end());
+    const double speech_rate = r.speech->sample().sample_rate();
+    const double lead_ms = (voiced->from - static_cast<double>(to.start)) / speech_rate * 1000.0;
+    CAPTURE(lead_ms);
+    REQUIRE(lead_ms > 25.0); // the "t"
+    constexpr double time_ms = 200.0;
+    for (const SpeechMode mode : {SpeechMode::tune, SpeechMode::robot}) {
+        CAPTURE(mode == SpeechMode::tune);
+        SamplerZone zone;
+        SpeechSettings s = pun::test::speech_settings("sing to me");
+        s.mode = mode;
+        zone.speech = SpeechSound::make(s, {{"sing to me", r.speech}});
+        EngineConfig config = pun::test::manual_pitch_cache({}, 0);
+        config.sound_shaper.background = false;
+        config.key_analyzer.background = false;
+        config.take_copier_background = false;
+        Engine engine(config);
+        engine.set_master_limit_on(false);
+        engine.prepare(48000.0, 512);
+        auto snapshot = std::make_unique<ProjectSnapshot>();
+        snapshot->zone = zone; // CORRECT and the envelope at their defaults
+        engine.publish(0, std::move(snapshot));
+        REQUIRE(engine.set_track_midi_fx(0, 0, MidiFxType::glide));
+        REQUIRE(engine.set_track_midi_fx_param(0, 0, GlideMidiEffect::time, static_cast<float>(time_ms)));
+        std::vector<float> out;
+        std::vector<float> left(128);
+        std::vector<float> right(128);
+        const auto run = [&](std::size_t frames) {
+            for (std::size_t done = 0; done < frames; done += 128) {
+                float* outputs[] = {left.data(), right.data()};
+                engine.render(outputs, 2, 128);
+                out.insert(out.end(), left.begin(), left.end());
+                Event e{};
+                while (engine.pop_event(e)) {
+                }
+            }
+        };
+        run(1024);
+        REQUIRE(engine.push_command(Command::make_note_on(55, 1.0f, 0, 0)));
+        run(48000);
+        const std::size_t at = out.size();
+        REQUIRE(engine.push_command(Command::make_note_on(62, 1.0f, 0, 0))); // 55 still down: legato
+        run(128);
+        REQUIRE(engine.push_command(Command::make_note_off(55, 0, 0)));
+        run(48000);
+        // The pitch heard round `ms` after the legato note, in semitones (a MIDI note).
+        const auto heard = [&](double ms) {
+            const double hz = f0_at(out, at + static_cast<std::size_t>((ms - 15.0) * 48.0));
+            return hz > 0.0 ? 69.0 + 12.0 * std::log2(hz / 440.0) : 0.0;
+        };
+        // Where the vowel begins, still G3; then up through the notes between,
+        // linear in semitones over TIME; then D4.
+        CHECK(heard(lead_ms + 20.0) == Approx(55.0 + 7.0 * 20.0 / time_ms).margin(0.4));
+        for (const double along : {0.25, 0.5, 0.75}) {
+            CAPTURE(along);
+            CHECK(heard(lead_ms + along * time_ms) == Approx(55.0 + 7.0 * along).margin(0.6));
+        }
+        for (double ms = lead_ms + time_ms + 40.0; ms < lead_ms + time_ms + 400.0; ms += 40.0) {
+            CAPTURE(ms);
+            CHECK(heard(ms) == Approx(62.0).margin(0.1));
+        }
     }
 }

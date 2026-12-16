@@ -376,16 +376,37 @@ TEST_CASE("speech tune: VARI, the pitch envelope, OCT and cents move the note su
 TEST_CASE("speech tune: GLIDE's legato note sings its own syllable, sliding from the last one's pitch", "[speech][tune]")
 {
     const std::array vowels{pun::test::vowel_a, pun::test::vowel_i};
-    Pool p(zone_of(sung_speech(118.0, 0.0, 0.0, vowels)));
+    const auto speech = sung_speech(118.0, 0.0, 0.0, vowels);
+    Pool p(zone_of(speech));
     p.on(55);
     p.render(48000);
     CHECK_FALSE(p.pool.legato(0, p.zone, nullptr, 55, 67, 24000, 48000)); // a fresh note, then
     p.on(67, 1);
     p.off(55);
+    // Issue #411: the slide waits at the old pitch through the hiss, for the
+    // vowel, where it is heard: from the second vowel's first voiced frame.
+    const auto voiced = speech->pitch().voiced()[1].from - static_cast<double>(speech->syllables()[1].start);
+    const auto lead = static_cast<std::size_t>(std::lround(voiced * 2.0)); // 24 kHz speech, at 48 kHz
+    CHECK(lead > 5000);
+    CHECK(lead < 6000);
+    std::int64_t left = -1;
+    for (std::size_t s = 0; s < p.pool.voice_count(); ++s) {
+        if (const VoiceInfo v = p.pool.info(s, SoundSlot::a); v.note == 67 && v.stage != AmpEnvelope::Stage::idle) {
+            left = v.glide_left;
+        }
+    }
+    CHECK(left == static_cast<std::int64_t>(lead) + 24000);
     p.render(72000);
-    // Half-way along the slide, then there. (The old syllable's end is over by then.)
-    const auto half = pitch_near(part(p.out, 48000 + 11000, 48000 + 13000), osc_frequency(61), 1.10);
-    CHECK(std::abs(cents_between(half, osc_frequency(61))) < 60.0);
+    // Along the slide, linear in semitones over its TIME, then there. (The old
+    // syllable's end is over by then.)
+    const std::size_t from = 48000 + lead;
+    for (const double along : {0.05, 0.25, 0.5, 0.75}) {
+        CAPTURE(along);
+        const double expected = osc_frequency(55.0 + 12.0 * along);
+        const auto at = from + static_cast<std::size_t>(along * 24000.0);
+        const auto heard = pitch_near(part(p.out, at - 1000, at + 1000), expected, 1.10);
+        CHECK(std::abs(cents_between(heard, expected)) < 60.0);
+    }
     const auto there = part(p.out, 84000, 120000);
     CHECK(std::abs(cents_between(pitch_near(there, osc_frequency(67)), osc_frequency(67))) < 2.0);
     // The next plain note doesn't slide.
