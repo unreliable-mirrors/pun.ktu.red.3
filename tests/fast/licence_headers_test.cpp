@@ -8,7 +8,8 @@
 // Ours: engine/, platform/, speech/, app/, tests/, tools/, scripts/, cmake/ and the root
 // CMakeLists.txt; C++ sources and headers, CMake files, PowerShell scripts
 // and .in templates. Not ours: cmake/patches/ (upstream's), build output and
-// fetched or local third-party code (build/, _deps/, external/), hidden
+// fetched or local third-party code (build/, _deps/, external/, and
+// third_party/, copied with its own licence: speech/third_party/), hidden
 // folders. JSON can't hold a comment; Markdown, data and binary assets aren't
 // source files.
 
@@ -42,7 +43,7 @@ bool is_skipped_folder(const fs::path& folder, const fs::path& root)
     const std::string name = folder.filename().string();
     if (name.empty() || name.front() == '.')
         return true;
-    if (name == "build" || name == "_deps" || name == "external")
+    if (name == "build" || name == "_deps" || name == "external" || name == "third_party")
         return true;
     return folder.lexically_relative(root) == fs::path("cmake") / "patches";
 }
@@ -108,6 +109,7 @@ TEST_CASE("the licence scan skips upstream patches and build output", "[licence]
     CHECK(is_skipped_folder(root / "app" / "build", root));
     CHECK(is_skipped_folder(root / "tests" / "_deps", root));
     CHECK(is_skipped_folder(root / "platform" / ".cache", root));
+    CHECK(is_skipped_folder(root / "speech" / "third_party", root));
     CHECK_FALSE(is_skipped_folder(root / "cmake", root));
     CHECK_FALSE(is_skipped_folder(root / "engine" / "src", root));
     CHECK(is_source_file("CMakeLists.txt"));

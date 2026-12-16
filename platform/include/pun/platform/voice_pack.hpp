@@ -15,10 +15,16 @@
 //                                        "licence": "public-domain",
 //                                        "source": "https://huggingface.co/...",
 //                                        "licence_file": "en_US-ljspeech-medium.licence.txt"
-//                                          (optional) }, ... ] }
+//                                          (optional) }, ... ],
+//                          "data": [ { "folder": "openjtalk-dic",
+//                                      "licence": "BSD-3-Clause",
+//                                      "source": "https://github.com/...",
+//                                      "licence_file": "openjtalk-dic.licence.txt"
+//                                        (optional) }, ... ] (optional) }
 //   <model>              a Piper voice's model, stored (not deflated)
 //   <model>.json         its config (Piper's own name: "<name>.onnx.json")
 //   <licence_file>       the voice's licence and where it came from (text)
+//   <folder>/<name>      a data folder's files (issue #395, ADR 0417)
 //   README.txt etc.      other text, left alone
 //
 // A pack with "voices" (and no "sounds") is a VOICES pack; the instruments
@@ -35,7 +41,9 @@
 // ONNX Runtime opens a model as a file, so it can't stay inside the zip (ADR
 // 0412). The speech library finds the voices there (one folder level down).
 // A newer version replaces the older; the same version installs again (a
-// repair); an older one is refused.
+// repair); an older one is refused. A data folder unpacks beside the pack's
+// own (`voices/openjtalk-dic`), replacing the one there whenever its pack
+// installs (newer, or a repair).
 //
 // Any thread but the audio thread. Nothing throws out of these: failures come
 // back with a reason in capitals (pack_reason's, and the two below) and a
@@ -119,12 +127,29 @@ struct PackVoice {
     friend bool operator==(const PackVoice&, const PackVoice&) = default;
 };
 
+// A folder of data a pack unpacks beside its voices (issue #395, ADR 0417):
+// the OpenJTalk dictionary, `openjtalk-dic`. Its files are the zip's entries
+// `<folder>/<name>` (one level, plain names); installed, they are
+// `<voices folder>/<folder>/<name>`, beside the pack's own folder, where the
+// speech library looks for them.
+struct PackData {
+    std::string folder;       // "openjtalk-dic": lower case a-z, 0-9, '.', '_', '-'
+    std::string licence;      // "BSD-3-Clause"
+    std::string source;       // where it came from: a URL
+    std::string licence_file; // the zip entry with its licence text (in the pack's own folder); empty: none
+
+    friend bool operator==(const PackData&, const PackData&) = default;
+};
+
+inline constexpr std::size_t voice_pack_data_max = 8;
+
 struct VoicePackInfo {
     std::string name;        // "VOICES"
     std::string version;     // "1.0.0"
     std::string credits;     // empty: none
     std::string licensed_to; // as PackInfo's (ADR 0297)
     std::vector<PackVoice> voices;
+    std::vector<PackData> data; // optional (issue #395)
 
     friend bool operator==(const VoicePackInfo&, const VoicePackInfo&) = default;
 };
@@ -144,8 +169,9 @@ public:
     [[nodiscard]] static bool is_voice_pack(const std::filesystem::path& path);
 
     // pack.json, and that each model, config and licence text it lists is in
-    // the zip (nothing else read). Reasons: PACK NOT FOUND, NOT A PACK, BROKEN
-    // PACK.JSON, MADE BY A NEWER VERSION, A VOICE IS MISSING.
+    // the zip, and each data folder has a file (nothing else read). Reasons:
+    // PACK NOT FOUND, NOT A PACK, BROKEN PACK.JSON, MADE BY A NEWER VERSION, A
+    // VOICE IS MISSING (also for a data folder or its licence text).
     [[nodiscard]] static VoicePackReadResult read(const std::filesystem::path& path);
 
     // read(), then each voice checked, one at a time: its config reads as a
@@ -159,13 +185,17 @@ public:
     // Writes a pack (the builder's, tests'): pack.json from `info`, then
     // `models[i]` (a .onnx on disk, its .onnx.json beside it) stored as
     // `info.voices[i].model`, its config deflated as `.config()`, and `extras`
-    // (the licence texts, a README) deflated. Through `<path>.tmp` and a
-    // rename. Reasons: CAN'T MAKE THE FOLDER, CAN'T WRITE THE FILE (also for a
-    // model or config that can't be read, or models not matching the voices
-    // one to one).
+    // (the licence texts, a README) deflated, then each file of
+    // `data_folders[i]` (a folder on disk holding files only) deflated as
+    // `info.data[i].folder`/<name>. Through `<path>.tmp` and a rename.
+    // Reasons: CAN'T MAKE THE FOLDER, CAN'T WRITE THE FILE (also for a model,
+    // config or data folder that can't be read, a data folder holding a
+    // folder, or models or data folders not matching the voices or data one
+    // to one).
     static SetWriteResult write(const std::filesystem::path& path, const VoicePackInfo& info,
                                 const std::vector<std::filesystem::path>& models,
-                                const std::vector<PackTextEntry>& extras = {});
+                                const std::vector<PackTextEntry>& extras = {},
+                                const std::vector<std::filesystem::path>& data_folders = {});
 
     // pack.json's text, and a pack from it.
     [[nodiscard]] static std::string to_json(const VoicePackInfo& info);
@@ -207,9 +237,14 @@ struct VoicePackInstallResult {
 // Checks the pack (VoicePack::check), then unpacks it into
 // `voices_folder`/installed_folder_name: into `<folder>.tmp` first (a model
 // as `<model>.part` until whole), then the older folder moved away and the
-// new one moved in. The pack refused leaves the voices folder as it was. A
+// new one moved in. Each data folder the same way, beside it (into
+// `<data folder>.tmp`, then moved in, the one there moved away), before the
+// pack's own folder. The pack refused leaves the voices folder as it was. A
 // newer version of the same name (case ignored) installed: A NEWER PACK IS
-// INSTALLED. `progress(done, total)` after each voice checked.
+// INSTALLED. `progress(done, total)` after each voice checked. A data folder
+// whose files are open can't be replaced (CAN'T WRITE THE FILE on Windows):
+// the speech library lets go of its dictionary first
+// (speech::set_japanese_dictionary("")).
 VoicePackInstallResult install_voice_pack(const std::filesystem::path& pack,
                                           const std::filesystem::path& voices_folder,
                                           const PackProgress& progress = {});

@@ -346,11 +346,16 @@ if(TARGET speech)
         fast/speech_syllables_test.cpp
         fast/speech_hold_test.cpp # issue #364
         fast/speech_render_test.cpp # issue #350: with the engine
-        fast/speech_neural_test.cpp) # issue #348: NEURAL voices
+        fast/speech_neural_test.cpp # issue #348: NEURAL voices
+        fast/speech_japanese_test.cpp) # issue #395: Japanese through OpenJTalk
     target_link_libraries(tests_speech_fast PRIVATE speech speech_render Catch2::Catch2WithMain)
     # The ONNX Runtime this build ships, loaded by its path in the download.
     if(PUN_NEURAL_RUNTIME)
         target_compile_definitions(tests_speech_fast PRIVATE "PUN_TEST_NEURAL_RUNTIME=\"${PUN_NEURAL_RUNTIME}\"")
+    endif()
+    # The OpenJTalk dictionary fetched for the tests (issue #395).
+    if(DEFINED openjtalk_dic_SOURCE_DIR)
+        target_compile_definitions(tests_speech_fast PRIVATE "PUN_TEST_OPENJTALK_DIC=\"${openjtalk_dic_SOURCE_DIR}\"")
     endif()
     # syllables.hpp, the split without the voice.
     target_include_directories(tests_speech_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/speech/src")

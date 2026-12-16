@@ -4,7 +4,7 @@ pun.ktu.red.3 is a sampler and musical instrument built to be played live, writt
 
 ## Building (Windows, MSVC)
 
-Needs Visual Studio 2022+ or the Build Tools with the C++ workload (MSVC, Windows SDK, the bundled CMake and Ninja). JUCE 8, Catch2 v3, eSpeak NG, LAME and Opus (libopus, libopusenc, libogg) are downloaded by CMake on the first configure. From a plain PowerShell in the repo root:
+Needs Visual Studio 2022+ or the Build Tools with the C++ workload (MSVC, Windows SDK, the bundled CMake and Ninja). JUCE 8, Catch2 v3, eSpeak NG, OpenJTalk, LAME and Opus (libopus, libopusenc, libogg) are downloaded by CMake on the first configure (and, for the tests, the OpenJTalk dictionary). From a plain PowerShell in the repo root:
 
 ```powershell
 . .\scripts\dev-env.ps1             # loads the MSVC x64 environment (vcvars64) into this shell

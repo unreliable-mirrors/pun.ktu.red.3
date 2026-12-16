@@ -528,3 +528,144 @@ TEST_CASE("voice pack: a real voice packed, installed, listed and speaking", "[v
  #endif
 }
 #endif
+
+// ---- data folders (issue #395, ADR 0417) ---------------------------------------
+
+namespace {
+
+pun::platform::PackData dictionary_data()
+{
+    pun::platform::PackData d;
+    d.folder = "openjtalk-dic";
+    d.licence = "BSD-3-Clause";
+    d.source = "https://example.org/dic";
+    d.licence_file = "openjtalk-dic.licence.txt";
+    return d;
+}
+
+// A pack of one tiny voice and a data folder of `files` (made in `sources`).
+void make_data_pack(const fs::path& path, const fs::path& sources, const std::string& version,
+                    const std::vector<std::pair<std::string, std::string>>& files)
+{
+    VoicePackInfo info = info_of({"ja_JP-a-medium"}, version);
+    info.name = "VOICES JAPANESE";
+    info.data.push_back(dictionary_data());
+    const fs::path dic = sources / "dic";
+    fs::create_directories(dic);
+    for (const auto& [name, bytes] : files) {
+        write_file(dic / name, bytes);
+    }
+    std::vector<pun::platform::PackTextEntry> extras{{"ja_JP-a-medium.licence.txt", "Licence\n"},
+                                                     {"openjtalk-dic.licence.txt", "BSD\n"}};
+    const auto r = VoicePack::write(path, info, {make_voice(sources, "ja_JP-a-medium")}, extras, {dic});
+    REQUIRE(r.ok);
+}
+
+} // namespace
+
+TEST_CASE("voice pack: data folders round trip in pack.json, bad ones refused", "[voice_pack]")
+{
+    VoicePackInfo info = info_of({"ja_JP-a-medium"});
+    info.data.push_back(dictionary_data());
+    info.data.push_back(dictionary_data());
+    info.data[1].folder = "more-data_2";
+    info.data[1].licence_file.clear();
+    const auto r = VoicePack::from_json(VoicePack::to_json(info));
+    REQUIRE(r);
+    CHECK(*r.pack == info);
+    // A pack without data reads as before.
+    CHECK(VoicePack::from_json(VoicePack::to_json(info_of({"a"}))).pack->data.empty());
+
+    const auto detail = [](const std::string& data) {
+        return VoicePack::from_json(R"({"format": 1, "name": "VOICES", "version": "1.0", "voices": [)"
+                                    R"({"model": "a.onnx", "licence": "CC0-1.0", "source": "https://x"}], "data": )" +
+                                    data + "}")
+            .detail;
+    };
+    CHECK(detail(R"([{"folder": "openjtalk-dic", "licence": "BSD-3-Clause", "source": "https://x"}])").empty());
+    CHECK(detail(R"("openjtalk-dic")") == "A BAD DATA LIST");
+    for (const char* bad : {"", "OpenJTalk", "../dic", "a/b", ".dic", "dic.tmp", "dic.old", "voices"}) {
+        CAPTURE(bad);
+        CHECK(detail(std::string(R"([{"folder": ")") + bad + R"(", "licence": "BSD", "source": "https://x"}])") ==
+              "A BAD DATA FOLDER NAME");
+    }
+    CHECK(detail(R"([{"folder": "dic", "source": "https://x"}])") == "DIC: NO LICENCE OR SOURCE");
+    CHECK(detail(R"([{"folder": "dic", "licence": "BSD", "source": "https://x", "licence_file": "a/b.txt"}])") ==
+          "DIC: A BAD LICENCE FILE NAME");
+    CHECK(detail(R"([{"folder": "dic", "licence": "BSD", "source": "x"}, {"folder": "dic", "licence": "BSD", "source": "x"}])") ==
+          "DIC: LISTED TWICE");
+}
+
+TEST_CASE("voice pack: a data folder installed beside the voices, replaced and repaired", "[voice_pack]")
+{
+    const TempDir t;
+    const fs::path voices = t / "voices";
+    const fs::path v1 = t / "v1.punk3pack";
+    const fs::path v2 = t / "v2.punk3pack";
+    make_data_pack(v1, t / "src1", "1.0.0", {{"sys.dic", "dictionary 1"}, {"char.bin", "chars"}, {"COPYING", "BSD"}});
+    make_data_pack(v2, t / "src2", "1.1.0", {{"sys.dic", "dictionary 2"}, {"unk.dic", "unknown"}});
+
+    const auto read = VoicePack::read(v1);
+    REQUIRE(read);
+    REQUIRE(read.pack->data.size() == 1);
+    CHECK(read.pack->data[0] == dictionary_data());
+
+    const auto first = pun::platform::install_voice_pack(v1, voices);
+    REQUIRE(first.ok);
+    CHECK(first.replaced.empty());
+    const fs::path dic = voices / "openjtalk-dic";
+    CHECK(read_file(dic / "sys.dic") == "dictionary 1");
+    CHECK(read_file(dic / "char.bin") == "chars");
+    CHECK(read_file(dic / "COPYING") == "BSD");
+    CHECK(fs::is_regular_file(voices / "voices-japanese" / "ja_JP-a-medium.onnx"));
+    CHECK(read_file(voices / "voices-japanese" / "openjtalk-dic.licence.txt") == "BSD\n");
+    CHECK_FALSE(fs::exists(voices / "voices-japanese" / "openjtalk-dic"));
+    // The data folder isn't a pack.
+    REQUIRE(pun::platform::installed_voice_packs(voices).size() == 1);
+
+    // A newer version replaces it: its files, not the older's.
+    const auto newer = pun::platform::install_voice_pack(v2, voices);
+    REQUIRE(newer.ok);
+    CHECK(std::find(newer.replaced.begin(), newer.replaced.end(), dic) != newer.replaced.end());
+    CHECK(read_file(dic / "sys.dic") == "dictionary 2");
+    CHECK(read_file(dic / "unk.dic") == "unknown");
+    CHECK_FALSE(fs::exists(dic / "char.bin"));
+
+    // Damaged by hand: the same version repairs it; an older one is refused
+    // and leaves it alone.
+    fs::remove(dic / "unk.dic");
+    write_file(dic / "sys.dic", "damaged");
+    REQUIRE(pun::platform::install_voice_pack(v2, voices).ok);
+    CHECK(read_file(dic / "sys.dic") == "dictionary 2");
+    CHECK(read_file(dic / "unk.dic") == "unknown");
+    CHECK_FALSE(pun::platform::install_voice_pack(v1, voices).ok);
+    CHECK(read_file(dic / "sys.dic") == "dictionary 2");
+
+    // Nothing else beside them: no .tmp, no .old.
+    std::vector<fs::path> entries(fs::directory_iterator(voices), fs::directory_iterator{});
+    CHECK(entries.size() == 2);
+}
+
+TEST_CASE("voice pack: a data folder without its files is refused", "[voice_pack]")
+{
+    const TempDir t;
+    const std::string json =
+        R"({"format": 1, "name": "VOICES", "version": "1.0", "voices": [{"model": "a.onnx", "licence": "CC0-1.0", )"
+        R"("source": "https://x"}], "data": [{"folder": "dic", "licence": "BSD", "source": "https://x"}]})";
+    const fs::path empty = t / "empty.punk3pack";
+    make_zip(empty, {{"pack.json", json}, {"a.onnx", tiny_model}, {"a.onnx.json", tiny_config}, {"dic", "not a folder"}});
+    const auto r = VoicePack::read(empty);
+    CHECK(r.reason == voice_pack_reason::missing_voice);
+    CHECK(r.detail == "DIC/");
+    const fs::path ok = t / "ok.punk3pack";
+    make_zip(ok, {{"pack.json", json}, {"a.onnx", tiny_model}, {"a.onnx.json", tiny_config}, {"dic/sys.dic", "x"}});
+    CHECK(VoicePack::read(ok));
+    // The writer refuses a data folder that holds a folder, or none at all.
+    const fs::path src = t / "src";
+    fs::create_directories(src / "dic" / "sub");
+    VoicePackInfo info = info_of({"a"});
+    info.data.push_back(dictionary_data());
+    const auto model = make_voice(src, "a");
+    CHECK_FALSE(VoicePack::write(t / "w.punk3pack", info, {model}, {}, {src / "dic"}).ok);
+    CHECK_FALSE(VoicePack::write(t / "w.punk3pack", info, {model}, {}, {}).ok);
+}

@@ -18,7 +18,16 @@
 //                   "base": "none" | { "voice": "...", "licence": "CC0-1.0" },
 //                   "source": "https://huggingface.co/...",
 //                   "attribution": "..." (optional),
-//                   "model_card": "<file in the sources>" (optional) }, ... ] }
+//                   "model_card": "<file in the sources>" (optional) }, ... ],
+//     "data": [ { "folder": "openjtalk-dic",           (optional; issue #395, ADR 0417)
+//                 "from": "<folder in the sources>",
+//                 "description": "...", "licence": "BSD-3-Clause", "licence_url": "https://...",
+//                 "source": "https://...",
+//                 "licence_text": "COPYING" (optional: a file in that folder or the sources) }, ... ] }
+//
+// Each data folder's files go into the pack under its folder name (they
+// unpack beside the voices), with a `<folder>.licence.txt` written as a
+// voice's is, and a line in the README.
 //
 // For each voice (every licence goes in; issue #392, ADR 0415): its licence
 // and its base ("none", or a voice and its licence; "unknown" when not
@@ -230,6 +239,50 @@ int argc, char** argv)
     if (info.voices.empty()) {
         return fail("no voice left to pack (--only?)");
     }
+    // Data folders (issue #395, ADR 0417): each a folder of the sources, with
+    // its licence; a `<folder>.licence.txt` written as a voice's is.
+    std::vector<fs::path> data_folders;
+    std::ostringstream readme_data;
+    if (const auto* data = def["data"].getArray(); data != nullptr) {
+        for (const auto& d : *data) {
+            p::PackData item;
+            item.folder = text_of(d, "folder");
+            item.licence = text_of(d, "licence");
+            item.source = text_of(d, "source");
+            const std::string from = text_of(d, "from");
+            if (item.folder.empty() || from.empty() || item.licence.empty() || item.source.empty()) {
+                return fail("a data folder needs a folder, from (in the sources), a licence and a source");
+            }
+            const fs::path dir = sources / from;
+            std::error_code ec;
+            if (!fs::is_directory(dir, ec)) {
+                return fail(item.folder + ": " + dir.string() + " isn't a folder");
+            }
+            std::uintmax_t bytes = 0;
+            for (const auto& e : fs::directory_iterator(dir, ec)) {
+                std::error_code e2;
+                bytes += e.is_regular_file(e2) ? e.file_size(e2) : 0;
+            }
+            std::ostringstream licence;
+            licence << item.folder << "/\n\n"
+                    << "What:        " << text_of(d, "description") << "\n"
+                    << "Licence:     " << item.licence << " " << text_of(d, "licence_url") << "\n"
+                    << "Source:      " << item.source << "\n";
+            if (const auto text = text_of(d, "licence_text"); !text.empty()) {
+                const juce::File file = to_juce(fs::is_regular_file(dir / text, ec) ? dir / text : sources / text);
+                if (!file.existsAsFile()) {
+                    return fail(item.folder + ": its licence text " + text + " isn't in " + from + " or the sources");
+                }
+                licence << "\n---- " << text << " ----\n" << file.loadFileAsString().toStdString();
+            }
+            item.licence_file = item.folder + ".licence.txt";
+            extras.push_back({item.licence_file, licence.str()});
+            report << "  " << item.folder << "/  " << megabytes(bytes) << "  " << item.licence << "\n";
+            readme_data << "  " << item.folder << "/  " << item.licence << "; see " << item.licence_file << "\n";
+            info.data.push_back(std::move(item));
+            data_folders.push_back(dir);
+        }
+    }
     // The README: the recipe's text, then the voices with their licences (ADR 0414).
     std::string readme = text_of(def, "readme");
     if (!readme.empty() && !readme.ends_with("\n")) {
@@ -238,6 +291,9 @@ int argc, char** argv)
     readme += (readme.empty() ? "" : "\n") +
               std::string("Voices (status, licence; voice licences vary: read a voice's before releasing a song made with it):\n") +
               readme_voices.str();
+    if (!info.data.empty()) {
+        readme += "\nData (unpacked beside the voices):\n" + readme_data.str();
+    }
     extras.push_back({"README.txt", readme});
 
     std::string stem;
@@ -245,7 +301,7 @@ int argc, char** argv)
         stem += c == ' ' ? '-' : c;
     }
     const fs::path pack = out / ("pun-" + stem + "-" + info.version + std::string(p::PackFile::extension));
-    if (const auto written = p::VoicePack::write(pack, info, models, extras); !written.ok) {
+    if (const auto written = p::VoicePack::write(pack, info, models, extras, data_folders); !written.ok) {
         return fail(pack.string() + ": " + written.reason);
     }
     if (const auto checked = p::VoicePack::check(pack); !checked) {

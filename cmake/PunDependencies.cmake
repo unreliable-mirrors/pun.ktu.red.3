@@ -106,6 +106,37 @@ if(PUN_BUILD_SPEECH)
     endif()
 endif()
 
+# OpenJTalk 1.11 (Modified BSD): the Japanese reading of speech/ (issue #395,
+# ADR 0417): MeCab, NJD and JPCommon, text to full-context labels. The fork
+# pyopenjtalk-plus vendors (tsukumijima/open_jtalk), which upstream Piper's and
+# piper-plus's Japanese voices were trained with; pinned by commit, as GitHub's
+# archive of it. Only its front-end sources are used (no HTS engine, no
+# programs): speech/CMakeLists.txt compiles them. The archive also holds the
+# dictionary's sources (CSV), which aren't used.
+if(PUN_BUILD_SPEECH)
+    FetchContent_Declare(openjtalk
+        URL https://github.com/tsukumijima/open_jtalk/archive/2d90ae6ee98c16b7d424767a752442db3e4c6e51.tar.gz
+        URL_HASH SHA256=2bc2c2e37e81fd5f8d1cfebb04c089f34317c98fda99a1db6c85c5b878af6aff
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR not-its-cmake
+        SYSTEM)
+    FetchContent_MakeAvailable(openjtalk)
+endif()
+
+# The OpenJTalk dictionary (NAIST-JDIC, BSD), compiled for UTF-8, as OpenJTalk
+# and pyopenjtalk distribute it (r9y9/open_jtalk's release v1.11.1): for the
+# tests only (issue #395). The app never carries it: the VOICES JAPANESE pack
+# does (ADR 0417).
+if(PUN_BUILD_SPEECH AND PUN_BUILD_TESTS)
+    FetchContent_Declare(openjtalk_dic
+        URL https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz
+        URL_HASH SHA256=fe6ba0e43542cef98339abdffd903e062008ea170b04e7e2a35da805902f382a
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR not-its-cmake
+        SYSTEM)
+    FetchContent_MakeAvailable(openjtalk_dic)
+endif()
+
 # ONNX Runtime 1.32.0 (MIT): runs the NEURAL voices' models in speech/ (issue
 # #348, ADR 0374, 0412). Microsoft's prebuilt CPU packages from its GitHub
 # release; the hashes are the release's own (its assets' sha256 digests). Only

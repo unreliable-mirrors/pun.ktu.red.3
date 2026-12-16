@@ -128,6 +128,87 @@ add_library(espeak_ng STATIC ${es_player_sources} ${es_ucd_sources}
     "${speech_data}")
 pun_espeak_options(espeak_ng PUBLIC)
 target_compile_definitions(espeak_ng PRIVATE PUN_SPEECH_EMBEDDED=1)
+
+# --- OpenJTalk (issue #395, ADR 0417) ---------------------------------------
+
+# The front end only: MeCab (reads the dictionary a VOICES pack installs), NJD
+# and JPCommon, as the fork's own src/CMakeLists.txt lists them, without its
+# programs or the HTS engine. Its MeCab is C++ of its time (std::binary_function),
+# so C++14; UTF-8 only. Its config.h is written here, not into its sources.
+set(oj "${openjtalk_SOURCE_DIR}/src")
+set(oj_dirs jpcommon mecab2njd njd njd2jpcommon njd_set_accent_phrase njd_set_accent_type
+    njd_set_digit njd_set_long_vowel njd_set_pronunciation njd_set_unvoiced_vowel text2mecab)
+set(oj_sources "")
+set(oj_includes "${oj}/mecab/src")
+foreach(dir IN LISTS oj_dirs)
+    file(GLOB found "${oj}/${dir}/*.c")
+    list(APPEND oj_sources ${found})
+    list(APPEND oj_includes "${oj}/${dir}")
+endforeach()
+file(GLOB oj_mecab_sources "${oj}/mecab/src/*.cpp")
+list(SORT oj_sources)
+list(SORT oj_mecab_sources)
+
+include(CheckIncludeFile)
+include(CheckSymbolExists)
+foreach(header ctype.h dirent.h fcntl.h inttypes.h io.h memory.h setjmp.h stdint.h stdlib.h
+               strings.h string.h sys/mman.h sys/stat.h sys/times.h sys/types.h unistd.h windows.h)
+    string(TOUPPER "HAVE_${header}" var)
+    string(REGEX REPLACE "[/.]" "_" var "${var}")
+    check_include_file(${header} ${var})
+endforeach()
+check_symbol_exists(getenv stdlib.h HAVE_GETENV)
+check_symbol_exists(getpagesize unistd.h HAVE_GETPAGESIZE)
+check_symbol_exists(mmap sys/mman.h HAVE_MMAP)
+check_symbol_exists(opendir dirent.h HAVE_OPENDIR)
+check_symbol_exists(setjmp setjmp.h HAVE_SETJMP)
+check_symbol_exists(strstr string.h HAVE_STRSTR)
+set(HAVE_SQRT 1)
+set(SIZEOF_CHAR 1)
+set(SIZEOF_SHORT 2)
+set(SIZEOF_INT 4)
+set(SIZEOF_LONG_LONG 8)
+set(SIZEOF_SIZE_T ${CMAKE_SIZEOF_VOID_P})
+if(WIN32)
+    set(SIZEOF_LONG 4)
+else()
+    set(SIZEOF_LONG ${CMAKE_SIZEOF_VOID_P})
+endif()
+configure_file("${oj}/mecab/config.h.in" "${CMAKE_CURRENT_BINARY_DIR}/openjtalk/config.h")
+
+add_library(openjtalk STATIC ${oj_sources} ${oj_mecab_sources})
+target_include_directories(openjtalk SYSTEM PUBLIC ${oj_includes})
+target_include_directories(openjtalk PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/openjtalk")
+target_compile_definitions(openjtalk PRIVATE
+    HAVE_CONFIG_H DIC_VERSION=102 MECAB_DEFAULT_RC="dummy" MECAB_WITHOUT_SHARE_DIC
+    PACKAGE="open_jtalk" VERSION="1.11"
+    CHARSET_UTF_8 MECAB_CHARSET=utf-8 MECAB_UTF8_USE_ONLY)
+if(MSVC)
+    target_compile_definitions(openjtalk PRIVATE _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS
+        _HAS_AUTO_PTR_ETC=1 _SILENCE_ALL_CXX17_DEPRECATION_WARNINGS)
+    target_compile_options(openjtalk PRIVATE /w /utf-8)
+else()
+    target_compile_options(openjtalk PRIVATE -w)
+endif()
+set_target_properties(openjtalk PROPERTIES
+    C_STANDARD 99 C_EXTENSIONS ON CXX_STANDARD 14 CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+
+# piper-plus's Japanese front end (MIT, third_party/piper-plus/README.md): the
+# NJD pipeline with pyopenjtalk-plus's accent rules, the N variants and the
+# question marks. Compiled as it came, without our warnings.
+add_library(piper_plus_ja STATIC
+    third_party/piper-plus/openjtalk_api.c
+    third_party/piper-plus/openjtalk_phonemize_utils.cpp)
+target_include_directories(piper_plus_ja SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/piper-plus")
+target_link_libraries(piper_plus_ja PUBLIC openjtalk)
+if(MSVC)
+    target_compile_definitions(piper_plus_ja PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(piper_plus_ja PRIVATE /w /utf-8)
+else()
+    target_compile_options(piper_plus_ja PRIVATE -w)
+endif()
+set_target_properties(piper_plus_ja PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+
 # --- The library ------------------------------------------------------------
 
 add_library(speech STATIC
@@ -137,12 +218,14 @@ add_library(speech STATIC
     src/neural.cpp
     src/neural_align.cpp
     src/neural_config.cpp
-    src/neural_runtime.cpp)
+    src/neural_runtime.cpp
+    # Japanese through OpenJTalk (issue #395, ADR 0417)
+    src/japanese.cpp)
 add_library(pun::speech ALIAS speech)
 target_include_directories(speech
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/espeak")
-target_link_libraries(speech PRIVATE espeak_ng)
+target_link_libraries(speech PRIVATE espeak_ng piper_plus_ja)
 if(UNIX)
     target_link_libraries(speech PRIVATE ${CMAKE_DL_LIBS})
 endif()

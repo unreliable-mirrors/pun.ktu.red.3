@@ -67,6 +67,28 @@ bool plain_name(std::string_view name)
     });
 }
 
+// A data folder's name (issue #395): lower case a-z, 0-9, '.', '_', '-', not
+// hidden, not one of the install's own (.tmp, .old).
+bool data_folder_name(std::string_view name)
+{
+    if (name.empty() || name.size() > 64 || name.front() == '.' || name.ends_with(".tmp") || name.ends_with(".old")) {
+        return false;
+    }
+    return std::all_of(name.begin(), name.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+    });
+}
+
+// A data folder's file in the zip: "<folder>/<plain name>"; the name, or empty.
+std::string data_entry_name(std::string_view entry, std::string_view folder)
+{
+    if (entry.size() <= folder.size() + 1 || !entry.starts_with(folder) || entry[folder.size()] != '/') {
+        return {};
+    }
+    const std::string_view name = entry.substr(folder.size() + 1);
+    return plain_name(name) ? std::string(name) : std::string();
+}
+
 // "version" as text, as the instruments pack reads it.
 std::optional<std::string> version_text(const juce::var& v)
 {
@@ -141,6 +163,18 @@ VoicePackReadResult read_open(juce::ZipFile& zip)
             if (!file.empty() && zip.getEntry(str(file)) == nullptr) {
                 return failed(voice_pack_reason::missing_voice, upper(file));
             }
+        }
+    }
+    for (const PackData& d : r.pack->data) {
+        if (!d.licence_file.empty() && zip.getEntry(str(d.licence_file)) == nullptr) {
+            return failed(voice_pack_reason::missing_voice, upper(d.licence_file));
+        }
+        bool files = false;
+        for (int i = 0; i < zip.getNumEntries() && !files; ++i) {
+            files = !data_entry_name(zip.getEntry(i)->filename.toStdString(), d.folder).empty();
+        }
+        if (!files) {
+            return failed(voice_pack_reason::missing_voice, upper(d.folder) + "/");
         }
     }
     return r;
@@ -436,6 +470,21 @@ std::string VoicePack::to_json(const VoicePackInfo& info)
         voices.add(held);
     }
     root->setProperty("voices", voices);
+    if (!info.data.empty()) {
+        juce::Array<juce::var> data;
+        for (const PackData& d : info.data) {
+            auto* o = new juce::DynamicObject();
+            const juce::var held(o);
+            o->setProperty("folder", str(d.folder));
+            o->setProperty("licence", str(d.licence));
+            o->setProperty("source", str(d.source));
+            if (!d.licence_file.empty()) {
+                o->setProperty("licence_file", str(d.licence_file));
+            }
+            data.add(held);
+        }
+        root->setProperty("data", data);
+    }
     return juce::JSON::toString(keep, false).toStdString() + "\n";
 }
 
@@ -511,6 +560,42 @@ VoicePackReadResult VoicePack::from_json(std::string_view json)
                 return failed(pack_reason::broken_pack_json, upper(v.model) + ": LISTED TWICE");
             }
             info.voices.push_back(std::move(v));
+        }
+        // Data folders (issue #395), optional.
+        if (const juce::var& data = root["data"]; !data.isVoid()) {
+            const auto* items = data.getArray();
+            if (items == nullptr) {
+                return failed(pack_reason::broken_pack_json, "A BAD DATA LIST");
+            }
+            if (static_cast<std::size_t>(items->size()) > voice_pack_data_max) {
+                return failed(pack_reason::broken_pack_json, "TOO MANY DATA FOLDERS");
+            }
+            for (const auto& item : *items) {
+                const auto text = [&item](const char* key) {
+                    return item.isObject() && item[key].isString() ? item[key].toString().trim().toStdString()
+                                                                   : std::string();
+                };
+                PackData d;
+                d.folder = text("folder");
+                d.licence = text("licence");
+                d.source = text("source");
+                d.licence_file = text("licence_file");
+                if (!data_folder_name(d.folder) || d.folder == VoicePack::installed_folder_name(info)) {
+                    return failed(pack_reason::broken_pack_json, "A BAD DATA FOLDER NAME");
+                }
+                if (d.licence.empty() || d.source.empty()) {
+                    return failed(pack_reason::broken_pack_json, upper(d.folder) + ": NO LICENCE OR SOURCE");
+                }
+                if (!d.licence_file.empty() && (!plain_name(d.licence_file) || d.licence_file == pack_json_name)) {
+                    return failed(pack_reason::broken_pack_json, upper(d.folder) + ": A BAD LICENCE FILE NAME");
+                }
+                const bool twice = std::any_of(info.data.begin(), info.data.end(),
+                                               [&d](const PackData& e) { return e.folder == d.folder; });
+                if (twice) {
+                    return failed(pack_reason::broken_pack_json, upper(d.folder) + ": LISTED TWICE");
+                }
+                info.data.push_back(std::move(d));
+            }
         }
         VoicePackReadResult r;
         r.pack = std::move(info);
@@ -639,12 +724,12 @@ VoicePackReadResult VoicePack::check(const fs::path& path, const PackProgress& p
 // ---- writing ---------------------------------------------------------------------
 
 SetWriteResult VoicePack::write(const fs::path& path, const VoicePackInfo& info, const std::vector<fs::path>& models,
-                                const std::vector<PackTextEntry>& extras)
+                                const std::vector<PackTextEntry>& extras, const std::vector<fs::path>& data_folders)
 {
     SetWriteResult r;
     r.reason = std::string(pack_reason::cant_write);
     try {
-        if (models.size() != info.voices.size()) {
+        if (models.size() != info.voices.size() || data_folders.size() != info.data.size()) {
             return r;
         }
         std::error_code ec;
@@ -674,6 +759,30 @@ SetWriteResult VoicePack::write(const fs::path& path, const VoicePackInfo& info,
             }
             zip.addEntry(std::make_unique<juce::MemoryInputStream>(extra.text.data(), extra.text.size(), true),
                          text_compression, str(extra.name), juce::Time::getCurrentTime());
+        }
+        // Each data folder's files, by name (issue #395).
+        for (std::size_t i = 0; i < data_folders.size(); ++i) {
+            if (!fs::is_directory(data_folders[i], ec)) {
+                return r;
+            }
+            std::vector<fs::path> files;
+            for (fs::directory_iterator it(data_folders[i], ec), end; !ec && it != end; it.increment(ec)) {
+                std::error_code e;
+                const auto name = it->path().filename().u8string();
+                if (!it->is_regular_file(e) || !plain_name(std::string(name.begin(), name.end()))) {
+                    return r; // a folder, or a name a pack can't carry
+                }
+                files.push_back(it->path());
+            }
+            if (ec || files.empty()) {
+                return r;
+            }
+            std::sort(files.begin(), files.end());
+            for (const auto& file : files) {
+                const auto name = file.filename().u8string();
+                zip.addFile(to_juce(file), text_compression,
+                            str(info.data[i].folder + "/" + std::string(name.begin(), name.end())));
+            }
         }
         fs::path tmp = path;
         tmp += ".tmp";
@@ -799,6 +908,37 @@ VoicePackInstallResult install_voice_pack(const fs::path& pack, const fs::path& 
                 return fail(pack_reason::cant_write, upper(entry_name));
             }
         }
+        // Each data folder into `<folder>.tmp` beside it (issue #395).
+        const auto remove_data_tmps = [&]() {
+            for (const PackData& d : info.data) {
+                remove_quietly(voices_folder / (d.folder + ".tmp"));
+            }
+        };
+        for (const PackData& d : info.data) {
+            const fs::path data_tmp = voices_folder / (d.folder + ".tmp");
+            remove_quietly(data_tmp);
+            fs::create_directories(data_tmp, ec);
+            if (ec) {
+                zip.reset();
+                remove_quietly(tmp);
+                remove_data_tmps();
+                return fail(pack_reason::cant_make_folder);
+            }
+            const juce::File data_dir = to_juce(data_tmp);
+            for (int i = 0; i < zip->getNumEntries(); ++i) {
+                const auto* entry = zip->getEntry(i);
+                const std::string file_name = data_entry_name(entry->filename.toStdString(), d.folder);
+                if (file_name.empty()) {
+                    continue;
+                }
+                if (!extract(*zip, *entry, data_dir.getChildFile(str(file_name)))) {
+                    zip.reset();
+                    remove_quietly(tmp);
+                    remove_data_tmps();
+                    return fail(pack_reason::cant_write, upper(d.folder + "/" + file_name));
+                }
+            }
+        }
         zip.reset();
         // Each voice's licence status and id beside its model (issue #392): what
         // SPEECH's VOICE list reads to mark it. A pack without a status: worked
@@ -809,7 +949,39 @@ VoicePackInstallResult install_voice_pack(const fs::path& pack, const fs::path& 
             const juce::File file = dir.getChildFile(str(v.model + std::string(voice_licence_suffix)));
             if (!file.replaceWithText(str(status + "\n" + v.licence + "\n"), false, false, "\n")) {
                 remove_quietly(tmp);
+                remove_data_tmps();
                 return fail(pack_reason::cant_write, upper(v.model + std::string(voice_licence_suffix)));
+            }
+        }
+
+        // Each data folder moved in, the one there moved away; then the pack's.
+        for (const PackData& d : info.data) {
+            const fs::path data_target = voices_folder / d.folder;
+            const fs::path data_tmp = voices_folder / (d.folder + ".tmp");
+            const fs::path data_old = voices_folder / (d.folder + ".old");
+            remove_quietly(data_old);
+            const bool there = fs::exists(data_target, ec);
+            if (there) {
+                fs::rename(data_target, data_old, ec);
+                if (ec) {
+                    remove_quietly(tmp);
+                    remove_data_tmps();
+                    return fail(pack_reason::cant_write, upper(d.folder));
+                }
+            }
+            fs::rename(data_tmp, data_target, ec);
+            if (ec) {
+                if (there) {
+                    std::error_code back;
+                    fs::rename(data_old, data_target, back);
+                }
+                remove_quietly(tmp);
+                remove_data_tmps();
+                return fail(pack_reason::cant_write, upper(d.folder));
+            }
+            if (there) {
+                remove_quietly(data_old);
+                r.replaced.push_back(data_target);
             }
         }
 
