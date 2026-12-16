@@ -123,18 +123,64 @@ if(PUN_BUILD_SPEECH)
     FetchContent_MakeAvailable(openjtalk)
 endif()
 
-# The OpenJTalk dictionary (NAIST-JDIC, BSD), compiled for UTF-8, as OpenJTalk
-# and pyopenjtalk distribute it (r9y9/open_jtalk's release v1.11.1): for the
-# tests only (issue #395). The app never carries it: the VOICES JAPANESE pack
-# does (ADR 0417).
+# The OpenJTalk dictionary: pyopenjtalk-plus's compiled one (NAIST-JDIC with
+# jpreprocess's fixes and UniDic-CSJ entries; BSD-3-Clause notices, its
+# COPYING), the one the VOICES JAPANESE pack carries (ADR 0424, issue #402):
+# for the tests only. The app never carries it: the pack does (ADR 0417).
+# Its compiled files, not the CSVs, at commit 6aa4309 of
+# tsukumijima/pyopenjtalk-plus (pyopenjtalk/dictionary/), each pinned by
+# SHA-256. There is no archive of the folder alone, so each file is downloaded
+# into _deps/pyopenjtalk_plus_dic-src (CI caches _deps/*-src); a file already
+# there with its hash isn't downloaded again. A new dictionary is a new pin
+# here and in the pack together.
 if(PUN_BUILD_SPEECH AND PUN_BUILD_TESTS)
-    FetchContent_Declare(openjtalk_dic
-        URL https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz
-        URL_HASH SHA256=fe6ba0e43542cef98339abdffd903e062008ea170b04e7e2a35da805902f382a
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        SOURCE_SUBDIR not-its-cmake
-        SYSTEM)
-    FetchContent_MakeAvailable(openjtalk_dic)
+    set(pun_dic_commit 6aa4309)
+    set(pun_dic_files
+        COPYING      f4eca42ebd930e2c6e57fca58319d989bebcd1510cb7714b149c50f5425135ea
+        char.bin     1a3ade6a84c0e6b1cfbd04f3803f32aefe37139724359f2a6cc72abf68099b06
+        char.def     fef85b0a5548fb55067b17b942681b56861791a90874399c0db8d7573e583a3e
+        left-id.def  db1adac8a7f9e5854cd82ea044c85115249206c8181b9d88cf92ae2ee5e87b84
+        matrix.bin   62fd16b4f64c851d5dc352ef0d5740c5fc83ddc7c203b2b0b1fc5271969a14ce
+        pos-id.def   3460aa742053085af47cdfc889a1e0e6f557e89b406e501ba81c9ccc286de0c7
+        rewrite.def  7f7c8dfbfe24092e8a149a9b6e0a3a7f1c2cf37d6c3dc29d1cccc6c004da9c1c
+        right-id.def db1adac8a7f9e5854cd82ea044c85115249206c8181b9d88cf92ae2ee5e87b84
+        sys.dic      23287ce5d518164b8b97683b1d9534df095556e446f3470a6c52bd737be74527
+        unk.def      1bb584c5d3bfe518e0a1764440e69a8ec55563f88a53b49839e823ac584ecdda
+        unk.dic      f8ce58a6b49795680d68c4f2c5801296d4d3b047b4b7708baa1610f7e2d91f1f)
+    if(FETCHCONTENT_BASE_DIR)
+        set(pun_dic_dir "${FETCHCONTENT_BASE_DIR}/pyopenjtalk_plus_dic-src")
+    else()
+        set(pun_dic_dir "${CMAKE_BINARY_DIR}/_deps/pyopenjtalk_plus_dic-src")
+    endif()
+    file(MAKE_DIRECTORY "${pun_dic_dir}")
+    list(LENGTH pun_dic_files pun_dic_n)
+    math(EXPR pun_dic_last "${pun_dic_n} - 1")
+    foreach(i RANGE 0 ${pun_dic_last} 2)
+        math(EXPR j "${i} + 1")
+        list(GET pun_dic_files ${i} pun_dic_name)
+        list(GET pun_dic_files ${j} pun_dic_hash)
+        set(pun_dic_file "${pun_dic_dir}/${pun_dic_name}")
+        set(pun_dic_have "")
+        if(EXISTS "${pun_dic_file}")
+            file(SHA256 "${pun_dic_file}" pun_dic_have)
+        endif()
+        if(NOT pun_dic_have STREQUAL pun_dic_hash)
+            message(STATUS "Downloading the OpenJTalk dictionary's ${pun_dic_name} (pyopenjtalk-plus ${pun_dic_commit})")
+            file(DOWNLOAD
+                "https://raw.githubusercontent.com/tsukumijima/pyopenjtalk-plus/${pun_dic_commit}/pyopenjtalk/dictionary/${pun_dic_name}"
+                "${pun_dic_file}.part"
+                EXPECTED_HASH SHA256=${pun_dic_hash}
+                TLS_VERIFY ON
+                STATUS pun_dic_status)
+            list(GET pun_dic_status 0 pun_dic_code)
+            if(NOT pun_dic_code EQUAL 0)
+                file(REMOVE "${pun_dic_file}.part")
+                message(FATAL_ERROR "The OpenJTalk dictionary's ${pun_dic_name} didn't download: ${pun_dic_status}")
+            endif()
+            file(RENAME "${pun_dic_file}.part" "${pun_dic_file}")
+        endif()
+    endforeach()
+    set(openjtalk_dic_SOURCE_DIR "${pun_dic_dir}")
 endif()
 
 # ONNX Runtime 1.32.0 (MIT): runs the NEURAL voices' models in speech/ (issue

@@ -2,12 +2,12 @@
 // Copyright (C) 2026 unreliable-mirrors
 
 // Japanese through OpenJTalk (issue #395, ADR 0417): without a dictionary
-// nothing reads; with the one CMake fetches for the tests (NAIST-JDIC, as
-// OpenJTalk and pyopenjtalk distribute it), kanji and kana read to upstream
-// Piper's phonemes (expected values from piper1-gpl's own golden sentences
-// and tests), piper-plus's tokens (the N variants and question markers its
-// tests check), with their prosody features, the morae with their spans in
-// each, and the words with their readings.
+// nothing reads; with the one CMake fetches for the tests (pyopenjtalk-plus's,
+// the one the VOICES JAPANESE pack carries; ADR 0424), kanji and kana read
+// to upstream Piper's phonemes (expected values from piper1-gpl's own golden
+// sentences and tests), piper-plus's tokens (the N variants and question
+// markers its tests check), with their prosody features, the morae with their
+// spans in each, and the words with their readings.
 
 #include "support/temp_path.hpp"
 
@@ -118,8 +118,11 @@ TEST_CASE("japanese: the dictionary loads; text that isn't UTF-8 or is too long 
 
 TEST_CASE("japanese: upstream Piper's phonemes, as its golden sentences", "[speech][japanese]")
 {
-    // piper1-gpl libpiper/tests/test_japanese.cpp, the cases whose reading
-    // doesn't depend on pyopenjtalk-plus's own dictionary.
+    // piper1-gpl libpiper/tests/test_japanese.cpp, run as it says against
+    // pyopenjtalk-plus's dictionary (ADR 0424): 7 of its 8 sentences. The
+    // eighth, 三分の二は小数で表せます。, is the known difference: we read 三分
+    // as サンプン, as the dictionary does; pyopenjtalk-plus makes it サンブン
+    // in its Python reading rules, which we don't run.
     struct Case {
         const char* text;
         const char* piper;
@@ -131,6 +134,9 @@ TEST_CASE("japanese: upstream Piper's phonemes, as its golden sentences", "[spee
         {"元気ですか？", "ɡ e ↓ ɴ k i d e s ɯ k a ?"},
         {"野球の球を投げた。", "j a ↑ k ʲ ɯ ɯ n o # t a ↓ m a o # n a ↓ ɡ e t a ."},
         {"おはようございます。", "o ↑ h a j o o # ɡ o ↑ z a i m a ↓ s ɯ ."},
+        {"食べさせられたくなかった。", "t a ↑ b e s a s e ɾ a ↓ ɾ e t a k ɯ n a k a ʔ t a ."},
+        {"情報が不足する場合は連絡してください。",
+         "d ʑ o ↑ o h o o ɡ a # ɸ ɯ ↑ s o k ɯ s ɯ ɾ ɯ # b a ↑ a i w a # ɾ e ↑ ɴ ɾ a k ɯ ɕ i t e k ɯ d a s a ↓ i ."},
     };
     for (const auto& c : cases) {
         CAPTURE(c.text);

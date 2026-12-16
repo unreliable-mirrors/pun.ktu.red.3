@@ -14,7 +14,7 @@ namespace {
 
 // THIRD-PARTY-NOTICES' sections, in order. A library added there is added
 // here (licence_panel_ui_test compares the file's index with this table).
-constexpr std::array<Credit, 17> credit_table{{
+constexpr std::array<Credit, 18> credit_table{{
     {"JUCE 8.0.15", "Raw Material Software Limited", "AGPLv3 (as used here)"},
     {"ASIO SDK (Steinberg)", "Steinberg Media Technologies GmbH", "GPLv3 (as used here)"},
     {"Signalsmith Stretch 1.4.0", "Geraint Luff / Signalsmith Audio Ltd.", "MIT"},
@@ -35,6 +35,10 @@ constexpr std::array<Credit, 17> credit_table{{
     {"OpenJTalk 1.11 (not on Android)", "Nagoya Institute of Technology; MeCab: Taku Kudo, NTT",
      "Modified BSD; MeCab in it BSD"},
     {"piper-plus code (not on Android)", "Michael Hansen, ayutaz", "MIT"},
+    // Not in the app: in the VOICES JAPANESE pack (ADR 0424).
+    {"Japanese dictionary (VOICES JAPANESE)",
+     "Nara Institute of Science and Technology, The UniDic Consortium, Nagoya Institute of Technology",
+     "BSD 3-clause style, three notices"},
 }};
 
 // The index's columns: the licence from column 46, lines up to 79.
