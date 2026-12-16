@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// The VOICES pack (issue #349, ADR 0413): pack.json's voices round trip, a
-// model's and a config's checks, writing, reading and checking a pack,
-// installing it into a voices folder (replace, repair, refuse), a pack with a
-// missing or damaged model refused, the builder's licence allow-list, and
-// (with the speech library and its runtime) the voices listed at once after
-// an install. With PUN_TEST_VOICE (a real Piper voice's .onnx; skipped
-// without it): that voice packed, installed, listed and speaking. Platform test.
+// The VOICES pack (issue #349, #392; ADR 0413, 0415): pack.json's voices
+// round trip, a model's and a config's checks, writing, reading and checking
+// a pack, installing it into a voices folder (replace, repair, refuse), a pack
+// with a missing or damaged model refused, a licence's status (the base
+// voice's counting), each voice's status and licence kept beside its model,
+// and (with the speech library and its runtime) the voices listed at once
+// after an install, with their licences. With PUN_TEST_VOICE (a real Piper
+// voice's .onnx; skipped without it): that voice packed, installed, listed
+// and speaking. Platform test.
 
 #include "support/temp_path.hpp"
-
-#include "voices/voice_licences.hpp"
 
 #include <pun/platform/pack_file.hpp>
 #include <pun/platform/voice_pack.hpp>
@@ -24,6 +24,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -366,22 +367,97 @@ TEST_CASE("voice pack: a missing or damaged model is refused, the folder left as
     CHECK(read_file(voices / "voices" / "en_US-a-medium.onnx") == tiny_model);
 }
 
-TEST_CASE("voice pack builder: only licences on its allow-list, the base voice's too", "[voice_pack]")
+TEST_CASE("voice pack: a licence's status, the base voice's when more restrictive", "[voice_pack]")
 {
-    using pun::tools::voice_licence_problem;
-    for (const char* ok : {"public-domain", "CC0-1.0", "CC-BY-4.0", "MIT", "Apache-2.0"}) {
-        CAPTURE(ok);
-        CHECK(voice_licence_problem(ok, "").empty());
-        CHECK(voice_licence_problem(ok, "CC0-1.0").empty());
+    using pun::platform::voice_licence_status;
+    using S = pun::platform::VoiceLicenceStatus;
+    const std::vector<std::pair<const char*, S>> ids{
+        {"public-domain", S::free},
+        {"CC0-1.0", S::free},
+        {"MIT", S::free},
+        {"Apache-2.0", S::free},
+        {"Unlicense", S::free},
+        {"cc0-1.0", S::free}, // case ignored
+        {"CC-BY-4.0", S::credit},
+        {"CC-BY-SA-4.0", S::credit},
+        {"CC-BY-SA-3.0", S::credit},
+        {"GPL-3.0-or-later", S::credit},
+        {"AGPL-3.0-only", S::credit},
+        {"IIT-Madras", S::credit},
+        {"custom-jenny-dioco", S::credit},
+        {"LicenseRef-cmu-arctic", S::credit},
+        {"CC-BY-NC-4.0", S::non_commercial},
+        {"CC-BY-NC-SA-4.0", S::non_commercial},
+        {"CC-BY-NC-ND-3.0", S::non_commercial},
+        {"blizzard-2013-research", S::research}, // lessac's
+        {"research-only", S::research},
+        {"all-rights-reserved", S::reserved},
+        {"ARR", S::reserved},
+        {"", S::unknown},
+        {"unknown", S::unknown},
+        {"undocumented", S::unknown},
+        {"see-url", S::unknown},
+        {"see https://example.org/licence", S::unknown},
+        {"https://example.org/licence", S::unknown},
+        {"something-else", S::unknown},
+    };
+    for (const auto& [id, status] : ids) {
+        CAPTURE(id);
+        CHECK(voice_licence_status(id) == status);
+        CHECK(voice_licence_status(id, "") == status); // trained from scratch
+        CHECK(voice_licence_status(id, "CC0-1.0") == status); // a free base adds nothing
     }
-    // Lessac's Blizzard 2013 licence, the NC and share-alike ones, none given.
-    for (const char* refused : {"blizzard-2013-research", "CC-BY-NC-SA-4.0", "CC-BY-NC-4.0", "CC-BY-SA-4.0",
-                                "all-rights-reserved", "cc-by-4.0"}) {
-        CAPTURE(refused);
-        CHECK_FALSE(voice_licence_problem(refused, "").empty());
-        CHECK_FALSE(voice_licence_problem("CC0-1.0", refused).empty()); // fine-tuned from such a voice
+    // The more restrictive of the two.
+    CHECK(voice_licence_status("CC0-1.0", "blizzard-2013-research") == S::research); // fine-tuned from lessac
+    CHECK(voice_licence_status("CC-BY-4.0", "CC-BY-NC-SA-4.0") == S::non_commercial);
+    CHECK(voice_licence_status("CC-BY-NC-4.0", "CC-BY-4.0") == S::non_commercial);
+    CHECK(voice_licence_status("CC-BY-NC-4.0", "unknown") == S::unknown);
+    CHECK(voice_licence_status("CC0-1.0", "all-rights-reserved") == S::reserved);
+    CHECK(voice_licence_status("all-rights-reserved", "unknown") == S::reserved);
+    // Names, both ways.
+    for (const S s : {S::free, S::credit, S::non_commercial, S::research, S::unknown, S::reserved}) {
+        const auto name = pun::platform::voice_licence_status_name(s);
+        CAPTURE(name);
+        CHECK(pun::platform::voice_licence_status_from_name(name) == s);
     }
-    CHECK(voice_licence_problem("", "").starts_with("no licence given"));
+    CHECK(pun::platform::voice_licence_status_name(S::non_commercial) == "NC");
+    CHECK_FALSE(pun::platform::voice_licence_status_from_name("nc"));
+    CHECK_FALSE(pun::platform::voice_licence_status_from_name(""));
+}
+
+TEST_CASE("voice pack: pack.json carries each voice's licence status", "[voice_pack]")
+{
+    VoicePackInfo info = info_of({"en_US-a-medium", "en_US-b-low"});
+    info.voices[0].status = "NC";
+    const auto r = VoicePack::from_json(VoicePack::to_json(info));
+    REQUIRE(r);
+    CHECK(r.pack->voices[0].status == "NC");
+    CHECK(r.pack->voices[1].status.empty()); // an older pack's: none
+    const std::string head = R"({"format": 1, "name": "VOICES", "version": "1.0", )";
+    CHECK(VoicePack::from_json(head + R"("voices": [{"model": "a.onnx", "licence": "x", "source": "y", "status": "MAYBE"}]})")
+              .detail == "A.ONNX: A BAD LICENCE STATUS");
+}
+
+TEST_CASE("voice pack: each voice's licence status and id kept beside its model at install", "[voice_pack]")
+{
+    const TempDir t;
+    const fs::path pack = t / "p.punk3pack";
+    const fs::path voices = t / "voices";
+    auto info = info_of({"en_US-a-medium", "en_US-b-low", "en_US-c-low"});
+    info.voices[0].status = "FREE";
+    info.voices[1].licence = "CC0-1.0";
+    info.voices[1].status = "RESEARCH"; // the builder's, from its base: kept as it says
+    info.voices[2].licence = "CC-BY-NC-SA-4.0"; // no status: worked out from the licence
+    make_pack(pack, t / "src", info);
+    REQUIRE(pun::platform::install_voice_pack(pack, voices).ok);
+    const fs::path folder = voices / "voices";
+    CHECK(read_file(folder / "en_US-a-medium.onnx.licence") == "FREE\npublic-domain\n");
+    CHECK(read_file(folder / "en_US-b-low.onnx.licence") == "RESEARCH\nCC0-1.0\n");
+    CHECK(read_file(folder / "en_US-c-low.onnx.licence") == "NC\nCC-BY-NC-SA-4.0\n");
+    // A repair writes them again.
+    fs::remove(folder / "en_US-b-low.onnx.licence");
+    REQUIRE(pun::platform::install_voice_pack(pack, voices).ok);
+    CHECK(read_file(folder / "en_US-b-low.onnx.licence") == "RESEARCH\nCC0-1.0\n");
 }
 
 #if PUN_TEST_SPEECH && defined(PUN_TEST_NEURAL_RUNTIME)
@@ -394,12 +470,23 @@ TEST_CASE("voice pack: its voices are listed at once after the install", "[voice
     pun::speech::set_neural_voice_folder(utf8(voices)); // as the app does when it starts
     CHECK(pun::speech::neural_voices().empty());
     const fs::path pack = t / "p.punk3pack";
-    make_pack(pack, t / "src", info_of({"en_US-a-medium"}));
+    auto info = info_of({"en_US-a-medium", "en_US-b-low"});
+    info.voices[1].licence = "CC-BY-NC-4.0";
+    make_pack(pack, t / "src", info);
     REQUIRE(pun::platform::install_voice_pack(pack, voices).ok);
+    make_voice(voices, "en_US-hand-low"); // copied in by hand: .onnx and .onnx.json only
     const auto listed = pun::speech::neural_voices(); // no restart
-    REQUIRE(listed.size() == 1);
-    CHECK(listed[0].id == "neural/en_US-a-medium");
+    REQUIRE(listed.size() == 3);
+    const auto licence_of = [&listed](const std::string& id) {
+        const auto v = std::find_if(listed.begin(), listed.end(), [&id](const pun::speech::Voice& w) { return w.id == id; });
+        return v != listed.end() ? v->licence_status + " " + v->licence : std::string("(not listed)");
+    };
     CHECK(listed[0].language == "en-us");
+    // Issue #392: each voice's status and licence read from beside its model;
+    // none by hand.
+    CHECK(licence_of("neural/en_US-a-medium") == "FREE public-domain");
+    CHECK(licence_of("neural/en_US-b-low") == "NC CC-BY-NC-4.0");
+    CHECK(licence_of("neural/en_US-hand-low") == " ");
 }
 #endif
 
@@ -428,6 +515,8 @@ TEST_CASE("voice pack: a real voice packed, installed, listed and speaking", "[v
     const auto listed = pun::speech::neural_voices();
     REQUIRE(listed.size() == 1);
     CHECK(listed[0].id == "neural/" + stem);
+    CHECK(listed[0].licence_status == "FREE"); // beside its model (issue #392)
+    CHECK(listed[0].licence == "public-domain");
     pun::speech::Request request;
     request.text = "Hello there.";
     request.voice = listed[0].id;

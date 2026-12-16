@@ -171,6 +171,8 @@ struct SpeechLineInput {
 // A Japanese text with kanji (silent) or Latin letters (spelled out).
 [[nodiscard]] bool needs_kana(std::string_view language, std::string_view text) noexcept;
 inline constexpr std::string_view kana_hint = "WRITE JAPANESE IN KANA, WITH SPACES BETWEEN WORDS";
+// A NEURAL voice chosen, its words made (issue #392): in place of the syllable count.
+inline constexpr std::string_view neural_licence_note = "VOICE LICENCES VARY: READ THIS VOICE'S BEFORE RELEASING A SONG";
 
 // ---------------------------------------------------------------------------
 // The voices and the languages

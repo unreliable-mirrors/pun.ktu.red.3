@@ -8,6 +8,7 @@
 #include <juce_core/juce_core.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <system_error>
@@ -283,6 +284,123 @@ void remove_quietly(const fs::path& path)
 
 } // namespace
 
+// ---- licence status --------------------------------------------------------------
+
+namespace {
+
+constexpr std::array<std::pair<VoiceLicenceStatus, std::string_view>, 6> status_names{{
+    {VoiceLicenceStatus::free, "FREE"},
+    {VoiceLicenceStatus::credit, "CREDIT"},
+    {VoiceLicenceStatus::non_commercial, "NC"},
+    {VoiceLicenceStatus::research, "RESEARCH"},
+    {VoiceLicenceStatus::unknown, "UNKNOWN"},
+    {VoiceLicenceStatus::reserved, "RESERVED"},
+}};
+
+bool same_text(std::string_view a, std::string_view b) noexcept
+{
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const auto low = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+        if (low(a[i]) != low(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool starts_with_text(std::string_view text, std::string_view prefix) noexcept
+{
+    return text.size() >= prefix.size() && same_text(text.substr(0, prefix.size()), prefix);
+}
+
+bool has_part(std::string_view text, std::string_view part) noexcept
+{
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        std::size_t end = start;
+        while (end < text.size() && text[end] != '-' && text[end] != ' ' && text[end] != '_' && text[end] != '.') {
+            ++end;
+        }
+        if (same_text(text.substr(start, end - start), part)) {
+            return true;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
+} // namespace
+
+std::string_view voice_licence_status_name(VoiceLicenceStatus status) noexcept
+{
+    for (const auto& [s, name] : status_names) {
+        if (s == status) {
+            return name;
+        }
+    }
+    return "UNKNOWN";
+}
+
+std::optional<VoiceLicenceStatus> voice_licence_status_from_name(std::string_view name) noexcept
+{
+    for (const auto& [s, n] : status_names) {
+        if (n == name) {
+            return s;
+        }
+    }
+    return std::nullopt;
+}
+
+VoiceLicenceStatus voice_licence_status(std::string_view licence) noexcept
+{
+    while (!licence.empty() && (licence.front() == ' ' || licence.front() == '\t')) {
+        licence.remove_prefix(1);
+    }
+    while (!licence.empty() && (licence.back() == ' ' || licence.back() == '\t')) {
+        licence.remove_suffix(1);
+    }
+    using S = VoiceLicenceStatus;
+    if (licence.empty() || same_text(licence, "unknown") || same_text(licence, "undocumented") ||
+        same_text(licence, "not-documented") || same_text(licence, "see-url") || starts_with_text(licence, "see ") ||
+        licence.find("://") != std::string_view::npos) {
+        return S::unknown;
+    }
+    if (has_part(licence, "research")) {
+        return S::research;
+    }
+    if (same_text(licence, "all-rights-reserved") || has_part(licence, "ARR")) {
+        return S::reserved;
+    }
+    if (has_part(licence, "NC")) {
+        return S::non_commercial;
+    }
+    constexpr std::string_view free_ids[] = {"public-domain", "CC0-1.0", "CC0", "MIT", "Apache-2.0", "Unlicense"};
+    for (const std::string_view free_id : free_ids) {
+        if (same_text(licence, free_id)) {
+            return S::free;
+        }
+    }
+    constexpr std::string_view credit_prefixes[] = {"CC-BY-", "GPL-", "AGPL-", "LGPL-", "IIT-Madras", "custom-", "LicenseRef-"};
+    for (const std::string_view credit : credit_prefixes) {
+        if (starts_with_text(licence, credit)) {
+            return S::credit;
+        }
+    }
+    return S::unknown;
+}
+
+VoiceLicenceStatus voice_licence_status(std::string_view licence, std::string_view base_licence) noexcept
+{
+    const VoiceLicenceStatus own = voice_licence_status(licence);
+    if (base_licence.empty()) {
+        return own;
+    }
+    return std::max(own, voice_licence_status(base_licence));
+}
+
 // ---- pack.json -----------------------------------------------------------------
 
 std::string VoicePack::to_json(const VoicePackInfo& info)
@@ -308,6 +426,9 @@ std::string VoicePack::to_json(const VoicePackInfo& info)
         }
         o->setProperty("model", str(v.model));
         o->setProperty("licence", str(v.licence));
+        if (!v.status.empty()) {
+            o->setProperty("status", str(v.status));
+        }
         o->setProperty("source", str(v.source));
         if (!v.licence_file.empty()) {
             o->setProperty("licence_file", str(v.licence_file));
@@ -371,11 +492,15 @@ VoicePackReadResult VoicePack::from_json(std::string_view json)
             v.licence = text("licence");
             v.source = text("source");
             v.licence_file = text("licence_file");
+            v.status = text("status");
             if (!plain_name(v.model) || !v.model.ends_with(".onnx") || v.model.size() <= 5) {
                 return failed(pack_reason::broken_pack_json, "A VOICE WITHOUT ITS MODEL");
             }
             if (v.licence.empty() || v.source.empty()) {
                 return failed(pack_reason::broken_pack_json, upper(v.model) + ": NO LICENCE OR SOURCE");
+            }
+            if (!v.status.empty() && !voice_licence_status_from_name(v.status)) {
+                return failed(pack_reason::broken_pack_json, upper(v.model) + ": A BAD LICENCE STATUS");
             }
             if (!v.licence_file.empty() && (!plain_name(v.licence_file) || v.licence_file == pack_json_name)) {
                 return failed(pack_reason::broken_pack_json, upper(v.model) + ": A BAD LICENCE FILE NAME");
@@ -675,6 +800,18 @@ VoicePackInstallResult install_voice_pack(const fs::path& pack, const fs::path& 
             }
         }
         zip.reset();
+        // Each voice's licence status and id beside its model (issue #392): what
+        // SPEECH's VOICE list reads to mark it. A pack without a status: worked
+        // out from the licence alone.
+        for (const PackVoice& v : info.voices) {
+            const std::string status =
+                v.status.empty() ? std::string(voice_licence_status_name(voice_licence_status(v.licence))) : v.status;
+            const juce::File file = dir.getChildFile(str(v.model + std::string(voice_licence_suffix)));
+            if (!file.replaceWithText(str(status + "\n" + v.licence + "\n"), false, false, "\n")) {
+                remove_quietly(tmp);
+                return fail(pack_reason::cant_write, upper(v.model + std::string(voice_licence_suffix)));
+            }
+        }
 
         // The older copy moved away, the new one moved in.
         remove_quietly(old);

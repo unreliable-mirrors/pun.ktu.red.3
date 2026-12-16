@@ -1,0 +1,27 @@
+{
+  "about": "VOICES STARTER (ADR 0413, 0414): the pack a new user is pointed to, two public-domain voices. One recipe per pack in tools/voices/packs/ (starter, then one per language: english, spanish, ...); build one with scripts/make-voices-pack.ps1 -Pack <recipe name> (or .sh), from Piper voice files in the sources folder (default ..\\voice-sources: <model>.onnx, <model>.onnx.json and, if given, its model card). The file is pun-<name: lower case, spaces as hyphens>-<version>.punk3pack. Each voice names its recordings' licence and its base voice's (\"none\": trained from scratch); every voice goes in, and the builder records its licence status (FREE, CREDIT, NC, RESEARCH, UNKNOWN, RESERVED: the more restrictive of its licence's and its base's; ADR 0415), which SPEECH's VOICE list marks. Licence ids: SPDX where there is one (CC-BY-NC-SA-4.0), else as ADR 0415 lists them (public-domain, all-rights-reserved, unknown, custom-<name>). Bump the version for a new release.",
+  "name": "VOICES STARTER",
+  "version": "1.0.0",
+  "credits": "Piper voices (github.com/rhasspy/piper, huggingface.co/rhasspy/piper-voices). LJSPEECH: trained on the LJ Speech dataset (Keith Ito, public domain). NORMAN: trained on LibriVox public-domain recordings.",
+  "readme": "pun.ktu.red.3's VOICES STARTER pack: two NEURAL voices for SPEECH, both public domain.\n\nInstall it with INSTALL PACK... in SOUNDS..., or drop it on the app. Its voices then show in SPEECH's VOICE list.\n\nEach voice's licence and source is in <voice>.licence.txt beside it.\n",
+  "voices": [
+    {
+      "model": "en_US-ljspeech-medium.onnx",
+      "dataset": "LJ Speech 1.1 (Keith Ito; LibriVox recordings of one reader)",
+      "licence": "public-domain",
+      "licence_url": "https://keithito.com/LJ-Speech-Dataset/",
+      "base": "none",
+      "source": "https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/medium",
+      "model_card": "en_US-ljspeech-medium.MODEL_CARD"
+    },
+    {
+      "model": "en_US-norman-medium.onnx",
+      "dataset": "LibriVox public-domain recordings of one reader (about 15.5 h)",
+      "licence": "public-domain",
+      "licence_url": "https://librivox.org/pages/public-domain/",
+      "base": "none",
+      "source": "https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/norman/medium",
+      "model_card": "en_US-norman-medium.MODEL_CARD"
+    }
+  ]
+}

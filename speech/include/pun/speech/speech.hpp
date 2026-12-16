@@ -40,6 +40,13 @@ struct Voice {
     std::string name; // "Amber"
     VoiceKind kind = VoiceKind::masculine;
     std::string language; // NEURAL: the one it speaks ("en-us"); CLASSIC: "" (all)
+    // NEURAL: its licence status ("FREE", "CREDIT", "NC", "RESEARCH",
+    // "UNKNOWN", "RESERVED") and licence id ("CC-BY-NC-4.0"): the two lines of
+    // `<model>.licence` beside its model, which a VOICES pack's install writes
+    // (issue #392, ADR 0415); "" when there is none (a voice copied in by
+    // hand) and for CLASSIC.
+    std::string licence_status;
+    std::string licence;
 };
 
 // The CLASSIC voices: the feminine ones first, then the masculine ones, then

@@ -338,6 +338,11 @@ SpeechLine speech_line(const SpeechLineInput& in)
     if (in.syllables == 0) {
         return {"NOTHING HERE CAN BE SAID IN THIS LANGUAGE", Kind::hint};
     }
+    if (std::string_view(in.settings->voice).starts_with("neural/")) {
+        // Issue #392 (ADR 0415): every Piper voice may be installed, whatever
+        // its licence; the VOICE list marks the restricted ones.
+        return {std::string(neural_licence_note), Kind::hint};
+    }
     const std::string n = std::to_string(in.syllables) + (in.syllables == 1 ? " SYLLABLE" : " SYLLABLES");
     return {n + (in.settings->words == engine::SpeechWords::phrase ? ": EACH NOTE SAYS THEM ALL" : ": ONE A NOTE"),
             Kind::info};

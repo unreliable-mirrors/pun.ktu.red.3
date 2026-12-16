@@ -1,26 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 unreliable-mirrors
 
-# Builds the VOICES pack (issue #349, ADR 0413): the make_voices_pack tool
-# (release preset) reads tools/voices/voices-pack.json, takes each voice's
+# Builds a VOICES pack (issue #349, #392; ADR 0413, 0414): the
+# make_voices_pack tool (release preset) reads the recipe
+# tools/voices/packs/<Pack>.json (-Pack: starter, the default; one recipe per
+# pack: the starter, then one per language), takes each voice's
 # Piper files (<model>.onnx, <model>.onnx.json, its model card) from the
-# sources folder (read only, never committed), refuses a voice whose licence
-# (or its base voice's) isn't on the builder's allow-list
-# (tools/voices/voice_licences.hpp), writes pun-voices-<version>.punk3pack
-# with each voice's licence text, and checks it as the app will. The report is
-# printed and written to build-report.txt in the output folder.
+# sources folder (read only, never committed), records each voice's licence
+# status (FREE, CREDIT, NC, RESEARCH, UNKNOWN, RESERVED: its licence's or its
+# base voice's, the more restrictive; ADR 0415), writes pun-<pack name>-<version>.punk3pack
+# (pun-voices-starter-1.0.0.punk3pack) with each voice's licence text and a
+# README listing the voices with their status and licence, and checks it as
+# the app will. The report is printed and written to build-report.txt in the
+# output folder.
 #
 # Run from the repo root (loads the MSVC environment itself):
-#   .\scripts\make-voices-pack.ps1
+#   .\scripts\make-voices-pack.ps1                       # VOICES STARTER
+#   .\scripts\make-voices-pack.ps1 -Pack english          # tools/voices/packs/english.json
 #   .\scripts\make-voices-pack.ps1 -Only en_US-ljspeech-medium     # some voices only
-# By default the sources are ..\voice-sources and the output ..\voice-build,
-# beside the repo (both outside it).
+# By default the sources are ..\voice-sources and the output
+# ..\voice-build\<Pack>, beside the repo (both outside it).
 #
 # Another pack: -Recipes <folder> reads that folder's pack.json (the same
-# format as voices-pack.json), wherever the folder is; its output by default
+# format as a recipe), wherever the folder is; its output by default
 # ..\pack-build-<folder name>, beside the repo.
 
 param(
+    [string]$Pack = 'starter',
     [string]$Recipes = '',
     [string]$Sources = '',
     [string]$Out = '',
@@ -38,8 +44,13 @@ if ($Recipes -ne '') {
     if ($Out -eq '') {
         $Out = Join-Path $PSScriptRoot ('..\..\pack-build-' + (Split-Path $Recipes -Leaf))
     }
-} elseif ($Out -eq '') {
-    $Out = Join-Path $PSScriptRoot '..\..\voice-build'
+} else {
+    $recipe = Join-Path $repo ('tools\voices\packs\' + $Pack + '.json')
+    if (-not (Test-Path $recipe)) {
+        $known = (Get-ChildItem (Join-Path $repo 'tools\voices\packs') -Filter *.json | ForEach-Object { $_.BaseName }) -join ', '
+        throw "No recipe tools\voices\packs\$Pack.json (there are: $known)"
+    }
+    if ($Out -eq '') { $Out = Join-Path $PSScriptRoot ('..\..\voice-build\' + $Pack) }
 }
 if ($Sources -eq '') { $Sources = Join-Path $PSScriptRoot '..\..\voice-sources' }
 $Sources = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).Path, $Sources))
@@ -66,7 +77,7 @@ try {
     if ($Recipes -ne '') {
         $toolArgs = @('--recipes', $Recipes, '--out', $Out)
     } else {
-        $toolArgs = @('--pack', (Join-Path $repo 'tools\voices\voices-pack.json'), '--out', $Out)
+        $toolArgs = @('--pack', $recipe, '--out', $Out)
     }
     $toolArgs += @('--sources', $Sources)
     if ($Only.Count -gt 0) { $toolArgs += @('--only', ($Only -join ',')) }

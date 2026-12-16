@@ -30,7 +30,8 @@
 // Installing unpacks it: the voices folder (Documents/pun.ktu.red.3/voices,
 // AppFolder::voices) gets a folder of the pack's own, named from the pack
 // (`voices`, lower case; characters other than a-z, 0-9, '.', '_' and '-' as
-// '-'), holding the models, their configs, the licence texts and pack.json.
+// '-'), holding the models, their configs, the licence texts and pack.json,
+// and beside each model its licence id (`<model>.licence`, ADR 0414).
 // ONNX Runtime opens a model as a file, so it can't stay inside the zip (ADR
 // 0412). The speech library finds the voices there (one folder level down).
 // A newer version replaces the older; the same version installs again (a
@@ -41,6 +42,7 @@
 // detail naming what failed.
 
 #include <pun/platform/pack_file.hpp>
+
 
 #include <cstddef>
 #include <cstdint>
@@ -60,6 +62,45 @@ inline constexpr std::string_view missing_voice = "A VOICE IS MISSING";
 inline constexpr std::string_view bad_voice = "A VOICE IS DAMAGED";
 } // namespace voice_pack_reason
 
+// A voice's licence status (issue #392, ADR 0414, 0415): what its licence
+// lets a musician do, worked out from its own licence and its base voice's,
+// whichever is more restrictive (the later here). Every Piper voice may go
+// in a pack; SPEECH's VOICE list marks the last four.
+enum class VoiceLicenceStatus : std::uint8_t {
+    free,           // public domain, CC0, MIT, Apache, Unlicense
+    credit,         // free with a credit: CC BY, CC BY-SA, GPL / AGPL, IIT Madras, custom licences
+    non_commercial, // NC: songs made with it may not be sold
+    research,       // research only (lessac and the voices trained from it)
+    unknown,        // undocumented, or "see URL"
+    reserved,       // all rights reserved
+};
+
+// "FREE", "CREDIT", "NC", "RESEARCH", "UNKNOWN", "RESERVED": pack.json's
+// "status" and the first line of the file beside an installed model.
+[[nodiscard]] std::string_view voice_licence_status_name(VoiceLicenceStatus status) noexcept;
+[[nodiscard]] std::optional<VoiceLicenceStatus> voice_licence_status_from_name(std::string_view name) noexcept;
+// A licence id's status (case ignored), from how it is spelled:
+//   UNKNOWN   "", "unknown", "undocumented", "see-url", a URL;
+//   RESEARCH  a part "research" ("blizzard-2013-research", "research-only");
+//   RESERVED  "all-rights-reserved", a part "ARR";
+//   NC        a part "NC" ("CC-BY-NC-SA-4.0");
+//   FREE      "public-domain", "CC0-1.0", "MIT", "Apache-2.0", "Unlicense";
+//   CREDIT    "CC-BY-...", "GPL-...", "AGPL-...", "LGPL-...", "IIT-Madras...",
+//             "custom-...", "LicenseRef-...";
+//   UNKNOWN   anything else.
+// (Parts: separated by '-', ' ', '_' or '.'.)
+[[nodiscard]] VoiceLicenceStatus voice_licence_status(std::string_view licence) noexcept;
+// A voice's: its licence's, or its base voice's when that is more
+// restrictive ("" base_licence: trained from scratch, no base).
+[[nodiscard]] VoiceLicenceStatus voice_licence_status(std::string_view licence, std::string_view base_licence) noexcept;
+
+// Beside each installed model, `<model>.licence`
+// ("en_US-ljspeech-medium.onnx.licence"): two lines, the voice's status name
+// and its licence id, from pack.json (issue #392). The speech library reads
+// them into the voice's `licence_status` and `licence`; a voice copied in by
+// hand has none.
+inline constexpr std::string_view voice_licence_suffix = ".licence";
+
 inline constexpr std::size_t voice_pack_voices_max = 64;
 // A model is at most this big (Piper's are 20-120 MB).
 inline constexpr std::uint64_t voice_model_bytes_max = std::uint64_t{1} << 30;
@@ -69,6 +110,7 @@ struct PackVoice {
     std::string name;         // shown in the install note's count only; the app names a voice from its config
     std::string model;        // the zip entry: "en_US-ljspeech-medium.onnx"; its config is model + ".json"
     std::string licence;      // "public-domain", "CC-BY-4.0"
+    std::string status;       // "FREE" ... (voice_licence_status_name); empty: worked out from `licence` at install
     std::string source;       // where it came from: a URL
     std::string licence_file; // the zip entry with the licence text; empty: none
 

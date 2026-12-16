@@ -4,7 +4,8 @@
 // SPEECH in SOUND IN and SHAPE through a window (issue #353, ADR 0374):
 // chosen, typed without a note or a shortcut, published after the pause,
 // made on a thread, its syllables shown; the way back; the lists, RATE, two
-// sounds, learn, another track and another set; and the real library.
+// sounds, learn, another track and another set; and the real library; a
+// NEURAL voice's licence status marked (issue #392).
 
 #include "Shape.h"
 #include "ShapeControls.h"
@@ -532,6 +533,38 @@ TEST_CASE("speech panel ui: the speech library's voices and languages, and words
     r = kit.render({"no/such", "en-us", 175, "hello"});
     CHECK(r.speech == nullptr);
     CHECK(pun::ui::speech_error_text(r.error) == "THIS VOICE ISN'T ON THIS MACHINE: CHOOSE ANOTHER");
+}
+
+TEST_CASE("speech panel ui: a NEURAL voice's licence status marks its name; one chosen shows the licence note",
+          "[ui][speech]")
+{
+    // Issue #392 (ADR 0415): the mark comes from the voice's licence status.
+    using pun::app::neural_voice_item;
+    const auto free_voice = neural_voice_item("neural/en_US-ljspeech-medium", "Ljspeech", "en-gb", "FREE");
+    CHECK(free_voice.name == "LJSPEECH");
+    CHECK(free_voice.detail == "NEURAL EN-GB");
+    CHECK(free_voice.language == "en-gb");
+    CHECK(neural_voice_item("neural/a", "Credit", "en-us", "CREDIT").name == "CREDIT");
+    CHECK(neural_voice_item("neural/a", "Hand", "en-us", "").name == "HAND"); // copied in by hand
+    CHECK(neural_voice_item("neural/a", "Odd", "en-us", "MAYBE").name == "ODD");
+    CHECK(neural_voice_item("neural/a", "Research", "en-us", "RESEARCH").name == "RESEARCH RES");
+    CHECK(neural_voice_item("neural/a", "Alan", "en-gb", "RESERVED").name == "ALAN ARR");
+    CHECK(neural_voice_item("neural/a", "Amy", "en-us", "UNKNOWN").name == "AMY ?");
+    const auto nc = neural_voice_item("neural/en_US-ryan-high", "Ryan", "en-us", "NC");
+    CHECK(nc.name == "RYAN NC");
+    CHECK(nc.detail == "NEURAL EN-US");
+
+    Rig rig;
+    rig.shape().speech().set_speech(&rig.work, {{SpeechSettings::default_voice, "SILVER", "FEMININE", ""}, nc},
+                                    Rig::languages());
+    rig.click(rig.block.part(SoundInComponent::speech));
+    auto& list = rig.shape().speech().list();
+    rig.click(rig.panel().voice());
+    REQUIRE(list.isShowing());
+    rig.click(list.cell(1));
+    CHECK(rig.settings().voice == "neural/en_US-ryan-high");
+    rig.frame();
+    CHECK(rig.panel().view().voice == "RYAN NC");
 }
 
 TEST_CASE("speech panel ui: a NEURAL voice sets its own language; one not installed plays the saved words and says so",

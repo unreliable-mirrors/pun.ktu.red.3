@@ -386,6 +386,29 @@ TEST_CASE("speech panel: the line: to type, made, failed, done, the clip's own t
     }
 }
 
+TEST_CASE("speech panel: a NEURAL voice's words made, the line says voice licences vary", "[speech]")
+{
+    // Issue #392 (ADR 0415): every Piper voice may be installed, whatever its licence.
+    using Kind = SpeechLine::Kind;
+    SpeechSettings settings;
+    settings.voice = "neural/en_US-ryan-high";
+    SpeechLineInput in;
+    in.settings = &settings;
+    CHECK(speech_line(in).text == "TYPE THE WORDS TO SING");
+    in.text = "hello";
+    in.syllables = 2;
+    CHECK(speech_line(in) == SpeechLine{std::string(pun::ui::neural_licence_note), Kind::hint});
+    CHECK(pun::ui::neural_licence_note == "VOICE LICENCES VARY: READ THIS VOICE'S BEFORE RELEASING A SONG");
+    in.wait = SpeechWait::making; // what is more urgent comes first
+    CHECK(speech_line(in).kind == Kind::busy);
+    in.wait = SpeechWait::none;
+    in.voice_missing = true;
+    CHECK(speech_line(in).text == "THIS VOICE ISN'T INSTALLED: IT PLAYS THE SAVED WORDS");
+    settings.voice = SpeechSettings::default_voice;
+    in.voice_missing = false;
+    CHECK(speech_line(in).text == "2 SYLLABLES: ONE A NOTE");
+}
+
 TEST_CASE("speech panel: Japanese with kanji or Latin letters asks for kana", "[speech]")
 {
     CHECK(needs_kana("ja", "\xe4\xb8\x96\xe7\x95\x8c"));                       // sekai, kanji

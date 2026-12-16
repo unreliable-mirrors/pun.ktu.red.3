@@ -3,6 +3,8 @@
 
 #include "SpeechKit.h"
 
+#include <pun/platform/voice_pack.hpp>
+
 #if PUN_SPEECH_RENDER
  #include <pun/platform/app_folders.hpp>
  #include <pun/speech/render_set.hpp>
@@ -17,6 +19,44 @@
 #include <utility>
 
 namespace pun::app {
+
+namespace {
+
+std::string upper(std::string s) // ASCII: an accent stays as it is
+{
+    for (char& c : s) {
+        c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+    }
+    return s;
+}
+
+} // namespace
+
+std::string_view licence_mark(std::string_view licence_status) noexcept
+{
+    using S = platform::VoiceLicenceStatus;
+    const auto status = platform::voice_licence_status_from_name(licence_status);
+    if (!status) {
+        return {};
+    }
+    switch (*status) {
+    case S::free:
+    case S::credit: return {};
+    case S::non_commercial: return "NC";
+    case S::research: return "RES";
+    case S::reserved: return "ARR";
+    case S::unknown: return "?";
+    }
+    return {};
+}
+
+ui::PickItem neural_voice_item(const std::string& id, const std::string& name, const std::string& language,
+                               const std::string& licence_status)
+{
+    const std::string_view mark = licence_mark(licence_status);
+    return {id, upper(name) + (mark.empty() ? std::string() : " " + std::string(mark)), "NEURAL " + upper(language),
+            language};
+}
 
 #if PUN_SPEECH_RENDER
 
@@ -69,18 +109,6 @@ void find_neural_voices()
 
 } // namespace
 
-namespace {
-
-std::string upper(std::string s) // ASCII: an accent stays as it is
-{
-    for (char& c : s) {
-        c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
-    }
-    return s;
-}
-
-} // namespace
-
 std::vector<ui::PickItem> speech_voice_items()
 {
     std::vector<ui::PickItem> list;
@@ -96,7 +124,7 @@ std::vector<ui::PickItem> speech_voice_items()
     // installed (the runtime loaded then if it wasn't).
     find_neural_voices();
     for (const auto& v : speech::neural_voices()) {
-        list.push_back({v.id, upper(v.name), "NEURAL " + upper(v.language), v.language});
+        list.push_back(neural_voice_item(v.id, v.name, v.language, v.licence_status));
     }
     return list;
 }

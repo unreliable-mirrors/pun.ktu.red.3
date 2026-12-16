@@ -15,9 +15,9 @@
 #                         the checks by rendering); run it through
 #                         scripts/make-instruments-pack.ps1
 #
-# The VOICES pack builder (issue #349, ADR 0413):
+# The VOICES packs builder (issue #349, #392; ADR 0413, 0415):
 #   make_voices_pack      packs Piper voices (the platform's VoicePack),
-#                         refusing a licence not on voices/voice_licences.hpp;
+#                         each with its licence status (FREE ... RESERVED);
 #                         run it through scripts/make-voices-pack.ps1
 
 add_library(instrument_dsp STATIC

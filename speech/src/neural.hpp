@@ -38,6 +38,11 @@ struct PiperPhoneme {
 // speech.cpp: eSpeak NG. `word_phonemes`, if given, gets each of the result's
 // words' phonemes.
 Result speak_classic(const Request& request, std::vector<std::vector<PiperPhoneme>>* word_phonemes);
+// speech.cpp: the language id (one of languages()) that eSpeak NG takes for
+// `name`, a voice's "espeak.voice": itself when it is one, else the language
+// that also answers to it, the highest priority first ("en": "en-gb", as
+// eSpeak NG's own lookup gives Piper); "" when none does.
+std::string language_id(std::string_view name);
 // neural.cpp: a NEURAL voice.
 // `aligned`, if given, gets the marks that aligning the audios finds, beside
 // the result's own from the model's durations (to measure one by the other).

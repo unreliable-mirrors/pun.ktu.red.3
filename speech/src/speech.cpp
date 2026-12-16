@@ -28,6 +28,9 @@ namespace {
 struct LanguageFile {
     Language language;
     std::string file; // "gmw/en-US"
+    // Its other "language" lines, with their priority (eSpeak NG: lower
+    // first): gmw/en also answers to "en" (2), gmw/en-US to "en" (3).
+    std::vector<std::pair<std::string, int>> aliases;
 };
 
 // The voice files' "name" and first "language" lines.
@@ -51,9 +54,24 @@ std::vector<LanguageFile> read_languages()
                 line.remove_suffix(1);
             if (line.starts_with("name ") && voice.language.name.empty())
                 voice.language.name = line.substr(5);
-            if (line.starts_with("language ") && voice.language.id.empty()) {
+            if (line.starts_with("language ")) {
                 line.remove_prefix(9);
-                voice.language.id = line.substr(0, line.find(' '));
+                const std::string_view id = line.substr(0, line.find(' '));
+                if (voice.language.id.empty()) {
+                    voice.language.id = id;
+                } else {
+                    std::string_view rest = line.substr(id.size());
+                    while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t'))
+                        rest.remove_prefix(1);
+                    int priority = 0;
+                    bool digits = false;
+                    for (; !rest.empty() && rest.front() >= '0' && rest.front() <= '9' && priority < 100;
+                         rest.remove_prefix(1)) {
+                        priority = priority * 10 + (rest.front() - '0');
+                        digits = true;
+                    }
+                    voice.aliases.emplace_back(id, digits ? priority : 5);
+                }
             }
         }
         found.push_back(std::move(voice));
@@ -460,6 +478,22 @@ std::vector<Language> languages()
     for (const LanguageFile& file : language_files())
         list.push_back(file.language);
     return list;
+}
+
+std::string language_id(std::string_view name)
+{
+    const LanguageFile* best = nullptr;
+    int best_priority = 0;
+    for (const LanguageFile& file : language_files()) {
+        if (same_id(file.language.id, name))
+            return file.language.id;
+        for (const auto& [alias, priority] : file.aliases)
+            if (same_id(alias, name) && (best == nullptr || priority < best_priority)) {
+                best = &file;
+                best_priority = priority;
+            }
+    }
+    return best != nullptr ? best->language.id : std::string();
 }
 
 std::vector<Voice> voices()

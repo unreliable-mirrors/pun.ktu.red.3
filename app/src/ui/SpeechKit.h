@@ -9,6 +9,8 @@
 
 #include <pun/ui/speech_panel.hpp>
 
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace pun::app {
@@ -23,5 +25,14 @@ struct SpeechKit {
 // Issue #349: every voice, the NEURAL ones read again from the voices folder
 // (after a VOICES pack is installed; any thread but the audio thread).
 [[nodiscard]] std::vector<ui::PickItem> speech_voice_items();
+
+// Issue #392 (ADR 0415): a NEURAL voice's item in the VOICE list: its name in
+// capitals and, by its licence status (Voice::licence_status, from beside its
+// model), a mark after it: none for FREE or CREDIT, "NC", "RES" (research
+// only), "ARR" (all rights reserved; OCR-A has no copyright sign), "?"
+// (UNKNOWN). No status (a voice copied in by hand): no mark.
+[[nodiscard]] ui::PickItem neural_voice_item(const std::string& id, const std::string& name,
+                                             const std::string& language, const std::string& licence_status);
+[[nodiscard]] std::string_view licence_mark(std::string_view licence_status) noexcept;
 
 } // namespace pun::app

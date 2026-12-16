@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <tuple>
 #include <utility>
 
 namespace pun::speech {
@@ -63,6 +64,36 @@ std::string title(std::string_view word) // "lessac" -> "Lessac", "_" a space
     return out;
 }
 
+// The licence status and id in `<model>.licence` beside a model (issue #392,
+// ADR 0415): its first two lines, trimmed; each "" when missing, too long or
+// not plain ASCII; both "" when there is no such file.
+std::pair<std::string, std::string> licence_beside(const std::filesystem::path& model)
+{
+    std::filesystem::path file = model;
+    file += ".licence";
+    std::error_code e;
+    if (!std::filesystem::is_regular_file(file, e) || std::filesystem::file_size(file, e) > 1024 || e)
+        return {};
+    const auto text = read_small_file(file);
+    if (!text)
+        return {};
+    std::string_view rest = *text;
+    const auto next_line = [&rest]() {
+        const std::size_t end = std::min(rest.find('\n'), rest.size());
+        std::string_view line = rest.substr(0, end);
+        rest.remove_prefix(std::min(end + 1, rest.size()));
+        while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
+            line.remove_prefix(1);
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == '\r'))
+            line.remove_suffix(1);
+        const bool plain = line.size() <= 64 && std::ranges::none_of(line, [](char c) { return c < 0x20 || c > 0x7e; });
+        return plain ? std::string(line) : std::string();
+    };
+    std::string status = next_line();
+    std::string licence = next_line();
+    return {std::move(status), std::move(licence)};
+}
+
 // One model's voices: one, or one per speaker.
 void add_model(const std::filesystem::path& model, std::vector<neural::InstalledVoice>& out)
 {
@@ -76,12 +107,17 @@ void add_model(const std::filesystem::path& model, std::vector<neural::Installed
         return;
     const std::string stem = to_utf8(model.stem()); // en_US-lessac-medium
     const std::string name = title(config->dataset.empty() ? stem : config->dataset);
-    std::string language = config->espeak_voice;
+    // Its language as languages() has it: Piper's "en" (ljspeech, norman) is
+    // eSpeak NG's "en-gb", as eSpeak NG gives Piper (issue #392).
+    std::string language = language_id(config->espeak_voice);
+    if (language.empty())
+        language = config->espeak_voice;
     std::ranges::transform(language, language.begin(),
                            [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
     neural::InstalledVoice v;
     v.voice.kind = VoiceKind::neural;
     v.voice.language = language;
+    std::tie(v.voice.licence_status, v.voice.licence) = licence_beside(model);
     v.model = model;
     v.config_file = config_file;
     if (config->speakers > 1 && !config->speaker_ids.empty()) {

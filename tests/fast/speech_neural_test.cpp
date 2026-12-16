@@ -3,10 +3,11 @@
 
 // NEURAL voices (issue #348, ADR 0374, 0412): a voice's .onnx.json and its
 // phoneme ids; the runtime and a model that is missing or damaged; finding the
-// installed voices; the alignment that carries the syllable marks; a set
-// whose voice isn't installed. With a real voice (PUN_TEST_VOICE, the path of
-// a Piper voice's .onnx, e.g. en_US-lessac-medium.onnx; skipped without it):
-// real speech, its marks, TUNE and ROBOT on it, and how fast it is made.
+// installed voices and their licence status and id (#392); the alignment that carries
+// the syllable marks; a set whose voice isn't installed. With a real voice
+// (PUN_TEST_VOICE, the path of a Piper voice's .onnx, e.g.
+// en_US-lessac-medium.onnx; skipped without it): real speech, its marks, TUNE
+// and ROBOT on it, and how fast it is made.
 
 #include "support/signal_analysis.hpp"
 #include "support/temp_path.hpp"
@@ -206,6 +207,73 @@ TEST_CASE("speech neural: the installed voices, from a folder and the folders in
     // The CLASSIC list never has them.
     for (const auto& v : pun::speech::voices())
         CHECK(v.kind != pun::speech::VoiceKind::neural);
+}
+
+TEST_CASE("speech neural: a voice's licence status and id are read from beside its model, none when copied by hand",
+          "[speech][neural]")
+{
+    // Issue #392 (ADR 0415): a VOICES pack's install writes <model>.licence:
+    // the status, then the licence id.
+    const TempDir tmp;
+    fs::create_directories(tmp.dir / "pack");
+    std::string several = small_voice;
+    several.replace(several.find("\"num_speakers\": 1"), 17, "\"num_speakers\": 2");
+    several.replace(several.find("\"speaker_id_map\": {}"), 20, R"("speaker_id_map": {"p0": 0, "p1": 1})");
+    several.replace(several.find("small_test"), 10, "many");
+    write(tmp.dir / "pack" / "en_GB-many-medium.onnx", "model");
+    write(tmp.dir / "pack" / "en_GB-many-medium.onnx.json", several);
+    write(tmp.dir / "pack" / "en_GB-many-medium.onnx.licence", " NC \r\n  CC-BY-NC-SA-4.0 \r\nmore lines\n");
+    write(tmp.dir / "en_US-small-low.onnx", "model"); // by hand: no licence
+    write(tmp.dir / "en_US-small-low.onnx.json", small_voice);
+    write(tmp.dir / "pack" / "en_US-odd-low.onnx", "model");
+    std::string odd = small_voice;
+    odd.replace(odd.find("small_test"), 10, "odd");
+    write(tmp.dir / "pack" / "en_US-odd-low.onnx.json", odd);
+    write(tmp.dir / "pack" / "en_US-odd-low.onnx.licence", "FREE\n" + std::string(65, 'x')); // a licence too long: none
+
+    const auto found = neural::find_voices(tmp.dir);
+    REQUIRE(found.size() == 4);
+    CHECK(found[0].voice.id == "neural/en_GB-many-medium/p0");
+    CHECK(found[0].voice.licence_status == "NC");
+    CHECK(found[0].voice.licence == "CC-BY-NC-SA-4.0");
+    CHECK(found[1].voice.licence_status == "NC"); // every speaker of the model
+    CHECK(found[1].voice.licence == "CC-BY-NC-SA-4.0");
+    CHECK(found[2].voice.id == "neural/en_US-odd-low");
+    CHECK(found[2].voice.licence_status == "FREE");
+    CHECK(found[2].voice.licence.empty());
+    CHECK(found[3].voice.id == "neural/en_US-small-low");
+    CHECK(found[3].voice.licence_status.empty());
+    CHECK(found[3].voice.licence.empty());
+    for (const auto& v : pun::speech::voices())
+        CHECK((v.licence.empty() && v.licence_status.empty()));
+}
+
+TEST_CASE("speech neural: a voice's eSpeak NG voice named by an alias speaks that language", "[speech][neural]")
+{
+    // Issue #392: ljspeech and norman (VOICES STARTER) say "en", which eSpeak
+    // NG takes as its en-gb (gmw/en, the highest priority "en").
+    const TempDir tmp;
+    const auto voice_in = [&](const std::string& stem, const std::string& espeak) {
+        std::string config = small_voice;
+        config.replace(config.find("\"voice\": \"en-us\""), 16, "\"voice\": \"" + espeak + "\"");
+        write(tmp.dir / (stem + ".onnx"), "model");
+        write(tmp.dir / (stem + ".onnx.json"), config);
+    };
+    voice_in("a", "en");
+    voice_in("b", "EN-US");
+    voice_in("c", "xx-nowhere");
+    const auto found = neural::find_voices(tmp.dir);
+    REQUIRE(found.size() == 3);
+    const auto language_of = [&found](const std::string& id) {
+        const auto v = std::ranges::find_if(found, [&id](const neural::InstalledVoice& w) { return w.voice.id == id; });
+        return v != found.end() ? v->voice.language : std::string("(not found)");
+    };
+    CHECK(language_of("neural/a") == "en-gb");
+    CHECK(language_of("neural/b") == "en-us");
+    CHECK(language_of("neural/c") == "xx-nowhere"); // as it says: speaking it is a clean error
+    CHECK(pun::speech::language_id("en") == "en-gb");
+    CHECK(pun::speech::language_id("pt-br") == "pt-br");
+    CHECK(pun::speech::language_id("xx-nowhere").empty());
 }
 
 TEST_CASE("speech neural: without the runtime there are no NEURAL voices, and saying one is a plain error",

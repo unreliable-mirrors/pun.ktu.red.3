@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// make_voices_pack (issue #349, ADR 0413): the VOICES pack builder. Run it
-// through scripts/make-voices-pack.ps1 (or .sh).
+// make_voices_pack (issue #349, #392; ADR 0413, 0414, 0415): the VOICES packs
+// builder. Run it through scripts/make-voices-pack.ps1 (or .sh) with the
+// recipe to build (tools/voices/packs/<pack>.json: starter, ...).
 //
-//   make_voices_pack --pack <voices-pack.json> | --recipes <folder holding pack.json>
+//   make_voices_pack --pack <recipe.json> | --recipes <folder holding pack.json>
 //                    --sources <folder> --out <folder> [--only a,b]
 //
-// The pack's definition (tools/voices/voices-pack.json):
-//   { "name": "VOICES", "version": "1.0.0", "credits": "...", "readme": "...",
+// A recipe (tools/voices/packs/starter.json and the others):
+//   { "name": "VOICES STARTER", "version": "1.0.0", "credits": "...", "readme": "...",
 //     "voices": [ { "model": "en_US-ljspeech-medium.onnx",
 //                   "name": "..." (optional),
 //                   "dataset": "LJ Speech 1.1 ...",
@@ -19,15 +20,18 @@
 //                   "attribution": "..." (optional),
 //                   "model_card": "<file in the sources>" (optional) }, ... ] }
 //
-// For each voice: refused (exit 1) when its licence, or its base voice's,
-// isn't on the builder's allow-list (voice_licences.hpp); its model and
+// For each voice (every licence goes in; issue #392, ADR 0415): its licence
+// and its base ("none", or a voice and its licence; "unknown" when not
+// documented) required; its status (FREE, CREDIT, NC, RESEARCH, UNKNOWN,
+// RESERVED: pun::platform::voice_licence_status, the more restrictive of its
+// licence's and its base's) recorded in pack.json; its model and
 // <model>.json read from the sources folder; a `<model stem>.licence.txt`
-// written with the dataset, licences, source, attribution and the model card.
-// Then pun-<name>-<version>.punk3pack in the output folder (VoicePack::write),
-// checked as the app will (VoicePack::check), and a report (build-report.txt).
+// written with the dataset, licences, status, source, attribution and the
+// model card. README.txt: the recipe's readme, then each voice with its
+// status and licence. Then pun-<name>-<version>.punk3pack in the output
+// folder (VoicePack::write), checked as the app will (VoicePack::check), and
+// a report (build-report.txt).
 // --only takes model stems ("en_US-ljspeech-medium") or names.
-
-#include "voice_licences.hpp"
 
 #include <pun/platform/voice_pack.hpp>
 
@@ -88,9 +92,23 @@ std::string megabytes(std::uintmax_t bytes)
     return text;
 }
 
+std::string status_meaning(p::VoiceLicenceStatus status)
+{
+    switch (status) {
+    case p::VoiceLicenceStatus::free: return "free to use";
+    case p::VoiceLicenceStatus::credit: return "free to use, crediting it as its licence asks";
+    case p::VoiceLicenceStatus::non_commercial: return "non-commercial: a song made with it may not be sold";
+    case p::VoiceLicenceStatus::research: return "research only: not for songs you release";
+    case p::VoiceLicenceStatus::unknown: return "its licence isn't documented: ask its makers before releasing a song made with it";
+    case p::VoiceLicenceStatus::reserved: return "all rights reserved: not for songs you release";
+    }
+    return {};
+}
+
 } // namespace
 
-int main(int argc, char** argv)
+int main(
+int argc, char** argv)
 {
     fs::path pack_file;
     fs::path sources;
@@ -136,7 +154,8 @@ int main(int argc, char** argv)
     std::vector<fs::path> models;
     std::vector<p::PackTextEntry> extras;
     std::ostringstream report;
-    report << info.name << " " << info.version << " (make_voices_pack, ADR 0413)\n";
+    std::ostringstream readme_voices;
+    report << info.name << " " << info.version << " (make_voices_pack, ADR 0413, 0414, 0415)\n";
     for (const auto& v : *list) {
         p::PackVoice voice;
         voice.model = text_of(v, "model");
@@ -164,9 +183,13 @@ int main(int argc, char** argv)
         } else if (!(base.isString() && base.toString() == "none")) {
             return fail(voice.model + ": say its base voice (\"none\" when trained from scratch)");
         }
-        if (const auto problem = pun::tools::voice_licence_problem(voice.licence, base_licence); !problem.empty()) {
-            return fail("refused " + voice.model + ": " + problem);
+        if (voice.licence.empty()) {
+            return fail(voice.model + ": say its licence (\"unknown\" when it isn't documented)");
         }
+        // Every voice goes in; its status says what its licence allows (issue #392).
+        const p::VoiceLicenceStatus status = p::voice_licence_status(voice.licence, base_licence);
+        voice.status = std::string(p::voice_licence_status_name(status));
+        const std::string meaning = status_meaning(status);
         const fs::path model = sources / voice.model;
         fs::path config = model;
         config += ".json";
@@ -182,6 +205,7 @@ int main(int argc, char** argv)
                 << "Base voice:  " << (base_voice.empty() ? "none (trained from scratch)" : base_voice + ", " + base_licence)
                 << "\n"
                 << "Source:      " << voice.source << "\n";
+        licence << "Status:      " << voice.status << ": " << meaning << "\n";
         if (const auto attribution = text_of(v, "attribution"); !attribution.empty()) {
             licence << "Attribution: " << attribution << "\n";
         }
@@ -195,16 +219,26 @@ int main(int argc, char** argv)
         voice.licence_file = stem + ".licence.txt";
         extras.push_back({voice.licence_file, licence.str()});
         report << "  " << voice.model << "  " << megabytes(fs::file_size(model, ec)) << "  " << voice.licence
-               << (base_voice.empty() ? "" : ", base " + base_voice + " " + base_licence) << "\n";
+               << (base_voice.empty() ? "" : ", base " + base_voice + " " + base_licence)
+               << "  " << voice.status << "\n";
+        readme_voices << "  " << stem << "  " << voice.status << "  " << voice.licence
+                      << (base_voice.empty() ? "" : " (base " + base_voice + ": " + base_licence + ")") << "\n    "
+                      << meaning << "; see " << voice.licence_file << "\n";
         info.voices.push_back(std::move(voice));
         models.push_back(model);
     }
     if (info.voices.empty()) {
         return fail("no voice left to pack (--only?)");
     }
-    if (const auto readme = text_of(def, "readme"); !readme.empty()) {
-        extras.push_back({"README.txt", readme});
+    // The README: the recipe's text, then the voices with their licences (ADR 0414).
+    std::string readme = text_of(def, "readme");
+    if (!readme.empty() && !readme.ends_with("\n")) {
+        readme += "\n";
     }
+    readme += (readme.empty() ? "" : "\n") +
+              std::string("Voices (status, licence; voice licences vary: read a voice's before releasing a song made with it):\n") +
+              readme_voices.str();
+    extras.push_back({"README.txt", readme});
 
     std::string stem;
     for (const char c : lower(info.name)) {
