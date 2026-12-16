@@ -12,6 +12,7 @@
 #include <cmath>
 #include <fstream>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <sstream>
 #include <tuple>
@@ -390,6 +391,65 @@ double rms(std::span<const float> audio)
     for (float x : audio)
         sum += static_cast<double>(x) * x;
     return audio.empty() ? 0.0 : std::sqrt(sum / static_cast<double>(audio.size()));
+}
+
+// A vowel the voice hardly said (issue #399, ADR 0427). The model's
+// durations give each phoneme its frames, but what it puts in them is its
+// own: a voice can swallow a vowel ("and" as "'nd", "the" before a k as a
+// breath into the closure) or pause inside one where there is no comma, so
+// that its frames are silent or nearly. A vowel whose loudest 10 ms is 12 dB
+// or more under its syllable's is held where the syllable sounds: the stretch
+// round the syllable's loudest 10 ms that stays within 12 dB of it. The
+// levels are of what is under about 1 kHz, where a vowel, a nasal or a
+// voiced consonant is strong and an s, an f or a burst is weak: a quiet "of"
+// stays on its vowel, not on the s of the word after it.
+constexpr double vowel_quiet = 0.25; // of the syllable's loudest level (RMS): 12 dB under
+constexpr double vowel_window_seconds = 0.010;
+constexpr double voiced_hz = 1000.0;
+
+void onto_sound(std::vector<Syllable>& list, std::span<const float> audio, double rate)
+{
+    // Two one-pole low-passes.
+    std::vector<float> low(audio.size());
+    const double a = 1.0 - std::exp(-2.0 * std::numbers::pi * voiced_hz / rate);
+    double one = 0.0;
+    double two = 0.0;
+    for (std::size_t i = 0; i < audio.size(); ++i) {
+        one += a * (static_cast<double>(audio[i]) - one);
+        two += a * (one - two);
+        low[i] = static_cast<float>(two);
+    }
+    const std::span<const float> voiced(low);
+    const auto window = std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(rate * vowel_window_seconds)));
+    const auto step = std::max<std::size_t>(1, window / 4);
+    // The level of the window at each step from `from`, while it fits before `to`.
+    const auto levels = [&](std::size_t from, std::size_t to) {
+        std::vector<double> out;
+        for (std::size_t at = from; at + window <= std::min(to, audio.size()); at += step)
+            out.push_back(rms(voiced.subspan(at, window)));
+        return out;
+    };
+    for (Syllable& y : list) {
+        if (y.end <= y.start || y.end - y.start < window)
+            continue;
+        const std::vector<double> syllable = levels(y.start, y.end);
+        const std::vector<double> vowel = levels(y.vowel_start, y.vowel_end);
+        if (syllable.empty())
+            continue;
+        const auto loudest = std::ranges::max_element(syllable);
+        const double vowel_loudest =
+            vowel.empty() ? rms(voiced.subspan(y.vowel_start, y.vowel_end - y.vowel_start)) : *std::ranges::max_element(vowel);
+        if (*loudest <= 0.0 || vowel_loudest >= *loudest * vowel_quiet)
+            continue;
+        auto first = static_cast<std::size_t>(loudest - syllable.begin());
+        auto last = first;
+        while (first > 0 && syllable[first - 1] >= *loudest * vowel_quiet)
+            --first;
+        while (last + 1 < syllable.size() && syllable[last + 1] >= *loudest * vowel_quiet)
+            ++last;
+        y.vowel_start = y.start + first * step;
+        y.vowel_end = std::min(y.end, y.start + last * step + window);
+    }
 }
 
 } // namespace
@@ -1260,10 +1320,14 @@ Result speak_neural(const Request& request, std::vector<Syllable>* aligned)
     for (float& x : audio)
         x = static_cast<float>(x * gain);
 
-    // In order, apart, each with a vowel of at least a sample.
+    // In order, apart, each with a vowel of at least a sample, where the
+    // voice said it.
     tidy(syllables, audio.size());
-    if (aligned != nullptr)
+    onto_sound(syllables, audio, to_rate);
+    if (aligned != nullptr) {
         tidy(*aligned, audio.size());
+        onto_sound(*aligned, audio, to_rate);
+    }
     result.speech.audio = std::move(audio);
     result.speech.words = from.words;
     result.speech.syllables = std::move(syllables);

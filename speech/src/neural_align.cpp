@@ -25,6 +25,9 @@ constexpr int mel_bands = 26;
 constexpr int coefficients = 13; // c0 (the level) to c12
 constexpr double lowest_hz = 100.0;
 constexpr double highest_hz = 7000.0;
+// What a step of one audio alone adds to a path, on top of its distance (the
+// distance of two frames of unit-variance coefficients is about 5).
+constexpr float step_cost = 2.5f;
 
 void fft(std::vector<std::complex<double>>& a)
 {
@@ -213,7 +216,9 @@ TimeMap align(std::span<const float> from, double from_rate, std::span<const flo
         return std::sqrt(d);
     };
     // Steps: diagonal (counted twice, so a path's length doesn't favour it),
-    // or one frame of either.
+    // or one frame of either, which costs a little more (issue #399, ADR
+    // 0427): without it the path stalls and races where a voice's rhythm
+    // isn't eSpeak NG's (ljspeech's long first "the"), 150 ms off and more.
     for (std::size_t i = 0; i < n; ++i)
         for (std::size_t j = lo[i]; j <= hi[i]; ++j) {
             const float d = distance(i, j);
@@ -221,9 +226,9 @@ TimeMap align(std::span<const float> from, double from_rate, std::span<const flo
             if (i > 0 && j > 0)
                 best = std::min(best, at(i - 1, j - 1) + d);
             if (i > 0)
-                best = std::min(best, at(i - 1, j));
+                best = std::min(best, at(i - 1, j) + step_cost);
             if (j > 0 && j - 1 >= lo[i])
-                best = std::min(best, cost[row[i] + (j - 1 - lo[i])]);
+                best = std::min(best, cost[row[i] + (j - 1 - lo[i])] + step_cost);
             cost[row[i] + (j - lo[i])] = best + d;
         }
 
@@ -238,9 +243,10 @@ TimeMap align(std::span<const float> from, double from_rate, std::span<const flo
         ++count[i];
         if (i == 0 && j == 0)
             break;
-        const float diagonal = i > 0 && j > 0 ? at(i - 1, j - 1) : far;
-        const float up = i > 0 ? at(i - 1, j) : far;
-        const float left = j > 0 ? at(i, j - 1) : far;
+        // The step the cost came by, weighed as it was.
+        const float diagonal = i > 0 && j > 0 ? at(i - 1, j - 1) + distance(i, j) : far;
+        const float up = i > 0 ? at(i - 1, j) + step_cost : far;
+        const float left = j > 0 ? at(i, j - 1) + step_cost : far;
         if (diagonal <= up && diagonal <= left) {
             --i;
             --j;

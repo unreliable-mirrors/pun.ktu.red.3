@@ -486,13 +486,28 @@ TEST_CASE("speech neural: a real voice speaks, its marks in order and in its aud
             CHECK(y.end <= s.audio.size());
             before = y.end;
         }
-        // The vowels sound.
+        // The vowels sound: the stressed ones loud (at most 6 dB under the
+        // speech), and none silent (30 dB under). An unstressed one can be
+        // quiet: ljspeech says "of", "to", "-ter" 7 to 22 dB under its speech,
+        // as its reader did (issue #399, ADR 0427).
+        const double level = pun::test::rms(s.audio);
+        std::size_t stressed = 0;
         std::size_t loud = 0;
+        double quietest = 1.0e9;
         for (const auto& y : s.syllables) {
-            const auto vowel = std::span(s.audio).subspan(y.vowel_start, y.vowel_end - y.vowel_start);
-            loud += pun::test::rms(vowel) > pun::test::rms(s.audio) * 0.5 ? 1 : 0;
+            CAPTURE(y.text);
+            const double vowel = pun::test::rms(std::span(s.audio).subspan(y.vowel_start, y.vowel_end - y.vowel_start));
+            CHECK(vowel > level * 0.0316);
+            quietest = std::min(quietest, vowel / level);
+            if (y.stressed) {
+                ++stressed;
+                loud += vowel > level * 0.5 ? 1 : 0;
+            }
         }
-        CHECK(loud >= s.syllables.size() * 8 / 10);
+        std::printf("  stressed vowels: %zu of %zu loud; the quietest vowel %.1f dB under the speech\n", loud, stressed,
+                    -20.0 * std::log10(quietest + 1.0e-9));
+        CHECK(stressed >= s.syllables.size() / 3);
+        CHECK(loud >= stressed * 9 / 10);
     }
 }
 
@@ -507,22 +522,32 @@ TEST_CASE("speech neural: TUNE sings a real voice on the note, ROBOT says it in 
     REQUIRE_FALSE(r.speech->pitch().empty());
     const SamplerZone tune = zone_of(r.speech, SpeechMode::tune);
     const SamplerZone robot = zone_of(r.speech, SpeechMode::robot);
+    // Every held syllable sounds: a vowel the voice left silent (norman's
+    // "and", 0.0002-0.0007 here before issue #399) is held where its syllable
+    // sounds (ADR 0427). A quiet one is held as quiet as it was said:
+    // ljspeech says "of" 17-19 dB under its speech, held at 0.0053 at the
+    // least, its ROBOT at 0.0039 (the speech is at about 0.093).
     std::size_t on_key = 0;
     std::size_t tried = 0;
+    double quietest_tune = 1.0;
+    double quietest_robot = 1.0;
     for (std::size_t s = 0; s < r.speech->syllables().size(); ++s) {
         for (const int key : {48, 60, 72}) {
             CAPTURE(r.speech->syllables()[s].text, s, key);
             const auto held = sung(tune, static_cast<std::uint32_t>(s), key, 52800);
             const auto part = std::span<const float>(held).subspan(28800, 24000);
-            CHECK(pun::test::rms(part) > 0.01);
+            CHECK(pun::test::rms(part) > 0.003);
+            quietest_tune = std::min(quietest_tune, pun::test::rms(part));
             ++tried;
             on_key += std::abs(cents_off(part, key)) < 5.0 ? 1 : 0;
             const auto said = sung(robot, static_cast<std::uint32_t>(s), key, 28800);
             const auto robot_part = std::span<const float>(said).subspan(4800, 9600);
-            CHECK(pun::test::rms(robot_part) > 0.005);
+            CHECK(pun::test::rms(robot_part) > 0.002);
+            quietest_robot = std::min(quietest_robot, pun::test::rms(robot_part));
         }
     }
-    std::printf("TUNE on a real voice: %zu of %zu held syllables within 5 cents\n", on_key, tried);
+    std::printf("TUNE on a real voice: %zu of %zu held syllables within 5 cents; the quietest RMS %.4f, ROBOT's %.4f\n",
+                on_key, tried, quietest_tune, quietest_robot);
     CHECK(on_key >= tried * 9 / 10);
 }
 
@@ -566,7 +591,10 @@ TEST_CASE("speech neural: the marks come from the model's own durations; alignin
     }
     std::printf("NEURAL marks, durations vs alignment: mean %.1f ms, worst %.1f ms, %zu of %zu within 50 ms\n",
                 total / static_cast<double>(count) * 1000.0, worst * 1000.0, within, count);
-    CHECK(total / static_cast<double>(count) < 0.060);
+    // The alignment, the fallback, is as close as the voice is to eSpeak NG's
+    // CLASSIC speech: over 28 runs each (ADR 0427), lessac 23-39 ms,
+    // ljspeech 35-58, norman 26-66 (their durations drawn at random).
+    CHECK(total / static_cast<double>(count) < 0.075);
 }
 
 // --- Japanese voices (issue #396, ADR 0417) ---------------------------------------
