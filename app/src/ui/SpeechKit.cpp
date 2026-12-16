@@ -129,6 +129,31 @@ std::vector<ui::PickItem> speech_voice_items()
     return list;
 }
 
+std::vector<ui::VoiceCredit> neural_voice_credits()
+{
+    // Issue #401: as the VOICE list finds them (the runtime loaded if a
+    // model is there), with their packs' sources and credits.
+    find_neural_voices();
+    std::vector<ui::InstalledVoiceFacts> voices;
+    for (const auto& v : speech::neural_voices()) {
+        voices.push_back({v.id, v.name, v.language, v.licence_status, v.licence});
+    }
+    std::vector<ui::PackVoiceFacts> packs;
+    if (!voices.empty()) {
+        for (const auto& pack : platform::installed_voice_packs(platform::app_folder(platform::AppFolder::voices))) {
+            for (const auto& pv : pack.info.voices) {
+                std::string text;
+                if (!pv.licence_file.empty()) {
+                    const auto file = juce::File(juce::String(juce::CharPointer_UTF8(utf8_of(pack.folder / pv.licence_file).c_str())));
+                    text = file.loadFileAsString().toStdString();
+                }
+                packs.push_back({pv.model, pv.name, pv.licence, pv.status, pv.source, std::move(text)});
+            }
+        }
+    }
+    return ui::voice_credits(voices, packs);
+}
+
 SpeechKit speech_kit()
 {
     SpeechKit kit;
@@ -146,6 +171,11 @@ SpeechKit speech_kit()
 #else
 
 std::vector<ui::PickItem> speech_voice_items()
+{
+    return {};
+}
+
+std::vector<ui::VoiceCredit> neural_voice_credits()
 {
     return {};
 }

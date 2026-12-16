@@ -7,6 +7,7 @@
 // its render. All empty in a build without speech_render (Android, ADR 0380):
 // a set's SPEECH sounds play there, new words can't be made.
 
+#include <pun/ui/about_view.hpp>
 #include <pun/ui/speech_panel.hpp>
 
 #include <string>
@@ -25,6 +26,10 @@ struct SpeechKit {
 // Issue #349: every voice, the NEURAL ones read again from the voices folder
 // (after a VOICES pack is installed; any thread but the audio thread).
 [[nodiscard]] std::vector<ui::PickItem> speech_voice_items();
+// ABOUT...'s VOICES (issue #401, ADR 0421): each installed NEURAL voice with
+// its licence, and from its pack its source and the credit it asks for. None
+// without speech_render or the runtime. Any thread but the audio thread.
+[[nodiscard]] std::vector<ui::VoiceCredit> neural_voice_credits();
 
 // Issue #392 (ADR 0415): a NEURAL voice's item in the VOICE list: its name in
 // capitals and, by its licence status (Voice::licence_status, from beside its

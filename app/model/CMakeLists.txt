@@ -8,6 +8,7 @@
 # components (app/src/ui) draw from it.
 
 add_library(ui_model STATIC
+    src/about_view.cpp
     src/assign_mode.cpp
     src/chop_steps.cpp
     src/clip_bar.cpp

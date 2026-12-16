@@ -115,7 +115,11 @@ public:
         // MAPPINGS... on it.
         bool demo_mapping = false;
         std::string demo_learn_target;
-        bool licence = false;    // debug: LICENCE... open from the start (--demo-licence, issue #210)
+        // debug: ABOUT... open from the start (--demo-licence: on AGPLv3, issue
+        // #210; --demo-about[=about|voices|notices|content|agpl]: on that tab, issue
+        // #401; on voices with made-up voices, nothing read)
+        bool licence = false;
+        std::string demo_about;
         // debug: the logo menu (logo) or the ? held's menu (help) open, inside the
         // frame so a snapshot shows it (--demo-menu=logo|help, issue #382)
         std::string demo_menu;
@@ -222,6 +226,9 @@ public:
     // and the log file; tests set the rest: the clipboard (unset: the
     // system's) and the file manager (unset: the OS shows the file).
     std::function<ui::SystemInfo()> audio_info;
+    // ABOUT...'s RUNNING (issue #401, ADR 0421): the driver, the device's
+    // names, rate, block and the MIDI inputs open (unset: from audio_info).
+    std::function<ui::RunningInfo()> running_info;
     std::function<juce::File()> log_file;
     std::function<void(const std::string& text)> copy_text;
     std::function<void(const juce::File& file)> show_file;
@@ -395,7 +402,8 @@ private:
     // pressed key is mapped to (the learn strip's line, the part's flash).
     void what_is_mapped(const engine::ControlEvent& e);
     void open_mappings();
-    void open_licence(); // LICENCE... (issue #210)
+    // ABOUT... (issue #401; LICENCE..., issue #210) on `tab`.
+    void open_about(ui::LicenceTab tab = ui::LicenceTab::about);
     void show_set_name(); // the logo's set name and dot (or --demo-set-name's, issue #386)
     void toggle_hum(); // the CLIP BAR's HUM (issue #360): opens the panel, or closes it
     [[nodiscard]] ui::HumTrackSound hum_track_sound();
@@ -516,7 +524,7 @@ private:
     ExportPanel export_panel_; // EXPORT, above the chain (issue #160)
     HumPanel hum_panel_;       // HUM TO CLIP's preview (issue #356)
     MappingsPanel mappings_;   // MAPPINGS... (issue #181)
-    LicencePanel licence_;     // LICENCE... (issue #210, ADR 0241)
+    LicencePanel licence_;     // ABOUT... (issue #401, ADR 0421; LICENCE..., issue #210)
     bool demo_licence_opened_ = false;
     bool demo_menu_opened_ = false; // --demo-menu (issue #382)
     bool demo_recover_shown_ = false; // --demo-recover (issue #388)

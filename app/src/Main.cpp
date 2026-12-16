@@ -51,7 +51,9 @@
 //                        or the app action named (e.g. track_mute_1); on --demo-mappings's mapping (issue #389)
 //   --demo-mappings      debug: MAPPINGS... open on a made-up mapping with 10 learned bindings (pads on
 //                        CH10, knobs on CH1); this session only, nothing saved to the mapping file (issue #389)
-//   --demo-licence       debug: start with LICENCE... open (the set menu's AGPLv3 notices, issue #210)
+//   --demo-licence       debug: start with ABOUT... open on its AGPLv3 tab (issue #210, #401)
+//   --demo-about[=<tab>] debug: start with ABOUT... open on about (default), voices (made-up
+//                        voices, nothing read), notices, content or agpl (issue #401)
 //   --demo-menu=<m>      debug: a menu open inside the frame, for the manual's pictures: logo (the logo menu)
 //                        or help (the ? held's MANUAL ... OPEN LOG FOLDER), issue #382
 //   --demo-set-name=<n>  debug: the set shown as named <n> and changed (unsaved), in the logo's small line
@@ -851,6 +853,10 @@ public:
                 + mapping_file.getFullPathName());
         }
         frame_options.licence = args.containsOption("--demo-licence"); // issue #210
+        if (args.containsOption("--demo-about")) { // issue #401
+            const auto tab = args.getValueForOption("--demo-about");
+            frame_options.demo_about = tab.isNotEmpty() ? tab.toStdString() : std::string("about");
+        }
         frame_options.demo_menu = args.getValueForOption("--demo-menu").toStdString(); // issue #382: logo, help
         frame_options.demo_set_name = args.getValueForOption("--demo-set-name").toStdString(); // issue #386
         frame_options.demo_recover = args.containsOption("--demo-recover");                    // issue #388
@@ -1050,6 +1056,34 @@ public:
                 info.driver_type = status.type_name.toStdString();
                 info.sample_rate = status.sample_rate;
                 info.buffer_size = status.buffer_size;
+            }
+            return info;
+        };
+        // ABOUT...'s RUNNING (issue #401, ADR 0421): the same, with the
+        // device's names (shown to the musician, copied only by COPY) and
+        // the MIDI inputs open.
+        frame.running_info = [this] {
+            ui::RunningInfo info;
+            info.os = juce::SystemStats::getOperatingSystemName().toStdString();
+            const auto status = adapter_->status();
+            if (demo_device_) { // issue #384
+                info.driver = std::string(ui::demo_device::driver_type);
+                info.output_device = std::string(ui::demo_device::name);
+                info.sample_rate = ui::demo_device::sample_rate;
+                info.block_size = ui::demo_device::buffer_size;
+            } else if (status.open) {
+                info.driver = status.type_name.toStdString();
+                info.output_device = status.output_device.toStdString();
+                info.input_device = status.input_device.toStdString();
+                info.sample_rate = status.sample_rate;
+                info.block_size = status.buffer_size;
+            }
+            if (inputs_ != nullptr) {
+                for (const auto& d : inputs_->devices()) {
+                    if (d.source == "MIDI") {
+                        info.midi_inputs.push_back(d.name.toStdString());
+                    }
+                }
             }
             return info;
         };

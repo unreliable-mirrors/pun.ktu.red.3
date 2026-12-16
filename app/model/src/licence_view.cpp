@@ -108,6 +108,8 @@ LicenceHeader licence_header(std::string_view version)
 std::string_view licence_tab_label(LicenceTab tab) noexcept
 {
     switch (tab) {
+    case LicenceTab::about: return "ABOUT";
+    case LicenceTab::voices: return "VOICES";
     case LicenceTab::notices: return "THIRD-PARTY NOTICES";
     case LicenceTab::content: return "CONTENT LICENCE";
     case LicenceTab::agpl: return "AGPLv3";

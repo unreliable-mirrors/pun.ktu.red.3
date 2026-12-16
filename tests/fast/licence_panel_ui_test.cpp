@@ -12,6 +12,7 @@
 
 #include "support/headless_window.hpp"
 
+#include <pun/ui/about_view.hpp>
 #include <pun/ui/licence_view.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -19,6 +20,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <string>
+#include <vector>
 
 using pun::app::LicencePanel;
 
@@ -70,6 +72,36 @@ TEST_CASE("licence panel: the embedded notices, content licence and AGPLv3 are t
     CHECK(std::string(notices) == repo_file("THIRD-PARTY-NOTICES"));
     CHECK(std::string(content) == repo_file("CONTENT-LICENSE"));
     CHECK(std::string(agpl) == repo_file("LICENSE"));
+
+    // ABOUT... (issue #401, ADR 0421): the file's index is the credits
+    // table's, line for line (a library added to one is added to the other).
+    std::vector<std::string> file_index;
+    {
+        std::string_view rest = notices;
+        bool in_index = false;
+        while (!rest.empty()) {
+            const auto end = rest.find('\n');
+            std::string line(rest.substr(0, end));
+            if (line.ends_with('\r')) {
+                line.pop_back();
+            }
+            if (line.starts_with("  1. ")) {
+                in_index = true;
+            }
+            if (in_index && line.empty()) {
+                break;
+            }
+            if (in_index) {
+                file_index.push_back(line);
+            }
+            rest = end == std::string_view::npos ? std::string_view() : rest.substr(end + 1);
+        }
+    }
+    CHECK(file_index == u::notices_index());
+    // So the tab shows the file as it is.
+    const auto shown = u::notices_text(notices);
+    CHECK(juce::StringArray::fromLines(juce::String::fromUTF8(shown.data(), static_cast<int>(shown.size())).trimEnd())
+          == juce::StringArray::fromLines(juce::String::fromUTF8(notices.data(), static_cast<int>(notices.size())).trimEnd()));
 }
 
 TEST_CASE("licence panel ui: header, wrapped tabs, only the lines in view drawn, keys, taps, DONE",
@@ -93,6 +125,8 @@ TEST_CASE("licence panel ui: header, wrapped tabs, only the lines in view drawn,
     panel.open();
     REQUIRE(panel.is_open());
     CHECK(panel.hasKeyboardFocus(false));
+    CHECK(panel.tab() == u::LicenceTab::about); // ABOUT first (issue #401)
+    panel.show_tab(u::LicenceTab::notices);
     CHECK(panel.tab() == u::LicenceTab::notices);
     CHECK(panel.header().title == "pun.ktu.red/3 3.0.1");
     CHECK(panel.header().tag == "TAG v3.0.1");

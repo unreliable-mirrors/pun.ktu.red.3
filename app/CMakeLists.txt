@@ -42,6 +42,29 @@ juce_add_binary_data(ui_licence
         "${PROJECT_SOURCE_DIR}/CONTENT-LICENSE"
         "${PROJECT_SOURCE_DIR}/LICENSE")
 
+# pun_build_info (issue #401, ADR 0421): the commit, build date and preset the
+# ABOUT tab shows, a header made on every build (cmake/PunBuildInfo.cmake;
+# rewritten only when it changes). "unknown" without git (a source tarball).
+find_package(Git QUIET)
+set(pun_build_info_dir "${CMAKE_CURRENT_BINARY_DIR}/build_info")
+set(pun_build_info_header "${pun_build_info_dir}/pun_build_info.h")
+set(pun_build_info_args
+    -DOUT=${pun_build_info_header}
+    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -DGIT=${GIT_EXECUTABLE}
+    -DLTO=${PUN_LTO})
+file(MAKE_DIRECTORY "${pun_build_info_dir}")
+if(NOT EXISTS "${pun_build_info_header}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" ${pun_build_info_args} -DCONFIG=${CMAKE_BUILD_TYPE}
+                            -P "${PROJECT_SOURCE_DIR}/cmake/PunBuildInfo.cmake")
+endif()
+add_custom_target(pun_build_info
+    COMMAND "${CMAKE_COMMAND}" ${pun_build_info_args} -DCONFIG=$<CONFIG>
+            -P "${PROJECT_SOURCE_DIR}/cmake/PunBuildInfo.cmake"
+    BYPRODUCTS "${pun_build_info_header}"
+    COMMENT "Build info for ABOUT"
+    VERBATIM)
+
 # ui_controls (issue #77): the theme, the control primitives and their
 # gallery, as a library so tests_app_fast can click them in a real window.
 add_library(ui_controls STATIC
@@ -81,6 +104,8 @@ add_library(ui_controls STATIC
     src/ui/KeymapEditor.h
     src/ui/LayerCache.cpp
     src/ui/LayerCache.h
+    src/ui/BuildInfo.cpp
+    src/ui/BuildInfo.h
     src/ui/LicencePanel.cpp
     src/ui/LicencePanel.h
     src/ui/PanelKnobs.cpp
@@ -142,6 +167,8 @@ add_library(ui_controls STATIC
     src/ui/WindowPlacement.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
 target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts ui_visuals ui_sounds ui_licence)
+target_include_directories(ui_controls PRIVATE "${pun_build_info_dir}")
+add_dependencies(ui_controls pun_build_info)
 # Issue #353: SPEECH's words are made by speech_render (not on Android, ADR
 # 0380: without it a set's SPEECH sounds play, new words can't be made).
 if(TARGET speech_render)

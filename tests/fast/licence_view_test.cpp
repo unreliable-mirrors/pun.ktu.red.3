@@ -6,6 +6,7 @@
 // tabs, the wrapping of a text to a width in characters and the lines in
 // view for a scroll.
 
+#include <pun/ui/about_view.hpp>
 #include <pun/ui/licence_view.hpp>
 #include <pun/ui/mapping_list.hpp>
 
@@ -41,18 +42,27 @@ TEST_CASE("licence view: the header names the app, the copyright, the terms, the
     CHECK(u::licence_source_url == "https://github.com/unreliable-mirrors/pun.ktu.red.3");
 }
 
-TEST_CASE("licence view: three tabs, stepping round both ways; the action has a name", "[ui][licence]")
+TEST_CASE("licence view: five tabs (ABOUT, VOICES, then the licences), stepping round both ways; the actions have names",
+          "[ui][licence][about]")
 {
+    CHECK(u::licence_tab_count == 5);
+    CHECK(u::licence_tab_label(u::LicenceTab::about) == "ABOUT");
+    CHECK(u::licence_tab_label(u::LicenceTab::voices) == "VOICES");
     CHECK(u::licence_tab_label(u::LicenceTab::notices) == "THIRD-PARTY NOTICES");
     CHECK(u::licence_tab_label(u::LicenceTab::content) == "CONTENT LICENCE");
     CHECK(u::licence_tab_label(u::LicenceTab::agpl) == "AGPLv3");
+    CHECK(u::next_licence_tab(u::LicenceTab::about, 1) == u::LicenceTab::voices);
+    CHECK(u::next_licence_tab(u::LicenceTab::voices, 1) == u::LicenceTab::notices);
     CHECK(u::next_licence_tab(u::LicenceTab::notices, 1) == u::LicenceTab::content);
-    CHECK(u::next_licence_tab(u::LicenceTab::agpl, 1) == u::LicenceTab::notices);
-    CHECK(u::next_licence_tab(u::LicenceTab::notices, -1) == u::LicenceTab::agpl);
+    CHECK(u::next_licence_tab(u::LicenceTab::agpl, 1) == u::LicenceTab::about);
+    CHECK(u::next_licence_tab(u::LicenceTab::about, -1) == u::LicenceTab::agpl);
     CHECK(u::next_licence_tab(u::LicenceTab::content, -1) == u::LicenceTab::notices);
     const auto w = u::app_action_words(u::licence_action);
     CHECK(w.known);
     CHECK(w.text == "LICENCE");
+    const auto a = u::app_action_words(u::about_action);
+    CHECK(a.known);
+    CHECK(a.text == "ABOUT");
 }
 
 TEST_CASE("licence view: wrapping keeps short lines, breaks long ones at spaces, keeps the indent",

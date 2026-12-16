@@ -97,7 +97,7 @@ public:
     std::function<void()> on_learn_changed;
     std::function<void(const std::string& app)> on_forget; // the learn strip's FORGET
     std::function<void()> on_open_mappings;  // the set menu's MAPPINGS... (ADR 0206)
-    std::function<void()> on_open_licence;   // the set menu's LICENCE... (issue #210, ADR 0241)
+    std::function<void()> on_open_about;     // the logo menu's ABOUT... (issue #401, ADR 0421)
     std::function<void()> on_help;           // ? : the manual for what is on screen (issue #366)
     // Issue #382 (ADR 0408): an item of the logo menu's help part or of the
     // ? held (MANUAL, ASK A QUESTION, SUGGEST AN IDEA, REPORT A BUG, OPEN

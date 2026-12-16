@@ -3,6 +3,7 @@
 
 #include <pun/ui/mapping_list.hpp>
 
+#include <pun/ui/about_view.hpp>
 #include <pun/ui/licence_view.hpp>
 #include <pun/ui/note_name.hpp>
 #include <pun/ui/top_bar.hpp>
@@ -63,7 +64,7 @@ struct Word {
 };
 
 // Whole names that read better as a phrase (the bar's actions, 0070).
-constexpr std::array<Word, 19> whole_names{{
+constexpr std::array<Word, 20> whole_names{{
     {"play", "PLAY"},
     {"stop", "STOP"},
     {"play_stop", "PLAY / STOP"},
@@ -76,7 +77,8 @@ constexpr std::array<Word, 19> whole_names{{
     {"click", "CLICK"},
     {"vis", "VIS FULL SCREEN"},
     {"panic", "PANIC"},
-    {licence_action, "LICENCE"}, // issue #210: opens the LICENCE panel
+    {about_action, "ABOUT"}, // issue #401: opens ABOUT... on ABOUT
+    {licence_action, "LICENCE"}, // issue #210: opens ABOUT... on its AGPLv3 tab (ADR 0421)
     {"help", "HELP"}, // issue #366: the manual for what is on screen
     {"manual", "MANUAL"}, // issue #382: the logo menu and the ? held
     {"ask", "ASK A QUESTION"},

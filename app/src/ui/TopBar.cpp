@@ -1084,9 +1084,10 @@ juce::PopupMenu TopBarComponent::set_menu(const std::shared_ptr<ui::RecentSetMen
     menu.addItem(2, "MIDI LEARN   " + shortcut_label("L"), true, learn_.on());
     menu.addItem(4, "MAPPINGS...", static_cast<bool>(on_open_mappings)); // ADR 0206
     menu.addItem(3, "UTILITY WINDOW");
-    menu.addItem(5, "LICENCE...", static_cast<bool>(on_open_licence)); // issue #210: AGPLv3, notices
-    // Issue #382 (ADR 0408): help and feedback, last.
+    // Issue #382 (ADR 0408): help and feedback, last; ABOUT... above them
+    // (issue #401, ADR 0421: it replaced LICENCE..., issue #210).
     menu.addSeparator();
+    menu.addItem(5, "ABOUT...", static_cast<bool>(on_open_about));
     add_feedback_items(menu);
     return menu;
 }
@@ -1133,8 +1134,8 @@ void TopBarComponent::set_menu_chosen(int result, const ui::RecentSetMenu& recen
     } else if (result == 4 && on_open_mappings) {
         on_open_mappings(); // the panel takes the keys
         return;
-    } else if (result == 5 && on_open_licence) {
-        on_open_licence(); // issue #210: the panel takes the keys
+    } else if (result == 5 && on_open_about) {
+        on_open_about(); // issue #401: the panel takes the keys
         return;
     }
     if (result != 1 && result != 3 && return_focus) {

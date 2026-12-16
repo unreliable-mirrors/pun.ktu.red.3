@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace pun::app {
 
@@ -22,11 +23,11 @@ juce::String str(std::string_view s)
 }
 
 void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce::Colour c, float size,
-          juce::Justification just = juce::Justification::centredLeft)
+          juce::Justification just = juce::Justification::centredLeft, int max_lines = 1)
 {
     g.setColour(c);
     g.setFont(theme::font(size));
-    text_cache::draw_fitted(g, s, r, just, 1, 0.75f, c);
+    text_cache::draw_fitted(g, s, r, just, max_lines, 0.75f, c);
 }
 
 std::string_view resource(const char* original_filename)
@@ -73,6 +74,8 @@ constexpr int pad = 24;
 std::string_view licence_text(ui::LicenceTab tab)
 {
     switch (tab) {
+    case ui::LicenceTab::about:
+    case ui::LicenceTab::voices: return {};
     case ui::LicenceTab::notices: return resource("THIRD-PARTY-NOTICES");
     case ui::LicenceTab::content: return resource("CONTENT-LICENSE");
     case ui::LicenceTab::agpl: return resource("LICENSE");
@@ -86,12 +89,20 @@ LicencePanel::LicencePanel()
     setOpaque(true);
     setWantsKeyboardFocus(true);
     setInterceptsMouseClicks(true, false);
+    notices_text_ = ui::notices_text(licence_text(ui::LicenceTab::notices));
 }
 
 void LicencePanel::set_version(const juce::String& version)
 {
-    version_ = version;
-    header_ = ui::licence_header(version.toStdString());
+    build_.version = version.toStdString();
+    header_ = ui::licence_header(build_.version);
+    repaint();
+}
+
+void LicencePanel::set_build(ui::BuildInfo build)
+{
+    build_ = std::move(build);
+    header_ = ui::licence_header(build_.version);
     repaint();
 }
 
@@ -99,7 +110,9 @@ void LicencePanel::open(ui::LicenceTab tab)
 {
     tab_ = tab;
     scroll_ = 0;
-    rewrap();
+    copied_ = false;
+    refresh();
+    rewrap(true);
     setVisible(true);
     toFront(false);
     grabKeyboardFocus();
@@ -133,22 +146,48 @@ void LicencePanel::show_tab(ui::LicenceTab tab)
     }
     tab_ = tab;
     scroll_ = 0;
-    rewrap();
+    copied_ = false;
+    refresh();
+    rewrap(true);
     repaint();
 }
 
-void LicencePanel::rewrap()
+void LicencePanel::refresh()
+{
+    // Read when shown: the device or the voices may have changed since.
+    if (tab_ == ui::LicenceTab::about) {
+        running_ = running_info ? running_info() : ui::RunningInfo{};
+        about_text_ = ui::about_text(build_, running_);
+    } else if (tab_ == ui::LicenceTab::voices) {
+        voices_ = list_voices ? list_voices() : std::vector<ui::VoiceCredit>{};
+        voices_text_ = ui::voices_text(voices_);
+    }
+}
+
+std::string_view LicencePanel::text_of(ui::LicenceTab tab) const
+{
+    switch (tab) {
+    case ui::LicenceTab::about: return about_text_;
+    case ui::LicenceTab::voices: return voices_text_;
+    case ui::LicenceTab::notices: return notices_text_;
+    case ui::LicenceTab::content:
+    case ui::LicenceTab::agpl: return licence_text(tab);
+    }
+    return {};
+}
+
+void LicencePanel::rewrap(bool force)
 {
     // OCR A is monospaced: the width in characters, from ten of them.
     const float advance = text_cache::width(theme::font(text_size), "0000000000") / 10.0f;
     const int text_w = list_bounds().getWidth() - 12 - 2 * 12; // the scroll bar, a margin each side
     const auto columns = static_cast<std::size_t>(std::max(8, static_cast<int>(static_cast<float>(text_w) / std::max(1.0f, advance))));
-    if (columns == columns_ && wrapped_tab_ == tab_ && !lines_.empty()) {
+    if (!force && columns == columns_ && wrapped_tab_ == tab_ && !lines_.empty()) {
         return;
     }
     columns_ = columns;
     wrapped_tab_ = tab_;
-    const auto wrapped = ui::wrap_licence_text(licence_text(tab_), columns_);
+    const auto wrapped = ui::wrap_licence_text(text_of(tab_), columns_);
     lines_.clear();
     lines_.reserve(wrapped.size());
     for (const auto& l : wrapped) {
@@ -169,7 +208,7 @@ juce::Rectangle<int> LicencePanel::tab_bounds(ui::LicenceTab tab) const
     row.removeFromTop(header_h);
     row = row.removeFromTop(tabs_h).withSizeKeepingCentre(row.getWidth(), button_h);
     row.removeFromRight(done_w + 24);
-    const int gap = 12;
+    const int gap = 10;
     const int n = static_cast<int>(ui::licence_tab_count);
     const int w = std::max(0, (row.getWidth() - (n - 1) * gap) / n);
     return {row.getX() + static_cast<int>(tab) * (w + gap), row.getY(), w, row.getHeight()};
@@ -183,11 +222,46 @@ juce::Rectangle<int> LicencePanel::done_bounds() const
     return row.removeFromRight(done_w);
 }
 
+bool LicencePanel::has_footer() const noexcept
+{
+    return tab_ == ui::LicenceTab::about || tab_ == ui::LicenceTab::voices;
+}
+
+juce::Rectangle<int> LicencePanel::footer_bounds() const
+{
+    if (!has_footer()) {
+        return {};
+    }
+    auto box = box_bounds().reduced(pad, 0);
+    box.removeFromBottom(8);
+    return box.removeFromBottom(footer_h).withSizeKeepingCentre(box.getWidth(), button_h);
+}
+
+juce::Rectangle<int> LicencePanel::key_bounds(ui::AboutKey key) const
+{
+    if (tab_ != ui::LicenceTab::about) {
+        return {};
+    }
+    const auto row = footer_bounds();
+    const int gap = 12;
+    const int n = static_cast<int>(ui::about_key_count);
+    const int w = std::max(0, (row.getWidth() - (n - 1) * gap) / n);
+    return {row.getX() + static_cast<int>(key) * (w + gap), row.getY(), w, row.getHeight()};
+}
+
+juce::Rectangle<int> LicencePanel::get_voices_bounds() const
+{
+    if (tab_ != ui::LicenceTab::voices) {
+        return {};
+    }
+    return footer_bounds().withWidth(std::min(320, footer_bounds().getWidth()));
+}
+
 juce::Rectangle<int> LicencePanel::list_bounds() const
 {
     auto box = box_bounds().reduced(pad, 0);
     box.removeFromTop(header_h + tabs_h);
-    box.removeFromBottom(16);
+    box.removeFromBottom(has_footer() ? footer_h + 8 : 16);
     return box;
 }
 
@@ -227,17 +301,10 @@ void LicencePanel::paint(juce::Graphics& g)
     g.setColour(theme::lavender);
     g.drawRect(box, 3);
 
-    // The header: what this is, whose, on what terms, where the source is.
+    // The header: what this is (the rest is ABOUT's).
     auto head = box.reduced(pad, 0).removeFromTop(header_h);
     head.removeFromTop(10);
     text(g, str(header_.title), head.removeFromTop(46), theme::lavender, 32.0f);
-    text(g, str(header_.copyright), head.removeFromTop(28), theme::green, 20.0f);
-    text(g, str(header_.terms), head.removeFromTop(28), theme::green, 20.0f);
-    auto source = head.removeFromTop(32);
-    const auto tag = str(header_.tag);
-    const int tag_w = static_cast<int>(text_cache::width(theme::font(20.0f), tag)) + 8;
-    text(g, tag, source.removeFromRight(tag_w), theme::lavender, 20.0f, juce::Justification::centredRight);
-    text(g, str(header_.source), source, theme::lavender, 20.0f);
 
     // The tabs (the shown one filled) and DONE.
     for (std::size_t i = 0; i < ui::licence_tab_count; ++i) {
@@ -250,8 +317,8 @@ void LicencePanel::paint(juce::Graphics& g)
         } else {
             g.drawRect(r, 2);
         }
-        text(g, str(ui::licence_tab_label(t)), r.reduced(10, 0), on ? theme::background : theme::lavender, 22.0f,
-             juce::Justification::centred);
+        text(g, str(ui::licence_tab_label(t)), r.reduced(8, 2), on ? theme::background : theme::lavender, 20.0f,
+             juce::Justification::centred, 2);
     }
     {
         auto r = done_bounds();
@@ -262,10 +329,34 @@ void LicencePanel::paint(juce::Graphics& g)
         text(g, "ESC", t, theme::background, 13.0f, juce::Justification::centred);
     }
 
+    // ABOUT's keys (COPY filled green, the links outlined), VOICES' GET VOICES....
+    for (std::size_t i = 0; tab_ == ui::LicenceTab::about && i < ui::about_key_count; ++i) {
+        const auto k = static_cast<ui::AboutKey>(i);
+        const auto r = key_bounds(k);
+        const bool copy = k == ui::AboutKey::copy;
+        g.setColour(theme::green);
+        if (copy) {
+            g.fillRect(r);
+        } else {
+            g.drawRect(r, 2);
+        }
+        const auto label = copy && copied_ ? juce::String("COPIED") : str(ui::about_key_label(k));
+        text(g, label, r.reduced(8, 2), copy ? theme::background : theme::green, 22.0f, juce::Justification::centred);
+    }
+    if (tab_ == ui::LicenceTab::voices) {
+        const auto r = get_voices_bounds();
+        g.setColour(theme::green);
+        g.fillRect(r);
+        text(g, "GET VOICES...", r.reduced(8, 2), theme::background, 22.0f, juce::Justification::centred);
+    }
+
     // The text: only the lines in view, each a cached image.
     const auto list = list_bounds();
     g.setColour(theme::dim(theme::green));
     g.fillRect(list.getX(), list.getY() - 1, list.getWidth(), 1);
+    if (has_footer()) {
+        g.fillRect(list.getX(), list.getBottom(), list.getWidth(), 1);
+    }
     lines_drawn_ = 0;
     {
         juce::Graphics::ScopedSaveState save(g);
@@ -313,6 +404,22 @@ void LicencePanel::paint(juce::Graphics& g)
     }
 }
 
+void LicencePanel::press_key(ui::AboutKey key)
+{
+    if (key == ui::AboutKey::copy) {
+        running_ = running_info ? running_info() : running_;
+        if (on_copy) {
+            on_copy(ui::about_copy_text(build_, running_));
+        }
+        copied_ = true;
+        repaint();
+        return;
+    }
+    if (on_open_url) {
+        on_open_url(std::string(ui::about_key_url(key)));
+    }
+}
+
 void LicencePanel::mouseDown(const juce::MouseEvent& e)
 {
     // On the press, as every control of the instrument.
@@ -328,6 +435,21 @@ void LicencePanel::mouseDown(const juce::MouseEvent& e)
             show_tab(t);
             return;
         }
+    }
+    for (std::size_t i = 0; i < ui::about_key_count; ++i) {
+        const auto k = static_cast<ui::AboutKey>(i);
+        if (key_bounds(k).contains(p)) {
+            press_key(k);
+            return;
+        }
+    }
+    if (get_voices_bounds().contains(p)) {
+        const auto get = on_get_voices; // close() may lead to this panel's owner changing it
+        close();
+        if (get) {
+            get();
+        }
+        return;
     }
     if (list_bounds().contains(p)) {
         dragging_list_ = true;

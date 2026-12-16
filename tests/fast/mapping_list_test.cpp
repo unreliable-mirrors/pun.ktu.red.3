@@ -13,6 +13,7 @@
 #include <pun/engine/midi_fx.hpp>
 #include <pun/ui/clip_bar.hpp>
 #include <pun/ui/feedback.hpp>
+#include <pun/ui/about_view.hpp>
 #include <pun/ui/licence_view.hpp>
 #include <pun/ui/mapping_list.hpp>
 #include <pun/ui/master_tab.hpp>
@@ -49,7 +50,7 @@ std::vector<std::string> every_app_action()
     // The bar (0070).
     for (const auto n : {u::bar_action::play, u::bar_action::stop, u::bar_action::play_stop, u::bar_action::view,
                          u::bar_action::tempo_down, u::bar_action::tempo_up, u::bar_action::tap, u::bar_action::meter, u::bar_action::launch_q, u::bar_action::click,
-                         u::bar_action::vis, u::bar_action::panic, u::licence_action, u::bar_action::help}) {
+                         u::bar_action::vis, u::bar_action::panic, u::licence_action, u::about_action, u::bar_action::help}) {
         add(std::string(n));
     }
     for (const auto& f : u::feedback_entries()) { // issue #382

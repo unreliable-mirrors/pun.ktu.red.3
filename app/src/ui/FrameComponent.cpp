@@ -3,6 +3,7 @@
 
 #include "FrameComponent.h"
 
+#include "BuildInfo.h"
 #include "FactorySounds.h"
 #include "FilePicker.h"
 #include "LayerCache.h"
@@ -474,9 +475,10 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         apply_mapping(std::move(mapping), done);
     };
     mappings_.on_close = [this] { grabKeyboardFocus(); };
-    // LICENCE... (issue #210, ADR 0241): the AGPLv3's notices, from the set menu
-    // or the app action "licence"; over the frame under the bar, as MAPPINGS... is.
-    top_bar_.on_open_licence = [this] { open_licence(); };
+    // ABOUT... (issue #401, ADR 0421; LICENCE..., issue #210, ADR 0241): the
+    // app's facts, credits and licences, from the logo menu or the app actions
+    // "about" and "licence"; over the frame under the bar, as MAPPINGS... is.
+    top_bar_.on_open_about = [this] { open_about(); };
     // HELP (issue #366, ADR 0402, 0405): the bar's ? opens the manual PDF at
     // what is on screen; a press marks the part of the frame touched last.
     top_bar_.on_help = [this] { open_help(); };
@@ -485,7 +487,39 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     help_presses_ = std::make_unique<PressListener>([this](const juce::Component* c) { help_pressed(c); });
     addMouseListener(help_presses_.get(), true);
     licence_.on_close = [this] { grabKeyboardFocus(); };
-    licence_.set_version(JUCE_APPLICATION_VERSION_STRING);
+    {
+        auto build = build_info();
+        build.version = JUCE_APPLICATION_VERSION_STRING;
+        licence_.set_build(std::move(build));
+    }
+    licence_.on_open_url = [this](const std::string& url) { launch_url(url); };
+    licence_.on_copy = [this](const std::string& text) {
+        if (copy_text) {
+            copy_text(text);
+        } else {
+            juce::SystemClipboard::copyTextToClipboard(juce::String::fromUTF8(text.c_str()));
+        }
+        post_message(juce::String(std::string(ui::about_copied_message)), ui::MessageKind::info);
+    };
+    licence_.on_get_voices = [this] { open_get_voices(); };
+    licence_.running_info = [this] {
+        if (running_info) {
+            return running_info();
+        }
+        // Without the app's hook (tests): what REPORT A BUG knows.
+        const ui::SystemInfo s = audio_info ? audio_info() : ui::SystemInfo{};
+        ui::RunningInfo r;
+        r.driver = s.driver_type;
+        r.sample_rate = s.sample_rate;
+        r.block_size = s.buffer_size;
+        return r;
+    };
+    licence_.list_voices = [this] {
+        if (options_.demo_about == "voices") {
+            return ui::demo_voice_credits(); // debug: made up, nothing read
+        }
+        return neural_voice_credits();
+    };
     top_bar_.set_view(options_.view);
     top_bar_.set_fullscreen(options_.fullscreen);
     if (options_.learn) {
@@ -1840,9 +1874,18 @@ void FrameComponent::tick()
     }
     top_bar_.tick(dirty, start);
     mappings_.tick(start); // issue #181: the two-step arms, the lit row
-    if (options_.licence && !demo_licence_opened_ && isShowing()) {
+    if ((options_.licence || !options_.demo_about.empty()) && !demo_licence_opened_ && isShowing()) {
         demo_licence_opened_ = true;
-        open_licence(); // debug: --demo-licence (issue #210)
+        // debug: --demo-licence (issue #210) on AGPLv3, --demo-about (issue #401) on its tab.
+        auto tab = options_.licence ? ui::LicenceTab::agpl : ui::LicenceTab::about;
+        constexpr std::array<std::string_view, ui::licence_tab_count> names{"about", "voices", "notices", "content",
+                                                                             "agpl"};
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (options_.demo_about == names[i]) {
+                tab = static_cast<ui::LicenceTab>(i);
+            }
+        }
+        open_about(tab);
     }
     if (!options_.demo_menu.empty() && !demo_menu_opened_ && isShowing()) {
         demo_menu_opened_ = true;
@@ -2815,11 +2858,13 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
             if (a.pressed) {
                 feedback(*item); // issue #382: MANUAL, ASK, IDEA, REPORT A BUG, OPEN LOG FOLDER
             }
-        } else if (a.name == ui::licence_action) {
+        } else if (a.name == ui::licence_action || a.name == ui::about_action) {
+            // ABOUT... (issue #401, ADR 0421): "about" on ABOUT, "licence" on
+            // AGPLv3 (issue #210); the action opens and closes it.
             if (a.pressed && licence_.is_open()) {
-                licence_.close(); // LICENCE... (issue #210): the action opens and closes it
+                licence_.close();
             } else if (a.pressed) {
-                open_licence();
+                open_about(a.name == ui::about_action ? ui::LicenceTab::about : ui::LicenceTab::agpl);
             }
         } else {
             top_bar_.perform(a.name, a.pressed, now_ms());
@@ -2938,11 +2983,12 @@ void FrameComponent::show_set_name()
     }
 }
 
-void FrameComponent::open_licence()
+void FrameComponent::open_about(ui::LicenceTab tab)
 {
-    // LICENCE... (issue #210): over everything under the bar, MAPPINGS... too.
+    // ABOUT... (issue #401; LICENCE..., issue #210): over everything under the
+    // bar, MAPPINGS... too.
     mappings_.close();
-    licence_.open();
+    licence_.open(tab);
 }
 
 void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& done)
