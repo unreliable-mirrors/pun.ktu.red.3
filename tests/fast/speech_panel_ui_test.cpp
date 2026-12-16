@@ -601,3 +601,30 @@ TEST_CASE("speech panel ui: a NEURAL voice sets its own language; one not instal
     CHECK(rig.panel().view().line
           == SpeechLine{"THIS VOICE ISN'T INSTALLED: IT PLAYS THE SAVED WORDS", SpeechLine::Kind::hint});
 }
+
+TEST_CASE("speech panel ui: VOICE's list offers GET VOICES... (issue #394); LANGUAGE's doesn't", "[ui][speech][voices]")
+{
+    Rig rig;
+    rig.click(rig.block.part(SoundInComponent::speech));
+    auto& list = rig.shape().speech().list();
+    // Without a way to get voices the key isn't there.
+    rig.click(rig.panel().voice());
+    REQUIRE(list.isShowing());
+    CHECK_FALSE(list.extra_button().isVisible());
+    rig.click(list.close_button());
+
+    int asked = 0;
+    rig.shape().speech().on_get_voices = [&] { ++asked; };
+    rig.click(rig.panel().voice());
+    REQUIRE(list.isShowing());
+    REQUIRE(list.extra_button().isShowing());
+    CHECK(list.extra_button().text() == "GET VOICES...");
+    CHECK(list.extra_button().getRight() < list.close_button().getX());
+    CHECK(list.search().getRight() < list.extra_button().getX());
+    rig.click(list.extra_button());
+    CHECK(asked == 1);
+    CHECK_FALSE(list.isVisible());
+    rig.click(rig.panel().language());
+    REQUIRE(list.isShowing());
+    CHECK_FALSE(list.extra_button().isVisible());
+}

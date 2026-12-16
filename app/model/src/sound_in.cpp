@@ -695,6 +695,7 @@ std::string sound_action_name(const SoundAction& a)
     case SoundActionKind::sounds_import: return "sound_sounds_import"; // issue #199
     case SoundActionKind::sounds_instruments: return "sound_sounds_instruments"; // issue #245
     case SoundActionKind::sounds_install_pack: return "sound_sounds_install_pack";
+    case SoundActionKind::sounds_get_voices: return "sound_sounds_get_voices"; // issue #394
     case SoundActionKind::sounds_pack: return "sound_sounds_pack_" + a.pack; // issue #253
     }
     return {};
@@ -715,6 +716,7 @@ std::optional<SoundAction> parse_sound_action(std::string_view name)
         {"sound_sounds", K::sounds}, {"sound_sounds_prev", K::sounds_prev}, {"sound_sounds_next", K::sounds_next},
         {"sound_sounds_mine", K::sounds_mine}, {"sound_sounds_import", K::sounds_import},
         {"sound_sounds_instruments", K::sounds_instruments}, {"sound_sounds_install_pack", K::sounds_install_pack},
+        {"sound_sounds_get_voices", K::sounds_get_voices},
     };
     for (const auto& f : fixed_names) {
         if (name == f.name) {

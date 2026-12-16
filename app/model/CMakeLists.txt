@@ -19,6 +19,7 @@ add_library(ui_model STATIC
     src/factory_sounds.cpp
     src/feedback.cpp
     src/frame_layout.cpp
+    src/get_voices.cpp
     src/fx_clipboard.cpp
     src/free_knob.cpp
     src/gif_decoder.cpp

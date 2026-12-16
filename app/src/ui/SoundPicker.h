@@ -90,6 +90,10 @@
 // worker) lists every voice again and on_voices_installed hands the list to
 // the frame: the new voices are in VOICE at once, without a restart.
 //
+// Issue #394 (ADR 0416, 0419): GET VOICES... on the INSTRUMENTS tab, left of
+// INSTALL PACK...: on_get_voices (the frame opens GetVoicesPanel, the VOICES
+// packs to download). Learnable: sound_sounds_get_voices.
+//
 // No part takes keyboard focus (except RENAME while typing): the instrument
 // keys keep playing while it is open. It acts on the press, as every control
 // of the instrument. The logic is pun/ui/factory_sounds.hpp's (SoundPicker,
@@ -153,6 +157,9 @@ public:
     // and the list, on the message thread.
     std::function<std::vector<ui::PickItem>()> list_voices;
     std::function<void(std::vector<ui::PickItem> voices)> on_voices_installed;
+    // Issue #394 (ADR 0416): GET VOICES... on the INSTRUMENTS tab, beside INSTALL
+    // PACK... (the frame opens the list; learnable as sound_sounds_get_voices).
+    std::function<void()> on_get_voices;
 
     void set_library(const std::vector<ui::FactorySound>* library);
     // Issue #245: the packs folder (platform::default_packs_folder in the
@@ -284,7 +291,7 @@ public:
     void finish_install(); // waits for the install and takes it (tests)
 
     enum class Button { prev, next, undo, done, save, more, page, rename, del, import_file, box_ok, box_cancel, box_more,
-                        install_pack, pack_tile, more_packs, tab_line };
+                        install_pack, pack_tile, more_packs, tab_line, get_voices };
     [[nodiscard]] const ui::SoundPicker& picker() const noexcept { return picker_; }
     [[nodiscard]] juce::Rectangle<int> tab_bounds(ui::SoundFamily family) const;
     [[nodiscard]] juce::Rectangle<int> mine_bounds() const;

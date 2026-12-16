@@ -128,6 +128,13 @@ PickListView::PickListView()
         }
     };
     close_.on_tap = leave;
+    extra_.set_colour(theme::green);
+    extra_.on_tap = [this] {
+        if (on_extra) {
+            on_extra();
+        }
+    };
+    addChildComponent(extra_);
     search_.on_leave = leave;
     search_.set_hint("TYPE TO SEARCH");
     search_.on_typed = [this] {
@@ -138,9 +145,14 @@ PickListView::PickListView()
 }
 
 void PickListView::open(const juce::String& title, std::vector<ui::PickItem> items, const std::string& chosen,
-                        const juce::String& empty)
+                        const juce::String& empty, const juce::String& extra)
 {
     title_ = title;
+    if (extra != extra_.text() || extra.isNotEmpty() != extra_.isVisible()) {
+        extra_.set_text(extra);
+        extra_.setVisible(extra.isNotEmpty());
+        resized(); // the search field's width
+    }
     empty_ = items.empty() ? empty : juce::String();
     search_.show({});
     search_.setVisible(items.size() > 12);
@@ -179,7 +191,9 @@ void PickListView::refresh()
 void PickListView::resized()
 {
     const int pad = ui::shape::pad;
-    layout_ = ui::layout_pick_list({pad, pad, std::max(0, getWidth() - 2 * pad), std::max(0, getHeight() - 2 * pad)});
+    layout_ = ui::layout_pick_list({pad, pad, std::max(0, getWidth() - 2 * pad), std::max(0, getHeight() - 2 * pad)},
+                                   extra_.text().isNotEmpty());
+    extra_.setBounds(to_juce(layout_.extra));
     search_.setBounds(to_juce(layout_.search));
     up_.setBounds(to_juce(layout_.up));
     down_.setBounds(to_juce(layout_.down));
@@ -378,6 +392,12 @@ SpeechEditor::SpeechEditor(ui::ViewModel& model) : model_(model)
         p.undo().on_tap = [this, slot] { undo(slot); };
     }
     list_.on_close = [this] { close_list(); };
+    list_.on_extra = [this] { // issue #394: GET VOICES...
+        close_list();
+        if (on_get_voices) {
+            on_get_voices();
+        }
+    };
     list_.on_pick = [this](const std::string& id) {
         const auto slot = picking_for_;
         if (picking_ == Picking::voice) {
@@ -491,7 +511,8 @@ void SpeechEditor::open_list(Picking what, engine::SoundSlot slot)
     const bool voice = what == Picking::voice;
     const auto& s = speech->settings();
     list_.open(voice ? "VOICE" : "LANGUAGE", voice ? voices_ : languages_, voice ? s.voice : s.language,
-               "NEW WORDS CAN'T BE MADE ON THIS DEVICE");
+               "NEW WORDS CAN'T BE MADE ON THIS DEVICE",
+               voice && on_get_voices ? juce::String("GET VOICES...") : juce::String());
 }
 
 void SpeechEditor::close_list()

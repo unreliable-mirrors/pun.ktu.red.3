@@ -61,6 +61,7 @@
 //   --sounds-instruments debug: start with SOUNDS... open on its INSTRUMENTS tab (issue #245)
 //   --import=<file>      debug: start with SOUNDS... open, importing that .sfz or .dspreset (issue #199)
 //   --save-sound         debug: start with SAVE SOUND's box open on the selected track (issue #194)
+//   --get-voices         debug: start with GET VOICES... open, its list read (issue #394)
 //   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state);
 //                        02 selected, holding a sound; combines with --demo-shape and --demo-midi-fx (issue #385)
 //   --demo-solo          debug: with --demo-tracks, tracks 01 and 04 soloed (issue #177)
@@ -179,6 +180,8 @@
 //   --sets-folder=<dir>  where OPEN... and SAVE AS... start (default Documents/pun.ktu.red.3/sets)
 //   --sounds-folder=<dir> where SAVE SOUND writes and MINE lists (default Documents/pun.ktu.red.3/sounds; #194, #195)
 //   --packs-folder=<dir> where packs install and INSTRUMENTS lists them (default Documents/pun.ktu.red.3/packs; #245)
+//   --voices-index=<url or file>  where GET VOICES... reads the VOICES packs' index (default
+//                        https://dl.ktu.red/voices/index.json; a path is relative to the working folder; #394)
 //   --demo-unsaved[=new|quit][:<n>]  debug: a change, then NEW (or quitting): the unsaved box
 //                        shows, its highlight moved n buttons to the right (issue #235)
 //   --autosave-seconds=<s>  autosave every s seconds while unsaved (default 120; issue #142). Autosave
@@ -855,6 +858,7 @@ public:
         frame_options.sounds_mine = args.containsOption("--sounds-mine");
         frame_options.sounds_instruments = args.containsOption("--sounds-instruments"); // issue #245
         frame_options.save_sound = args.containsOption("--save-sound");
+        frame_options.get_voices = args.containsOption("--get-voices"); // issue #394
         if (args.containsOption("--import")) { // issue #199
             frame_options.import_file =
                 std::filesystem::path(args.getValueForOption("--import").toWideCharPointer());
@@ -1110,6 +1114,13 @@ public:
         if (const juce::String packs_arg = args.getValueForOption("--packs-folder"); packs_arg.isNotEmpty()) {
             main_window_->content().set_packs_folder(std::filesystem::path(
                 juce::File::getCurrentWorkingDirectory().getChildFile(packs_arg).getFullPathName().toWideCharPointer()));
+        }
+        // Issue #394: where GET VOICES... reads the index (a test's, a staging copy).
+        if (const juce::String index_arg = args.getValueForOption("--voices-index"); index_arg.isNotEmpty()) {
+            main_window_->content().set_voices_index(
+                index_arg.contains("://")
+                    ? index_arg.toStdString()
+                    : juce::File::getCurrentWorkingDirectory().getChildFile(index_arg).getFullPathName().toStdString());
         }
         main_window_->content().attach_inputs(*inputs_, mapping_file); // KEYS, learned controls, MIDI learn
         // SOUND IN (issue #81): takes, RECENT SOUNDS and files load into the selected track.

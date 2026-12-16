@@ -7,7 +7,8 @@
 // The plain part is pun/ui/speech_panel.hpp.
 //
 // - SyllablesView: the syllables as boxes, the sounding ones filled.
-// - PickListView: a searched, paged list over the SOUND block.
+// - PickListView: a searched, paged list over the SOUND block. VOICE's has
+//   GET VOICES... in its header (issue #394: SpeechEditor::on_get_voices).
 // - SpeechPanel: one sound's TEXT, VOICE, LANGUAGE, UNDO, syllables and line.
 // - SpeechEditor: SHAPE's two panels and their list; it publishes the edits.
 //
@@ -65,15 +66,18 @@ public:
     PickListView();
     std::function<void(const std::string& id)> on_pick;
     std::function<void()> on_close; // CLOSE, or Enter / Esc in the search
+    std::function<void()> on_extra; // issue #394: the key left of the page keys (GET VOICES...)
 
-    // `empty`: what it says without any item.
+    // `empty`: what it says without any item. `extra`: a key's text left of
+    // the page keys (empty: none).
     void open(const juce::String& title, std::vector<ui::PickItem> items, const std::string& chosen,
-              const juce::String& empty);
+              const juce::String& empty, const juce::String& extra = {});
     void close();
     [[nodiscard]] const ui::PickList& list() const noexcept { return list_; }
     [[nodiscard]] TextField& search() noexcept { return search_; }
     [[nodiscard]] TapButton& cell(std::size_t i) { return *cells_[i]; }
     [[nodiscard]] TapButton& close_button() noexcept { return close_; }
+    [[nodiscard]] TapButton& extra_button() noexcept { return extra_; }
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -90,6 +94,7 @@ private:
     TapButton up_{"<"};
     TapButton down_{">"};
     TapButton close_{"CLOSE"};
+    TapButton extra_{""};
     std::vector<std::unique_ptr<TapButton>> cells_;
 };
 
@@ -142,6 +147,8 @@ public:
 
     // The frame has the keyboard again (the instrument keys).
     std::function<void()> return_focus;
+    // Issue #394 (ADR 0416): GET VOICES... in VOICE's list (unset: not shown).
+    std::function<void()> on_get_voices;
 
     // What can be said here and the renderer (the frame's; both outlive this).
     void set_speech(const ui::SpeechWork* work, std::vector<ui::PickItem> voices, std::vector<ui::PickItem> languages);

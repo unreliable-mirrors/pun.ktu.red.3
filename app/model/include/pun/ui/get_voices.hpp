@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+#pragma once
+
+// GET VOICES... (issue #394, ADR 0416): the plain part of the list of VOICES
+// packs to download, unit tested without a window. The app's GetVoicesPanel
+// draws it over the SOUND block; platform/voice_downloads.hpp reads the index
+// and downloads.
+//
+// - layout_get_voices(): the title, CANCEL (while a download runs), the page
+//   keys, CLOSE; the disclaimer under them; a row per pack; the line at the
+//   bottom (what is happening, or why the list is empty).
+// - VoicePackRow and its texts: the pack's name, its size, its voices and
+//   how many of them are NC / RES / ARR / ? (ADR 0415's marks), and GET,
+//   INSTALLED or UPDATE.
+
+#include <pun/ui/frame_layout.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pun::ui {
+
+namespace get_voices {
+inline constexpr int pad = 8;
+inline constexpr int gap = 6;
+inline constexpr int key_h = 44;
+inline constexpr int row_h = 56;
+inline constexpr int line_h = 24;
+inline constexpr int title_w = 200;
+inline constexpr int close_w = 88;
+inline constexpr int cancel_w = 120;
+inline constexpr int page_w = 56;
+inline constexpr int state_w = 160; // GET / INSTALLED / UPDATE / the progress, at a row's right
+} // namespace get_voices
+
+struct GetVoicesLayout {
+    Rect title;
+    Rect cancel; // CANCEL, left of the page keys (shown while a download runs)
+    Rect up;
+    Rect down;
+    Rect close;
+    Rect disclaimer;
+    std::vector<Rect> rows; // a page's
+    Rect line;
+};
+[[nodiscard]] GetVoicesLayout layout_get_voices(const Rect& area);
+
+// The same words as SPEECH's line under a NEURAL voice (ADR 0415).
+[[nodiscard]] std::string_view get_voices_disclaimer() noexcept;
+inline constexpr std::string_view get_voices_title = "GET VOICES";
+inline constexpr std::string_view get_voices_reading = "READING THE VOICES LIST...";
+// The index unreachable (offline): one line; INSTALL PACK... still works.
+inline constexpr std::string_view get_voices_offline =
+    "OFFLINE OR THE VOICES LIST CAN'T BE REACHED: INSTALL PACK... STILL TAKES A PACK YOU DOWNLOADED";
+inline constexpr std::string_view get_voices_empty = "NO VOICE PACKS IN THE LIST";
+inline constexpr std::string_view get_voices_busy = "ONE DOWNLOAD AT A TIME: CANCEL THIS ONE FIRST";
+
+enum class VoicePackRowState : std::uint8_t { get, installed, update };
+
+struct VoicePackRow {
+    std::string name; // "VOICES ENGLISH"
+    std::uint64_t size = 0;
+    std::size_t voices = 0;
+    std::size_t nc = 0;      // non-commercial
+    std::size_t research = 0; // RES
+    std::size_t reserved = 0; // ARR
+    std::size_t unknown = 0;  // ?
+    VoicePackRowState state = VoicePackRowState::get;
+    friend bool operator==(const VoicePackRow&, const VoicePackRow&) = default;
+};
+
+// "850 KB", "64 MB", "2.1 GB" (1000s; one decimal under 10).
+[[nodiscard]] std::string download_size_text(std::uint64_t bytes);
+// "64 MB · 12 VOICES · NC 2 · RES 3 · ARR 1 · ? 4" (a count of 0 left out).
+[[nodiscard]] std::string voice_pack_row_detail(const VoicePackRow& row);
+// "GET", "INSTALLED", "UPDATE".
+[[nodiscard]] std::string_view voice_pack_state_text(VoicePackRowState state) noexcept;
+// A row's place while it downloads: "42 %"; then "CHECKING", "INSTALLING".
+[[nodiscard]] std::string download_percent_text(std::uint64_t done, std::uint64_t total);
+// The line: "DOWNLOADING VOICES ENGLISH · 1.2 GB OF 2.1 GB".
+[[nodiscard]] std::string downloading_text(std::string_view name, std::uint64_t done, std::uint64_t total);
+// "VOICES ENGLISH NOT DOWNLOADED: CAN'T REACH THE VOICES · HTTP 404"; and
+// "VOICES ENGLISH: DOWNLOAD CANCELLED".
+[[nodiscard]] std::string download_failed_text(std::string_view name, std::string_view reason, std::string_view detail);
+[[nodiscard]] std::string download_cancelled_text(std::string_view name);
+
+// The page with `rows` rows of `count` and how many pages.
+[[nodiscard]] std::size_t get_voices_pages(std::size_t count, std::size_t rows) noexcept;
+
+} // namespace pun::ui

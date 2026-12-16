@@ -351,7 +351,7 @@ SpeechLine speech_line(const SpeechLineInput& in)
 // ---------------------------------------------------------------------------
 // The voices and the languages
 
-PickListLayout layout_pick_list(const Rect& area)
+PickListLayout layout_pick_list(const Rect& area, bool extra)
 {
     using namespace pick_list;
     PickListLayout l;
@@ -365,6 +365,9 @@ PickListLayout layout_pick_list(const Rect& area)
         return r;
     };
     l.close = key(close_w);
+    if (extra) {
+        l.extra = key(extra_w);
+    }
     l.down = key(page_w);
     l.up = key(page_w);
     l.title = {area.x, area.y, title_w, key_h};

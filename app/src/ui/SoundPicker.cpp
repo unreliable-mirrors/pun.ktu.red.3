@@ -157,6 +157,9 @@ std::string SoundPickerPanel::action_of(Button b)
     if (b == Button::install_pack || b == Button::pack_tile) {
         return ui::sound_action_name({ui::SoundActionKind::sounds_install_pack}); // issue #245
     }
+    if (b == Button::get_voices) {
+        return ui::sound_action_name({ui::SoundActionKind::sounds_get_voices}); // issue #394
+    }
     using K = ui::SoundActionKind;
     return ui::sound_action_name({b == Button::prev ? K::sounds_prev : K::sounds_next});
 }
@@ -1648,6 +1651,7 @@ juce::Rectangle<int> SoundPickerPanel::button_bounds(Button b) const
     case Button::del: return to_juce(layout_.del);
     case Button::import_file: return to_juce(layout_.import_file); // issue #199
     case Button::install_pack: return to_juce(layout_.install_pack); // issue #245
+    case Button::get_voices: return to_juce(layout_.get_voices); // issue #394
     case Button::pack_tile: return to_juce(layout_.pack_tile);
     case Button::more_packs: return to_juce(layout_.more_packs); // issue #253
     case Button::tab_line: return to_juce(layout_.tab_line);
@@ -1711,6 +1715,16 @@ void SoundPickerPanel::mouseDown(const juce::MouseEvent& e)
             repaint();
         } else {
             press_import();
+        }
+        return;
+    }
+    // Issue #394: GET VOICES... (the frame opens the list).
+    if (button_bounds(Button::get_voices).contains(p)) {
+        if (learning()) {
+            learn_->select(action_of(Button::get_voices)); // the next MIDI control binds
+            repaint();
+        } else if (on_get_voices) {
+            on_get_voices();
         }
         return;
     }
@@ -1936,6 +1950,16 @@ void SoundPickerPanel::paint(juce::Graphics& g)
         }
         if (learning()) {
             learn_box(r, action_of(Button::install_pack), 12);
+        }
+    }
+    // GET VOICES... (issue #394): the VOICES packs to download.
+    if (const auto r = button_bounds(Button::get_voices); !r.isEmpty()) {
+        g.setColour(theme::lavender);
+        g.drawRect(r, 2);
+        text(g, "GET VOICES...", r, theme::lavender, fit_size("GET VOICES...", r.getWidth() - 8, 18.0f, 11.0f),
+             juce::Justification::centred);
+        if (learning()) {
+            learn_box(r, action_of(Button::get_voices), 12);
         }
     }
     // SAVE SOUND (issue #194): the track as a sound of your own.

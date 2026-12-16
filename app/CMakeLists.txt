@@ -73,6 +73,8 @@ add_library(ui_controls STATIC
     src/ui/FrameCapture.h
     src/ui/FreeKnob.cpp
     src/ui/FreeKnob.h
+    src/ui/GetVoices.cpp
+    src/ui/GetVoices.h
     src/ui/HumPanel.cpp
     src/ui/HumPanel.h
     src/ui/KeymapEditor.cpp

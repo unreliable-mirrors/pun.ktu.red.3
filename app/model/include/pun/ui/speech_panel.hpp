@@ -192,6 +192,7 @@ inline constexpr int cell_w = 168; // at least
 inline constexpr int close_w = 88;
 inline constexpr int page_w = 56;
 inline constexpr int title_w = 120;
+inline constexpr int extra_w = 168; // GET VOICES... (issue #394), left of the page keys
 } // namespace pick_list
 
 struct PickListLayout {
@@ -200,9 +201,10 @@ struct PickListLayout {
     Rect up;
     Rect down;
     Rect close;
+    Rect extra; // issue #394: GET VOICES... in VOICE's list (empty: none asked for)
     std::vector<Rect> cells; // a page's, row by row
 };
-[[nodiscard]] PickListLayout layout_pick_list(const Rect& area);
+[[nodiscard]] PickListLayout layout_pick_list(const Rect& area, bool extra = false);
 
 class PickList {
 public:

@@ -280,6 +280,9 @@ inline constexpr int manage_w = 120; // RENAME, DELETE
 // fit at row_tile_min_w goes on over more lines; lines that don't fit at
 // row_min_h go on a next page (PAGE in the bar, left of UNDO).
 inline constexpr int install_w = 172;
+// Issue #394 (ADR 0416): GET VOICES... left of INSTALL PACK..., on the INSTRUMENTS
+// tab only (the header's text gives it its room).
+inline constexpr int get_voices_w = 160;
 inline constexpr int row_title_w = 140;
 inline constexpr int row_min_h = 44;
 inline constexpr int row_max_h = 120;
@@ -308,6 +311,7 @@ struct SoundPickerLayout {
     Rect save;               // SAVE SOUND (issue #194), at the header's right
     Rect import_file;        // IMPORT... (issue #199), left of SAVE SOUND
     Rect install_pack;       // INSTALL PACK... (issue #245), left of IMPORT...
+    Rect get_voices;         // GET VOICES... (issue #394), left of INSTALL PACK...; INSTRUMENTS only
     Rect body;              // between the tabs and the bar (issue #199: the import's box covers it)
     std::array<Rect, sound_family_count> tabs{};
     Rect mine;               // MINE (issue #195), after the families

@@ -41,7 +41,6 @@ target_compile_definitions(juce_modules
     PUBLIC
         JUCE_STANDALONE_APPLICATION=1
         JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
         JUCE_DISABLE_JUCE_VERSION_PRINTING=1
         JUCE_WASAPI=1
         # DirectSound only as a cue device when WASAPI lists none (issue #103).
@@ -68,6 +67,16 @@ elseif(NOT WIN32)
 else()
     message(STATUS "ASIO: disabled (no ASIO SDK at '${PUN_ASIO_SDK_DIR}', or PUN_ENABLE_ASIO=OFF). WASAPI only.")
     target_compile_definitions(juce_modules PUBLIC JUCE_ASIO=0)
+endif()
+
+# GET VOICES... (issue #394, ADR 0416) downloads over https with JUCE's URL:
+# WinINet on Windows, NSURLSession on macOS, libcurl on Linux (libcurl4-openssl-dev,
+# already among the packages the Linux build needs). Elsewhere curl is off.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(juce_modules PUBLIC JUCE_USE_CURL=1)
+    target_link_libraries(juce_modules PUBLIC juce::pkgconfig_JUCE_CURL_LINUX_DEPS)
+else()
+    target_compile_definitions(juce_modules PUBLIC JUCE_USE_CURL=0)
 endif()
 
 # Linux (ADR 0311): ALSA, then JACK. JUCE loads libjack at run time (dlopen),

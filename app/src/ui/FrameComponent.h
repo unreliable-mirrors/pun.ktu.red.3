@@ -27,6 +27,7 @@
 #include "MappingsPanel.h"
 #include "ClipBar.h"
 #include "FreeKnob.h"
+#include "GetVoices.h"
 #include "PanelKnobs.h"
 #include "KeymapEditor.h"
 #include "LayerCache.h"
@@ -129,6 +130,7 @@ public:
         bool sounds_mine = false; // debug: ... on its MINE tab (--sounds-mine, issue #195)
         bool sounds_instruments = false; // debug: ... on its INSTRUMENTS tab (--sounds-instruments, issue #245)
         bool save_sound = false; // debug: SAVE SOUND's box open (--save-sound, issue #194)
+        bool get_voices = false; // debug: GET VOICES... open (--get-voices, issue #394)
         // debug: SOUNDS... open on the selected track, importing this .sfz or
         // .dspreset (--import=<file>, issue #199)
         std::filesystem::path import_file;
@@ -284,6 +286,12 @@ public:
     // Where packs install and INSTRUMENTS lists them (--packs-folder; default
     // Documents\pun.ktu.red.3\packs; issue #245).
     void set_packs_folder(std::filesystem::path folder);
+    // GET VOICES... (issue #394, ADR 0416): over the SOUND block, opened from
+    // SPEECH's VOICE list, the INSTRUMENTS tab or a learned control; its
+    // index from --voices-index (default https://dl.ktu.red/voices/index.json).
+    [[nodiscard]] GetVoicesPanel& get_voices() noexcept { return get_voices_; }
+    void open_get_voices();
+    void set_voices_index(std::string where) { get_voices_.set_index(std::move(where)); }
     [[nodiscard]] RecentSoundsComponent& recent_sounds() noexcept { return recent_; }
     // Loads into an engine track (a drop, a pick, OPEN FILE...).
     // `keep_zone`: into A over the track's sound (LOAD INTO A, issue #102).
@@ -496,6 +504,7 @@ private:
     SoundLoader loader_; // after sound_in_, whose SoundIn it reports to
     SoundPickerPanel sound_picker_; // SOUNDS... (issue #182)
     SaveSoundPanel save_sound_;     // SAVE SOUND (issue #194)
+    GetVoicesPanel get_voices_;     // GET VOICES... (issue #394)
     KeymapEditorComponent keymap_editor_; // the keymap editor (issue #201)
     bool demo_keymap_opened_ = false;
     ScenesComponent scenes_; // the ■ row and the scene grid (issue #88)

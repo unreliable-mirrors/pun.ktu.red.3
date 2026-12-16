@@ -311,7 +311,7 @@ if(TARGET platform)
     target_link_libraries(tests_platform_fast PRIVATE opus_codec ogg_pages)
     # Issue #349: the VOICES pack and its builder's allow-list; with speech, its
     # voices listed after an install (the ONNX Runtime this build ships).
-    target_sources(tests_platform_fast PRIVATE fast/voice_pack_test.cpp)
+    target_sources(tests_platform_fast PRIVATE fast/voice_pack_test.cpp fast/voice_downloads_test.cpp) # + issue #394
     target_include_directories(tests_platform_fast PRIVATE "${PROJECT_SOURCE_DIR}/tools")
     if(TARGET speech)
         target_link_libraries(tests_platform_fast PRIVATE speech)
@@ -402,6 +402,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/free_knob_test.cpp
         fast/free_knob_ui_test.cpp
         fast/gif_decoder_test.cpp
+        fast/get_voices_test.cpp
+        fast/get_voices_ui_test.cpp
         fast/gl_shaders_test.cpp
         fast/help_topics_test.cpp
         fast/hum_panel_ui_test.cpp

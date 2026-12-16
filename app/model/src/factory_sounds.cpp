@@ -837,7 +837,15 @@ SoundPickerLayout layout_rows(int width, int height, const std::vector<std::size
 SoundPickerLayout layout_instruments(int width, int height, const std::vector<std::size_t>& rows, bool pack_tile,
                                      std::size_t page, PickerTabs tabs)
 {
-    return layout_rows(width, height, rows, pack_tile, page, tabs, false);
+    auto l = layout_rows(width, height, rows, pack_tile, page, tabs, false);
+    // Issue #394: GET VOICES... left of INSTALL PACK..., from the header's room.
+    using namespace sound_picker;
+    const int w = std::min(get_voices_w, std::max(0, l.install_pack.x - gap - l.header.x - 200));
+    if (w > 0) {
+        l.get_voices = {l.install_pack.x - gap - w, l.install_pack.y, w, l.install_pack.h};
+        l.header.w = std::max(0, l.get_voices.x - gap - l.header.x);
+    }
+    return l;
 }
 
 SoundPickerLayout layout_pack_tab(int width, int height, const std::vector<std::size_t>& rows, std::size_t page,

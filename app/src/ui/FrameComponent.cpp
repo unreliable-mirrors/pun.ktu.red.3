@@ -418,6 +418,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(visuals_->picker());
     addChildComponent(sound_picker_); // SOUNDS... (issue #182), over the SOUND block
     addChildComponent(save_sound_);   // SAVE SOUND (issue #194), over it
+    addChildComponent(get_voices_);   // GET VOICES... (issue #394), over the SOUND block
     addChildComponent(keymap_editor_); // the keymap editor (issue #201), over the SOUND block
     addChildComponent(hum_panel_); // HUM TO CLIP's preview (issue #356), under the TRACKS row
     addChildComponent(mappings_); // MAPPINGS... (issue #181), over the blocks under the bar
@@ -564,11 +565,21 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // voices are in SPEECH's VOICE at once.
     sound_picker_.set_voices_folder(platform::app_folder(platform::AppFolder::voices));
     sound_picker_.list_voices = [] { return speech_voice_items(); };
-    sound_picker_.on_voices_installed = [this](std::vector<ui::PickItem> voices) {
+    const auto voices_installed = [this](std::vector<ui::PickItem> voices) {
         speech_kit_.voices = std::move(voices);
         sound_in_.shape().speech().set_speech(&speech_work_, speech_kit_.voices, speech_kit_.languages);
         sound_in_.shape().speech().repaint();
     };
+    sound_picker_.on_voices_installed = voices_installed;
+    // GET VOICES... (issue #394, ADR 0416): the VOICES packs on dl.ktu.red,
+    // downloaded into the same folder; opened from SPEECH's VOICE list and the
+    // INSTRUMENTS tab.
+    get_voices_.set_voices_folder(platform::app_folder(platform::AppFolder::voices));
+    get_voices_.list_voices = [] { return speech_voice_items(); };
+    get_voices_.on_voices_installed = voices_installed;
+    get_voices_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+    sound_picker_.on_get_voices = [this] { open_get_voices(); };
+    sound_in_.shape().speech().on_get_voices = [this] { open_get_voices(); };
     sound_picker_.return_focus = [this] { grabKeyboardFocus(); }; // RENAME typed
     save_sound_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     save_sound_.return_focus = [this] { grabKeyboardFocus(); };
@@ -1277,7 +1288,7 @@ void FrameComponent::help_pressed(const juce::Component* target)
     };
     // The top bar (the ? itself), the visuals and the panels over everything
     // leave it as it was.
-    if (in({&sound_in_, &sound_picker_, &save_sound_, &keymap_editor_})) {
+    if (in({&sound_in_, &sound_picker_, &save_sound_, &get_voices_, &keymap_editor_})) {
         help_area_ = ui::HelpArea::sound;
     } else if (in({&tracks_row_, &midi_fx_row_, &midi_fx_row_.detail(), &scenes_})) {
         help_area_ = ui::HelpArea::view;
@@ -1306,7 +1317,7 @@ ui::HelpSituation FrameComponent::help_situation()
     h.export_panel = export_panel_.isVisible();
     h.hum = hum_panel_.is_open();
     h.keymap = keymap_editor_.is_open();
-    h.sound_picker = sound_picker_.is_open() || save_sound_.is_open();
+    h.sound_picker = sound_picker_.is_open() || save_sound_.is_open() || get_voices_.is_open();
     return h;
 }
 
@@ -1511,6 +1522,10 @@ void FrameComponent::apply_layout()
         if (save_sound_.is_open()) {
             save_sound_.toFront(false);
         }
+        get_voices_.setBounds(to_juce(layout_.sound)); // issue #394
+        if (get_voices_.is_open()) {
+            get_voices_.toFront(false);
+        }
         // The keymap editor (issue #201): the SOUND block, under the pickers.
         keymap_editor_.setBounds(to_juce(layout_.sound));
         keymap_editor_.setVisible(keymap_editor_.is_open() && !layout_.sound.empty());
@@ -1521,6 +1536,9 @@ void FrameComponent::apply_layout()
             }
             if (save_sound_.is_open()) {
                 save_sound_.toFront(false);
+            }
+            if (get_voices_.is_open()) {
+                get_voices_.toFront(false);
             }
         }
         // SCENES (issue #88): the â–  row and the grid as one block.
@@ -1839,6 +1857,7 @@ void FrameComponent::tick()
     }
     sound_picker_.tick(start, !layout_.sound.empty() && !options_.fullscreen); // issue #182
     save_sound_.tick(!layout_.sound.empty() && !options_.fullscreen);           // issue #194
+    get_voices_.tick(!layout_.sound.empty() && !options_.fullscreen);           // issue #394
     tracks_row_.tick(dirty, start);
     // SOUND IN acts on the selected track: its number, name and colour are the row's.
     {
@@ -2626,6 +2645,10 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     if (options_.save_sound) {
         open_save_sound(); // debug: --save-sound (issue #194)
     }
+    if (options_.get_voices) {
+        open_get_voices(); // debug: --get-voices (issue #394)
+        get_voices_.finish_listing(); // the first frame shows the list
+    }
 }
 
 std::string FrameComponent::input_name(const engine::ControlEvent& e)
@@ -3269,6 +3292,16 @@ void FrameComponent::set_packs_folder(std::filesystem::path folder)
     sound_picker_.set_packs_folder(std::move(folder)); // issue #245
 }
 
+void FrameComponent::open_get_voices()
+{
+    // Issue #394: over the SOUND block (and the picker); the list is read again.
+    if (layout_.sound.empty() || options_.fullscreen) {
+        return;
+    }
+    get_voices_.open();
+    get_voices_.toFront(false);
+}
+
 void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
 {
     using K = ui::SoundActionKind;
@@ -3284,6 +3317,11 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
     case K::sounds_import: // issue #199: IMPORT...
     case K::sounds_instruments: // issue #245: the INSTRUMENTS tab
     case K::sounds_install_pack: // issue #245: INSTALL PACK...
+    case K::sounds_get_voices: // issue #394: GET VOICES... (no picker needed)
+        if (pressed) {
+            open_get_voices();
+        }
+        break;
     case K::sounds_pack: // issue #253: a pack's own tab
         if (!pressed) {
             break;
