@@ -450,10 +450,16 @@ std::string voices_text(const std::vector<VoiceCredit>& voices)
         lines.push_back(field("  Licence", v.licence.empty() ? std::string("not given") : v.licence, w + 2));
         lines.push_back(field("  Credit", v.credit.empty() ? std::string("none asked") : v.credit, w + 2));
         lines.push_back(field("  Link", v.source.empty() ? std::string("not known") : v.source, w + 2));
-        lines.push_back(field("  Conditions",
-                              v.licence_text.empty() ? std::string("no licence text (not from a pack)")
-                                                     : "its full licence text: " + std::string(voice_texts_key_label),
-                              w + 2));
+        // Built by appending, not `literal + std::string(...)` in a ternary:
+        // GCC 13 reads that as a memcpy out of bounds (-Werror; CI on cac5530).
+        std::string conditions;
+        if (v.licence_text.empty()) {
+            conditions = "no licence text (not from a pack)";
+        } else {
+            conditions = "its full licence text: ";
+            conditions.append(voice_texts_key_label);
+        }
+        lines.push_back(field("  Conditions", conditions, w + 2));
     }
     return join(lines);
 }
