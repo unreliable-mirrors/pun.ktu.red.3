@@ -156,6 +156,9 @@ public:
     // installed (called on the install's worker thread; unset: not listed),
     // and the list, on the message thread.
     std::function<std::vector<ui::PickItem>()> list_voices;
+    // Issue #396: around the install replacing its data folders (the speech
+    // library lets go of the Japanese dictionary, and takes it again).
+    platform::DataFolderUse data_folder_use;
     std::function<void(std::vector<ui::PickItem> voices)> on_voices_installed;
     // Issue #394 (ADR 0416): GET VOICES... on the INSTRUMENTS tab, beside INSTALL
     // PACK... (the frame opens the list; learnable as sound_sounds_get_voices).

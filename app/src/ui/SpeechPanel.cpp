@@ -178,6 +178,7 @@ void PickListView::refresh()
             c.set_text(str(item->name));
             c.set_detail(str(item->detail));
             c.set_selected(item->id == list_.chosen());
+            c.set_unavailable(str(item->unavailable)); // issue #396: listed, can't be chosen
         }
     }
     const bool pages = list_.pages() > 1;

@@ -8,6 +8,12 @@
 // (PUN_TEST_VOICE, the path of a Piper voice's .onnx, e.g.
 // en_US-lessac-medium.onnx; skipped without it): real speech, its marks, TUNE
 // and ROBOT on it, and how fast it is made.
+//
+// Japanese voices (issue #396, ADR 0417): their configs, their ids (golden,
+// upstream Piper's and piper-plus's layouts), listed as needing the
+// dictionary without it; with real ones (PUN_TEST_VOICE_JA, PUN_TEST_VOICE_PLUS,
+// skipped without them) speech of a plausible length and level, a syllable a
+// mora.
 
 #include "support/signal_analysis.hpp"
 #include "support/temp_path.hpp"
@@ -19,6 +25,7 @@
 #include <pun/engine/set_state.hpp>
 #include <pun/engine/speech_sound.hpp>
 #include <pun/engine/voice_pool.hpp>
+#include <pun/speech/japanese.hpp>
 #include <pun/speech/render_set.hpp>
 #include <pun/speech/speech.hpp>
 
@@ -28,10 +35,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -557,4 +567,401 @@ TEST_CASE("speech neural: the marks come from the model's own durations; alignin
     std::printf("NEURAL marks, durations vs alignment: mean %.1f ms, worst %.1f ms, %zu of %zu within 50 ms\n",
                 total / static_cast<double>(count) * 1000.0, worst * 1000.0, within, count);
     CHECK(total / static_cast<double>(count) < 0.060);
+}
+
+// --- Japanese voices (issue #396, ADR 0417) ---------------------------------------
+
+namespace {
+
+namespace jp = pun::speech::japanese;
+
+const std::string japanese_voice = R"({
+  "audio": {"sample_rate": 22050, "quality": "medium"},
+  "espeak": {"voice": "ja"},
+  "phoneme_type": "japanese",
+  "inference": {"noise_scale": 0.5, "length_scale": 1.0, "noise_w": 0.333},
+  "phoneme_id_map": {"_": [0], "^": [1], "$": [2], ",": [8], "?": [13], "a": [14], "i": [21], "k": [23],
+                     "ɴ": [30], "#": [40]},
+  "num_speakers": 1,
+  "dataset": "small_japanese"
+})";
+
+// piper-plus's: its PUA symbols for N and ?! (openjtalk_phonemize_utils).
+const std::string plus_voice = R"({
+  "dataset": "piper",
+  "audio": {"sample_rate": 22050, "quality": "experimental"},
+  "espeak": {"voice": "ja-en-zh-es-fr-pt"},
+  "inference": {"noise_scale": 0.4, "length_scale": 1.0, "noise_w": 0.5},
+  "phoneme_type": "multilingual",
+  "phoneme_id_map": {"_": [0], "^": [1], "$": [2], "?": [3], "\ue016": [4], "#": [7], "a": [10], "i": [11], "k": [32],
+                     "": [25], "ɔɪ": [90]},
+  "num_speakers": 1,
+  "speaker_id_map": {"tsukuyomi": 0},
+  "num_languages": 6,
+  "language_id_map": {"en": 1, "ja": 4},
+  "prosody_num_symbols": 11
+})";
+
+jp::PlusToken plus_token(std::string token, std::string symbol, int a1 = 0, int a2 = 0, int a3 = 0)
+{
+    jp::PlusToken t;
+    t.token = std::move(token);
+    t.symbol = std::move(symbol);
+    t.a1 = a1;
+    t.a2 = a2;
+    t.a3 = a3;
+    return t;
+}
+
+// "かん、き？" as japanese::read gives it, by hand: k a N, a pause, k i.
+jp::Sentence hand_made_sentence(const std::string& question_token)
+{
+    jp::Sentence s;
+    const auto phone = [&](const char* p, jp::Span piper, jp::Span plus) {
+        jp::Phone ph;
+        ph.phone = p;
+        ph.piper = piper;
+        ph.plus = plus;
+        s.phones.push_back(ph);
+    };
+    s.piper = {"k", "a", "\xc9\xb4", "#", ",", "k", "i", "?"};
+    s.plus = {plus_token("^", "^"),
+              plus_token("k", "k", -1, 1, 2),
+              plus_token("a", "a", -1, 1, 2),
+              plus_token("N_uvular", "\xee\x80\x99", 0, 2, 2), // U+E019
+              plus_token("#", "#"),
+              plus_token("_", "_"),
+              plus_token("k", "k", 0, 1, 1),
+              plus_token("i", "i", 0, 1, 1),
+              plus_token(question_token, question_token == "?!" ? "\xee\x80\x96" : question_token)}; // ?! is U+E016
+    phone("k", {0, 1}, {1, 2});
+    phone("a", {1, 2}, {2, 3});
+    phone("N", {2, 3}, {3, 4});
+    phone("pau", {4, 5}, {5, 6});
+    phone("k", {5, 6}, {6, 7});
+    phone("i", {6, 7}, {7, 8});
+    return s;
+}
+
+using Ids = std::vector<std::int64_t>;
+using Spans = std::vector<std::pair<std::size_t, std::size_t>>;
+
+// A model of nothing, with a config beside it.
+void install(const fs::path& dir, const std::string& stem, const std::string& config)
+{
+    write(dir / (stem + ".onnx"), "model");
+    write(dir / (stem + ".onnx.json"), config);
+}
+
+std::string utf8(const fs::path& p)
+{
+    const auto s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+
+} // namespace
+
+TEST_CASE("speech neural: Japanese voices' configs, upstream Piper's and piper-plus's", "[speech][neural][japanese]")
+{
+    std::string error;
+    const auto piper = neural::read_config(japanese_voice, &error);
+    INFO(error);
+    REQUIRE(piper);
+    CHECK(piper->phonemes == neural::Phonemes::japanese);
+    CHECK(piper->espeak_voice == "ja");
+
+    const auto plus = neural::read_config(plus_voice, &error);
+    REQUIRE(plus);
+    CHECK(plus->phonemes == neural::Phonemes::plus);
+    CHECK(plus->language_id == 4); // its "ja"
+    CHECK(plus->espeak_voice == "ja");
+    CHECK(plus->noise_scale == 0.4);
+
+    // piper-plus speaking only other languages: not ours (yet, #398).
+    std::string english_only = plus_voice;
+    english_only.replace(english_only.find("\"ja\": 4"), 7, "\"zh\": 4");
+    CHECK_FALSE(neural::read_config(english_only, &error));
+    CHECK(error.find("Japanese") != std::string::npos);
+
+    // The voices listed speak Japanese, named by their file when piper-plus's
+    // dataset says only "piper".
+    const TempDir tmp;
+    install(tmp.dir, "ja_JP-small-medium", japanese_voice);
+    install(tmp.dir, "ja_JP-tsukuyomi-medium", plus_voice);
+    install(tmp.dir, "tsukuyomi", plus_voice);
+    const auto found = neural::find_voices(tmp.dir);
+    REQUIRE(found.size() == 3);
+    CHECK(found[0].voice.name == "Small Japanese");
+    CHECK(found[0].voice.language == "ja");
+    CHECK(found[1].voice.id == "neural/ja_JP-tsukuyomi-medium");
+    CHECK(found[1].voice.name.starts_with("Tsukuyomi")); // and its quality: two of one name
+    CHECK(found[1].voice.language == "ja");
+    CHECK(found[2].voice.id == "neural/tsukuyomi");
+    CHECK(found[2].voice.name.starts_with("Tsukuyomi"));
+}
+
+TEST_CASE("speech neural: a Japanese sentence's ids, upstream Piper's way (golden)", "[speech][neural][japanese]")
+{
+    const auto config = neural::read_config(japanese_voice);
+    REQUIRE(config);
+    const auto ids = neural::japanese_ids(*config, hand_made_sentence("?"));
+    // ^ _, then each phoneme and _, the marks too, then $ (piper1-gpl).
+    CHECK(ids.ids == Ids{1, 0, 23, 0, 14, 0, 30, 0, 40, 0, 8, 0, 23, 0, 21, 0, 13, 0, 2});
+    CHECK(ids.prosody.empty());
+    CHECK(ids.phones == Spans{{2, 4}, {4, 6}, {6, 8}, {10, 12}, {12, 14}, {14, 16}});
+}
+
+TEST_CASE("speech neural: a Japanese sentence's ids and prosody, piper-plus's way (golden)", "[speech][neural][japanese]")
+{
+    const auto config = neural::read_config(plus_voice);
+    REQUIRE(config);
+    const auto ids = neural::japanese_ids(*config, hand_made_sentence("?"));
+    // ^ _, each token and _ (none after the pause, the pad itself), the
+    // question's marker among them, then $: the layout of its training data.
+    CHECK(ids.ids == Ids{1, 0, 32, 0, 10, 0, 25, 0, 7, 0, 0, 32, 0, 11, 0, 3, 0, 2});
+    // A token's A1/A2/A3 on its ids; the pads, ^ # _ ? and $ none.
+    CHECK(ids.prosody == Ids{0, 0, 0, 0, 0, 0,   //
+                             -1, 1, 2, 0, 0, 0,  // k _
+                             -1, 1, 2, 0, 0, 0,  // a _
+                             0, 2, 2, 0, 0, 0,   // N _
+                             0, 0, 0, 0, 0, 0,   // # _
+                             0, 0, 0,            // _
+                             0, 1, 1, 0, 0, 0,   // k _
+                             0, 1, 1, 0, 0, 0,   // i _
+                             0, 0, 0, 0, 0, 0,   // ? _
+                             0, 0, 0});          // $
+    CHECK(ids.phones == Spans{{2, 4}, {4, 6}, {6, 8}, {10, 11}, {11, 13}, {13, 15}});
+
+    // Another question marker: its own symbol (U+E016 for ?!).
+    const auto emphatic = neural::japanese_ids(*config, hand_made_sentence("?!"));
+    CHECK(emphatic.ids == Ids{1, 0, 32, 0, 10, 0, 25, 0, 7, 0, 0, 32, 0, 11, 0, 4, 0, 2});
+    // Not a question: $ alone.
+    const auto statement = neural::japanese_ids(*config, hand_made_sentence("$"));
+    CHECK(statement.ids == Ids{1, 0, 32, 0, 10, 0, 25, 0, 7, 0, 0, 32, 0, 11, 0, 2});
+
+    // A symbol the voice doesn't have: no ids, no pad, its phone none.
+    auto odd = hand_made_sentence("?");
+    odd.plus[2].symbol = "z";
+    const auto without = neural::japanese_ids(*config, odd);
+    CHECK(without.ids == Ids{1, 0, 32, 0, 25, 0, 7, 0, 0, 32, 0, 11, 0, 3, 0, 2});
+    CHECK(without.prosody.size() == without.ids.size() * 3);
+    CHECK(without.phones[1].first == without.phones[1].second);
+}
+
+#if defined(PUN_TEST_OPENJTALK_DIC)
+TEST_CASE("speech neural: a Japanese text's ids from OpenJTalk's reading, every phone placed", "[speech][neural][japanese]")
+{
+    pun::speech::set_japanese_dictionary(PUN_TEST_OPENJTALK_DIC);
+    const auto read = jp::read("今日は良い天気ですか？");
+    REQUIRE(read.ok);
+    REQUIRE(read.sentences.size() == 1);
+    const jp::Sentence& s = read.sentences[0];
+
+    // Every phoneme and token in the map: each phone has its ids, in order.
+    std::string map = R"({"_": [0], "^": [1], "$": [2])";
+    std::int64_t next = 3;
+    for (const auto& p : s.piper)
+        map += ", \"" + p + "\": [" + std::to_string(next++) + "]";
+    std::string piper_config = japanese_voice;
+    piper_config.replace(piper_config.find("\"phoneme_id_map\""), piper_config.find("\"num_speakers\"") - piper_config.find("\"phoneme_id_map\""),
+                         "\"phoneme_id_map\": " + map + "},\n  ");
+    const auto piper = neural::read_config(piper_config);
+    REQUIRE(piper);
+    const auto ids = neural::japanese_ids(*piper, s);
+    CHECK(ids.ids.size() == 2 * s.piper.size() + 3);
+    std::size_t before = 0;
+    for (const auto& [b, e] : ids.phones) {
+        CHECK(b < e);
+        CHECK(b >= before);
+        before = e;
+    }
+    CHECK(s.question);
+    CHECK(s.piper.back() == "?");
+
+    std::string plus_map = R"({"_": [0], "^": [1], "$": [2], "?": [3])";
+    next = 4;
+    for (std::size_t t = 1; t + 1 < s.plus.size(); ++t)
+        if (s.plus[t].token != "_")
+            plus_map += ", \"" + s.plus[t].symbol + "\": [" + std::to_string(next++) + "]";
+    std::string plus_config = plus_voice;
+    plus_config.replace(plus_config.find("\"phoneme_id_map\""),
+                        plus_config.find("\"num_speakers\"") - plus_config.find("\"phoneme_id_map\""),
+                        "\"phoneme_id_map\": " + plus_map + "},\n  ");
+    const auto plus = neural::read_config(plus_config);
+    REQUIRE(plus);
+    const auto plus_ids = neural::japanese_ids(*plus, s);
+    CHECK(plus_ids.prosody.size() == plus_ids.ids.size() * 3);
+    CHECK(plus_ids.ids.front() == 1);
+    CHECK(plus_ids.ids.back() == 2);
+    CHECK(s.plus.back().token == "?"); // a question: its marker before $
+    CHECK(plus_ids.ids[plus_ids.ids.size() - 3] == 3);
+    before = 0;
+    for (std::size_t p = 0; p < s.phones.size(); ++p) {
+        const auto [b, e] = plus_ids.phones[p];
+        CAPTURE(p, s.phones[p].phone);
+        CHECK(b < e);
+        CHECK(b >= before);
+        before = e;
+        if (s.phones[p].phone != "pau") {
+            // The phone's own prosody on its first id.
+            CHECK(plus_ids.prosody[b * 3] == s.phones[p].a1);
+            CHECK(plus_ids.prosody[b * 3 + 1] == s.phones[p].a2);
+            CHECK(plus_ids.prosody[b * 3 + 2] == s.phones[p].a3);
+        }
+    }
+    pun::speech::set_japanese_dictionary("");
+}
+#endif
+
+TEST_CASE("speech neural: a Japanese voice without the dictionary is listed as needing it, and says so",
+          "[speech][neural][japanese]")
+{
+    if (!runtime())
+        SKIP("this build has no NEURAL voices");
+    const TempDir tmp;
+    install(tmp.dir, "ja_JP-small-medium", japanese_voice);
+    install(tmp.dir, "ja_JP-tsukuyomi-medium", plus_voice);
+    install(tmp.dir, "en_US-small-low", small_voice);
+    pun::speech::set_neural_voice_folder(utf8(tmp.dir));
+
+    pun::speech::set_japanese_dictionary("");
+    auto voices = pun::speech::neural_voices();
+    REQUIRE(voices.size() == 3);
+    for (const auto& v : voices) {
+        CAPTURE(v.id);
+        CHECK(v.unavailable == (v.language == "ja" ? "NEEDS JAPANESE DICTIONARY" : ""));
+    }
+    const auto r = pun::speech::speak({"今日は", "ja", 175, "neural/ja_JP-small-medium"});
+    CHECK(r.error == pun::speech::Error::unknown_voice);
+    CHECK(r.message.find("Japanese dictionary") != std::string::npos);
+    CHECK(r.speech.audio.empty());
+
+    // Text that can't be read fails as such first.
+    CHECK(pun::speech::speak({"\xff", "ja", 175, "neural/ja_JP-small-medium"}).error == pun::speech::Error::invalid_text);
+
+#if defined(PUN_TEST_OPENJTALK_DIC)
+    pun::speech::set_japanese_dictionary(PUN_TEST_OPENJTALK_DIC);
+    voices = pun::speech::neural_voices();
+    REQUIRE(voices.size() == 3);
+    for (const auto& v : voices)
+        CHECK(v.unavailable.empty());
+    // Its model is no model: a clean failure, no longer the dictionary's.
+    const auto failed = pun::speech::speak({"今日は", "ja", 175, "neural/ja_JP-small-medium"});
+    CHECK(failed.error == pun::speech::Error::engine_failed);
+    // Nothing to say is no error.
+    const auto nothing = pun::speech::speak({"。、", "ja", 175, "neural/ja_JP-small-medium"});
+    CHECK(nothing.ok());
+    CHECK(nothing.speech.audio.empty());
+    pun::speech::set_japanese_dictionary("");
+#endif
+}
+
+// With the voices (skipped without them): PUN_TEST_VOICE_JA, upstream Piper's
+// ja_JP-hi_fi_captain-medium.onnx; PUN_TEST_VOICE_PLUS, a piper-plus voice
+// speaking Japanese (tsukuyomi.onnx, piper-plus's releases/zs-v1).
+TEST_CASE("speech neural: real Japanese voices speak, a syllable a mora, from the model's durations",
+          "[speech][neural][japanese]")
+{
+#if !defined(PUN_TEST_OPENJTALK_DIC)
+    SKIP("this build has no test dictionary");
+#else
+    bool any = false;
+    for (const char* variable : {"PUN_TEST_VOICE_JA", "PUN_TEST_VOICE_PLUS"}) {
+        const fs::path model = path_from_environment(variable);
+        if (model.empty() || !runtime())
+            continue;
+        any = true;
+        CAPTURE(variable);
+        REQUIRE(fs::exists(model));
+        pun::speech::set_neural_voice_folder(utf8(model.parent_path()));
+        pun::speech::set_japanese_dictionary(PUN_TEST_OPENJTALK_DIC);
+        const std::string prefix = "neural/" + utf8(model.stem());
+        std::string voice;
+        for (const auto& v : pun::speech::neural_voices())
+            if (voice.empty() && (v.id == prefix || v.id.starts_with(prefix + "/"))) {
+                voice = v.id;
+                CHECK(v.language == "ja");
+                CHECK(v.unavailable.empty());
+            }
+        REQUIRE_FALSE(voice.empty());
+        std::string error;
+        const auto opened = neural::open_model(model, &error);
+        INFO(error);
+        REQUIRE(opened != nullptr);
+        CHECK(opened->durations());
+
+        const std::string text = "今日は良い天気です。明日も晴れるでしょうか？";
+        const auto read = jp::read(text);
+        REQUIRE(read.ok);
+        std::size_t morae = 0;
+        std::size_t words = 0;
+        for (const auto& s : read.sentences) {
+            morae += s.morae.size();
+            words += s.words.size();
+        }
+        for (const int speed : {120, 175, 300}) {
+            CAPTURE(speed);
+            std::vector<pun::speech::Syllable> evenly;
+            const auto started = std::chrono::steady_clock::now();
+            const auto r = pun::speech::speak_neural({text, "ja", speed, voice}, &evenly);
+            const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+            INFO(r.message);
+            REQUIRE(r.ok());
+            const pun::speech::Speech& s = r.speech;
+            const double seconds = static_cast<double>(s.audio.size()) / s.sample_rate;
+            const double level = pun::test::rms(s.audio);
+            std::printf("%s at %d wpm: %.2f s of speech in %.3f s, RMS %.3f (%.1f dBFS), peak %.3f, %zu syllables\n",
+                        voice.c_str(), speed, seconds, took, level, 20.0 * std::log10(level), pun::test::peak(s.audio),
+                        s.syllables.size());
+            CHECK(s.sample_rate == 22050.0);
+            // 22 morae: about 3 s at the usual speed, slower when slower.
+            CHECK(seconds > 1.2 * 175.0 / speed);
+            CHECK(seconds < 7.0 * 175.0 / speed);
+            CHECK(level > 0.05);
+            CHECK(pun::test::peak(s.audio) <= 0.951);
+            // A syllable a mora, each word where it is written.
+            CHECK(s.syllables.size() == morae);
+            REQUIRE(s.words.size() == words);
+            CHECK(s.words[0].text == "今日");
+            CHECK(text.substr(s.words[0].begin, s.words[0].end - s.words[0].begin) == "今日");
+            CHECK(s.syllables[0].text == "今日"); // kanji: the first mora has the word
+            CHECK(s.syllables[1].text.empty());
+            std::size_t before = 0;
+            std::size_t loud = 0;
+            std::size_t sounding = 0;
+            for (const auto& y : s.syllables) {
+                CAPTURE(y.text, y.phonemes);
+                CHECK(y.start >= before);
+                CHECK(y.start <= y.vowel_start);
+                CHECK(y.vowel_start < y.vowel_end);
+                CHECK(y.vowel_end <= y.end);
+                CHECK(y.end <= s.audio.size());
+                CHECK(y.word < s.words.size());
+                before = y.end;
+                if (y.phonemes != "\xca\x94") { // a held cl (ッ) is silence
+                    ++sounding;
+                    const auto vowel = std::span(s.audio).subspan(y.vowel_start, y.vowel_end - y.vowel_start);
+                    loud += pun::test::rms(vowel) > level * 0.3 ? 1 : 0;
+                }
+            }
+            // Most vowels sound (devoiced ones, as in です, and some the voice
+            // says softly, don't).
+            std::printf("  %zu of %zu vowels sounding\n", loud, sounding);
+            CHECK(loud >= sounding * 6 / 10);
+            // The marks span the speech: the first early, the last late.
+            CHECK(static_cast<double>(s.syllables.front().start) / s.sample_rate < 0.5);
+            CHECK(static_cast<double>(s.syllables.back().end) > static_cast<double>(s.audio.size()) * 0.8);
+            // The durations' marks, by the evenly spread ones.
+            REQUIRE(evenly.size() == s.syllables.size());
+            double off = 0.0;
+            for (std::size_t i = 0; i < evenly.size(); ++i)
+                off += std::abs(static_cast<double>(evenly[i].start) - static_cast<double>(s.syllables[i].start));
+            std::printf("  marks: durations vs spread evenly, mean %.1f ms apart\n",
+                        off / static_cast<double>(evenly.size()) / s.sample_rate * 1000.0);
+        }
+    }
+    pun::speech::set_japanese_dictionary("");
+    if (!any)
+        SKIP("set PUN_TEST_VOICE_JA or PUN_TEST_VOICE_PLUS to a Japanese voice's .onnx to run this");
+#endif
 }

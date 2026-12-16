@@ -424,6 +424,18 @@ TEST_CASE("speech panel: Japanese with kanji or Latin letters asks for kana", "[
     in.text = "konnichiwa";
     in.syllables = 5;
     CHECK(speech_line(in) == SpeechLine{"WRITE JAPANESE IN KANA, WITH SPACES BETWEEN WORDS", SpeechLine::Kind::hint});
+
+    // Issue #396: a NEURAL Japanese voice reads kanji itself (OpenJTalk); one
+    // without the dictionary says what it needs.
+    s.voice = "neural/ja_JP-hi_fi_captain-medium/female";
+    in.text = "\xe4\xb8\x96\xe7\x95\x8c";
+    CHECK(reads_kanji(s.voice));
+    CHECK_FALSE(reads_kanji(SpeechSettings::default_voice));
+    CHECK(speech_line(in).text == std::string(pun::ui::neural_licence_note));
+    in.wait = SpeechWait::failed;
+    in.error = "no voice \"neural/ja_JP-hi_fi_captain-medium/female\": it needs the Japanese dictionary";
+    CHECK(speech_line(in) ==
+          SpeechLine{"THIS VOICE NEEDS THE JAPANESE DICTIONARY: GET VOICES JAPANESE", SpeechLine::Kind::error});
 }
 
 TEST_CASE("speech panel: a list opens at the chosen one, is searched and paged; next goes round", "[speech]")

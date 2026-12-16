@@ -285,8 +285,16 @@ bool needs_kana(std::string_view language, std::string_view text) noexcept
     return false;
 }
 
+bool reads_kanji(std::string_view voice) noexcept
+{
+    return voice.starts_with("neural/");
+}
+
 std::string speech_error_text(std::string_view error)
 {
+    if (error.starts_with("no voice") && error.find("Japanese dictionary") != std::string_view::npos) {
+        return "THIS VOICE NEEDS THE JAPANESE DICTIONARY: GET VOICES JAPANESE"; // issue #396
+    }
     if (error.starts_with("no voice") && error.find("isn't installed") != std::string_view::npos) {
         return "THIS VOICE ISN'T INSTALLED: NEW WORDS NEED IT, OR ANOTHER VOICE";
     }
@@ -314,7 +322,7 @@ SpeechLine speech_line(const SpeechLineInput& in)
     if (in.settings == nullptr) {
         return {};
     }
-    if (needs_kana(in.settings->language, in.text)) {
+    if (needs_kana(in.settings->language, in.text) && !reads_kanji(in.settings->voice)) {
         return {std::string(kana_hint), Kind::hint};
     }
     if (engine::speech_text_id(in.text) == 0) {

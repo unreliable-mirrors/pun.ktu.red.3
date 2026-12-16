@@ -1343,7 +1343,7 @@ bool SoundPickerPanel::install_pack(std::filesystem::path path)
     // Checking decodes every sound: off the message thread, the progress
     // through the atomics (tick says it).
     install_ = std::async(std::launch::async, [path, folder = packs_folder_, voices_folder = voices_folder_,
-                                               list = list_voices, progress = progress_] {
+                                               list = list_voices, data_use = data_folder_use, progress = progress_] {
         InstallOutcome o;
         const auto count = [&progress](std::size_t done, std::size_t total) {
             progress->total = total;
@@ -1357,7 +1357,7 @@ bool SoundPickerPanel::install_pack(std::filesystem::path path)
                     o.voices = platform::VoicePackInstallResult{};
                     o.voices->reason = "NO VOICES FOLDER";
                 } else {
-                    o.voices = platform::install_voice_pack(path, voices_folder, count);
+                    o.voices = platform::install_voice_pack(path, voices_folder, count, data_use);
                     if (o.voices->ok && list) {
                         o.voice_items = list();
                     }

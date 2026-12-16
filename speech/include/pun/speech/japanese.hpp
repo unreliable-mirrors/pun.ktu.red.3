@@ -67,6 +67,8 @@ struct Phone {
     int a2 = 0;          // ... from the accent phrase's start (1, 2, ...)
     int a3 = 0;          // ... from its end (1: the last)
     std::size_t mora = none; // into Sentence::morae; none for a pause
+    Span piper;              // in Sentence::piper (a pause: its ",")
+    Span plus;               // in Sentence::plus (a pause: its "_")
 };
 
 struct Mora {

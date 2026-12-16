@@ -567,6 +567,30 @@ TEST_CASE("speech panel ui: a NEURAL voice's licence status marks its name; one 
     CHECK(rig.panel().view().voice == "RYAN NC");
 }
 
+TEST_CASE("speech panel ui: a Japanese voice without the dictionary is listed, greyed, and can't be chosen",
+          "[ui][speech]")
+{
+    // Issue #396 (ADR 0417): Voice::unavailable, on its cell.
+    using pun::app::neural_voice_item;
+    const auto captain = neural_voice_item("neural/ja_JP-hi_fi_captain-medium/female", "Hi Fi Captain Female", "ja", "NC",
+                                           "NEEDS JAPANESE DICTIONARY");
+    CHECK(captain.name == "HI FI CAPTAIN FEMALE NC");
+    CHECK(captain.unavailable == "NEEDS JAPANESE DICTIONARY");
+    CHECK(neural_voice_item("neural/a", "A", "en-us", "FREE").unavailable.empty());
+
+    Rig rig;
+    rig.shape().speech().set_speech(&rig.work, {{SpeechSettings::default_voice, "SILVER", "FEMININE", ""}, captain},
+                                    Rig::languages());
+    rig.click(rig.block.part(SoundInComponent::speech));
+    auto& list = rig.shape().speech().list();
+    rig.click(rig.panel().voice());
+    REQUIRE(list.isShowing());
+    CHECK(list.cell(1).unavailable());
+    CHECK(list.cell(1).reason() == "NEEDS JAPANESE DICTIONARY");
+    rig.click(list.cell(1));
+    CHECK(rig.settings().voice == SpeechSettings::default_voice);
+}
+
 TEST_CASE("speech panel ui: a NEURAL voice sets its own language; one not installed plays the saved words and says so",
           "[ui][speech]")
 {

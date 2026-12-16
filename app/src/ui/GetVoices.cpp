@@ -178,7 +178,7 @@ bool GetVoicesPanel::get(std::size_t index)
     progress_->total = pack.size;
     shown_done_ = ~std::uint64_t{0};
     download_ = std::async(std::launch::async, [pack, folder = voices_folder_, fetch = opener, list = list_voices,
-                                                progress = progress_] {
+                                                data_use = data_folder_use, progress = progress_] {
         Outcome o;
         try {
             o.result = platform::get_voice_pack(
@@ -193,7 +193,7 @@ bool GetVoicesPanel::get(std::size_t index)
                     progress->voices = total;
                     progress->checked = done;
                 },
-                fetch);
+                fetch, data_use);
             if (o.result.ok && list) {
                 o.voice_items = list();
             }

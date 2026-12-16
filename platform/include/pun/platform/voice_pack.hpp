@@ -55,6 +55,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -208,7 +209,11 @@ public:
     // protobuf ModelProto: every field whole, a graph among them); empty when
     // they do, else what is wrong ("NOT AN ONNX MODEL", "CUT SHORT").
     [[nodiscard]] static std::string model_problem(std::string_view bytes);
-    // Whether `json` reads as a Piper voice's config; empty when it does.
+    // Whether `json` reads as a Piper voice's config the speech library can
+    // speak; empty when it does. Its phonemes: eSpeak NG's, upstream Piper's
+    // Japanese ("japanese") or piper-plus's ("multilingual", Japanese among
+    // its languages; issue #396): else PHONEMES OF ANOTHER KIND, NO JAPANESE
+    // IN ITS LANGUAGES.
     [[nodiscard]] static std::string config_problem(std::string_view json);
 };
 
@@ -243,10 +248,16 @@ struct VoicePackInstallResult {
 // newer version of the same name (case ignored) installed: A NEWER PACK IS
 // INSTALLED. `progress(done, total)` after each voice checked. A data folder
 // whose files are open can't be replaced (CAN'T WRITE THE FILE on Windows):
-// the speech library lets go of its dictionary first
-// (speech::set_japanese_dictionary("")).
+// `data_use.let_go` is called before the pack's data folders are moved
+// (the speech library lets go of its dictionary,
+// speech::set_japanese_dictionary("")), and `data_use.take_again` after,
+// whatever came of it (issue #396); neither for a pack without data.
+struct DataFolderUse {
+    std::function<void()> let_go;
+    std::function<void()> take_again;
+};
 VoicePackInstallResult install_voice_pack(const std::filesystem::path& pack,
                                           const std::filesystem::path& voices_folder,
-                                          const PackProgress& progress = {});
+                                          const PackProgress& progress = {}, const DataFolderUse& data_use = {});
 
 } // namespace pun::platform

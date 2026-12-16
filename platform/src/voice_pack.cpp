@@ -639,9 +639,18 @@ std::string VoicePack::config_problem(std::string_view json)
         if (!is_number(rate) || !(static_cast<double>(rate) >= 8000.0 && static_cast<double>(rate) <= 96000.0)) {
             return "NO SAMPLE RATE";
         }
-        if (const juce::var& type = root["phoneme_type"];
-            !type.isVoid() && !(type.isString() && type.toString() == "espeak")) {
-            return "NOT ESPEAK'S PHONEMES";
+        // eSpeak NG's phonemes, or Japanese (issue #396, ADR 0417): upstream
+        // Piper's OpenJTalk voices, and piper-plus's with Japanese among its
+        // languages.
+        if (const juce::var& type = root["phoneme_type"]; !type.isVoid()) {
+            const juce::String t = type.isString() ? type.toString() : juce::String();
+            if (t == "multilingual" || (t == "bilingual" && root.hasProperty("language_id_map"))) {
+                if (!is_number(root["language_id_map"]["ja"])) {
+                    return "NO JAPANESE IN ITS LANGUAGES";
+                }
+            } else if (t != "espeak" && t != "japanese" && t != "bilingual") {
+                return "PHONEMES OF ANOTHER KIND";
+            }
         }
         const juce::var& map = root["phoneme_id_map"];
         if (!map.isObject()) {
@@ -845,7 +854,7 @@ std::vector<InstalledVoicePack> installed_voice_packs(const fs::path& voices_fol
 }
 
 VoicePackInstallResult install_voice_pack(const fs::path& pack, const fs::path& voices_folder,
-                                          const PackProgress& progress)
+                                          const PackProgress& progress, const DataFolderUse& data_use)
 {
     VoicePackInstallResult r;
     const auto fail = [&r](std::string_view reason, std::string detail = {}) {
@@ -955,6 +964,33 @@ VoicePackInstallResult install_voice_pack(const fs::path& pack, const fs::path& 
         }
 
         // Each data folder moved in, the one there moved away; then the pack's.
+        // The folders there let go of first (Windows can't move a folder whose
+        // files are open), and taken again after, whatever came of it.
+        class Using {
+        public:
+            Using(const DataFolderUse& use, bool data) : use_(use), data_(data)
+            {
+                if (data_ && use_.let_go) {
+                    use_.let_go();
+                }
+            }
+            ~Using()
+            {
+                if (data_ && use_.take_again) {
+                    try {
+                        use_.take_again();
+                    } catch (...) {
+                    }
+                }
+            }
+            Using(const Using&) = delete;
+            Using& operator=(const Using&) = delete;
+
+        private:
+            const DataFolderUse& use_;
+            bool data_;
+        };
+        const Using using_data(data_use, !info.data.empty());
         for (const PackData& d : info.data) {
             const fs::path data_target = voices_folder / d.folder;
             const fs::path data_tmp = voices_folder / (d.folder + ".tmp");

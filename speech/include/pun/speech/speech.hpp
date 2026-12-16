@@ -47,6 +47,10 @@ struct Voice {
     // hand) and for CLASSIC.
     std::string licence_status;
     std::string licence;
+    // NEURAL: why it can't speak here now, for the VOICE list
+    // ("NEEDS JAPANESE DICTIONARY": a Japanese voice without the dictionary
+    // a VOICES JAPANESE pack installs, issue #396, ADR 0417); "" when it can.
+    std::string unavailable;
 };
 
 // The CLASSIC voices: the feminine ones first, then the masculine ones, then
@@ -72,6 +76,12 @@ bool load_neural_runtime(const std::string& library, std::string* error = nullpt
 // Where installed voices are looked for, read again on each call (a few
 // small files): this folder and the folders in it, one level down. Voices
 // whose files don't read are left out.
+//
+// Japanese voices (issue #396, ADR 0417): upstream Piper's `phoneme_type:
+// "japanese"` and piper-plus's `"multilingual"` ones (speaking Japanese)
+// read the text through OpenJTalk, and need its dictionary
+// (set_japanese_dictionary, japanese.hpp): without it they are listed with
+// Voice::unavailable, and speaking one fails as a voice that isn't here.
 void set_neural_voice_folder(const std::string& folder);
 // The NEURAL voices found there, by name; none without the runtime. Their ids
 // are "neural/<name>" (a voice of several speakers: one per speaker,

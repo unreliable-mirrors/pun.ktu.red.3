@@ -170,6 +170,9 @@ struct SpeechLineInput {
 [[nodiscard]] std::string speech_error_text(std::string_view error);
 // A Japanese text with kanji (silent) or Latin letters (spelled out).
 [[nodiscard]] bool needs_kana(std::string_view language, std::string_view text) noexcept;
+// A voice that reads kanji itself: a NEURAL one (its Japanese voices read
+// through OpenJTalk, issue #396), so no kana hint.
+[[nodiscard]] bool reads_kanji(std::string_view voice) noexcept;
 inline constexpr std::string_view kana_hint = "WRITE JAPANESE IN KANA, WITH SPACES BETWEEN WORDS";
 // A NEURAL voice chosen, its words made (issue #392): in place of the syllable count.
 inline constexpr std::string_view neural_licence_note = "VOICE LICENCES VARY: READ THIS VOICE'S BEFORE RELEASING A SONG";
@@ -182,6 +185,9 @@ struct PickItem {
     std::string name;
     std::string detail; // under the name: "FEMININE", "EN-US"
     std::string language; // a voice that speaks only this one (NEURAL, issue #348); "": any
+    // Listed but can't be chosen now, and why ("NEEDS JAPANESE DICTIONARY",
+    // issue #396); "": it can.
+    std::string unavailable;
     friend bool operator==(const PickItem&, const PickItem&) = default;
 };
 

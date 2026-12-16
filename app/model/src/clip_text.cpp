@@ -67,7 +67,7 @@ ClipTextLine clip_text_line(const SpeechLineInput& in, const SungPlaces& places,
         return {{"REC PASS INTO THIS CLIP: ITS TEXT WAITS", Kind::hint}, "REC: WAITS"};
     }
     ClipTextLine out{speech_line(in), {}};
-    if (needs_kana(in.settings->language, in.text)) {
+    if (needs_kana(in.settings->language, in.text) && !reads_kanji(in.settings->voice)) {
         out.brief = "WRITE IN KANA";
     } else if (engine::speech_text_id(in.text) == 0) {
         out.brief = "NO WORDS YET";

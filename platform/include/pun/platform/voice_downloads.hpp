@@ -159,10 +159,11 @@ struct VoiceDownloadResult {
 
 // Downloads `pack` to its `.part` file (progress after each piece), checks
 // its size and SHA-256, installs it into `voices_folder` (install_voice_pack,
-// `install_progress` after each voice checked) and deletes the download.
+// `install_progress` after each voice checked, `data_use` around replacing
+// its data folders) and deletes the download.
 // Cancelled, failed or installed, no `.part` is left.
 VoiceDownloadResult get_voice_pack(const VoiceIndexPack& pack, const std::filesystem::path& voices_folder,
                                    const DownloadProgress& progress = {}, const PackProgress& install_progress = {},
-                                   const VoiceOpener& opener = {});
+                                   const VoiceOpener& opener = {}, const DataFolderUse& data_use = {});
 
 } // namespace pun::platform

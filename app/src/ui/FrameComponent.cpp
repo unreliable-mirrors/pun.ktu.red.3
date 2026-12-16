@@ -599,6 +599,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // voices are in SPEECH's VOICE at once.
     sound_picker_.set_voices_folder(platform::app_folder(platform::AppFolder::voices));
     sound_picker_.list_voices = [] { return speech_voice_items(); };
+    sound_picker_.data_folder_use = speech_data_folder_use(); // issue #396
     const auto voices_installed = [this](std::vector<ui::PickItem> voices) {
         speech_kit_.voices = std::move(voices);
         sound_in_.shape().speech().set_speech(&speech_work_, speech_kit_.voices, speech_kit_.languages);
@@ -610,6 +611,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // INSTRUMENTS tab.
     get_voices_.set_voices_folder(platform::app_folder(platform::AppFolder::voices));
     get_voices_.list_voices = [] { return speech_voice_items(); };
+    get_voices_.data_folder_use = speech_data_folder_use();
     get_voices_.on_voices_installed = voices_installed;
     get_voices_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     sound_picker_.on_get_voices = [this] { open_get_voices(); };

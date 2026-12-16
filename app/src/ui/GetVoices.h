@@ -59,6 +59,9 @@ public:
     // Every SPEECH voice, listed again after an install (called on the
     // download's thread; unset: not listed), and the list, on the message thread.
     std::function<std::vector<ui::PickItem>()> list_voices;
+    // Issue #396: around the install replacing its data folders (the speech
+    // library lets go of the Japanese dictionary, and takes it again).
+    platform::DataFolderUse data_folder_use;
     std::function<void(std::vector<ui::PickItem> voices)> on_voices_installed;
     // Tests: reads the index and the packs from elsewhere (unset: the network or a file).
     platform::VoiceOpener opener;

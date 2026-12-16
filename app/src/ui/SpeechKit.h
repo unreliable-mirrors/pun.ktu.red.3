@@ -7,6 +7,7 @@
 // its render. All empty in a build without speech_render (Android, ADR 0380):
 // a set's SPEECH sounds play there, new words can't be made.
 
+#include <pun/platform/voice_pack.hpp>
 #include <pun/ui/about_view.hpp>
 #include <pun/ui/speech_panel.hpp>
 
@@ -36,8 +37,16 @@ struct SpeechKit {
 // model), a mark after it: none for FREE or CREDIT, "NC", "RES" (research
 // only), "ARR" (all rights reserved; OCR-A has no copyright sign), "?"
 // (UNKNOWN). No status (a voice copied in by hand): no mark.
+// `unavailable` (Voice::unavailable): listed, not chosen ("NEEDS JAPANESE
+// DICTIONARY", issue #396).
 [[nodiscard]] ui::PickItem neural_voice_item(const std::string& id, const std::string& name,
-                                             const std::string& language, const std::string& licence_status);
+                                             const std::string& language, const std::string& licence_status,
+                                             const std::string& unavailable = {});
+
+// Issue #396: around a VOICES pack's install replacing its data folders, the
+// speech library lets go of the Japanese dictionary and takes it again
+// (Windows can't replace a folder whose files are open). Nothing without speech.
+[[nodiscard]] platform::DataFolderUse speech_data_folder_use();
 [[nodiscard]] std::string_view licence_mark(std::string_view licence_status) noexcept;
 
 } // namespace pun::app

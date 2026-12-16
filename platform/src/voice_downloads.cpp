@@ -451,7 +451,7 @@ fs::path voice_download_path(const fs::path& voices_folder, const VoiceIndexPack
 
 VoiceDownloadResult get_voice_pack(const VoiceIndexPack& pack, const fs::path& voices_folder,
                                    const DownloadProgress& progress, const PackProgress& install_progress,
-                                   const VoiceOpener& opener)
+                                   const VoiceOpener& opener, const DataFolderUse& data_use)
 {
     VoiceDownloadResult r;
     const fs::path part = voice_download_path(voices_folder, pack);
@@ -522,7 +522,7 @@ VoiceDownloadResult get_voice_pack(const VoiceIndexPack& pack, const fs::path& v
             return fail(voice_download_reason::damaged, "SHA-256");
         }
         r.downloaded = true;
-        auto installed = install_voice_pack(part, voices_folder, install_progress);
+        auto installed = install_voice_pack(part, voices_folder, install_progress, data_use);
         remove_quietly(part);
         r.ok = installed.ok;
         r.reason = std::move(installed.reason);

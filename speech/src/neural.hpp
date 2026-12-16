@@ -12,6 +12,7 @@
 //        -> the CLASSIC speech's syllable marks carried onto it by aligning
 //           the two audios (dynamic time warping over their spectra)
 
+#include <pun/speech/japanese.hpp>
 #include <pun/speech/speech.hpp>
 
 #include <cstdint>
@@ -47,6 +48,10 @@ std::string language_id(std::string_view name);
 // `aligned`, if given, gets the marks that aligning the audios finds, beside
 // the result's own from the model's durations (to measure one by the other).
 Result speak_neural(const Request& request, std::vector<Syllable>* aligned = nullptr);
+// A Japanese voice (issue #396): the text read by OpenJTalk, no CLASSIC; a
+// syllable a mora, each sentence one run of the model. `aligned`, if given,
+// gets the marks spread over each sentence's sound by its ids alone (the
+// fallback for a model without durations), to measure the others by.
 
 namespace neural {
 
@@ -68,9 +73,18 @@ std::optional<Json> parse_json(std::string_view text);
 
 // --- A voice's config -------------------------------------------------------
 
+// The phonemes a voice reads (its "phoneme_type"; issue #396, ADR 0417).
+enum class Phonemes {
+    espeak,   // eSpeak NG's IPA (upstream Piper, "espeak" or none)
+    japanese, // OpenJTalk's, as upstream Piper's Japanese voices read them ("japanese")
+    plus,     // piper-plus's tokens and prosody, its Japanese ("multilingual", "bilingual")
+};
+
 struct VoiceConfig {
     double sample_rate = 22050.0;
-    std::string espeak_voice = "en-us"; // the language its phonemes are in
+    Phonemes phonemes = Phonemes::espeak;
+    std::int64_t language_id = 0; // plus: its language_id_map's "ja", the model's `lid`
+    std::string espeak_voice = "en-us"; // the language its phonemes are in ("ja" for the Japanese ones)
     double noise_scale = 0.667;
     double length_scale = 1.0;
     double noise_w = 0.8;
@@ -81,7 +95,8 @@ struct VoiceConfig {
     std::string quality; // "medium"
 };
 // From the text of a .onnx.json. Nothing, with `error`, when it lacks what a
-// voice needs (the sample rate, the phoneme ids, Piper's ^ _ $).
+// voice needs (the sample rate, the phoneme ids, Piper's ^ _ $), reads
+// phonemes of another kind, or is a piper-plus voice without Japanese.
 std::optional<VoiceConfig> read_config(std::string_view json, std::string* error = nullptr);
 
 // Phonemes (UTF-8) as Piper's ids: ^, then each code point followed by _
@@ -94,14 +109,50 @@ void begin_ids(const VoiceConfig& config, std::vector<std::int64_t>& ids);
 std::size_t append_ids(const VoiceConfig& config, std::string_view phonemes, std::vector<std::int64_t>& ids);
 void end_ids(const VoiceConfig& config, std::vector<std::int64_t>& ids);
 
+// --- Japanese (issue #396, ADR 0417) ----------------------------------------
+
+// One sentence of japanese::read's as a Japanese voice's model takes it: the
+// ids, the prosody features (A1/A2/A3 for each id; plus voices only, else
+// empty), and where each of the sentence's phones' ids are ([begin, end),
+// the pads after them included; empty for a phone the voice has no id for).
+struct JapaneseIds {
+    std::vector<std::int64_t> ids;
+    std::vector<std::int64_t> prosody; // 3 per id
+    std::vector<std::pair<std::size_t, std::size_t>> phones;
+};
+// - japanese (upstream Piper, piper1-gpl): ^ _, each of Sentence::piper's
+//   code points and _, then $; no prosody.
+// - plus (piper-plus, as its training data lays the ids out:
+//   piper_plus_g2p's tokens through prepare_multilingual_dataset's
+//   _post_process_ids): ^ _, each token (its id-map symbol) and _ (none
+//   after the pause _, itself the pad), a question's marker (? ?! ?. ?~)
+//   among them, then $. A token's ids carry its A1/A2/A3; the marks, the
+//   pads, ^ and $ 0.
+JapaneseIds japanese_ids(const VoiceConfig& config, const japanese::Sentence& sentence);
+
 // --- The runtime and a model ------------------------------------------------
 
 // What a model says: the audio at the voice's rate and, when the model lets
 // them be read, how many frames of it each id lasts (VITS's duration
-// predictor, rounded up: the tensor "/Ceil_output_0" of Piper's export).
+// predictor, rounded up: the output "durations" piper-plus's export declares,
+// else the tensor "/Ceil_output_0" of Piper's export).
 struct Spoken {
     std::vector<float> audio;
     std::vector<float> frames; // one per id, or empty
+};
+
+// What a model is given. Its inputs are read from the model: Piper's
+// (input, input_lengths, scales, sid), piper-plus's (lid, prosody_features
+// [1, ids, 3]), and any other it declares, as zeros of its type and shape
+// (piper-plus's speaker_embedding and its mask, off), issue #396.
+struct ModelInput {
+    std::span<const std::int64_t> ids;
+    float noise_scale = 0.667f;
+    float length_scale = 1.0f;
+    float noise_w = 0.8f;
+    std::int64_t speaker = 0;
+    std::int64_t language = 0;              // lid
+    std::span<const std::int64_t> prosody;  // 3 per id; empty: zeros
 };
 
 // The model of one voice, opened. run() may be called from any thread, one at
@@ -110,8 +161,7 @@ class Model {
 public:
     virtual ~Model() = default;
     // Nothing, with `error`, when the model fails.
-    virtual std::optional<Spoken> run(std::span<const std::int64_t> ids, float noise_scale, float length_scale,
-                                      float noise_w, std::int64_t speaker, std::string* error) = 0;
+    virtual std::optional<Spoken> run(const ModelInput& input, std::string* error) = 0;
     // Whether run() gives the frames.
     [[nodiscard]] virtual bool durations() const noexcept = 0;
 };

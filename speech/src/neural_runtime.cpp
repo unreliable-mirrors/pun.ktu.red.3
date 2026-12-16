@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <mutex>
@@ -138,46 +139,87 @@ void set_error(std::string* error, std::string message)
         *error = std::move(message);
 }
 
+// One of the model's inputs, as it declares it.
+struct InputInfo {
+    std::string name;
+    ONNXTensorElementDataType type = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+    std::vector<std::int64_t> shape; // -1: any
+};
+
 class OrtModel final : public Model {
 public:
-    OrtModel(Ort::Session session, bool speaker, bool lengths, bool scales, bool durations)
-        : session_(std::move(session)), speaker_(speaker), lengths_(lengths), scales_(scales), durations_(durations)
+    OrtModel(Ort::Session session, std::vector<InputInfo> inputs, std::string durations_output)
+        : session_(std::move(session)), inputs_(std::move(inputs)), durations_output_(std::move(durations_output))
     {
     }
 
-    bool durations() const noexcept override { return durations_; }
+    bool durations() const noexcept override { return !durations_output_.empty(); }
 
-    std::optional<Spoken> run(std::span<const std::int64_t> ids, float noise_scale, float length_scale,
-                              float noise_w, std::int64_t speaker, std::string* error) override
+    std::optional<Spoken> run(const ModelInput& in, std::string* error) override
     {
         try {
             const Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-            std::vector<std::int64_t> input(ids.begin(), ids.end());
-            std::int64_t length = static_cast<std::int64_t>(input.size());
-            float scale[3] = {noise_scale, length_scale, noise_w};
-            std::int64_t sid = speaker;
-            const std::int64_t input_shape[2] = {1, length};
-            const std::int64_t one[1] = {1};
-            const std::int64_t three[1] = {3};
+            const auto length = static_cast<std::int64_t>(in.ids.size());
+            std::vector<std::int64_t> ids(in.ids.begin(), in.ids.end());
+            std::int64_t lengths[1] = {length};
+            float scales[3] = {in.noise_scale, in.length_scale, in.noise_w};
+            std::int64_t sid[1] = {in.speaker};
+            std::int64_t lid[1] = {in.language};
+            std::vector<std::int64_t> prosody(static_cast<std::size_t>(length) * 3, 0);
+            if (in.prosody.size() == prosody.size())
+                std::ranges::copy(in.prosody, prosody.begin());
+            // Zeros for the inputs not known here, each its own buffer.
+            std::vector<std::vector<std::byte>> zeros;
+
             std::vector<Ort::Value> values;
             std::vector<const char*> names;
-            values.push_back(Ort::Value::CreateTensor<std::int64_t>(memory, input.data(), input.size(), input_shape, 2));
-            names.push_back("input");
-            if (lengths_) {
-                values.push_back(Ort::Value::CreateTensor<std::int64_t>(memory, &length, 1, one, 1));
-                names.push_back("input_lengths");
+            for (const InputInfo& input : inputs_) {
+                const std::string_view n = input.name;
+                const auto tensor = [&]<typename T>(T* data, std::size_t count, std::initializer_list<std::int64_t> shape) {
+                    values.push_back(Ort::Value::CreateTensor<T>(memory, data, count, shape.begin(), shape.size()));
+                };
+                if (n == "input") {
+                    tensor(ids.data(), ids.size(), {1, length});
+                } else if (n == "input_lengths") {
+                    tensor(lengths, 1, {1});
+                } else if (n == "scales") {
+                    tensor(scales, 3, {3});
+                } else if (n == "sid") {
+                    tensor(sid, 1, {1});
+                } else if (n == "lid") {
+                    tensor(lid, 1, {1});
+                } else if (n == "prosody_features") {
+                    tensor(prosody.data(), prosody.size(), {1, length, 3});
+                } else {
+                    // Declared, not known: zeros of its type, its free sizes 1
+                    // (piper-plus's speaker_embedding [1, 192], its mask off).
+                    std::vector<std::int64_t> shape = input.shape;
+                    std::size_t count = 1;
+                    for (auto& d : shape) {
+                        d = d > 0 ? d : 1;
+                        count *= static_cast<std::size_t>(d);
+                    }
+                    std::size_t size = 0;
+                    switch (input.type) {
+                    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT: size = sizeof(float); break;
+                    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64: size = sizeof(std::int64_t); break;
+                    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32: size = sizeof(std::int32_t); break;
+                    case ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL: size = sizeof(bool); break;
+                    default: break;
+                    }
+                    if (size == 0 || count > (std::size_t{1} << 24)) {
+                        set_error(error, "the voice's model needs an input this program doesn't know: " + input.name);
+                        return std::nullopt;
+                    }
+                    auto& buffer = zeros.emplace_back(count * size, std::byte{0});
+                    values.push_back(Ort::Value::CreateTensor(memory, buffer.data(), buffer.size(), shape.data(),
+                                                              shape.size(), input.type));
+                }
+                names.push_back(input.name.c_str());
             }
-            if (scales_) {
-                values.push_back(Ort::Value::CreateTensor<float>(memory, scale, 3, three, 1));
-                names.push_back("scales");
-            }
-            if (speaker_) {
-                values.push_back(Ort::Value::CreateTensor<std::int64_t>(memory, &sid, 1, one, 1));
-                names.push_back("sid");
-            }
-            const char* outputs[2] = {"output", duration_tensor};
+            const char* outputs[2] = {"output", durations_output_.c_str()};
             auto out = session_.Run(Ort::RunOptions{nullptr}, names.data(), values.data(), values.size(), outputs,
-                                    durations_ ? 2 : 1);
+                                    durations() ? 2 : 1);
             const auto floats = [&](std::size_t i) -> std::optional<std::vector<float>> {
                 if (i >= out.size() || !out[i].IsTensor())
                     return std::nullopt;
@@ -194,9 +236,15 @@ public:
                 return std::nullopt;
             }
             spoken.audio = std::move(*audio);
-            if (durations_)
-                if (auto frames = floats(1); frames && frames->size() == ids.size())
+            if (durations())
+                if (auto frames = floats(1); frames && frames->size() == in.ids.size()) {
+                    // piper-plus's "durations" are VITS's before rounding up:
+                    // whole frames, as the decoder makes them.
+                    if (durations_output_ != duration_tensor)
+                        for (float& f : *frames)
+                            f = std::ceil(f);
                     spoken.frames = std::move(*frames);
+                }
             return spoken;
         } catch (const std::exception& e) {
             set_error(error, std::string("the voice's model failed: ") + e.what());
@@ -206,10 +254,8 @@ public:
 
 private:
     Ort::Session session_;
-    bool speaker_;
-    bool lengths_;
-    bool scales_;
-    bool durations_;
+    std::vector<InputInfo> inputs_;
+    std::string durations_output_; // "" without
 };
 
 std::optional<std::string> read_file(const std::filesystem::path& file)
@@ -260,29 +306,38 @@ std::unique_ptr<Model> open_model(const std::filesystem::path& file, std::string
         options.AddConfigEntry("session.inter_op.allow_spinning", "0");
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         Ort::Session session(*environment, model.data(), model.size(), options);
+        std::vector<InputInfo> inputs;
         bool input = false;
-        bool speaker = false;
-        bool lengths = false;
-        bool scales = false;
         Ort::AllocatorWithDefaultOptions allocator;
         for (std::size_t i = 0; i < session.GetInputCount(); ++i) {
             const auto name = session.GetInputNameAllocated(i, allocator);
-            const std::string_view n = name.get();
-            input = input || n == "input";
-            speaker = speaker || n == "sid";
-            lengths = lengths || n == "input_lengths";
-            scales = scales || n == "scales";
+            InputInfo info;
+            info.name = name.get();
+            const auto type = session.GetInputTypeInfo(i);
+            if (type.GetONNXType() == ONNX_TYPE_TENSOR) {
+                const auto tensor = type.GetTensorTypeAndShapeInfo();
+                info.type = tensor.GetElementType();
+                info.shape = tensor.GetShape();
+            }
+            input = input || info.name == "input";
+            inputs.push_back(std::move(info));
         }
         bool output = false;
-        bool frames = false;
+        std::string durations_output;
         for (std::size_t i = 0; i < session.GetOutputCount(); ++i) {
             const auto name = session.GetOutputNameAllocated(i, allocator);
-            output = output || std::string_view(name.get()) == "output";
-            frames = frames || std::string_view(name.get()) == duration_tensor;
+            const std::string_view n = name.get();
+            output = output || n == "output";
+            // The rounded-up durations patched in (Piper's export, and
+            // piper-plus's, which has them), else piper-plus's "durations".
+            if (durations && n == "durations")
+                durations_output = n;
+            else if (durations && n == duration_tensor && durations_output.empty())
+                durations_output = n;
         }
         if (!input || !output)
             return fail("not a Piper voice's model (no input or output): " + file.filename().string());
-        return std::make_unique<OrtModel>(std::move(session), speaker, lengths, scales, frames);
+        return std::make_unique<OrtModel>(std::move(session), std::move(inputs), std::move(durations_output));
     } catch (const std::exception& e) {
         return fail(std::string("the voice's model doesn't load: ") + e.what());
     }

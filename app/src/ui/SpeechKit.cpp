@@ -7,6 +7,7 @@
 
 #if PUN_SPEECH_RENDER
  #include <pun/platform/app_folders.hpp>
+ #include <pun/speech/japanese.hpp>
  #include <pun/speech/render_set.hpp>
  #include <pun/speech/speech.hpp>
 
@@ -51,11 +52,11 @@ std::string_view licence_mark(std::string_view licence_status) noexcept
 }
 
 ui::PickItem neural_voice_item(const std::string& id, const std::string& name, const std::string& language,
-                               const std::string& licence_status)
+                               const std::string& licence_status, const std::string& unavailable)
 {
     const std::string_view mark = licence_mark(licence_status);
     return {id, upper(name) + (mark.empty() ? std::string() : " " + std::string(mark)), "NEURAL " + upper(language),
-            language};
+            language, unavailable};
 }
 
 #if PUN_SPEECH_RENDER
@@ -87,10 +88,20 @@ bool has_models(const std::filesystem::path& folder)
 
 // NEURAL voices (issue #348, ADR 0412): the runtime from beside the program
 // (a macOS bundle: its Frameworks folder), the voices from the voices folder.
+// The OpenJTalk dictionary a VOICES JAPANESE pack unpacks beside its voices
+// (issue #396, ADR 0417), when it is there; else none.
+void use_japanese_dictionary(const std::filesystem::path& voices)
+{
+    const auto folder = voices / speech::japanese_dictionary_folder_name;
+    std::error_code e;
+    speech::set_japanese_dictionary(std::filesystem::is_directory(folder, e) ? utf8_of(folder) : std::string());
+}
+
 void find_neural_voices()
 {
     const auto folder = platform::app_folder(platform::AppFolder::voices);
     speech::set_neural_voice_folder(utf8_of(folder));
+    use_japanese_dictionary(folder);
     const std::string file = speech::neural_runtime_file();
     if (file.empty() || !has_models(folder)) {
         return;
@@ -124,7 +135,7 @@ std::vector<ui::PickItem> speech_voice_items()
     // installed (the runtime loaded then if it wasn't).
     find_neural_voices();
     for (const auto& v : speech::neural_voices()) {
-        list.push_back(neural_voice_item(v.id, v.name, v.language, v.licence_status));
+        list.push_back(neural_voice_item(v.id, v.name, v.language, v.licence_status, v.unavailable));
     }
     return list;
 }
@@ -154,6 +165,12 @@ std::vector<ui::VoiceCredit> neural_voice_credits()
     return ui::voice_credits(voices, packs);
 }
 
+platform::DataFolderUse speech_data_folder_use()
+{
+    return {[] { speech::set_japanese_dictionary(""); },
+            [] { use_japanese_dictionary(platform::app_folder(platform::AppFolder::voices)); }};
+}
+
 SpeechKit speech_kit()
 {
     SpeechKit kit;
@@ -176,6 +193,11 @@ std::vector<ui::PickItem> speech_voice_items()
 }
 
 std::vector<ui::VoiceCredit> neural_voice_credits()
+{
+    return {};
+}
+
+platform::DataFolderUse speech_data_folder_use()
 {
     return {};
 }

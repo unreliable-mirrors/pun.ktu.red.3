@@ -300,9 +300,28 @@ std::optional<VoiceConfig> read_config(std::string_view json, std::string* error
     c.dataset = string_at(*root, {"dataset"});
     if (const std::string v = string_at(*root, {"espeak", "voice"}); !v.empty())
         c.espeak_voice = v;
+    // The phonemes it reads (issue #396, ADR 0417): eSpeak NG's, OpenJTalk's
+    // (upstream Piper's Japanese voices) or piper-plus's, which speak
+    // Japanese here (its other languages are #398's).
     const std::string type = string_at(*root, {"phoneme_type"});
-    if (!type.empty() && type != "espeak")
+    if (type == "japanese") {
+        c.phonemes = Phonemes::japanese;
+        c.espeak_voice = "ja";
+    } else if (type == "multilingual" || type == "bilingual") {
+        c.phonemes = Phonemes::plus;
+        c.espeak_voice = "ja";
+        const Json* languages = root->find("language_id_map");
+        const Json* ja = languages != nullptr && languages->type == Json::Type::object ? languages->find("ja") : nullptr;
+        if (languages == nullptr && type == "bilingual") {
+            c.language_id = 0; // piper-plus's ja+en default
+        } else if (ja != nullptr && ja->type == Json::Type::number && whole(ja->number)) {
+            c.language_id = static_cast<std::int64_t>(ja->number);
+        } else {
+            return fail("the voice doesn't speak Japanese (no \"ja\" in its language_id_map)");
+        }
+    } else if (!type.empty() && type != "espeak") {
         return fail("the voice reads phonemes of another kind (" + type + "), not eSpeak NG's");
+    }
     c.noise_scale = number_at(*root, {"inference", "noise_scale"}, c.noise_scale);
     c.length_scale = number_at(*root, {"inference", "length_scale"}, c.length_scale);
     c.noise_w = number_at(*root, {"inference", "noise_w"}, c.noise_w);
@@ -390,6 +409,82 @@ std::size_t append_ids(const VoiceConfig& config, std::string_view phonemes, std
             }
         }
     return first;
+}
+
+JapaneseIds japanese_ids(const VoiceConfig& config, const japanese::Sentence& sentence)
+{
+    JapaneseIds out;
+    auto& ids = out.ids;
+    const auto ids_of = [&](std::string_view symbol) -> const std::vector<std::int64_t>* {
+        const auto points = decode_utf8(symbol);
+        if (!points || points->size() != 1)
+            return nullptr;
+        const auto found = config.phoneme_ids.find((*points)[0].value);
+        return found != config.phoneme_ids.end() ? &found->second : nullptr;
+    };
+    // Where each of the inventory's entries' ids begin (one more: the end).
+    std::vector<std::size_t> at;
+
+    if (config.phonemes == Phonemes::plus) {
+        static const std::vector<std::int64_t> nothing;
+        const auto or_nothing = [&](std::string_view symbol) -> const std::vector<std::int64_t>& {
+            const auto* list = ids_of(symbol);
+            return list != nullptr ? *list : nothing;
+        };
+        const auto& pad = or_nothing("_");
+        auto& prosody = out.prosody;
+        const auto add = [&](const std::vector<std::int64_t>& list, int a1, int a2, int a3) {
+            ids.insert(ids.end(), list.begin(), list.end());
+            for (std::size_t i = 0; i < list.size(); ++i)
+                prosody.insert(prosody.end(), {std::int64_t{a1}, std::int64_t{a2}, std::int64_t{a3}});
+        };
+        add(or_nothing("^"), 0, 0, 0);
+        add(pad, 0, 0, 0);
+        const std::size_t tokens = sentence.plus.size();
+        // The first token is ^ and the last $ (the wrapper, laid out here),
+        // or a question marker: a token like the others, then $, as
+        // piper-plus's training data has them (piper_plus_g2p's tokens,
+        // prepare_multilingual_dataset's _post_process_ids).
+        const bool wrapped_end = tokens > 0 && sentence.plus.back().token == "$";
+        const std::size_t body_end = tokens > 0 ? tokens - (wrapped_end ? 1 : 0) : 0;
+        at.assign(tokens + 1, ids.size());
+        for (std::size_t t = 1; t < body_end; ++t) {
+            at[t] = ids.size();
+            const japanese::PlusToken& token = sentence.plus[t];
+            if (const auto* list = ids_of(token.symbol); list != nullptr) {
+                add(*list, token.a1, token.a2, token.a3);
+                if (token.token != "_")
+                    add(pad, 0, 0, 0); // the pause is the pad itself
+            }
+        }
+        for (std::size_t t = std::max<std::size_t>(body_end, 1); t <= tokens; ++t)
+            at[t] = ids.size();
+        add(or_nothing("$"), 0, 0, 0);
+        for (std::size_t p = 0; p < sentence.phones.size(); ++p) {
+            const japanese::Span s = sentence.phones[p].plus;
+            if (s.end <= tokens && s.begin < s.end)
+                out.phones.emplace_back(at[s.begin], at[s.end]);
+            else
+                out.phones.emplace_back(0, 0);
+        }
+        return out;
+    }
+
+    // Upstream Piper: ^ _ (phoneme _)... $, a phoneme a code point.
+    begin_ids(config, ids);
+    at.assign(sentence.piper.size() + 1, 0);
+    for (std::size_t i = 0; i < sentence.piper.size(); ++i)
+        at[i] = append_ids(config, sentence.piper[i], ids);
+    at[sentence.piper.size()] = ids.size();
+    end_ids(config, ids);
+    for (const japanese::Phone& phone : sentence.phones) {
+        const japanese::Span s = phone.piper;
+        if (s.end <= sentence.piper.size() && s.begin < s.end)
+            out.phones.emplace_back(at[s.begin], at[s.end]);
+        else
+            out.phones.emplace_back(0, 0);
+    }
+    return out;
 }
 
 namespace {

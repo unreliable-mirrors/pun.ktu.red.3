@@ -6,6 +6,7 @@
 // onto it.
 
 #include "neural.hpp"
+#include "syllables.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +36,7 @@ std::string to_utf8(const std::filesystem::path& path)
 }
 
 constexpr std::string_view neural_prefix = "neural/";
+constexpr const char* needs_dictionary = "NEEDS JAPANESE DICTIONARY";
 
 std::optional<std::string> read_small_file(const std::filesystem::path& file)
 {
@@ -62,6 +64,17 @@ std::string title(std::string_view word) // "lessac" -> "Lessac", "_" a space
         start = c == ' ';
     }
     return out;
+}
+
+// A voice's name in its file's: Piper's "<lang>_<REGION>-<name>-<quality>"
+// gives <name> (piper-plus's voices say "piper" as their dataset, issue
+// #396); another, all of it.
+std::string name_in(const std::string& stem)
+{
+    const std::size_t first = stem.find('-');
+    const std::size_t last = stem.rfind('-');
+    const bool piper_style = first == 5 && last > first + 1 && stem[2] == '_';
+    return piper_style ? stem.substr(first + 1, last - first - 1) : stem;
 }
 
 // The licence status and id in `<model>.licence` beside a model (issue #392,
@@ -106,7 +119,7 @@ void add_model(const std::filesystem::path& model, std::vector<neural::Installed
     if (!config)
         return;
     const std::string stem = to_utf8(model.stem()); // en_US-lessac-medium
-    const std::string name = title(config->dataset.empty() ? stem : config->dataset);
+    const std::string name = title(config->dataset.empty() || config->dataset == "piper" ? name_in(stem) : config->dataset);
     // Its language as languages() has it: Piper's "en" (ljspeech, norman) is
     // eSpeak NG's "en-gb", as eSpeak NG gives Piper (issue #392).
     std::string language = language_id(config->espeak_voice);
@@ -142,12 +155,39 @@ std::mutex model_mutex;
 std::filesystem::path model_file;            // under model_mutex
 std::unique_ptr<neural::Model> model_loaded; // under model_mutex
 
+// The voice's model, opened when it isn't; model_mutex held. Null, with
+// `error`, when it fails.
+neural::Model* model_of(const neural::InstalledVoice& voice, std::string& error)
+{
+    if (model_loaded == nullptr || model_file != voice.model) {
+        model_loaded.reset();
+        model_loaded = neural::open_model(voice.model, &error);
+        if (model_loaded == nullptr)
+            return nullptr;
+        model_file = voice.model;
+    }
+    return model_loaded.get();
+}
+
 Result failure(Error error, std::string message)
 {
     Result result;
     result.error = error;
     result.message = std::move(message);
     return result;
+}
+
+// In order, apart, each with a vowel of at least a sample, in `length` samples.
+void tidy(std::vector<Syllable>& list, std::size_t length)
+{
+    std::size_t floor = 0;
+    for (Syllable& y : list) {
+        y.start = std::min(std::max(y.start, floor), length - 1);
+        y.end = std::clamp(y.end, y.start + 1, length);
+        y.vowel_start = std::clamp(y.vowel_start, y.start, y.end - 1);
+        y.vowel_end = std::clamp(y.vowel_end, y.vowel_start + 1, y.end);
+        floor = y.end;
+    }
 }
 
 // A run of words spoken by one call of the model: a sentence, or a part of a
@@ -324,8 +364,18 @@ std::vector<Voice> neural_voices()
         const std::lock_guard lock(folder_mutex);
         folder = voice_folder;
     }
-    for (auto& v : neural::find_voices(folder))
+    // A Japanese voice without the dictionary is listed, and says why it
+    // can't speak (issue #396, ADR 0417).
+    std::optional<bool> dictionary;
+    for (auto& v : neural::find_voices(folder)) {
+        if (v.config.phonemes != neural::Phonemes::espeak) {
+            if (!dictionary)
+                dictionary = japanese_available();
+            if (!*dictionary)
+                v.voice.unavailable = needs_dictionary;
+        }
         list.push_back(std::move(v.voice));
+    }
     return list;
 }
 
@@ -378,6 +428,280 @@ std::vector<InstalledVoice> find_voices(const std::filesystem::path& folder)
 
 } // namespace neural
 
+// ---- Japanese voices (issue #396, ADR 0417) ------------------------------------------
+
+namespace {
+
+// How loud a Japanese voice is made (RMS): as loud as the CLASSIC speech
+// the other NEURAL voices are matched to (about 0.093, in English and in
+// Japanese kana alike); never clipping.
+constexpr double japanese_level = 0.093;
+
+bool is_kana(char32_t c) noexcept
+{
+    return (c >= 0x3041 && c <= 0x309F) || (c >= 0x30A0 && c <= 0x30FF);
+}
+
+bool trimmed(char32_t c) noexcept // spaces and the punctuation around words
+{
+    constexpr std::u32string_view marks = U" \t\r\n　、。，．！？!?,.「」『』（）()\"'";
+    return marks.find(c) != std::u32string_view::npos;
+}
+
+// The sentence's words as Speech has them: where each is written. One not
+// written as read ("123", read as "１２３") gets the text between the words
+// around it, trimmed (a run of such: the first of them all of it).
+void add_words(std::string_view text, const japanese::Sentence& sentence, std::vector<Word>& out)
+{
+    constexpr std::size_t unknown = static_cast<std::size_t>(-1);
+    const std::size_t first = out.size();
+    for (const japanese::Word& w : sentence.words) {
+        Word word;
+        word.begin = w.bytes.empty() ? unknown : w.bytes.begin;
+        word.end = w.bytes.empty() ? unknown : w.bytes.end;
+        out.push_back(word);
+    }
+    for (std::size_t i = first; i < out.size();) {
+        if (out[i].begin != unknown) {
+            ++i;
+            continue;
+        }
+        std::size_t j = i;
+        while (j < out.size() && out[j].begin == unknown)
+            ++j;
+        std::size_t from = i > first ? out[i - 1].end : sentence.bytes.begin;
+        std::size_t to = j < out.size() ? out[j].begin : sentence.bytes.end;
+        to = std::clamp(to, from, text.size());
+        from = std::min(from, to);
+        if (const auto points = decode_utf8(text.substr(from, to - from))) {
+            std::size_t a = 0;
+            std::size_t b = points->size();
+            while (a < b && trimmed((*points)[a].value))
+                ++a;
+            while (b > a && trimmed((*points)[b - 1].value))
+                --b;
+            if (a < b) {
+                const std::size_t begin = from + (*points)[a].begin;
+                to = from + (*points)[b - 1].end;
+                from = begin;
+            } else {
+                to = from;
+            }
+        }
+        for (std::size_t k = i; k < j; ++k) {
+            out[k].begin = k == i ? from : to;
+            out[k].end = to;
+        }
+        i = j;
+    }
+    for (std::size_t i = first; i < out.size(); ++i)
+        out[i].text = std::string(text.substr(out[i].begin, out[i].end - out[i].begin));
+}
+
+// Each of a word's morae's part of its spelling: written in kana with a
+// character a mora's, split as the morae are (は read ワ still splits);
+// else the first has it all, the rest "".
+std::vector<std::string> spellings(const std::string& written, const std::vector<std::string>& morae)
+{
+    std::vector<std::string> out(morae.size());
+    if (out.empty())
+        return out;
+    const auto points = decode_utf8(written);
+    std::size_t needed = 0;
+    for (const std::string& kana : morae)
+        if (const auto p = decode_utf8(kana))
+            needed += p->size();
+    const bool all_kana = points && points->size() == needed &&
+                      std::ranges::all_of(*points, [](const CodePoint& c) { return is_kana(c.value); });
+    if (!all_kana) {
+        out[0] = written;
+        return out;
+    }
+    std::size_t at = 0;
+    for (std::size_t m = 0; m < morae.size(); ++m) {
+        const auto p = decode_utf8(morae[m]);
+        const std::size_t n = p ? p->size() : 0;
+        if (n > 0) {
+            const std::size_t begin = (*points)[at].begin;
+            const std::size_t end = (*points)[at + n - 1].end;
+            out[m] = written.substr(begin, end - begin);
+        }
+        at += n;
+    }
+    return out;
+}
+
+// Where a sentence's ids fall in its audio, in samples (one more than the
+// ids: the end): by the model's durations when they fit its audio...
+std::optional<std::vector<double>> by_durations(const neural::Spoken& spoken, std::size_t ids)
+{
+    if (spoken.frames.size() != ids || ids == 0)
+        return std::nullopt;
+    std::vector<double> at(ids + 1, 0.0);
+    for (std::size_t i = 0; i < ids; ++i)
+        at[i + 1] = at[i] + std::max(0.0f, spoken.frames[i]);
+    if (at.back() <= 0.0)
+        return std::nullopt;
+    // The decoder makes the same number of samples for each frame (256).
+    const double hop = static_cast<double>(spoken.audio.size()) / at.back();
+    if (hop < 64.0 || hop > 2048.0 || std::abs(hop - std::round(hop)) > 0.01)
+        return std::nullopt;
+    for (double& a : at)
+        a *= hop;
+    return at;
+}
+
+// ... else spread evenly over its sound.
+std::vector<double> spread(std::size_t ids, std::pair<std::size_t, std::size_t> sound)
+{
+    std::vector<double> at(ids + 1, static_cast<double>(sound.first));
+    for (std::size_t i = 0; i <= ids && ids > 0; ++i)
+        at[i] = static_cast<double>(sound.first) +
+                static_cast<double>(sound.second - sound.first) * static_cast<double>(i) / static_cast<double>(ids);
+    return at;
+}
+
+Result speak_japanese(const Request& request, const neural::InstalledVoice& voice, std::vector<Syllable>* aligned)
+{
+    const neural::VoiceConfig& config = voice.config;
+    if (request.text.size() > max_text_bytes)
+        return failure(Error::text_too_long, "the text is longer than " + std::to_string(max_text_bytes) + " bytes");
+    if (!decode_utf8(request.text))
+        return failure(Error::invalid_text, "the text isn't valid UTF-8");
+    if (!japanese_available())
+        return failure(Error::unknown_voice, "no voice \"" + request.voice + "\": it needs the Japanese dictionary");
+    const japanese::Result read = japanese::read(request.text);
+    if (!read)
+        return failure(Error::engine_failed, read.message);
+    Result result;
+    Speech& speech = result.speech;
+    speech.sample_rate = config.sample_rate;
+
+    const int words_per_minute = std::clamp(request.words_per_minute, min_words_per_minute, max_words_per_minute);
+    const auto length_scale =
+        static_cast<float>(config.length_scale * static_cast<double>(default_words_per_minute) / words_per_minute);
+    std::vector<float> audio;
+    std::vector<Syllable> evenly;
+
+    const std::lock_guard lock(model_mutex);
+    std::string error;
+    neural::Model* model = nullptr;
+    for (const japanese::Sentence& sentence : read.sentences) {
+        if (sentence.morae.empty())
+            continue;
+        if (model == nullptr) {
+            model = model_of(voice, error);
+            if (model == nullptr)
+                return failure(Error::engine_failed, error);
+        }
+        const neural::JapaneseIds ids = neural::japanese_ids(config, sentence);
+        neural::ModelInput input;
+        input.ids = ids.ids;
+        input.noise_scale = static_cast<float>(config.noise_scale);
+        input.length_scale = length_scale;
+        input.noise_w = static_cast<float>(config.noise_w);
+        input.speaker = voice.speaker;
+        input.language = config.language_id;
+        input.prosody = ids.prosody;
+        auto made = model->run(input, &error);
+        if (!made)
+            return failure(Error::engine_failed, error);
+        const std::size_t at = audio.size();
+        audio.insert(audio.end(), made->audio.begin(), made->audio.end());
+        const std::vector<double> even = spread(ids.ids.size(), sounding(made->audio, config.sample_rate));
+        const auto timed = by_durations(*made, ids.ids.size());
+        const std::vector<double>& times = timed ? *timed : even;
+
+        const std::size_t first_word = speech.words.size();
+        add_words(request.text, sentence, speech.words);
+        if (speech.words.size() == first_word) { // morae without words: never so far
+            Word all;
+            all.begin = sentence.bytes.begin;
+            all.end = sentence.bytes.end;
+            all.text = request.text.substr(all.begin, all.end - all.begin);
+            speech.words.push_back(std::move(all));
+        }
+        // Each word's morae's spelling.
+        std::vector<std::string> texts(sentence.morae.size());
+        for (std::size_t w = first_word; w < speech.words.size(); ++w) {
+            std::vector<std::size_t> morae;
+            std::vector<std::string> kana;
+            for (std::size_t k = 0; k < sentence.morae.size(); ++k)
+                if (sentence.morae[k].word == w - first_word) {
+                    morae.push_back(k);
+                    kana.push_back(sentence.morae[k].kana);
+                }
+            const auto parts = spellings(speech.words[w].text, kana);
+            for (std::size_t i = 0; i < morae.size(); ++i)
+                texts[morae[i]] = parts[i];
+        }
+        // A mora a syllable: from its first phone's ids to its last's, the
+        // vowel (or N, or the held cl) its last phone's.
+        for (std::size_t k = 0; k < sentence.morae.size(); ++k) {
+            const japanese::Mora& m = sentence.morae[k];
+            std::optional<std::pair<std::size_t, std::size_t>> first;
+            std::optional<std::pair<std::size_t, std::size_t>> last;
+            for (std::size_t p = m.phones.begin; p < m.phones.end && p < ids.phones.size(); ++p)
+                if (ids.phones[p].second > ids.phones[p].first) {
+                    if (!first)
+                        first = ids.phones[p];
+                    last = ids.phones[p];
+                }
+            if (!first)
+                continue; // no ids for it: the voice can't say it
+            Syllable y;
+            y.text = texts[k];
+            for (std::size_t i = m.piper.begin; i < m.piper.end && i < sentence.piper.size(); ++i)
+                y.phonemes += sentence.piper[i];
+            const std::size_t word = m.word != japanese::none ? first_word + m.word : first_word;
+            y.word = std::min(word, speech.words.size() - 1);
+            y.stressed = m.nucleus;
+            const auto mark = [&](const std::vector<double>& t, Syllable& s) {
+                const auto sample = [&](std::size_t id) { return at + static_cast<std::size_t>(std::lround(t[id])); };
+                s.start = sample(first->first);
+                s.end = sample(last->second);
+                s.vowel_start = sample(last->first);
+                s.vowel_end = s.end;
+            };
+            if (aligned != nullptr) {
+                Syllable z = y;
+                mark(even, z);
+                evenly.push_back(std::move(z));
+            }
+            mark(times, y);
+            speech.syllables.push_back(std::move(y));
+        }
+    }
+    if (audio.empty() || speech.syllables.empty()) {
+        speech.words.clear();
+        speech.syllables.clear();
+        speech.audio.clear();
+        if (aligned != nullptr)
+            aligned->clear();
+        return result; // nothing to say
+    }
+
+    const double level = rms(audio);
+    double gain = level > 0.0 ? japanese_level / level : 1.0;
+    float peak = 0.0f;
+    for (float x : audio)
+        peak = std::max(peak, std::abs(x));
+    if (peak > 0.0f)
+        gain = std::min(gain, 0.95 / peak);
+    for (float& x : audio)
+        x = static_cast<float>(x * gain);
+
+    tidy(speech.syllables, audio.size());
+    if (aligned != nullptr) {
+        tidy(evenly, audio.size());
+        *aligned = std::move(evenly);
+    }
+    speech.audio = std::move(audio);
+    return result;
+}
+
+} // namespace
+
 Result speak_neural(const Request& request, std::vector<Syllable>* aligned)
 {
     std::filesystem::path folder;
@@ -392,6 +716,8 @@ Result speak_neural(const Request& request, std::vector<Syllable>* aligned)
     if (voice == voices.end())
         return failure(Error::unknown_voice, "no voice \"" + request.voice + "\": it isn't installed");
     const neural::VoiceConfig& config = voice->config;
+    if (config.phonemes != neural::Phonemes::espeak)
+        return speak_japanese(request, *voice, aligned);
 
     // The CLASSIC speech of the voice's language: the words, the syllables
     // and their times, and the phonemes.
@@ -424,18 +750,19 @@ Result speak_neural(const Request& request, std::vector<Syllable>* aligned)
     std::size_t previous_end_from = 0; // the last chunk's sound's end, in each audio
     std::size_t previous_end_to = 0;
     const std::lock_guard lock(model_mutex);
-    if (model_loaded == nullptr || model_file != voice->model) {
-        model_loaded.reset();
-        std::string error;
-        model_loaded = neural::open_model(voice->model, &error);
-        if (model_loaded == nullptr)
-            return failure(Error::engine_failed, error);
-        model_file = voice->model;
-    }
+    std::string load_error;
+    neural::Model* model = model_of(*voice, load_error);
+    if (model == nullptr)
+        return failure(Error::engine_failed, load_error);
     for (const Chunk& chunk : chunks_of(request, from, phonemes, config)) {
         std::string error;
-        auto made = model_loaded->run(chunk.ids, static_cast<float>(config.noise_scale), length_scale,
-                                      static_cast<float>(config.noise_w), voice->speaker, &error);
+        neural::ModelInput input;
+        input.ids = chunk.ids;
+        input.noise_scale = static_cast<float>(config.noise_scale);
+        input.length_scale = length_scale;
+        input.noise_w = static_cast<float>(config.noise_w);
+        input.speaker = voice->speaker;
+        auto made = model->run(input, &error);
         if (!made)
             return failure(Error::engine_failed, error);
         const auto [begin, end] = sounding(made->audio, to_rate);
@@ -522,20 +849,9 @@ Result speak_neural(const Request& request, std::vector<Syllable>* aligned)
         x = static_cast<float>(x * gain);
 
     // In order, apart, each with a vowel of at least a sample.
-    const auto tidy = [&](std::vector<Syllable>& list) {
-        const std::size_t length = audio.size();
-        std::size_t floor = 0;
-        for (Syllable& y : list) {
-            y.start = std::min(std::max(y.start, floor), length - 1);
-            y.end = std::clamp(y.end, y.start + 1, length);
-            y.vowel_start = std::clamp(y.vowel_start, y.start, y.end - 1);
-            y.vowel_end = std::clamp(y.vowel_end, y.vowel_start + 1, y.end);
-            floor = y.end;
-        }
-    };
-    tidy(syllables);
+    tidy(syllables, audio.size());
     if (aligned != nullptr)
-        tidy(*aligned);
+        tidy(*aligned, audio.size());
     result.speech.audio = std::move(audio);
     result.speech.words = from.words;
     result.speech.syllables = std::move(syllables);

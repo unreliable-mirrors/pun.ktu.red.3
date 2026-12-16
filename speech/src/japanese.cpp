@@ -506,7 +506,11 @@ bool read_sentence(OpenJTalk* jtalk, const std::string& text, std::size_t offset
         out.plus.push_back(std::move(t));
     }
 
-    // Each mora's spans in both, and the kana.
+    // Each phone's and each mora's spans in both, and the kana.
+    for (std::size_t i = 0; i < out.phones.size(); ++i) {
+        out.phones[i].piper = piper_of[i];
+        out.phones[i].plus = plus_of[i];
+    }
     for (japanese::Mora& m : out.morae) {
         m.piper = {piper_of[m.phones.begin].begin, piper_of[m.phones.end - 1].end};
         m.plus = {plus_of[m.phones.begin].begin, plus_of[m.phones.end - 1].end};

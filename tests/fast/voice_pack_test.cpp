@@ -229,7 +229,21 @@ TEST_CASE("voice pack: a model reads as ONNX to its end, a config as a Piper voi
           "NO ^ _ $ IN THE PHONEME ID MAP");
     CHECK(VoicePack::config_problem(
               R"({"audio": {"sample_rate": 22050}, "phoneme_type": "text", "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})") ==
-          "NOT ESPEAK'S PHONEMES");
+          "PHONEMES OF ANOTHER KIND");
+    // Issue #396: Japanese voices, upstream Piper's and piper-plus's.
+    CHECK(VoicePack::config_problem(
+              R"({"audio": {"sample_rate": 22050}, "phoneme_type": "japanese", "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})")
+              .empty());
+    CHECK(VoicePack::config_problem(
+              R"({"audio": {"sample_rate": 22050}, "phoneme_type": "multilingual", "language_id_map": {"ja": 0, "en": 1},
+                  "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})")
+              .empty());
+    CHECK(VoicePack::config_problem(
+              R"({"audio": {"sample_rate": 22050}, "phoneme_type": "multilingual", "language_id_map": {"en": 0},
+                  "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})") == "NO JAPANESE IN ITS LANGUAGES");
+    CHECK(VoicePack::config_problem(
+              R"({"audio": {"sample_rate": 22050}, "phoneme_type": "multilingual", "phoneme_id_map": {"_": [0], "^": [1], "$": [2]}})") ==
+          "NO JAPANESE IN ITS LANGUAGES");
 }
 
 TEST_CASE("voice pack: written, read and checked; an instruments pack it isn't", "[voice_pack]")
@@ -644,6 +658,55 @@ TEST_CASE("voice pack: a data folder installed beside the voices, replaced and r
     // Nothing else beside them: no .tmp, no .old.
     std::vector<fs::path> entries(fs::directory_iterator(voices), fs::directory_iterator{});
     CHECK(entries.size() == 2);
+}
+
+TEST_CASE("voice pack: a data folder in use is let go of while it is replaced, and taken again", "[voice_pack]")
+{
+    // Issue #396: MeCab keeps the dictionary's files open, and Windows can't
+    // move a folder whose files are open. Here a file held open stands in for it.
+    const TempDir t;
+    const fs::path voices = t / "voices";
+    const fs::path v1 = t / "v1.punk3pack";
+    const fs::path v2 = t / "v2.punk3pack";
+    make_data_pack(v1, t / "src1", "1.0.0", {{"sys.dic", "dictionary 1"}});
+    make_data_pack(v2, t / "src2", "1.1.0", {{"sys.dic", "dictionary 2"}});
+    REQUIRE(pun::platform::install_voice_pack(v1, voices).ok); // nothing in use: no hooks needed
+    const fs::path dic = voices / "openjtalk-dic";
+
+    auto held = std::make_unique<std::ifstream>(dic / "sys.dic", std::ios::binary);
+    REQUIRE(held->is_open());
+    std::vector<std::string> calls;
+    pun::platform::DataFolderUse use;
+    use.let_go = [&] {
+        calls.emplace_back("let go");
+        held.reset();
+    };
+    use.take_again = [&] {
+        calls.emplace_back("take again: " + read_file(dic / "sys.dic"));
+        held = std::make_unique<std::ifstream>(dic / "sys.dic", std::ios::binary);
+    };
+#ifdef _WIN32
+    // Without letting go: the folder can't be replaced, and stays as it was.
+    const auto refused = pun::platform::install_voice_pack(v2, voices);
+    CHECK_FALSE(refused.ok);
+    CHECK(refused.reason == "CAN'T WRITE THE FILE");
+    CHECK(read_file(dic / "sys.dic") == "dictionary 1");
+#endif
+    const auto r = pun::platform::install_voice_pack(v2, voices, {}, use);
+    CHECK(r.ok);
+    CHECK(calls == std::vector<std::string>{"let go", "take again: dictionary 2"});
+    CHECK(held != nullptr);
+    held.reset();
+
+    // A refused install (an older version) lets go of nothing, and a pack
+    // without data calls neither.
+    calls.clear();
+    CHECK_FALSE(pun::platform::install_voice_pack(v1, voices, {}, use).ok);
+    CHECK(calls.empty());
+    const fs::path plain = t / "plain.punk3pack";
+    make_pack(plain, t / "src3", info_of({"en_US-a-medium"}));
+    CHECK(pun::platform::install_voice_pack(plain, voices, {}, use).ok);
+    CHECK(calls.empty());
 }
 
 TEST_CASE("voice pack: a data folder without its files is refused", "[voice_pack]")
