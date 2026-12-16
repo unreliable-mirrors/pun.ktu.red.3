@@ -551,7 +551,9 @@ ShapePlace shape_place(ShapeCtl ctl)
         });
     };
     const auto& spec = shape_ctl_spec(ctl);
-    if (only({"SPEECH"})) {
+    // Issue #413: SPEECH's not on the panel yet (issue #421) are SPEECH's still.
+    const bool unplaced_speech = sounds.empty() && spec.name.starts_with("speech_");
+    if (only({"SPEECH"}) || unplaced_speech) {
         p.path = {"SPEECH"};
         p.zone = ShapePlace::Zone::speech;
     } else if (only({"OSC", "SPEECH"})) {

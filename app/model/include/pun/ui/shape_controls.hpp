@@ -201,6 +201,15 @@ enum class ShapeCtl : std::uint8_t {
     speech_shift,   // tile: ROBOT, -12..+12 semitones
     speech_blend,   // tile: ROBOT, 0-100%
     speech_words,   // choice SYLLABLES / PHRASE
+    // Issue #413 (ADR 0433): TUNE's pitch movement, per sound. In the model
+    // (values, MIDI learn, mapping, the controls list) but not yet on the
+    // panel: shape_ctl_in_view() is false for them until the SPEECH panel's
+    // layout places them (issue #421).
+    speech_vibrato,   // tile: 0-100 cents
+    speech_vib_rate,  // tile: 3-8 Hz
+    speech_vib_delay, // tile: 0-1000 ms
+    speech_drift,     // tile: 0-20 cents
+    speech_scoop,     // tile: 0-300 ms
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);

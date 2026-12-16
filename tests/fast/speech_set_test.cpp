@@ -242,3 +242,42 @@ TEST_CASE("speech set: a saved sound and a kept clip carry it", "[speech][set]")
     other.text = "x";
     CHECK(pun::platform::clip_contents_hash(other) != pun::platform::clip_contents_hash(clip));
 }
+
+TEST_CASE("speech set: the pitch movement round-trips; a set saved without it has none", "[speech][set]")
+{
+    // Issue #413 (ADR 0433): VIBRATO, VIB RATE, VIB DELAY, DRIFT, SCOOP.
+    SetState s = speech_set();
+    SpeechControls& c = s.tracks[0].a.speech_controls;
+    c.vibrato = 35.0;
+    c.vib_rate = 6.25;
+    c.vib_delay_ms = 400.0;
+    c.drift = 4.0;
+    c.scoop_ms = 50.0;
+    const std::string json = SetFile::to_json(s);
+    const auto read = SetFile::from_json(json);
+    REQUIRE(read.state);
+    CHECK(read.state->tracks[0].a.speech_controls == c);
+    CHECK(read.state->tracks[1].b.speech_controls == s.tracks[1].b.speech_controls);
+
+    // Without the fields: the amounts 0 (the sound as it was saved), RATE and
+    // DELAY their defaults.
+    std::string old = json;
+    for (const char* name : {"\"vibrato\"", "\"vib_rate\"", "\"vib_delay_ms\"", "\"drift\"", "\"scoop_ms\""}) {
+        const std::string key(name);
+        int removed = 0;
+        for (auto at = old.find(key); at != std::string::npos; at = old.find(key)) {
+            old.replace(at, key.size(), "\"unknown\"");
+            ++removed;
+        }
+        CHECK(removed == 2);
+    }
+    const auto before = SetFile::from_json(old);
+    REQUIRE(before.state);
+    const SpeechControls& b = before.state->tracks[0].a.speech_controls;
+    CHECK(b.vibrato == 0.0);
+    CHECK(b.vib_rate == SpeechControls::default_vib_rate);
+    CHECK(b.vib_delay_ms == SpeechControls::default_vib_delay_ms);
+    CHECK(b.drift == 0.0);
+    CHECK(b.scoop_ms == 0.0);
+    CHECK(b.correct_ms == 120.0);
+}

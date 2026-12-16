@@ -25,6 +25,7 @@
 using namespace pun::ui;
 using pun::engine::SamplerZone;
 using pun::engine::SoundSlot;
+using pun::engine::SpeechControls;
 using pun::engine::SpeechMode;
 using pun::engine::SpeechRequest;
 using pun::engine::SpeechSettings;
@@ -636,4 +637,36 @@ TEST_CASE("speech panel: a track's SPEECH in the model: made, edited, rendered o
     CHECK(reopen(zone) == 0);
     zone.speech = SpeechSound::make(zone.speech->settings());
     CHECK(reopen(zone) == 1);
+}
+
+TEST_CASE("speech panel: the pitch movement is in the model, mappable, not on the panel yet", "[speech][shape]")
+{
+    // Issue #413: VIBRATO, VIB RATE, VIB DELAY, DRIFT, SCOOP; placed by issue #421.
+    ShapeCtlContext c;
+    const auto z = speech_zone(SpeechMode::tune, false);
+    CHECK(set_shape_value(z, ShapeCtl::speech_vibrato, 35.0f, c).speech_controls.vibrato == 35.0);
+    CHECK(set_shape_value(z, ShapeCtl::speech_vibrato, 500.0f, c).speech_controls.vibrato == SpeechControls::max_vibrato);
+    CHECK(set_shape_value(z, ShapeCtl::speech_vib_rate, 6.5f, c).speech_controls.vib_rate == 6.5);
+    CHECK(set_shape_value(z, ShapeCtl::speech_vib_rate, 1.0f, c).speech_controls.vib_rate == SpeechControls::min_vib_rate);
+    CHECK(set_shape_value(z, ShapeCtl::speech_vib_delay, 400.0f, c).speech_controls.vib_delay_ms == 400.0);
+    CHECK(set_shape_value(z, ShapeCtl::speech_drift, 30.0f, c).speech_controls.drift == SpeechControls::max_drift);
+    CHECK(set_shape_value(z, ShapeCtl::speech_scoop, 50.0f, c).speech_controls.scoop_ms == 50.0);
+    // Not SPEECH: nothing.
+    CHECK(set_shape_value(SamplerZone{}, ShapeCtl::speech_vibrato, 35.0f, c).speech_controls.vibrato == 0.0);
+    // Read back, dimmed in ROBOT; the defaults; MIDI learn's names.
+    auto moved = set_shape_value(z, ShapeCtl::speech_scoop, 80.0f, c);
+    const auto s = states_of(moved);
+    CHECK(s[idx(ShapeCtl::speech_scoop)].value == 80.0f);
+    CHECK(s[idx(ShapeCtl::speech_vib_rate)].value == 5.5f);
+    CHECK(s[idx(ShapeCtl::speech_vib_delay)].value == 250.0f);
+    CHECK_FALSE(s[idx(ShapeCtl::speech_vibrato)].dim);
+    CHECK(states_of(speech_zone(SpeechMode::robot, false))[idx(ShapeCtl::speech_vibrato)].dim);
+    CHECK(shape_ctl_value_spec(ShapeCtl::speech_vibrato).def == 0.0f);
+    CHECK(shape_ctl_value_spec(ShapeCtl::speech_vib_rate).def == 5.5f);
+    CHECK(shape_action_name(ShapeCtl::speech_vibrato) == "shape_speech_vibrato");
+    CHECK(shape_action_name(ShapeCtl::speech_scoop) == "shape_speech_scoop");
+    for (const auto ctl : {ShapeCtl::speech_vibrato, ShapeCtl::speech_vib_rate, ShapeCtl::speech_vib_delay,
+                           ShapeCtl::speech_drift, ShapeCtl::speech_scoop}) {
+        CHECK_FALSE(shape_ctl_in_view(ctl, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
+    }
 }

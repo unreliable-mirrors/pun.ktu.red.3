@@ -92,6 +92,27 @@ struct SpeechControls {
     double shift = 0.0;
     double blend = 0.0;
 
+    // Pitch movement, TUNE (issue #413, ADR 0433; speech_movement.hpp).
+    // VIBRATO: its depth, +/- cents; VIB RATE: Hz; VIB DELAY: ms into a note
+    // before it fades in (over vib_fade_ms); DRIFT: a slow wander, at most
+    // +/- this many cents; SCOOP: ms over which each note slides in from the
+    // previous note's pitch on the track. 0 amounts: not there (the sound of
+    // before; a set saved without them reads 0). ROBOT doesn't use them.
+    static constexpr double max_vibrato = 100.0;
+    static constexpr double min_vib_rate = 3.0;
+    static constexpr double max_vib_rate = 8.0;
+    static constexpr double default_vib_rate = 5.5;
+    static constexpr double max_vib_delay_ms = 1000.0;
+    static constexpr double default_vib_delay_ms = 250.0;
+    static constexpr double vib_fade_ms = 300.0;
+    static constexpr double max_drift = 20.0;
+    static constexpr double max_scoop_ms = 300.0;
+    double vibrato = 0.0;
+    double vib_rate = default_vib_rate;
+    double vib_delay_ms = default_vib_delay_ms;
+    double drift = 0.0;
+    double scoop_ms = 0.0;
+
     friend bool operator==(const SpeechControls&, const SpeechControls&) = default;
 };
 void clamp_speech_controls(SpeechControls& c) noexcept;

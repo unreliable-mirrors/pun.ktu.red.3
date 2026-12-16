@@ -95,6 +95,7 @@ void VoicePool::reset_zone(Zone& z) noexcept
     z.base_osc[0] = z.base_osc[1] = 0.0;
     z.correct_ms[0] = z.correct_ms[1] = 0.0; // issue #351
     z.correct[0] = z.correct[1] = 1.0;
+    z.last_sung[0] = z.last_sung[1] = std::numeric_limits<double>::quiet_NaN(); // issue #413
     z.fm_settings = FmSettings{};
     z.fm_targets = fm_targets(z.fm_settings, sample_rate_);
     z.pitch_env_settings = PitchEnvSettings{}; // issue #333
@@ -897,6 +898,12 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         start_pitch_env(v, z, now);
         if (v.tuned) {
             grains_of(v) = SpeechGrains{}; // fm_scale: with the note sung (render_tuned)
+            // Issue #413: SCOOP from the last note started here (a GLIDE's
+            // slide takes its place); the first a little from below.
+            double& last = zones_[zi].last_sung[layer];
+            const double from = v.glide_len > 0 ? 0.0 : std::isnan(last) ? SpeechMovement::first_scoop : last - v.shift;
+            last = v.shift;
+            grains_of(v).movement.start(osc_seed(zi, layer, key, now), from, z.speech[layer]);
         } else { // issue #352: its vocoder, and the saw
             vocoder_of(v) = Vocoder{};
             v.fm_scale = 1.0 / (2.0 * std::numbers::pi);
@@ -3360,7 +3367,10 @@ std::uint32_t VoicePool::render_tuned(Voice& v, float* left, float* right, std::
         if (const std::int64_t played = v.frames_played + i; played % SpeechGrains::control_frames == 0) {
             const Zone& z = zones_[v.zone];
             const double note = 60.0 + v.shift + glide_offset(v, played) + z.osc_semitones[v.layer];
-            v.speech.sing(grains, note, v.vari, z.correct[v.layer], sample_rate_);
+            // Issue #413: VIBRATO, DRIFT and SCOOP move the note sung.
+            const double moved =
+                grains.movement.next(z.speech[v.layer], played, SpeechGrains::control_frames, sample_rate_);
+            v.speech.sing(grains, note + moved, v.vari, z.correct[v.layer], sample_rate_);
             v.fm_scale = v.sample->sample_rate() / (osc_frequency(note) * v.vari * 2.0 * std::numbers::pi);
         }
         const float env = v.speech.done() ? 0.0f : v.envelope.next();
@@ -3370,7 +3380,8 @@ std::uint32_t VoicePool::render_tuned(Voice& v, float* left, float* right, std::
             return i;
         }
         const double offset = fm != nullptr ? static_cast<double>(fm[i]) * v.fm_scale : 0.0;
-        const float s = v.speech.next_tuned(sinc_, grains, v.unit_rate, offset) * (env * v.velocity * next_mix(v));
+        const float s = v.speech.next_tuned(sinc_, grains, v.unit_rate, offset) *
+                        (env * v.velocity * next_mix(v) * grains.movement.gain());
         left[i] += s;
         right[i] += s;
     }

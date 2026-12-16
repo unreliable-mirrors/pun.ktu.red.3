@@ -157,6 +157,7 @@ constexpr Word parts[] = {
     {"speech", "SPEECH"}, {"voice", "VOICE"}, {"language", "LANGUAGE"}, {"carrier", "CARRIER"}, // issue #353: SPEECH
     {"get", "GET"}, {"voices", "VOICES"}, // issue #394: GET VOICES...
     {"correct", "CORRECT"}, {"bands", "BANDS"}, {"blend", "BLEND"}, {"words", "WORDS"}, {"text", "TEXT"},
+    {"vibrato", "VIBRATO"}, {"vib", "VIB"}, {"drift", "DRIFT"}, {"scoop", "SCOOP"}, // issue #413
     {"move", "MOVE"}, // issue #230: TRACK FX MOVE LEFT / RIGHT / UNDO
     {"duplicate", "DUPLICATE"}, // issue #233: TRACK DUPLICATE
     {"copy", "COPY"}, {"paste", "PASTE"}, // issue #231: TRACK FX COPY / PASTE

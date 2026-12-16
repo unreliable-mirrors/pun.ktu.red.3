@@ -44,6 +44,7 @@
 
 #include <pun/engine/oscillator.hpp>
 #include <pun/engine/resampler.hpp>
+#include <pun/engine/speech_movement.hpp>
 #include <pun/engine/speech_sound.hpp>
 
 #include <algorithm>
@@ -52,10 +53,11 @@
 
 namespace pun::engine {
 
-// One note's grains (TUNE, see above), and its CORRECT.
+// One note's grains (TUNE, see above), its CORRECT and its pitch movement.
 class SpeechGrains {
 public:
     static constexpr std::uint32_t control_frames = 16; // the pitch is worked out this often
+    SpeechMovement movement; // issue #413: VIBRATO, DRIFT, SCOOP
 
 private:
     friend class SpeechReader;

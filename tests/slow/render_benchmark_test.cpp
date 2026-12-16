@@ -78,7 +78,8 @@
 // ROBOT (a saw and the vocoder per voice, BLEND half, so that the plain
 // speech is read too). Both: cache with every voice a syllable of a
 // SPEECH sound (ADR 0374), its vowel held, instead of the sample: no cache,
-// moved reads, the hold's crossfades. Gated.
+// moved reads, the hold's crossfades; TUNE with VIBRATO, DRIFT and SCOOP on
+// (issue #413). Gated.
 // FM rows (issue #170; "fm"): cache with FM on every voice (ADR 0192: RATIO
 // 2, AMOUNT 2, FEEDBACK 0.3, the default FM envelope): the operator per voice
 // and the moved reads. Gated.
@@ -616,6 +617,12 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
         s->zone.speech = samples.speech(row.tune);
         s->zone.speech_controls.blend = 0.5; // ROBOT (issue #352)
         s->zone.osc.oct = row.tune ? 2 : 0; // TUNE: notes 52-83, the range that is sung
+        if (row.tune) { // issue #413: the pitch movement, all of it, from the start
+            s->zone.speech_controls.vibrato = 35.0;
+            s->zone.speech_controls.vib_delay_ms = 0.0;
+            s->zone.speech_controls.drift = 5.0;
+            s->zone.speech_controls.scoop_ms = 50.0;
+        }
     }
     if (row.fm) { // issue #170: FM on every voice, the default FM envelope (S 0.3)
         s->zone.fm.ratio = 2.0;

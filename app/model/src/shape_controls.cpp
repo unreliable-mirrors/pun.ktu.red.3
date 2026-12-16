@@ -163,7 +163,19 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::speech_shift, CtlKind::tile, CtlSection::root, 44, "Shift", "speech_shift"},
     {ShapeCtl::speech_blend, CtlKind::tile, CtlSection::root, 70, "Blend", "speech_blend"},
     {ShapeCtl::speech_words, CtlKind::choice, CtlSection::play, 104, "Words", "speech_words"},
+    // Issue #413: TUNE's pitch movement, not placed yet (issue #421): in the
+    // readouts' place, hidden (shape_ctl_in_view).
+    {ShapeCtl::speech_vibrato, CtlKind::tile, CtlSection::time, 64, "Vibrato", "speech_vibrato"},
+    {ShapeCtl::speech_vib_rate, CtlKind::tile, CtlSection::time, 64, "Vib Rate", "speech_vib_rate"},
+    {ShapeCtl::speech_vib_delay, CtlKind::tile, CtlSection::time, 64, "Vib Delay", "speech_vib_delay"},
+    {ShapeCtl::speech_drift, CtlKind::tile, CtlSection::time, 64, "Drift", "speech_drift"},
+    {ShapeCtl::speech_scoop, CtlKind::tile, CtlSection::time, 64, "Scoop", "speech_scoop"},
 }};
+
+// Issue #413: TUNE's pitch movement.
+constexpr ShapeCtl speech_movement_ctls[] = {ShapeCtl::speech_vibrato, ShapeCtl::speech_vib_rate,
+                                             ShapeCtl::speech_vib_delay, ShapeCtl::speech_drift,
+                                             ShapeCtl::speech_scoop};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
 {
@@ -349,6 +361,12 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::speech_shift: return ShapeCtl::root_up;
     case ShapeCtl::speech_blend: return ShapeCtl::set_root;
     case ShapeCtl::speech_words: return ShapeCtl::loop_on;
+    // Issue #413: not placed yet (issue #421); hidden in the readouts' place.
+    case ShapeCtl::speech_vibrato:
+    case ShapeCtl::speech_vib_rate:
+    case ShapeCtl::speech_vib_delay:
+    case ShapeCtl::speech_drift:
+    case ShapeCtl::speech_scoop: return ShapeCtl::time_readout;
     // Issue #358: the PITCH view's two, in the first two.
     case ShapeCtl::pitch_env: return ShapeCtl::attack;
     case ShapeCtl::pitch_decay: return ShapeCtl::decay;
@@ -404,6 +422,12 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::speech_shift:
     case ShapeCtl::speech_blend:
     case ShapeCtl::speech_words: return sound.speech;
+    // Issue #413: off the panel until its layout places them (issue #421).
+    case ShapeCtl::speech_vibrato:
+    case ShapeCtl::speech_vib_rate:
+    case ShapeCtl::speech_vib_delay:
+    case ShapeCtl::speech_drift:
+    case ShapeCtl::speech_scoop: return false;
     case ShapeCtl::a_oct:
     case ShapeCtl::a_cents:
         if (sound.speech) {
@@ -724,6 +748,22 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
         return {-static_cast<float>(SpeechControls::max_shift), static_cast<float>(SpeechControls::max_shift), 0.0f, 0,
                 Curve::linear, "", true};
     case ShapeCtl::speech_blend: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
+    // Issue #413: TUNE's pitch movement; the defaults a new sound's.
+    case ShapeCtl::speech_vibrato:
+        return {0.0f, static_cast<float>(SpeechControls::max_vibrato), static_cast<float>(SpeechControls{}.vibrato), 0,
+                Curve::linear, " CT"};
+    case ShapeCtl::speech_vib_rate:
+        return {static_cast<float>(SpeechControls::min_vib_rate), static_cast<float>(SpeechControls::max_vib_rate),
+                static_cast<float>(SpeechControls::default_vib_rate), 1, Curve::linear, "HZ"};
+    case ShapeCtl::speech_vib_delay:
+        return {0.0f, static_cast<float>(SpeechControls::max_vib_delay_ms),
+                static_cast<float>(SpeechControls::default_vib_delay_ms), 0, Curve::linear, "MS"};
+    case ShapeCtl::speech_drift:
+        return {0.0f, static_cast<float>(SpeechControls::max_drift), static_cast<float>(SpeechControls{}.drift), 0,
+                Curve::linear, " CT"};
+    case ShapeCtl::speech_scoop:
+        return {0.0f, static_cast<float>(SpeechControls::max_scoop_ms), static_cast<float>(SpeechControls{}.scoop_ms), 0,
+                Curve::linear, "MS"};
     case ShapeCtl::filter_vel:
     case ShapeCtl::fm_vel: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
     // Issue #171 (ADR 0192): the FM row. RATIO's readout is
@@ -1391,6 +1431,15 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         for (const auto c : {ShapeCtl::speech_bands, ShapeCtl::speech_shift, ShapeCtl::speech_blend}) {
             set(c).dim = !robot;
         }
+        // Issue #413: TUNE's pitch movement (dimmed in ROBOT, which doesn't use it).
+        set(ShapeCtl::speech_vibrato).value = static_cast<float>(sc.vibrato);
+        set(ShapeCtl::speech_vib_rate).value = static_cast<float>(sc.vib_rate);
+        set(ShapeCtl::speech_vib_delay).value = static_cast<float>(sc.vib_delay_ms);
+        set(ShapeCtl::speech_drift).value = static_cast<float>(sc.drift);
+        set(ShapeCtl::speech_scoop).value = static_cast<float>(sc.scoop_ms);
+        for (const auto c : speech_movement_ctls) {
+            set(c).dim = robot;
+        }
         if (speech != nullptr) {
             const auto& s = speech->settings();
             set(ShapeCtl::speech_mode).index = static_cast<int>(s.mode);
@@ -1398,6 +1447,9 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
             set(ShapeCtl::speech_rate).value =
                 static_cast<float>(context.speech_rate > 0 ? context.speech_rate : s.words_per_minute);
         } else {
+            for (const auto c : speech_movement_ctls) {
+                set(c).reason = "NOT SPEECH";
+            }
             for (const auto c : {ShapeCtl::speech_mode, ShapeCtl::speech_rate, ShapeCtl::speech_correct,
                                  ShapeCtl::speech_bands, ShapeCtl::speech_shift, ShapeCtl::speech_blend,
                                  ShapeCtl::speech_words}) {
@@ -1660,7 +1712,12 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
     case ShapeCtl::speech_correct:
     case ShapeCtl::speech_bands:
     case ShapeCtl::speech_shift:
-    case ShapeCtl::speech_blend: {
+    case ShapeCtl::speech_blend:
+    case ShapeCtl::speech_vibrato: // issue #413
+    case ShapeCtl::speech_vib_rate:
+    case ShapeCtl::speech_vib_delay:
+    case ShapeCtl::speech_drift:
+    case ShapeCtl::speech_scoop: {
         if (engine::speech_of(z, target) == nullptr || !std::isfinite(value)) {
             return z;
         }
@@ -1674,6 +1731,11 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
             break;
         case ShapeCtl::speech_bands: c.bands = static_cast<int>(std::lround(std::clamp(v, 0.0, 1000.0))); break;
         case ShapeCtl::speech_shift: c.shift = std::round(v); break;
+        case ShapeCtl::speech_vibrato: c.vibrato = v; break;
+        case ShapeCtl::speech_vib_rate: c.vib_rate = v; break;
+        case ShapeCtl::speech_vib_delay: c.vib_delay_ms = v; break;
+        case ShapeCtl::speech_drift: c.drift = v; break;
+        case ShapeCtl::speech_scoop: c.scoop_ms = v; break;
         default: c.blend = v / 100.0; break;
         }
         engine::clamp_speech_controls(c);

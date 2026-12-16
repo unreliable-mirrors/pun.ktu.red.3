@@ -443,6 +443,11 @@ juce::var speech_to_json(const engine::SetSound& s, const std::vector<NamedSampl
     o->setProperty("bands", s.speech_controls.bands); // issue #352
     o->setProperty("shift", s.speech_controls.shift);
     o->setProperty("blend", s.speech_controls.blend);
+    o->setProperty("vibrato", s.speech_controls.vibrato); // issue #413
+    o->setProperty("vib_rate", s.speech_controls.vib_rate);
+    o->setProperty("vib_delay_ms", s.speech_controls.vib_delay_ms);
+    o->setProperty("drift", s.speech_controls.drift);
+    o->setProperty("scoop_ms", s.speech_controls.scoop_ms);
     o->setProperty("oct", s.osc.oct);
     o->setProperty("cents", s.osc.cents);
     o->setProperty("voice", juce::String::fromUTF8(s.speech.voice.c_str()));
@@ -489,6 +494,13 @@ void speech_from_json(const juce::var& o, engine::SetSound& sound)
         static_cast<int>(std::clamp<std::int64_t>(int_or(o, "bands", sound.speech_controls.bands), 0, 1000)); // issue #352
     sound.speech_controls.shift = number_or(o, "shift", sound.speech_controls.shift);
     sound.speech_controls.blend = number_or(o, "blend", sound.speech_controls.blend);
+    // Issue #413: the pitch movement; a set saved before it had none (0),
+    // whatever a new sound's defaults become.
+    sound.speech_controls.vibrato = number_or(o, "vibrato", 0.0);
+    sound.speech_controls.vib_rate = number_or(o, "vib_rate", engine::SpeechControls::default_vib_rate);
+    sound.speech_controls.vib_delay_ms = number_or(o, "vib_delay_ms", engine::SpeechControls::default_vib_delay_ms);
+    sound.speech_controls.drift = number_or(o, "drift", 0.0);
+    sound.speech_controls.scoop_ms = number_or(o, "scoop_ms", 0.0);
     sound.osc.oct = static_cast<int>(std::clamp<std::int64_t>(int_or(o, "oct", sound.osc.oct), -100, 100));
     sound.osc.cents = number_or(o, "cents", sound.osc.cents);
     const auto string = [&o](const char* name, std::string& out) {

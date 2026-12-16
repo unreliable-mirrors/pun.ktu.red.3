@@ -356,6 +356,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <span>
 #include <vector>
@@ -1173,6 +1174,9 @@ private:
         double correct_ms[2] = {0.0, 0.0};
         double correct[2] = {1.0, 1.0};
         SpeechControls speech[2]; // issue #352: the last set_speech(), in range: ROBOT's
+        // Issue #413: the shift of the last TUNE note started (A, B), SCOOP's
+        // start for the next; NaN: none yet.
+        double last_sung[2] = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
         // Issue #170: the FM the voices read (fm_settings' targets, or the
         // sub-block's while modulated), and the last set_fm().
         FmSettings fm_settings;

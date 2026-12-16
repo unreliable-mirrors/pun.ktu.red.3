@@ -52,6 +52,16 @@ void clamp_speech_controls(SpeechControls& c) noexcept
     c.bands = std::clamp(c.bands, SpeechControls::min_bands, SpeechControls::max_bands); // issue #352
     c.shift = std::isfinite(c.shift) ? std::clamp(c.shift, -SpeechControls::max_shift, SpeechControls::max_shift) : 0.0;
     c.blend = std::isfinite(c.blend) ? std::clamp(c.blend, 0.0, 1.0) : 0.0;
+    // Issue #413: the pitch movement.
+    const auto in = [](double v, double lo, double hi, double otherwise) noexcept {
+        return std::isfinite(v) ? std::clamp(v, lo, hi) : otherwise;
+    };
+    c.vibrato = in(c.vibrato, 0.0, SpeechControls::max_vibrato, 0.0);
+    c.vib_rate = in(c.vib_rate, SpeechControls::min_vib_rate, SpeechControls::max_vib_rate,
+                    SpeechControls::default_vib_rate);
+    c.vib_delay_ms = in(c.vib_delay_ms, 0.0, SpeechControls::max_vib_delay_ms, SpeechControls::default_vib_delay_ms);
+    c.drift = in(c.drift, 0.0, SpeechControls::max_drift, 0.0);
+    c.scoop_ms = in(c.scoop_ms, 0.0, SpeechControls::max_scoop_ms, 0.0);
 }
 
 SpeechRequest speech_request(const SpeechSettings& s, std::string text)
