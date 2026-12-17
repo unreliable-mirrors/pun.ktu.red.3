@@ -278,7 +278,6 @@ SpeechAudio::SpeechAudio(std::shared_ptr<const Sample> audio, std::vector<Speech
         throw std::invalid_argument("SpeechAudio: no audio");
     }
     std::int64_t at = 0;
-    holds_.reserve(syllables_.size());
     for (SpeechSyllable& s : syllables_) {
         s.start = std::clamp(s.start, at, audio_->frames());
         s.end = std::clamp(s.end, s.start, audio_->frames());
@@ -286,9 +285,40 @@ SpeechAudio::SpeechAudio(std::shared_ptr<const Sample> audio, std::vector<Speech
         s.vowel_end = std::clamp(s.vowel_end, s.vowel_start, s.end);
         at = s.end;
     }
+    find_marks(pitch);
+    reversed_ = std::shared_ptr<const SpeechAudio>(new SpeechAudio(Backwards{}, *this, pitch));
+}
+
+SpeechAudio::SpeechAudio(Backwards, const SpeechAudio& forward, Pitch pitch)
+{
+    // Issue #408: frame i is the forward one's n - 1 - i, so a place p
+    // between frames is n - 1 - p there, and a stretch [from, to) is
+    // [n - to, n - from).
+    const std::int64_t n = forward.audio_->frames();
+    const float* x = forward.audio_->channel(0);
+    std::vector<float> back(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i) {
+        back[static_cast<std::size_t>(i)] = x[n - 1 - i];
+    }
+    audio_ = Sample::make_mono(forward.audio_->sample_rate(), back);
+    syllables_.reserve(forward.syllables_.size());
+    for (auto s = forward.syllables_.rbegin(); s != forward.syllables_.rend(); ++s) {
+        SpeechSyllable m = *s;
+        m.start = n - s->end;
+        m.end = n - s->start;
+        m.vowel_start = n - s->vowel_end;
+        m.vowel_end = n - s->vowel_start;
+        syllables_.push_back(std::move(m));
+    }
+    find_marks(pitch);
+}
+
+void SpeechAudio::find_marks(Pitch pitch)
+{
     if (pitch == Pitch::find) {
         pitch_ = SpeechPitch(*audio_, syllables_);
     }
+    holds_.reserve(syllables_.size());
     for (const SpeechSyllable& s : syllables_) {
         holds_.push_back(find_hold(*audio_, s, pitch_));
     }

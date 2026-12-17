@@ -18,6 +18,12 @@
 //              fade), crossfaded over 10 ms into its start, nothing added
 //              between. The key up releases it as PHRASE; it goes on round
 //              through the release.
+//   REV        (DIRECTION, issue #408) any of them in the speech's reversed():
+//              a syllable from its closing consonants into its vowel, the
+//              vowel held as above, its opening consonants said backwards
+//              after the key is up; PHRASE (LOOP) the text from its end. TUNE
+//              sings the reversed voice's own pitch marks, CORRECT and the
+//              pitch movement as forward; ROBOT vocodes the reversed speech.
 // The speech ends with a ~5 ms fade, a syllable cut out of the running speech
 // begins with a ~2 ms one, a jump is crossfaded, so nothing clicks.
 // Everything goes by the position and by counted frames: the output doesn't
@@ -94,9 +100,14 @@ class SpeechReader {
 public:
     // Audio thread. False: nothing to say (no syllables; an empty one).
     // `syllable` wraps past the last. `rate`: the engine's sample rate.
-    bool start(const SpeechAudio& speech, SpeechWords words, std::uint32_t syllable, double rate) noexcept
+    // `reverse` (DIRECTION REV, issue #408): the speech's reversed() read as
+    // above, the same syllable in it: everything goes by that one.
+    bool start(const SpeechAudio& forward, SpeechWords words, std::uint32_t syllable, double rate,
+               bool reverse = false) noexcept
     {
         *this = SpeechReader{};
+        const SpeechAudio& speech = reverse ? forward.reversed() : forward;
+        reversed_ = reverse;
         const Sample& sample = speech.sample();
         pitch_ = &speech.pitch();
         bands_ = &speech.bands();
@@ -112,7 +123,8 @@ public:
             if (count == 0) {
                 return false;
             }
-            syllable_ = static_cast<std::int32_t>(syllable % count);
+            said_ = static_cast<std::int32_t>(syllable % count);
+            syllable_ = reverse ? static_cast<std::int32_t>(count) - 1 - said_ : said_;
             const SpeechSyllable& s = speech.syllables()[static_cast<std::size_t>(syllable_)];
             hold_ = speech.hold(static_cast<std::size_t>(syllable_));
             now_.position = static_cast<double>(s.start);
@@ -268,6 +280,13 @@ public:
     [[nodiscard]] bool done() const noexcept { return now_.position >= end_; }
 
     [[nodiscard]] double position() const noexcept { return now_.position; }
+    // Where it is in the speech as given to start(): position(), mirrored back
+    // when reversed (a voice's place, for the screen).
+    [[nodiscard]] double shown_position() const noexcept
+    {
+        return reversed_ ? frames_ - 1.0 - now_.position : now_.position;
+    }
+    [[nodiscard]] bool reversed() const noexcept { return reversed_; }
     // GLIDE (issue #411): frames of the speech from its start to where it is
     // first voiced, where a slide is heard: TUNE's pitch, or without one the
     // syllable's vowel. 0: voiced at once, or nowhere.
@@ -285,7 +304,8 @@ public:
         }
         return std::max(it->from - start_, 0.0);
     }
-    [[nodiscard]] std::int32_t syllable() const noexcept { return syllable_; } // -1: the whole text
+    // The syllable said, as the forward speech counts them; -1: the whole text.
+    [[nodiscard]] std::int32_t syllable() const noexcept { return said_; }
     [[nodiscard]] bool holding() const noexcept { return now_.holds && (now_.went_round || now_.position >= hold_.start); }
     [[nodiscard]] bool leaving() const noexcept { return leaving_; }
 
@@ -638,7 +658,9 @@ private:
     double step_ = 1.0;
     std::uint32_t fade_frames_ = 1;
     std::uint32_t fade_left_ = 0;
-    std::int32_t syllable_ = -1;
+    std::int32_t syllable_ = -1; // in the speech read (reversed: the reversed one's)
+    std::int32_t said_ = -1;     // the same, as the forward speech counts
+    bool reversed_ = false;      // issue #408: reading the speech's reversed()
     bool tail_ = false;
     bool leaving_ = false;
     bool loops_ = false; // PHRASE LOOP

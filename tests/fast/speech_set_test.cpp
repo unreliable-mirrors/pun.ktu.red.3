@@ -312,3 +312,16 @@ TEST_CASE("speech set: the pitch movement round-trips; a set saved without it ha
     CHECK(b.scoop_ms == 0.0);
     CHECK(b.correct_ms == 120.0);
 }
+
+TEST_CASE("speech set: a SPEECH track's DIRECTION REV round-trips", "[speech][set][direction]")
+{
+    // Issue #408: the track's direction, as for a sample.
+    SetState s = speech_set();
+    s.tracks[0].direction = PlayDirection::reverse;
+    s.tracks[1].direction = PlayDirection::forward;
+    const auto read = SetFile::from_json(SetFile::to_json(s));
+    REQUIRE(read.state);
+    CHECK(read.state->tracks[0].direction == PlayDirection::reverse);
+    CHECK(read.state->tracks[1].direction == PlayDirection::forward);
+    CHECK(read.state->tracks[0].a.speech == s.tracks[0].a.speech);
+}

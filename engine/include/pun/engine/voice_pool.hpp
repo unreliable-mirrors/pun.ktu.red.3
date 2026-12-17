@@ -282,7 +282,9 @@
 // note, mono. The note off goes to the reader first: it
 // may say the syllable's last consonants before the voice ends. The amp and
 // filter envelopes, the balance, FM and stealing are a sample layer's. No
-// direction, loop or S/E; the tape is ignored (as by a slice).
+// loop or S/E; the tape is ignored (as by a slice). DIRECTION (issue #408):
+// REV, taken at the note on, reads the speech's reversed(); FWD and P-P read
+// it forward. A carrier keeps its own way (a sample's the zone's, a saw none).
 // MODE TUNE (issue #351): SpeechReader::next_tuned(); the pitch sung is
 //   key + the zone's OCT and cents (set_osc) + the slide,  x VARI x the pitch
 //   envelope,
@@ -1631,6 +1633,7 @@ private:
     std::int64_t fm_base_[2] = {0, 0};
     double fm_coeff_ = 1.0; // the AMOUNT and FEEDBACK glide per frame (~5 ms)
     SpeechNote words_; // the note being started (issue #350)
+    bool speech_reverse_ = false; // and its zone's DIRECTION REV (issue #408)
     double song_tempo_ = 0.0; // issue #339 (0: not said)
     std::unique_ptr<SpeechGrains[]> speech_grains_; // issue #351: per slot, A and B
     std::unique_ptr<Vocoder[]> vocoders_;           // issue #352: the same

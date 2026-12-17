@@ -1458,14 +1458,13 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         }
     }
     {
-        // SPEECH, like an oscillator, plays in one direction, without a tape.
+        // SPEECH plays without a tape. Its DIRECTION (issue #408, ADR 0433,
+        // 0434) is FWD / REV, lit: on a SPEECH sound a tap toggles the two
+        // (set_shape_choice); P-P, set for a sample, plays it forward.
         const bool speech_a = engine::speech_of(zone, SoundSlot::a) != nullptr;
         const bool speech_b = engine::speech_of(zone, SoundSlot::b) != nullptr;
-        const bool plain_a = speech_a || zone.osc.on();
-        const bool plain_b = !b || speech_b || zone.b.osc.on();
-        if ((speech_a || speech_b) && plain_a && plain_b) {
-            set(ShapeCtl::direction).reason = speech_a && (!b || speech_b) ? "SPEECH" : "OSC";
-            set(ShapeCtl::direction).struck.clear();
+        if (engine::speech_of(zone, target) != nullptr && zone.direction == engine::PlayDirection::ping_pong) {
+            set(ShapeCtl::direction).struck = "FWD IN SPEECH";
         }
         if (speech_a && (!b || speech_b)) {
             for (const auto c : {ShapeCtl::tape_on, ShapeCtl::tape_length, ShapeCtl::tape_rewind, ShapeCtl::tape_mode,
@@ -1777,7 +1776,14 @@ engine::SamplerZone set_shape_choice(const engine::SamplerZone& zone, ShapeCtl c
         engine::set_sound(z, target, snd);
         return z;
     }
-    case ShapeCtl::direction: z.direction = static_cast<engine::PlayDirection>(index); return z;
+    case ShapeCtl::direction:
+        z.direction = static_cast<engine::PlayDirection>(index);
+        // Issue #408 (ADR 0434): on a SPEECH sound FWD / REV only, so that a
+        // tap toggles them: P-P (the tap after REV) is FWD.
+        if (z.direction == engine::PlayDirection::ping_pong && engine::speech_of(zone, target_of(zone, context)) != nullptr) {
+            z.direction = engine::PlayDirection::forward;
+        }
+        return z;
     case ShapeCtl::tape_mode: z.tape.mode = static_cast<engine::TapeMode>(index); return z;
     case ShapeCtl::filter_type: z.filter.type = static_cast<engine::FilterType>(index); return z;
     case ShapeCtl::osc_wave: { // issue #169: the sound the controls edit

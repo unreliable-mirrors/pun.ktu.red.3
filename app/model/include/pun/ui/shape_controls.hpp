@@ -11,10 +11,11 @@
 // - The controls: which sound the per-sound ones edit (A / B), TIME (SPEED,
 //   BARS or S, its value and the three readouts), ROOT (- / + / Fine / SET
 //   ROOT), direction (FWD / REV / P-P, struck "P-P NEEDS LOOP" without the
-//   loop), the loop (on, X-Fade), the envelope (AMP | FILTER; A, D, S, R;
-//   FILTER adds VEL: issue #152, ADR 0174; FM its own: issue #171), the tape
-//   (on, Length, Rewind, RESTART / RESUME, tape left per note), the filter
-//   (type, Cutoff, Reso, Env), a new A (REC A, KEEP A 1 / 2 / 4, LOAD A;
+//   loop; on a SPEECH sound a FWD / REV toggle, issue #408), the loop (on,
+//   X-Fade), the envelope (AMP | FILTER; A, D, S, R; FILTER adds VEL: issue
+//   #152, ADR 0174; FM its own: issue #171), the tape (on, Length, Rewind,
+//   RESTART / RESUME, tape left per note), the filter (type, Cutoff, Reso,
+//   Env), a new A (REC A, KEEP A 1 / 2 / 4, LOAD A;
 //   issue #102) and A/B (Balance, B offset, REC B, KEEP B 1 / 2 / 4,
 //   LOAD INTO B; issue #98 replaced STOP INTO B).
 // - shape_ctl_states(): what each control shows for a zone and the keys of

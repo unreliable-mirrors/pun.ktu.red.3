@@ -233,7 +233,7 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
     if (sound.speech != nullptr) { // issue #350
         const SpeechAudio* speech = sound.speech->find(words_.text);
         if (speech != nullptr &&
-            p.speech.start(*speech, sound.speech->settings().words, words_.syllable, sample_rate_)) {
+            p.speech.start(*speech, sound.speech->settings().words, words_.syllable, sample_rate_, speech_reverse_)) {
             p.source = KeySource::speech;
             p.owner = owner;
             p.sample = &speech->sample();
@@ -398,6 +398,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
                              std::int64_t now, const SpeechNote& words) noexcept
 {
     words_ = words;
+    speech_reverse_ = zone.direction == PlayDirection::reverse; // issue #408: SPEECH FWD / REV; P-P reads FWD
     last_b_source_ = KeySource::none;
     if (note > 127 || zi >= zone_count_) {
         return KeySource::none;
@@ -876,8 +877,9 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         return true;
     }
     if (p.source == KeySource::speech) {
-        // Issue #350: the speech at the note's speed. No direction, loop,
-        // RESUME path or tape; the rest as a sample's.
+        // Issue #350: the speech at the note's speed. No loop, RESUME path
+        // or tape; the rest as a sample's. Its direction (issue #408) was
+        // taken in pick(): the reader reads the reversed speech.
         v = Voice{};
         v.layer = layer;
         v.zone = static_cast<std::uint8_t>(zi);
@@ -894,7 +896,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
             start_glide(v, speech_from_[layer] - v.shift, speech_slide_[layer]);
             wait_for_voice(v, p.voiced_lead); // issue #411
         }
-        v.position = v.speech.position();
+        v.position = v.speech.shown_position();
         v.mix = v.unbalanced ? 1.0f : z.mix_target[layer];
         v.velocity = std::min(velocity, 1.0f);
         v.note = key;
@@ -3356,7 +3358,7 @@ std::uint32_t VoicePool::render_speech(Voice& v, float* left, float* right, std:
     if (e != still_sounding) {
         return e;
     }
-    v.position = v.speech.position();
+    v.position = v.speech.shown_position();
     if (v.glide_len > 0 && v.frames_played >= v.glide_at + static_cast<std::int64_t>(v.glide_len)) {
         v.glide_len = 0; // on its note now
     }

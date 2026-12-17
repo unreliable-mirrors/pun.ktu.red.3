@@ -9,6 +9,7 @@
 #include "support/test_speech.hpp"
 
 #include <pun/engine/engine.hpp>
+#include <pun/ui/controls.hpp>
 #include <pun/ui/shape.hpp>
 #include <pun/ui/shape_controls.hpp>
 #include <pun/ui/sound_in.hpp>
@@ -750,4 +751,44 @@ TEST_CASE("speech panel: a voice's pitch range from its speaking pitch, in its c
     CHECK(voice_button_text(voices, "classic/hush") == "HUSH");
     CHECK(voice_button_text(voices, "neural/ryan") == "RYAN NC \xc2\xb7 LOW");
     CHECK(voice_button_text(voices, "neural/gone") == "neural/gone"); // not here: its id, as item_name
+}
+
+TEST_CASE("speech panel: DIRECTION is lit for SPEECH and toggles FWD / REV; the tape stays dimmed", "[speech][shape][direction]")
+{
+    // Issue #408 (ADR 0433, 0434): SPEECH plays REV; P-P isn't one of its
+    // ways, so a tap after REV comes back to FWD.
+    using pun::engine::PlayDirection;
+    ShapeCtlContext c;
+    for (const auto mode : {SpeechMode::tune, SpeechMode::robot}) {
+        for (const bool b : {false, true}) {
+            CAPTURE(static_cast<int>(mode), b);
+            const auto z = speech_zone(mode, b);
+            auto s = states_of(z);
+            CHECK(s[idx(ShapeCtl::direction)].reason.empty());
+            CHECK_FALSE(s[idx(ShapeCtl::direction)].dim);
+            CHECK(s[idx(ShapeCtl::direction)].struck.empty());
+            CHECK(s[idx(ShapeCtl::direction)].index == 0);
+            if (!b) {
+                CHECK(s[idx(ShapeCtl::tape_on)].dim);
+                CHECK(s[idx(ShapeCtl::tape_length)].dim);
+            }
+            // A tap: FWD, REV, FWD.
+            auto rev = set_shape_choice(z, ShapeCtl::direction, next_choice(0, 3), c);
+            CHECK(rev.direction == PlayDirection::reverse);
+            CHECK(states_of(rev)[idx(ShapeCtl::direction)].index == 1);
+            const auto fwd = set_shape_choice(rev, ShapeCtl::direction, next_choice(1, 3), c);
+            CHECK(fwd.direction == PlayDirection::forward);
+        }
+    }
+    // B SPEECH under an oscillator A: lit too (it was "OSC").
+    const auto osc_a = with_speech(with_osc(SamplerZone{}, SoundSlot::a), SoundSlot::b);
+    CHECK(states_of(osc_a)[idx(ShapeCtl::direction)].reason.empty());
+    // P-P set for a sample, then SPEECH: it plays forward, and says so.
+    auto pp = speech_zone(SpeechMode::tune, false);
+    pp.direction = PlayDirection::ping_pong;
+    CHECK(states_of(pp)[idx(ShapeCtl::direction)].struck == "FWD IN SPEECH");
+    // A sample keeps its three.
+    CHECK(set_shape_choice(sample_zone(), ShapeCtl::direction, 2, {}).direction == PlayDirection::ping_pong);
+    // Every sound an oscillator: still nothing to turn.
+    CHECK(states_of(with_osc(SamplerZone{}, SoundSlot::a))[idx(ShapeCtl::direction)].reason == "OSC");
 }

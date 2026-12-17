@@ -282,8 +282,21 @@ public:
     [[nodiscard]] const SpeechHold& hold(std::size_t syllable) const noexcept { return holds_[syllable]; }
     [[nodiscard]] const SpeechPitch& pitch() const noexcept { return pitch_; }
     [[nodiscard]] const SpeechBands& bands() const noexcept { return bands_; }
+    // DIRECTION REV (issue #408, ADR 0433): the same speech backwards, made
+    // with it: its audio (the left channel) reversed, each syllable mirrored,
+    // in the reversed audio's order (this one's syllable i is the reversed
+    // one's count - 1 - i), and its holds, pitch and bands found again in it.
+    // A reversed syllable begins with its closing consonants, holds in its
+    // vowel, and says its opening ones after the vowel, as a syllable does.
+    // The reversed one's own reversed() is itself.
+    [[nodiscard]] const SpeechAudio& reversed() const noexcept { return reversed_ != nullptr ? *reversed_ : *this; }
 
 private:
+    struct Backwards {};
+    SpeechAudio(Backwards, const SpeechAudio& forward, Pitch pitch);
+    void find_marks(Pitch pitch); // the holds, the pitch, the bands
+
+    std::shared_ptr<const SpeechAudio> reversed_; // nullptr in the reversed one
     std::shared_ptr<const Sample> audio_;
     std::vector<SpeechSyllable> syllables_;
     std::vector<SpeechHold> holds_; // one per syllable
