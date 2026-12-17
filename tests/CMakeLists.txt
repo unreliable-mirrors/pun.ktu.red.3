@@ -358,6 +358,7 @@ if(TARGET speech)
         fast/speech_quotes_test.cpp # issue #412: quoted words are one note
         fast/speech_hold_test.cpp # issue #364
         fast/speech_held_vowel_test.cpp # issue #414: held vowels move
+        fast/speech_closing_test.cpp # issue #415: closing consonants end with the note
         fast/speech_render_test.cpp # issue #350: with the engine
         fast/speech_neural_test.cpp # issue #348: NEURAL voices
         fast/speech_japanese_test.cpp # issue #395: Japanese through OpenJTalk

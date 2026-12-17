@@ -2116,6 +2116,10 @@ private:
     // while the track has MIDI FX running.
     [[nodiscard]] std::int64_t early_ticks(std::uint32_t track, const Clip& clip, std::size_t j,
                                            double tick_frames) const noexcept;
+    // Issue #415: the clip note about to start on `track` lasts `ticks` more
+    // song ticks of `tick_frames` frames (VoicePool::note_length); not known
+    // while the track has MIDI FX running (an ARP, GLIDE: as a live note).
+    void clip_note_length(std::uint32_t track, std::int64_t ticks, double tick_frames) noexcept;
     // GLIDE (ADR 0205): `note` legato from `from` (its voice kept, its pitch
     // slid over `glide_frames`); a plain note_on when no voice can be taken.
     void legato_on(std::uint32_t track, std::uint8_t from, std::uint8_t note, float velocity,

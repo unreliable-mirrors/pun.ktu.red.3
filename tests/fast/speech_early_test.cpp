@@ -11,6 +11,8 @@
 // pitch sounds on under the early one, from halfway between the two notes'
 // starts. The first note of a loop pass leads across the loop; the
 // transport's first note can't. The same every time; the audio-thread guard.
+// The notes are long enough that their closing consonants, which end with
+// them (issue #415), come after the vowel compared.
 
 #include "support/realtime_stress.hpp"
 #include "support/signal_analysis.hpp"
@@ -200,7 +202,7 @@ TEST_CASE("speech early: a clip note's vowel lands on the note, its consonant be
     const std::int64_t v = onset_frames();
     REQUIRE(v > static_cast<std::int64_t>(ms(100)));
     REQUIRE(v < static_cast<std::int64_t>(ms(200)));
-    const std::vector<ClipNote> notes{note(960, 480)}; // beat 1
+    const std::vector<ClipNote> notes{note(960, 720)}; // beat 1
     const Run plain = render(zone_of(0.0), notes, 3 * beat);
     const Run full = render(zone_of(1.0), notes, 3 * beat);
     const Run half = render(zone_of(0.5), notes, 3 * beat);
@@ -232,20 +234,20 @@ TEST_CASE("speech early: a note still sounding before it", "[speech][tune][early
     };
     const auto near = [](std::int64_t a, std::int64_t b) { return std::abs(a - b) <= static_cast<std::int64_t>(ms(1)); };
     // Another pitch right up to it: B sounds under its end, all of its lead.
-    CHECK(near(b_lead({note(960, 960, 55)}, note(1920, 480)), v));
+    CHECK(near(b_lead({note(960, 960, 55)}, note(1920, 720)), v));
     // The same pitch: its end is kept. Back to back: no lead at all; a gap
     // of 48 ticks (25 ms): that much.
-    CHECK(b_lead({note(960, 960)}, note(1920, 480)) == 0);
-    CHECK(near(b_lead({note(960, 912)}, note(1920, 480)), 48 * tick_frames));
+    CHECK(b_lead({note(960, 960)}, note(1920, 720)) == 0);
+    CHECK(near(b_lead({note(960, 912)}, note(1920, 720)), 48 * tick_frames));
     // Another pitch 96 ticks (50 ms) before: from halfway.
-    CHECK(near(b_lead({note(1824, 480, 55)}, note(1920, 480)), 48 * tick_frames));
+    CHECK(near(b_lead({note(1824, 480, 55)}, note(1920, 720)), 48 * tick_frames));
 }
 
 TEST_CASE("speech early: a loop pass's first note leads across the loop; the same every time; a relaunch",
           "[speech][tune][early][engine][clips]")
 {
     const std::int64_t v = onset_frames();
-    const std::vector<ClipNote> notes{note(0, 480), note(960, 480, 55)};
+    const std::vector<ClipNote> notes{note(0, 720), note(960, 720, 55)};
     const Run plain = render(zone_of(0.0), notes, 5 * beat, 2);
     const Run early = render(zone_of(1.0), notes, 5 * beat, 2);
     const auto at = [&](std::size_t frame) { return plain.start + frame + static_cast<std::size_t>(v); };

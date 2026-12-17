@@ -12,6 +12,9 @@
 //              syllable short. After it: the vowel stops and the consonants
 //              after it are said ("ca-a-a-t"), at the note's level; with
 //              none after it, the vowel goes on through the release.
+//              TUNE, a note of known length (a clip's, issue #415):
+//              the consonants after the vowel start before the key up,
+//              so that they end with the note (end_with(), close()).
 //   PHRASE     the whole audio, once; the key up releases it.
 //   PHRASE LOOP  (issue #409) the whole audio, and again for as long as the
 //              note lasts: the phrase keeps its natural end (its own 5 ms
@@ -223,16 +226,46 @@ public:
         if (!tail_) {
             return false;
         }
-        leaving_ = true;
-        const double over = step_ * static_cast<double>(fade_frames_);
-        const double to = std::max(vowel_end_ - over, now_.position);
-        if (to > now_.position) {
-            old_ = now_;
-            fade_left_ = fade_frames_;
-        }
-        now_ = Head{to, false, false};
-        spoken_ = to;
+        leave();
         return true;
+    }
+
+    // Closing consonants end with the note (issue #415, ADR 0433 decision 5).
+    // A TUNE note whose length is known (a clip's, no MIDI FX): `frames`
+    // frames from its start to its key up, read at `step` (the speech's own
+    // speed) at `rate`. Right after start(). Returns when, in frames from the
+    // start, the voice should close() so that its closing consonants (the
+    // 10 ms jump to the vowel's end and what follows the vowel, at the
+    // speech's own speed) end with the note; -1: nothing to close (PHRASE, a
+    // syllable without a hold or without closing consonants). The vowel is
+    // never cut shorter than least_vowel_seconds after its start: a note too
+    // short for that and its consonants lets them run on past its end. A
+    // vowel that moves (issue #414) spreads its movement up to the close.
+    static constexpr double least_vowel_seconds = 0.050;
+    [[nodiscard]] double end_with(double frames, double step, double rate) noexcept
+    {
+        if (syllable_ < 0 || !now_.holds || !(frames > 0.0) || !(step > 0.0)) {
+            return -1.0;
+        }
+        const double closing =
+            tail_ ? static_cast<double>(fade_frames_) + std::max(end_ - vowel_end_, 0.0) / step : 0.0;
+        const double onset = std::max(vowel_start_ - start_, 0.0) / step;
+        const double close_at = std::max(frames - closing, onset + least_vowel_seconds * rate);
+        if (move_.on()) {
+            // Moving at the speech's own speed at least (spread_over's clamp).
+            const double to_move = std::max(move_.from - start_, 0.0) / step;
+            spread_over(std::max(close_at - to_move, 1.0) / rate);
+        }
+        return tail_ ? close_at : -1.0;
+    }
+    // Issue #415: the closing consonants now, the key still down, as release()
+    // goes from the hold, from anywhere in the vowel. Once only; nothing if
+    // the note doesn't hold (it is said as it is) or has no consonants after.
+    void close() noexcept
+    {
+        if (!leaving_ && now_.holds && tail_) {
+            leave();
+        }
     }
 
     // The next frame; `step` > 0 frames of speech per frame, the read moved
@@ -375,9 +408,9 @@ public:
     // goes round that hold at the speech's own speed: the vowel's movement
     // spread over `seconds` (at the speech's own speed), at most most_stretch
     // times as long as it is said, never shorter. A live note doesn't know its length:
-    // it is spread over live_seconds. Issue #415 (a clip's note, whose length
-    // is known) can call this after start(), with the note's length less its
-    // closing consonants. 0, before the note starts: it doesn't move.
+    // it is spread over live_seconds. A clip's note, whose length is known,
+    // spreads it up to its closing consonants (end_with(), issue #415). 0,
+    // before the note starts: it doesn't move.
     static constexpr double live_seconds = 0.8;
     static constexpr double most_stretch = 6.0;
     void spread_over(double seconds) noexcept
@@ -464,6 +497,20 @@ public:
     }
 
 private:
+    // From the vowel to its end over 10 ms, then what follows it, at the speech's own speed.
+    void leave() noexcept
+    {
+        leaving_ = true;
+        const double over = step_ * static_cast<double>(fade_frames_);
+        const double to = std::max(vowel_end_ - over, now_.position);
+        if (to > now_.position) {
+            old_ = now_;
+            fade_left_ = fade_frames_;
+        }
+        now_ = Head{to, false, false};
+        spoken_ = to;
+    }
+
     // Issue #414: where sing() reads the voice's intonation: the place, but
     // through a moving vowel at the speech's own pace, up to the hold's end.
     void follow_intonation(double step) noexcept

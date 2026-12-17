@@ -551,6 +551,12 @@ public:
     KeySource note_on(std::size_t z, const SamplerZone& zone, bool may_play_uncached, const void* owner,
                       const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note, float velocity,
                       std::int64_t now, const SpeechNote& words) noexcept;
+    // Issue #415 (ADR 0433 decision 5): the next note on's length in frames,
+    // from its note on to its note off, when it is known (a clip's note, no
+    // MIDI FX running): a TUNE syllable then ends its closing consonants with
+    // it (SpeechReader::end_with()). 0: not known (a live note). Set right
+    // before the note on and back to 0 after it. Audio thread.
+    void note_length(double frames) noexcept { note_frames_ = frames; }
     // Where the last note on's B came from (none: no B, or B's note is off
     // the keyboard), and the note B played (key + offset).
     [[nodiscard]] KeySource last_b_source() const noexcept { return last_b_source_; }
@@ -1082,6 +1088,9 @@ private:
         std::uint32_t xf = 0;
         SpeechReader speech; // issue #350 (source speech)
         bool tuned = false;  // issue #351: MODE TUNE, its grains in speech_grains_
+        // Issue #415: at this many frames played, the closing consonants
+        // (SpeechReader::close()); < 0: none due.
+        std::int64_t close_at = -1;
         // MODE ROBOT (issue #352), its Vocoder in vocoders_: the other layer is
         // its carrier (also once that has ended), and the balance doesn't apply.
         bool carried = false;
@@ -1682,6 +1691,7 @@ private:
     std::int64_t fm_base_[2] = {0, 0};
     double fm_coeff_ = 1.0; // the AMOUNT and FEEDBACK glide per frame (~5 ms)
     SpeechNote words_; // the note being started (issue #350)
+    double note_frames_ = 0.0; // and its length, if known (issue #415: note_length())
     bool speech_reverse_ = false; // and its zone's DIRECTION REV (issue #408)
     float speech_words_sum_ = 0.0f; // and the modulation on WORDS (issue #423)
     // Issue #417: BRIGHT's peak and BREATH's filters, for sample_rate_.

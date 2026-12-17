@@ -1046,6 +1046,11 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
             const double from = v.glide_len > 0 ? 0.0 : std::isnan(last) ? SpeechMovement::first_scoop : last - v.shift;
             last = v.shift;
             grains_of(v).movement.start(osc_seed(zi, layer, key, now), from, z.speech[layer]);
+            // Issue #415: a note of known length ends its closing consonants with it.
+            if (note_frames_ > 0.0) {
+                const double close_at = v.speech.end_with(note_frames_, v.unit_rate, sample_rate_);
+                v.close_at = close_at >= 0.0 ? static_cast<std::int64_t>(std::llround(close_at)) : -1;
+            }
         } else { // issue #352: its vocoder, and the saw
             vocoder_of(v) = Vocoder{};
             v.fm_scale = 1.0 / (2.0 * std::numbers::pi);
@@ -3530,6 +3535,10 @@ std::uint32_t VoicePool::render_tuned(Voice& v, float* left, float* right, std::
             v.envelope.reset();
             v.frames_played += i;
             return i;
+        }
+        if (v.close_at >= 0 && v.frames_played + i >= v.close_at) { // issue #415
+            v.speech.close();
+            v.close_at = -1;
         }
         const double offset = fm != nullptr ? static_cast<double>(fm[i]) * v.fm_scale : 0.0;
         // VIBRATO's loudness wobble is the sung voice's: BLEND takes it away with it.

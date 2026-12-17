@@ -2613,6 +2613,13 @@ std::int64_t Engine::early_ticks(std::uint32_t track, const Clip& clip, std::siz
     return lead > 0.0 ? std::llround(lead / tick_frames) : 0;
 }
 
+void Engine::clip_note_length(std::uint32_t track, std::int64_t ticks, double tick_frames) noexcept
+{
+    // Issue #415: known only where no MIDI FX decide when (and how often) the note sounds.
+    const bool known = midi_fx_[track]->running() == 0 && tick_frames > 0.0 && ticks > 0;
+    pool_.note_length(known ? static_cast<double>(ticks) * tick_frames : 0.0);
+}
+
 void Engine::legato_on(std::uint32_t track, std::uint8_t from, std::uint8_t note, float velocity,
                        std::uint32_t glide_frames, std::int64_t now) noexcept
 {
@@ -3833,6 +3840,7 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
         const auto len = static_cast<std::int64_t>(clip->length_ticks());
         const std::span<const ClipNote> notes = clip->notes();
         const auto track = static_cast<std::uint8_t>(t);
+        const double tick_frames = 60.0 * sample_rate_ / std::max(g.tempo_bpm, 1.0) / static_cast<double>(tpb);
 
         if (!p.started || p.next_tick > tick_now + 1 || p.next_tick + tpb < tick_first) {
             // Joining (or the transport jumped: an outside clock): from this frame on.
@@ -3900,8 +3908,11 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                 }
                 track_words_[t].words = {clip->text_id(), clip->note_syllable(j)}; // issue #350
                 track_words_[t].from_live = false;                                 // issue #410
+                clip_note_length(static_cast<std::uint32_t>(t), base + static_cast<std::int64_t>(n.end()) - tick_now,
+                                 tick_frames); // issue #415
                 track_note(static_cast<std::uint32_t>(t), n.pitch, static_cast<float>(n.velocity) / 127.0f, true,
                            now); // through MIDI FX (issue #54)
+                pool_.note_length(0.0);
                 p.sounding[p.sounding_count++] =
                     ClipVoice{base + static_cast<std::int64_t>(n.end()), base, n.start, n.pitch, n.velocity};
                 post(Event::make_clip_note(ClipNoteEvent{p.clip, track, n.pitch, n.velocity, true}, now));
@@ -3934,7 +3945,6 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                                                           : base_now + len + notes.front().start;
             next_event = std::min(next_event, next_on);
             const std::size_t jn = j < notes.size() ? j : 0;
-            const double tick_frames = 60.0 * sample_rate_ / std::max(g.tempo_bpm, 1.0) / static_cast<double>(tpb);
             // Issue #416 (EARLY): the next note's lead, weighed once. Never
             // before this frame (a launch inside it: what is left), nor before
             // halfway from a note still sounding's start, nor over a note of
@@ -3978,8 +3988,11 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                         }
                         track_words_[t].words = {clip->text_id(), clip->note_syllable(k)};
                         track_words_[t].from_live = false;
+                        clip_note_length(static_cast<std::uint32_t>(t),
+                                         base_on + static_cast<std::int64_t>(n.end()) - tick_now, tick_frames);
                         track_note(static_cast<std::uint32_t>(t), n.pitch, static_cast<float>(n.velocity) / 127.0f,
                                    true, now);
+                        pool_.note_length(0.0);
                         p.sounding[p.sounding_count++] =
                             ClipVoice{base_on + static_cast<std::int64_t>(n.end()), base_on, n.start, n.pitch,
                                       n.velocity};
