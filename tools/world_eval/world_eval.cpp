@@ -449,7 +449,7 @@ void measure_analysis(const Audio& speech, double rate, const char* name)
         const double per_frame = (dims + bands + 1) * 4.0; // floats: envelope, bands, F0
         say("coded (5 ms): envelope %d mel-cepstral + %d aperiodicity bands, floats: %.1f KB/s; code %.1f ms/s, "
             "decode %.1f ms/s of speech\n",
-            dims, bands, per_frame * a.frames() / secs / 1024.0, tc.seconds / secs * 1000.0,
+            dims, bands, per_frame * static_cast<double>(a.frames()) / secs / 1024.0, tc.seconds / secs * 1000.0,
             td.seconds / secs * 1000.0);
     }
 }
