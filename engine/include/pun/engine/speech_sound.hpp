@@ -184,6 +184,21 @@ struct SpeechHold {
     [[nodiscard]] double length() const noexcept { return end - start; }
 };
 
+// Held vowels move (issue #414, ADR 0433): in TUNE a held note reads its vowel
+// slowly from `from` to the end of `hold`, so that the vowel's movement (a
+// diphthong's glide) is spread over the note, then goes round `hold`. That is
+// a short loop at the end of what sounds, where the vowel has arrived, or,
+// where that one can't move, the syllable's own hold. Only where the voice
+// has a steady pitch all the way: one voiced part, its marks' periods without
+// a jump. Elsewhere on() is false and the note goes round the syllable's
+// hold as before (the fallback).
+struct SpeechMove {
+    double from = 0.0;
+    SpeechHold hold;
+
+    [[nodiscard]] bool on() const noexcept { return hold.on() && from < hold.start - hold.fade; }
+};
+
 // The pitch of a speech (issue #351), for TUNE: found when the SpeechAudio is
 // made, like the holds, so a set stores none of it. Immutable.
 //
@@ -293,6 +308,7 @@ public:
     [[nodiscard]] const Sample& sample() const noexcept { return *audio_; }
     [[nodiscard]] std::span<const SpeechSyllable> syllables() const noexcept { return syllables_; }
     [[nodiscard]] const SpeechHold& hold(std::size_t syllable) const noexcept { return holds_[syllable]; }
+    [[nodiscard]] const SpeechMove& move(std::size_t syllable) const noexcept { return moves_[syllable]; } // issue #414
     [[nodiscard]] const SpeechPitch& pitch() const noexcept { return pitch_; }
     [[nodiscard]] const SpeechBands& bands() const noexcept { return bands_; }
     // DIRECTION REV (issue #408, ADR 0433): the same speech backwards, made
@@ -318,6 +334,7 @@ private:
     std::shared_ptr<const Sample> audio_;
     std::vector<SpeechSyllable> syllables_;
     std::vector<SpeechHold> holds_; // one per syllable
+    std::vector<SpeechMove> moves_; // one per syllable
     SpeechPitch pitch_;
     SpeechBands bands_;
 };

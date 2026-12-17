@@ -32,7 +32,8 @@ constexpr int key = 57;
 
 double db(double ratio) { return 20.0 * std::log10(std::max(ratio, 1.0e-9)); }
 
-// 0.4 s of a syllable held on `key`, from 0.6 s on, at 48 kHz.
+// 0.4 s of a syllable held on `key`, from 1.2 s on, at 48 kHz: round the hold,
+// after a TUNE note's moving vowel has got there (issue #414).
 std::vector<float> held(const std::shared_ptr<const SpeechAudio>& speech, SpeechMode mode, std::uint32_t syllable)
 {
     SpeechSettings settings = pun::test::speech_settings("x");
@@ -46,12 +47,12 @@ std::vector<float> held(const std::shared_ptr<const SpeechAudio>& speech, Speech
     pool.set_envelope(zone);
     REQUIRE(pool.note_on(0, zone, false, nullptr, nullptr, nullptr, static_cast<std::uint8_t>(key), 1.0f, 0,
                          SpeechNote{0, syllable}) == KeySource::speech);
-    std::vector<float> left(48000);
+    std::vector<float> left(76800);
     std::vector<float> right(64);
     for (std::size_t at = 0; at < left.size(); at += 64) {
         pool.render(left.data() + at, right.data(), 64, static_cast<std::int64_t>(at));
     }
-    left.erase(left.begin(), left.begin() + 28800);
+    left.erase(left.begin(), left.begin() + 57600);
     return left;
 }
 
@@ -94,7 +95,9 @@ void check_held(const std::shared_ptr<const SpeechAudio>& speech, std::size_t sy
         const double level = db(pun::test::rms(v) / loud);
         const Levels steps = levels(v, 48000.0, 0.050);
         CAPTURE(tune, level, db(steps.loudest / steps.quietest));
-        CHECK(level > (whisper ? -10.0 : tune ? -4.0 : -5.5));
+        // TUNE: a vowel that moves is held where it has got to, near the end
+        // of what sounds (issue #414), up to 3 dB under its usual level.
+        CHECK(level > (whisper ? -10.0 : tune ? -4.5 : -5.5));
         CHECK(level < 4.0);
         CHECK(db(steps.loudest / steps.quietest) < (tune ? 4.0 : 1.5));
         if (whisper) {

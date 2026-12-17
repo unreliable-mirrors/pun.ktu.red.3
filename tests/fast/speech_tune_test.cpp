@@ -564,8 +564,14 @@ TEST_CASE("speech tune: BLEND moved while a note sounds is followed, without a c
     p.zone.speech_controls.blend = 1.0;
     p.follow();
     p.render(48000);
-    // There after its glide (10 ms, to within 0.05 %): the voice as it is.
-    CHECK(most_apart(part(p.out, 60000, 96000), part(said, 60000, 96000)) < 1.0e-5f);
+    // There after its glide: the voice as it is, round the hold at its own
+    // speed. Not frame for frame: sung alone, the held vowel went through
+    // slowly (issue #414), so the place in the hold is another.
+    const auto after = part(p.out, 60000, 96000);
+    CHECK(std::abs(cents_between(pitch_near(after, 118.0), 118.0)) < 5.0);
+    CHECK(pun::test::dft_magnitude(after, rate, osc_frequency(72)) <
+          0.05 * pun::test::dft_magnitude(after, rate, pitch_near(after, 118.0) * 4.0));
+    CHECK(std::abs(20.0 * std::log10(pun::test::rms(after) / pun::test::rms(part(said, 60000, 96000)))) < 1.0);
     CHECK(most_apart(part(p.out, 40000, 48000), part(said, 40000, 48000)) > 0.01); // sung before
     // No step: from frame to frame it moves no more than the voice itself does.
     const auto steepest = [](std::span<const float> v) {

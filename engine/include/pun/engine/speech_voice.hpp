@@ -50,6 +50,18 @@
 //                          was there, whichever part of it the note's harmonics
 //                          fall on (up to 12 dB more); and a grain adds no DC
 //
+// Held vowels move (issue #414, ADR 0433): where the speech has a move for
+// the syllable (SpeechMove), a held TUNE note doesn't go round its hold at
+// once: the place goes slowly through the vowel to a short loop where it has
+// arrived (spread_over()), then round that as before. The grains still read
+// the voice at its own speed, a period at a time, so a mark sounds over and
+// over as the place passes it: a pitch-synchronous stretch. The intonation
+// keeps the speech's pace (sing()). The key up there goes to the vowel's
+// end as from the hold. Where there is no move (its pitch not
+// steady there), or the plain voice is heard at the note's start (BLEND), it
+// goes round the hold as before; while any plain voice is heard, the place
+// goes at the speech's own speed (the plain voice isn't read slowly).
+//
 // BLEND (issue #422, ADR 0434): the voiced part goes over from the grains to
 // next()'s plain read of the same place, at equal power (ROBOT's law); what
 // has no pitch is said as it is at every BLEND, as ROBOT's hisses. 100 % is
@@ -187,8 +199,10 @@ public:
             start_ = now_.position;
             start_fade_ = std::min(sample.sample_rate() * start_seconds, (end_ - start_) / 4.0);
             tail_ = end_ - vowel_end_ >= sample.sample_rate() * tail_seconds;
+            move_ = speech.move(static_cast<std::size_t>(syllable_)); // issue #414: TUNE takes it up
         }
         end_fade_ = std::max(std::min(sample.sample_rate() * end_seconds, (end_ - now_.position) / 4.0), 1.0);
+        spoken_ = now_.position;
         return end_ > now_.position;
     }
 
@@ -202,7 +216,7 @@ public:
         if (!now_.holds) {
             return false;
         }
-        if (!now_.went_round && now_.position < hold_.start) {
+        if (!now_.went_round && now_.position < held_from()) {
             now_.holds = false;
             return false;
         }
@@ -217,6 +231,7 @@ public:
             fade_left_ = fade_frames_;
         }
         now_ = Head{to, false, false};
+        spoken_ = to;
         return true;
     }
 
@@ -224,7 +239,7 @@ public:
     // by `offset` (FM). Not once done().
     float next(const SincResampler& r, double step, double offset = 0.0) noexcept
     {
-        return read_heads<false>(r, step, offset);
+        return read_heads<false>(r, step, offset, step);
     }
 
     // ROBOT: a frame on without reading it.
@@ -296,10 +311,13 @@ public:
     void sing(SpeechGrains& g, double note, double ratio, double correct, double rate) const noexcept
     {
         // Going round the hold, the intonation stays where it was at its end:
-        // the hold's own contour, over and over, would be a siren.
+        // the hold's own contour, over and over, would be a siren. Through a
+        // vowel that moves (issue #414) it keeps the speech's own pace, as
+        // before, to the hold's end, and stays there: slowed, it would wander
+        // round the note under a soft CORRECT.
         if (!now_.went_round) {
             double own = g.own_;
-            if (intonation(now_.position, own)) {
+            if (intonation(spoken_, own)) {
                 g.own_ = std::clamp(own - pitch_->middle(syllable_), -24.0, 24.0);
             }
         }
@@ -313,28 +331,72 @@ public:
         if (pitch_->empty()) {
             return next(r, step, offset);
         }
+        // Issue #414: through a held vowel that moves, the place goes on
+        // slowly; the grains still read the voice at its own speed. Taken
+        // up at the note's start, unless the plain voice is heard then.
+        if (!g.started_ && move_.on() && !g.blending() && spread_seconds_ > 0.0) {
+            hold_ = move_.hold;
+            move_from_ = move_.from;
+            spread_over(spread_seconds_);
+        }
+        const double along = step * pace(g);
+        slowed_ = slowed_ || along < step;
         if (!g.started_) {
-            start_grains(g, step);
+            start_grains(g, step, along);
         }
         g.phase_ += g.increment_;
         if (g.phase_ >= 1.0) {
             g.phase_ -= 1.0;
-            begin_grain(g, g.phase_ / g.increment_, step);
+            begin_grain(g, g.phase_ / g.increment_, step, along);
         }
         // Sung, they follow the syllable's own fades, as the plain read does.
         const float faded = fade();
         const float sung = read_grains(g, step * pitch_->scale(), offset * pitch_->scale()) * faded;
         if (!g.blending()) {
-            return sung + read_heads<true>(r, step, offset);
+            const float out = sung + read_heads<true>(r, step, offset, along);
+            follow_intonation(step);
+            return out;
         }
         // BLEND (issue #422): what has no pitch is said as it is either way
         // (as ROBOT's hisses); the voiced part goes over from the grains to
-        // the plain read, at the same place.
-        const Reads heads = read_both(r, step, offset);
+        // the plain read, at the same place. The plain voice isn't read
+        // slowly (issue #414): while any of it is heard, the place goes on at
+        // the speech's own speed (pace()).
+        const Reads heads = read_both(r, step, offset, along);
         const float out = sung * g.sung_ + heads.unsung + (heads.plain - heads.unsung) * g.plain_;
         g.sung_ += g.sung_step_;
         g.plain_ += g.plain_step_;
+        follow_intonation(step);
         return out;
+    }
+    // Held vowels move (issue #414, ADR 0433). In TUNE, a held syllable whose
+    // vowel can move (SpeechAudio::move()) reads it from the move's start to
+    // the end of the move's hold at pace() of the speech's own speed, then
+    // goes round that hold at the speech's own speed: the vowel's movement
+    // spread over `seconds` (at the speech's own speed), at most most_stretch
+    // times as long as it is said, never shorter. A live note doesn't know its length:
+    // it is spread over live_seconds. Issue #415 (a clip's note, whose length
+    // is known) can call this after start(), with the note's length less its
+    // closing consonants. 0, before the note starts: it doesn't move.
+    static constexpr double live_seconds = 0.8;
+    static constexpr double most_stretch = 6.0;
+    void spread_over(double seconds) noexcept
+    {
+        spread_seconds_ = seconds;
+        if (move_from_ < 0.0) {
+            return; // it doesn't move
+        }
+        const double spoken = (hold_.end - move_from_) / audio_rate_;
+        pace_ = spoken / std::clamp(seconds, spoken, spoken * most_stretch);
+    }
+    // The place's speed through the moving vowel now, times the speech's own.
+    [[nodiscard]] double pace(const SpeechGrains& g) const noexcept
+    {
+        if (move_from_ < 0.0 || !now_.holds || now_.went_round || leaving_ || fade_left_ > 0 || g.blending() ||
+            now_.position < move_from_) {
+            return 1.0;
+        }
+        return pace_;
     }
     // TUNE: the lowest and the highest pitch; a note beyond is sung at it.
     static constexpr double lowest_sung_hz = 20.0;
@@ -369,7 +431,7 @@ public:
     }
     // The syllable said, as the forward speech counts them; -1: the whole text.
     [[nodiscard]] std::int32_t syllable() const noexcept { return said_; }
-    [[nodiscard]] bool holding() const noexcept { return now_.holds && (now_.went_round || now_.position >= hold_.start); }
+    [[nodiscard]] bool holding() const noexcept { return now_.holds && (now_.went_round || now_.position >= held_from()); }
     [[nodiscard]] bool leaving() const noexcept { return leaving_; }
     // BRIGHT (issue #417, speech_colour.hpp): how much of a vowel the speech
     // is where it is now, 0 to 1: 0 outside the syllables' vowels, rising
@@ -402,6 +464,17 @@ public:
     }
 
 private:
+    // Issue #414: where sing() reads the voice's intonation: the place, but
+    // through a moving vowel at the speech's own pace, up to the hold's end.
+    void follow_intonation(double step) noexcept
+    {
+        if (move_from_ >= 0.0 && now_.holds && !leaving_ && now_.position >= move_from_ && spoken_ >= move_from_) {
+            spoken_ = std::min(spoken_ + step, hold_.end);
+        } else {
+            spoken_ = now_.position;
+        }
+    }
+    [[nodiscard]] double held_from() const noexcept { return slowed_ ? std::min(move_from_, hold_.start) : hold_.start; }
     static constexpr double jump_seconds = 0.010; // from the held vowel to its end
     static constexpr double end_seconds = 0.005;
     static constexpr double start_seconds = 0.002;
@@ -415,16 +488,16 @@ private:
 
     // The two heads' plain reads. Unsung: only what the grains don't sing.
     template <bool Unsung>
-    float read_heads(const SincResampler& r, double step, double offset) noexcept
+    float read_heads(const SincResampler& r, double step, double offset, double along) noexcept
     {
         step_ = step;
         wrap(step);
         float s = value<Unsung>(r, now_, step, offset);
-        advance(now_, step);
+        advance(now_, along);
         if (fade_left_ > 0) {
             const float g = old_gain();
             s = s * (1.0f - g) + value<Unsung>(r, old_, step, offset) * g;
-            advance(old_, step);
+            advance(old_, along);
             --fade_left_;
         }
         return s;
@@ -434,18 +507,18 @@ private:
         float unsung = 0.0f;
         float plain = 0.0f;
     };
-    Reads read_both(const SincResampler& r, double step, double offset) noexcept
+    Reads read_both(const SincResampler& r, double step, double offset, double along) noexcept
     {
         step_ = step;
         wrap(step);
         Reads s = value_both(r, now_, step, offset);
-        advance(now_, step);
+        advance(now_, along);
         if (fade_left_ > 0) {
             const float g = old_gain();
             const Reads o = value_both(r, old_, step, offset);
             s.unsung = s.unsung * (1.0f - g) + o.unsung * g;
             s.plain = s.plain * (1.0f - g) + o.plain * g;
-            advance(old_, step);
+            advance(old_, along);
             --fade_left_;
         }
         return s;
@@ -592,7 +665,7 @@ private:
         return true;
     }
 
-    void start_grains(SpeechGrains& g, double step) noexcept
+    void start_grains(SpeechGrains& g, double step, double along) noexcept
     {
         g.started_ = true;
         // As if the note had been sung before: the grains whose middle lies up
@@ -601,7 +674,7 @@ private:
         const double half = half_length(now_.position, period, step);
         const double before = std::floor(half / period);
         for (double k = -before; k * period < half; k += 1.0) {
-            begin_grain(g, half - k * period, step);
+            begin_grain(g, half - k * period, step, along);
         }
         // The next one's middle is the first whole period from there on.
         g.phase_ = 1.0 - g.increment_ - (std::ceil(half / period) - half / period);
@@ -663,7 +736,7 @@ private:
         g.levelled_ = 0.0;
     }
     // One that began `age` frames ago.
-    void begin_grain(SpeechGrains& g, double age, double step) noexcept
+    void begin_grain(SpeechGrains& g, double age, double step, double along) noexcept
     {
         const double period = 1.0 / g.increment_;
         const double half = half_length(now_.position, period, step);
@@ -671,7 +744,7 @@ private:
         grain.age = age;
         grain.middle = half;
         grain.over_middle = static_cast<float>(1.0 / half);
-        const double ahead = (half - age) * step; // where the speech will be at its middle
+        const double ahead = (half - age) * along; // where the speech will be at its middle
         const float old = fade_left_ > 0 ? old_gain() : 0.0f;
         double wanted = 0.0;
         add_head(grain, now_, ahead, 1.0f - old, wanted);
@@ -802,6 +875,15 @@ private:
     bool tail_ = false;
     bool leaving_ = false;
     bool loops_ = false; // PHRASE LOOP
+    // Issue #414: where the held vowel moves from (< 0: it doesn't), the pace
+    // through it, and whether it went slowly (the moving vowel then counts as
+    // held: a key up there goes to the vowel's end, as from the hold).
+    SpeechMove move_;
+    double spread_seconds_ = live_seconds;
+    double move_from_ = -1.0;
+    double pace_ = 1.0;
+    bool slowed_ = false;
+    double spoken_ = 0.0; // where the intonation is read
 };
 
 } // namespace pun::engine

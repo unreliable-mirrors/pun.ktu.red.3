@@ -203,13 +203,10 @@ Sounding find_sounding(const Sample& sample, const SpeechSyllable& s, const Spee
     return out;
 }
 
-SpeechHold find_hold(const Sample& sample, const SpeechSyllable& s, const SpeechPitch& pitch)
+// `late` (issue #414): a short loop at the end of what sounds, where a vowel
+// that moves has arrived; none (on() false) where that is 60 ms or less.
+SpeechHold find_hold(const Sample& sample, const SpeechSyllable& s, const Sounding& sounding, bool late = false)
 {
-    constexpr std::int64_t shortest = 64;
-    if (s.vowel_end - s.vowel_start < shortest) {
-        return {};
-    }
-    const Sounding sounding = find_sounding(sample, s, pitch);
     const std::int64_t from = sounding.from;
     const std::int64_t length = sounding.to - sounding.from;
     const float* x = sample.channel(0);
@@ -234,6 +231,14 @@ SpeechHold find_hold(const Sample& sample, const SpeechSyllable& s, const Speech
     }
     const bool roomy = length > ms(60.0);
     const int last = roomy ? 85 : 100;
+    if (late && !roomy) {
+        return {};
+    }
+    std::int64_t longest_here = longest;
+    if (late) { // a few periods: what it arrived at, not more of the way there
+        least = std::min(std::max(ms(25.0), static_cast<std::int64_t>(std::ceil(period * 1.9))), room * 9 / 10);
+        longest_here = std::max(least, ms(60.0));
+    }
     double best = -1.0e9;
     std::int64_t best_start = 0;
     std::int64_t best_end = 0;
@@ -249,15 +254,23 @@ SpeechHold find_hold(const Sample& sample, const SpeechSyllable& s, const Speech
                0.03 * (std::max(quiet - 3.0, 0.0) + std::max(loud - 2.0, 0.0));
     };
     const auto consider = [&](std::int64_t start, std::int64_t end, std::int64_t stride) {
+        // A late one is held as long as the note: no quieter than the vowel's
+        // usual level, less 3 dB.
+        if (late && (sounding.energy[static_cast<std::size_t>(end - s.vowel_start)] -
+                     sounding.energy[static_cast<std::size_t>(start - s.vowel_start)]) /
+                            static_cast<double>(end - start) <
+                        sounding.usual * 0.5) {
+            return;
+        }
         if (const double v = score(start, end, stride); v > best) {
             best = v;
             best_start = start;
             best_end = end;
         }
     };
-    for (int percent = roomy ? 60 : 40; percent <= last; percent += 5) {
+    for (int percent = late ? 90 : roomy ? 60 : 40; percent <= (late ? 100 : last); percent += late ? 2 : 5) {
         const std::int64_t end = from + length * percent / 100;
-        for (std::int64_t l = least; l <= longest && end - l >= first; l += 2) {
+        for (std::int64_t l = least; l <= longest_here && end - l >= first; l += 2) {
             consider(end - l, end, 3);
         }
     }
@@ -270,6 +283,86 @@ SpeechHold find_hold(const Sample& sample, const SpeechSyllable& s, const Speech
         consider(start, best_end, 1);
     }
     return {static_cast<double>(best_start), static_cast<double>(best_end), static_cast<double>(fade)};
+}
+
+// Issue #414: where a held vowel can move from, up to `hold`'s end; < 0 where
+// it can't. The whole way, the hold's crossfade included, in one voiced part
+// and 5 ms from its edges (where TUNE sings all of it, so nothing is read
+// slowly as it is said), from the vowel's own start or later; the part begun
+// by 30 ms after the vowel begins to sound (not a part of it only). Its marks: at least 3,
+// no neighbours' periods more than `jump` apart and none more than `range`
+// apart (an octave found, creak: the grains would be rough, the pitch heard
+// could jump). On eSpeak's voices a vowel's neighbouring periods are within
+// 7 % of each other in 99 of 100 that move, all of them within 50 %.
+double find_move(const SpeechSyllable& s, double sounds_at, const SpeechHold& hold, const SpeechPitch& pitch, double rate)
+{
+    constexpr double jump = 1.2;
+    constexpr double range = 1.5;
+    if (!hold.on()) {
+        return -1.0;
+    }
+    const double edge = rate * 0.005;
+    const double before = hold.start - hold.fade;
+    const auto parts = pitch.voiced();
+    const auto v = std::find_if(parts.begin(), parts.end(), [&](const SpeechPitch::Voiced& p) {
+        return p.from + edge <= before && hold.end + edge <= p.to;
+    });
+    if (v == parts.end()) {
+        return -1.0;
+    }
+    const double from = std::max(static_cast<double>(s.vowel_start), v->from + edge);
+    if (from >= before || v->from > sounds_at + rate * 0.030) {
+        return -1.0;
+    }
+    const auto scale = static_cast<double>(pitch.scale());
+    const std::span<const SpeechPitch::Mark> marks = pitch.marks().subspan(v->first, v->count);
+    std::uint32_t count = 0;
+    const SpeechPitch::Mark* last = nullptr;
+    double shortest = 1.0e9;
+    double longest = 0.0;
+    for (const SpeechPitch::Mark& m : marks) {
+        const double at = static_cast<double>(m.at) / scale;
+        if (at < from || at > hold.end) {
+            continue;
+        }
+        if (last != nullptr) {
+            const double a = static_cast<double>(last->period);
+            const double b = static_cast<double>(m.period);
+            if (std::max(a, b) > jump * std::min(a, b)) {
+                return -1.0;
+            }
+        }
+        last = &m;
+        ++count;
+        shortest = std::min(shortest, static_cast<double>(m.period));
+        longest = std::max(longest, static_cast<double>(m.period));
+    }
+    return count >= 3 && longest <= range * shortest ? from : -1.0;
+}
+
+// Issue #414: to the late hold where the vowel can move there, else to its
+// own hold; neither: off.
+SpeechMove find_move(const Sample& sample, const SpeechSyllable& s, const Sounding& sounding, const SpeechHold& own,
+                     const SpeechPitch& pitch)
+{
+    // Where the vowel begins to sound: its level over 12 ms first within 12 dB
+    // of its usual one (its marks can begin with a silence: before a k, t or
+    // p, reversed).
+    const double rate = sample.sample_rate();
+    const auto window = static_cast<std::size_t>(std::max(std::llround(rate * 0.012), 1LL));
+    const std::vector<double>& e = sounding.energy;
+    std::size_t sounds = 0;
+    while (sounds + window < e.size() && (e[sounds + window] - e[sounds]) / static_cast<double>(window) < sounding.usual / 16.0) {
+        ++sounds;
+    }
+    const double sounds_at = static_cast<double>(s.vowel_start) + static_cast<double>(sounds);
+    const SpeechHold late = find_hold(sample, s, sounding, true);
+    for (const SpeechHold& hold : {late, own}) {
+        if (const double from = find_move(s, sounds_at, hold, pitch, rate); from >= 0.0) {
+            return {from, hold};
+        }
+    }
+    return {};
 }
 
 } // namespace
@@ -322,8 +415,17 @@ void SpeechAudio::find_marks(Pitch pitch)
         pitch_ = SpeechPitch(*audio_, syllables_);
     }
     holds_.reserve(syllables_.size());
+    moves_.reserve(syllables_.size());
     for (const SpeechSyllable& s : syllables_) {
-        holds_.push_back(find_hold(*audio_, s, pitch_));
+        constexpr std::int64_t shortest = 64;
+        if (s.vowel_end - s.vowel_start < shortest) {
+            holds_.emplace_back();
+            moves_.emplace_back();
+            continue;
+        }
+        const Sounding sounding = find_sounding(*audio_, s, pitch_);
+        holds_.push_back(find_hold(*audio_, s, sounding));
+        moves_.push_back(find_move(*audio_, s, sounding, holds_.back(), pitch_));
     }
     bands_ = SpeechBands(*audio_, pitch_);
     // Issue #417: the vowels' RMS (BREATH's level is set against it).
