@@ -33,7 +33,18 @@
 //     where a later one of the same pitch starts, and of two notes of the
 //     same pitch starting on the same tick only the last one given is kept;
 //   - rows (pitches added with + ROW) above 127 are dropped; the rest are
-//     sorted high to low, each once.
+//     sorted high to low, each once;
+//   - hidden notes (issue #438, below) follow the same note rules among
+//     themselves; one that ends at or before the clip's end is dropped, and
+//     one that starts inside the clip (a note crossing the end, kept whole)
+//     is dropped unless a note of `notes` with its pitch and start still
+//     runs to the clip's end (its visible part was not edited away).
+//
+// Hidden notes (issue #438): making a clip shorter (resized()) doesn't lose
+// the notes past its new end. They go into `hidden`, whole, and a note
+// crossing the new end is cut there in `notes` and kept whole in `hidden`.
+// Making it longer again brings them back. Only `notes` play or show; the
+// clip player never sees `hidden`.
 
 #include <cstdint>
 #include <span>
@@ -125,6 +136,9 @@ struct ClipContents {
     // The TEXT its notes say on a SPEECH sound (issue #350, ADR 0374). Empty:
     // the sound's default text. Cut to SpeechSettings::max_text_bytes.
     std::string text;
+    // Notes past the clip's end, kept whole until it is made longer again
+    // (issue #438): sorted as `notes`. Never played or shown.
+    std::vector<ClipNote> hidden;
 
     [[nodiscard]] ClipTick length_ticks() const noexcept { return beats * ticks_per_beat; }
     friend bool operator==(const ClipContents&, const ClipContents&) = default;
@@ -150,6 +164,14 @@ struct ClipContents {
 
 // Applies the rules in the header comment. Idempotent.
 [[nodiscard]] ClipContents normalize(ClipContents contents);
+
+// The clip made `beats` long (clamped to 1..max_beats), normalised (issue
+// #438). Longer: the hidden notes up to the new end come back, a note cut
+// at the old end gets its whole length back (with the velocity and accent
+// it has now). Shorter: the notes past the new end go into `hidden`, a note
+// crossing it is cut there and kept whole in `hidden`. Setting `beats` by
+// hand instead keeps no hidden notes inside the clip.
+[[nodiscard]] ClipContents resized(ClipContents contents, std::uint32_t beats);
 
 // One immutable version of a clip. Built on the control thread; the audio
 // thread reads it through a ClipSet snapshot (clip_store.hpp).

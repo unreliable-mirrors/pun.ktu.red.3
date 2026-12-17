@@ -2465,8 +2465,9 @@ void ClipBarComponent::act(ClipBarAction a)
         break;
     case A::length:
         if (c != nullptr) {
-            auto next = *c;
-            next.beats = ui::next_length(c->beats, meter()); // whole bars of the set's meter (ADR 0323)
+            // Whole bars of the set's meter (ADR 0323); a shorter clip keeps
+            // the notes past its end hidden (issue #438).
+            auto next = engine::resized(*c, ui::next_length(c->beats, meter()));
             edit_contents(std::move(next), "LENGTH " + std::to_string(ui::clip_bars(next, meter())));
         }
         break;

@@ -1516,17 +1516,23 @@ juce::var clip_to_json(const engine::SetClip& c)
         rows.add(static_cast<int>(r));
     }
     o->setProperty("rows", rows);
-    juce::Array<juce::var> notes;
-    for (const engine::ClipNote& n : k.notes) {
-        juce::Array<juce::var> note;
-        note.add(static_cast<int>(n.pitch));
-        note.add(static_cast<juce::int64>(n.start));
-        note.add(static_cast<juce::int64>(n.length));
-        note.add(static_cast<int>(n.velocity));
-        note.add(n.accent);
-        notes.add(note);
+    const auto notes_to_json = [](const std::vector<engine::ClipNote>& list) {
+        juce::Array<juce::var> notes;
+        for (const engine::ClipNote& n : list) {
+            juce::Array<juce::var> note;
+            note.add(static_cast<int>(n.pitch));
+            note.add(static_cast<juce::int64>(n.start));
+            note.add(static_cast<juce::int64>(n.length));
+            note.add(static_cast<int>(n.velocity));
+            note.add(n.accent);
+            notes.add(note);
+        }
+        return notes;
+    };
+    o->setProperty("notes", notes_to_json(k.notes));
+    if (!k.hidden.empty()) { // issue #438: absent = none, so older sets read and write the same
+        o->setProperty("hidden", notes_to_json(k.hidden));
     }
-    o->setProperty("notes", notes);
     return keep;
 }
 
@@ -1555,7 +1561,12 @@ void clip_from_json(const juce::var& o, engine::SetClip& c)
         }
     }
     // A note: [pitch, start, length, velocity, accent]; a broken one is skipped.
-    if (const auto* notes = o["notes"].getArray()) {
+    // "hidden" (issue #438): the notes past the clip's end, the same way.
+    const auto notes_from_json = [](const juce::var& list, std::vector<engine::ClipNote>& out) {
+        const auto* notes = list.getArray();
+        if (notes == nullptr) {
+            return;
+        }
         constexpr std::int64_t tick_max = engine::ClipContents::max_beats * engine::ticks_per_beat;
         for (const auto& v : *notes) {
             const auto* n = v.getArray();
@@ -1571,9 +1582,11 @@ void clip_from_json(const juce::var& o, engine::SetClip& c)
                 const juce::var& a = (*n)[4];
                 note.accent = a.isBool() ? static_cast<bool>(a) : (is_number(a) && static_cast<double>(a) != 0.0);
             }
-            k.notes.push_back(note);
+            out.push_back(note);
         }
-    }
+    };
+    notes_from_json(o["notes"], k.notes);
+    notes_from_json(o["hidden"], k.hidden);
 }
 
 juce::var scene_to_json(const engine::SetScene& s)

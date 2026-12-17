@@ -26,6 +26,11 @@
 //     overlap rule);
 //   - clear_all (CLEAR ALL, two steps in the UI): every note and added row
 //     go; length, step and the rest stay.
+//
+// Hidden notes (clip.hpp, issue #438): ×2 copies what shows, and the hidden
+// notes in the new half are replaced (those past it stay hidden); SHIFT
+// moves only what shows (a crossing note moved loses its hidden whole);
+// TRANS moves the hidden notes too; clearing a row and CLEAR ALL clear them.
 
 #include <pun/engine/clip.hpp>
 #include <pun/engine/scene.hpp>

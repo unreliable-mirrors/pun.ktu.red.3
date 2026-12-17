@@ -2041,6 +2041,33 @@ TEST_CASE("every clip and scene field round-trips through a .punset file", "[set
     CHECK(text.find("[36, 0, 1, 1, false]") != std::string::npos);
 }
 
+TEST_CASE("a clip's hidden notes round-trip through set.json; a set without them has none", "[sets][file]")
+{
+    // Issue #438: a 4-bar clip made 2 bars long keeps bars 3-4 hidden.
+    pun::engine::ClipContents whole;
+    whole.name = "LONG";
+    whole.beats = 16;
+    whole.notes = {ClipNote{60, 0, 240, 100, false}, ClipNote{62, 7200, 960, 90, false},
+                   ClipNote{64, 7680, 240, 100, false}, ClipNote{67, 12000, 240, 120, true}};
+    SetState s;
+    pun::engine::SetClip c;
+    c.id = 1;
+    c.contents = pun::engine::resized(whole, 8);
+    REQUIRE(c.contents.hidden.size() == 3);
+    s.clips.push_back(c);
+    const std::string json = SetFile::to_json(s);
+    CHECK(json.find("\"hidden\"") != std::string::npos);
+    const auto back = SetFile::from_json(json);
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->clips.size() == 1);
+    CHECK(back.state->clips[0].contents.hidden == c.contents.hidden);
+    CHECK(back.state->clips[0].contents == c.contents);
+    CHECK(pun::engine::resized(back.state->clips[0].contents, 16) == pun::engine::normalize(whole));
+
+    s.clips[0].contents = whole; // nothing hidden: not written, as an older set
+    CHECK(SetFile::to_json(s).find("\"hidden\"") == std::string::npos);
+}
+
 TEST_CASE("reading clips and scenes skips what is broken and keeps the rest", "[sets][file]")
 {
     const auto r = SetFile::from_json(R"({ "format": 1,

@@ -12,27 +12,12 @@
 
 namespace pun::engine {
 
-ClipContents normalize(ClipContents contents)
+namespace {
+
+// Per row: of notes starting on the same tick keep the last given, and cut
+// each note where the next one of its row starts; then by start, then pitch.
+void untangle(std::vector<ClipNote>& notes)
 {
-    contents.beats = std::clamp<std::uint32_t>(contents.beats, 1, ClipContents::max_beats);
-    if (contents.quantize > LaunchQuantize::immediate) {
-        contents.quantize = LaunchQuantize::project; // not a setting: follow the project (issue #33)
-    }
-    std::erase_if(contents.rows, [](std::uint8_t pitch) { return pitch > 127; });
-    std::sort(contents.rows.begin(), contents.rows.end(), std::greater<>());
-    contents.rows.erase(std::unique(contents.rows.begin(), contents.rows.end()), contents.rows.end());
-    cut_text(contents.text, SpeechSettings::max_text_bytes); // issue #350
-    const ClipTick clip_end = contents.length_ticks();
-
-    std::vector<ClipNote>& notes = contents.notes;
-    std::erase_if(notes, [clip_end](const ClipNote& n) { return n.pitch > 127 || n.start >= clip_end; });
-    for (ClipNote& n : notes) {
-        n.velocity = std::clamp<std::uint8_t>(n.velocity, 1, 127);
-        n.length = std::clamp<ClipTick>(n.length, 1, clip_end - n.start);
-    }
-
-    // Per row: of notes starting on the same tick keep the last given, and
-    // cut each note where the next one of its row starts.
     std::stable_sort(notes.begin(), notes.end(), [](const ClipNote& a, const ClipNote& b) {
         return a.pitch != b.pitch ? a.pitch < b.pitch : a.start < b.start;
     });
@@ -53,7 +38,92 @@ ClipContents normalize(ClipContents contents)
         return a.start != b.start ? a.start < b.start : a.pitch < b.pitch;
     });
     notes = std::move(kept);
+}
+
+constexpr ClipTick max_ticks = ClipContents::max_beats * ticks_per_beat;
+
+} // namespace
+
+ClipContents normalize(ClipContents contents)
+{
+    contents.beats = std::clamp<std::uint32_t>(contents.beats, 1, ClipContents::max_beats);
+    if (contents.quantize > LaunchQuantize::immediate) {
+        contents.quantize = LaunchQuantize::project; // not a setting: follow the project (issue #33)
+    }
+    std::erase_if(contents.rows, [](std::uint8_t pitch) { return pitch > 127; });
+    std::sort(contents.rows.begin(), contents.rows.end(), std::greater<>());
+    contents.rows.erase(std::unique(contents.rows.begin(), contents.rows.end()), contents.rows.end());
+    cut_text(contents.text, SpeechSettings::max_text_bytes); // issue #350
+    const ClipTick clip_end = contents.length_ticks();
+
+    std::vector<ClipNote>& notes = contents.notes;
+    std::erase_if(notes, [clip_end](const ClipNote& n) { return n.pitch > 127 || n.start >= clip_end; });
+    for (ClipNote& n : notes) {
+        n.velocity = std::clamp<std::uint8_t>(n.velocity, 1, 127);
+        n.length = std::clamp<ClipTick>(n.length, 1, clip_end - n.start);
+    }
+    untangle(notes);
+
+    // Hidden notes (issue #438): what could still come back when the clip
+    // is made longer, as far as the longest clip reaches.
+    std::vector<ClipNote>& hidden = contents.hidden;
+    if (!hidden.empty()) {
+        std::erase_if(hidden, [](const ClipNote& n) { return n.pitch > 127 || n.start >= max_ticks; });
+        for (ClipNote& n : hidden) {
+            n.velocity = std::clamp<std::uint8_t>(n.velocity, 1, 127);
+            n.length = std::clamp<ClipTick>(n.length, 1, max_ticks - n.start);
+        }
+        untangle(hidden);
+        std::erase_if(hidden, [&](const ClipNote& h) {
+            if (h.end() <= clip_end) {
+                return true; // not past the end
+            }
+            if (h.start >= clip_end) {
+                return false;
+            }
+            // Crossing the end: kept while its visible part still runs to it.
+            return std::none_of(notes.begin(), notes.end(), [&](const ClipNote& n) {
+                return n.pitch == h.pitch && n.start == h.start && n.end() == clip_end;
+            });
+        });
+    }
     return contents;
+}
+
+ClipContents resized(ClipContents contents, std::uint32_t beats)
+{
+    contents = normalize(std::move(contents));
+    beats = std::clamp<std::uint32_t>(beats, 1, ClipContents::max_beats);
+    if (beats == contents.beats) {
+        return contents;
+    }
+    // The clip's notes whole: a note cut at the old end gets its hidden
+    // length back (keeping the velocity and accent it has now), the rest of
+    // the hidden notes join them.
+    const ClipTick old_end = contents.length_ticks();
+    for (const ClipNote& h : contents.hidden) {
+        if (h.start >= old_end) {
+            contents.notes.push_back(h);
+            continue;
+        }
+        const auto it = std::find_if(contents.notes.begin(), contents.notes.end(), [&](const ClipNote& n) {
+            return n.pitch == h.pitch && n.start == h.start && n.end() == old_end;
+        });
+        if (it != contents.notes.end()) {
+            it->length = h.length;
+        }
+    }
+    contents.hidden.clear();
+    contents.beats = beats;
+    // Split at the new end: what runs past it is kept whole as hidden;
+    // normalize() drops or cuts it in `notes`.
+    const ClipTick end = contents.length_ticks();
+    for (const ClipNote& n : contents.notes) {
+        if (n.end() > end) {
+            contents.hidden.push_back(n);
+        }
+    }
+    return normalize(std::move(contents));
 }
 
 Clip::Clip(ClipId id, std::uint64_t version, ClipContents contents)

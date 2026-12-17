@@ -34,6 +34,7 @@ ClipContents add_row(ClipContents contents, std::uint8_t pitch)
 ClipContents clear_row(ClipContents contents, std::uint8_t pitch)
 {
     std::erase_if(contents.notes, [pitch](const ClipNote& n) { return n.pitch == pitch; });
+    std::erase_if(contents.hidden, [pitch](const ClipNote& n) { return n.pitch == pitch; }); // issue #438
     std::erase(contents.rows, pitch);
     return normalize(std::move(contents));
 }
@@ -45,6 +46,9 @@ ClipContents double_length(ClipContents contents)
         return contents;
     }
     const ClipTick length = contents.length_ticks();
+    // What shows, twice (issue #438): hidden notes in the new half (and a
+    // crossing note's hidden whole) are replaced; those past it stay hidden.
+    std::erase_if(contents.hidden, [length](const ClipNote& n) { return n.start < 2 * length; });
     const std::size_t count = contents.notes.size();
     for (std::size_t i = 0; i < count; ++i) {
         ClipNote copy = contents.notes[i];
@@ -99,6 +103,14 @@ ClipContents transposed(ClipContents contents, std::int32_t semitones)
     for (ClipNote& n : contents.notes) {
         n.pitch = move(n.pitch);
     }
+    // Hidden notes move with them (issue #438), so they come back in key.
+    std::stable_sort(contents.hidden.begin(), contents.hidden.end(),
+                     [semitones](const ClipNote& a, const ClipNote& b) {
+                         return semitones >= 0 ? a.pitch < b.pitch : a.pitch > b.pitch;
+                     });
+    for (ClipNote& n : contents.hidden) {
+        n.pitch = move(n.pitch);
+    }
     for (std::uint8_t& pitch : contents.rows) {
         pitch = move(pitch);
     }
@@ -108,6 +120,7 @@ ClipContents transposed(ClipContents contents, std::int32_t semitones)
 ClipContents clear_all(ClipContents contents)
 {
     contents.notes.clear();
+    contents.hidden.clear(); // issue #438
     contents.rows.clear();
     return normalize(std::move(contents));
 }
