@@ -187,7 +187,7 @@ std::string file_key(const std::filesystem::path& file)
     const auto time = std::filesystem::last_write_time(file, e);
     if (e)
         return {};
-    return std::to_string(size) + "@" + std::to_string(time.time_since_epoch().count());
+    return std::to_string(size) + "@" + std::to_string(static_cast<long long>(time.time_since_epoch().count())); // Apple: an __int128 count
 }
 
 constexpr std::uintmax_t most_dictionary_bytes = 32u * 1024u * 1024u;
