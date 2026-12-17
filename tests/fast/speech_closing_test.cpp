@@ -36,7 +36,6 @@ namespace {
 constexpr double rate = 48000.0;
 constexpr int key = 57; // A3
 constexpr std::size_t beat = 24000;      // frames at 120 BPM
-constexpr std::size_t tick_frames = 25; // 960 ticks a beat
 using Audio = std::vector<float>;
 
 constexpr std::size_t ms(double m)
