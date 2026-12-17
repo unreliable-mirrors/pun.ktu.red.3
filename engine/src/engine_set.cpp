@@ -335,7 +335,7 @@ bool valid_mod_target(const ModAddress& a) noexcept
 std::size_t set_modulator_setting_count(ModType type) noexcept
 {
     switch (type) {
-    case ModType::macro: return 2;
+    case ModType::macro: return 7; // value, smoothing; A, INV, op, B, INV (issue #441)
     case ModType::lfo: return 8;
     case ModType::env: return 9;
     case ModType::note: return 6;
@@ -347,7 +347,7 @@ std::size_t set_modulator_setting_count(ModType type) noexcept
     return 0;
 }
 
-static_assert(static_cast<std::size_t>(MacroSetting::smoothing_ms) == 1 &&
+static_assert(static_cast<std::size_t>(MacroSetting::b_inv) == 6 &&
               static_cast<std::size_t>(LfoSetting::note_track) == 7 &&
               static_cast<std::size_t>(EnvSetting::note_track) == 8 &&
               static_cast<std::size_t>(NoteSetting::note_track) == 5 &&
@@ -357,8 +357,15 @@ static_assert(static_cast<std::size_t>(MacroSetting::smoothing_ms) == 1 &&
 
 void clamp_set_modulators(SetModulators& mods) noexcept
 {
-    for (ModulatorSettings& s : mods.slots) {
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        ModulatorSettings& s = mods.slots[m];
         clamp_set_modulator(s);
+        if (s.type == ModType::macro) { // issue #441: a MACRO doesn't read itself
+            float& a = s.values[static_cast<std::size_t>(MacroSetting::a)];
+            float& b = s.values[static_cast<std::size_t>(MacroSetting::b)];
+            a = a == macro_a_of(m) ? 0.0f : a;
+            b = b == macro_b_of(m) ? 0.0f : b;
+        }
     }
     // SCENE's per-scene values (issue #258): by scene id, the first of each kept.
     for (std::size_t m = 0; m < modulator_count; ++m) {

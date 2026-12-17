@@ -638,7 +638,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         }
         model_.set_modulators_overlay([](ui::ViewModel::ModulatorsView& v, double now) {
             for (std::size_t m = 0; m < engine::modulator_count; ++m) {
-                v.output[m] = ui::demo_modulator_output(v.settings[m], m, now, 120.0);
+                v.output[m] = ui::demo_modulator_output(v.settings, m, now, 120.0); // a MACRO from its inputs (#441)
                 v.sounding[m] = v.settings[m].type != engine::ModType::none && v.settings[m].on;
             }
         });
@@ -910,7 +910,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         if (d.outputs) {
             model_.set_modulators_overlay([this](ui::ViewModel::ModulatorsView& v, double now) {
                 for (std::size_t m = 0; m < engine::modulator_count; ++m) {
-                    v.output[m] = ui::demo_modulator_output(v.settings[m], m, now, 120.0);
+                    v.output[m] = ui::demo_modulator_output(v.settings, m, now, 120.0); // a MACRO from its inputs (#441)
                     v.step[m] = ui::demo_modulator_step(v.settings[m], now, 120.0); // issue #123
                     v.sounding[m] = v.settings[m].type != engine::ModType::none && v.settings[m].on;
                 }

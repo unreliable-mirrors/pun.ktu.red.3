@@ -73,8 +73,8 @@ TEST_CASE("modulator editor: each type's controls", "[ui][modulators]")
           std::vector<ModCtl>{ModCtl::lfo_rate, ModCtl::lfo_phase, ModCtl::lfo_track});
     CHECK(mod_type_choices(ModType::random).size() == 1);
     CHECK(mod_type_knobs(ModType::random).size() == 4);
-    CHECK(mod_type_choices(ModType::macro).empty());
-    CHECK(mod_type_knobs(ModType::macro).size() == 2);
+    CHECK(mod_type_choices(ModType::macro).size() == 3); // A Inv, Op, B Inv (issue #441)
+    CHECK(mod_type_knobs(ModType::macro).size() == 4);   // Value, Smooth, A, B
     // ENV and NOTE (issue #122).
     CHECK(std::vector<ModCtl>(mod_type_choices(ModType::env).begin(), mod_type_choices(ModType::env).end()) ==
           std::vector<ModCtl>{ModCtl::env_mode, ModCtl::env_trigger, ModCtl::env_every});
@@ -1135,4 +1135,139 @@ TEST_CASE("modulator editor: STEP's COUNT offers 3 4 6 8 12 16 in that order; th
         pressed.push_back(step_count_of(model.modulators().settings[0]));
     }
     CHECK(pressed == counts); // from 16: wraps to 3, then up
+}
+
+TEST_CASE("modulator editor: MACRO's inputs, INV and Op (issue #441)", "[ui][modulators][macro]")
+{
+    using namespace pun::ui;
+    // A, A Inv, Op, B, B Inv on top (A and B knobs, as ENV's Track); Value
+    // and Smooth below; 5 columns.
+    const auto rows = mod_type_rows(ModType::macro);
+    CHECK(std::vector<ModCtl>(rows.top.begin(), rows.top.end()) ==
+          std::vector<ModCtl>{ModCtl::macro_a, ModCtl::macro_a_inv, ModCtl::macro_op, ModCtl::macro_b,
+                              ModCtl::macro_b_inv});
+    CHECK(std::vector<ModCtl>(rows.bottom.begin(), rows.bottom.end()) ==
+          std::vector<ModCtl>{ModCtl::macro_value, ModCtl::macro_smoothing});
+    CHECK(mod_type_columns(ModType::macro) == 5);
+    CHECK_FALSE(mod_ctl_is_choice(ModCtl::macro_a));
+    CHECK_FALSE(mod_ctl_is_choice(ModCtl::macro_b));
+    CHECK(mod_ctl_is_choice(ModCtl::macro_op));
+    const auto ops = mod_ctl_choices(ModCtl::macro_op);
+    CHECK(std::vector<std::string_view>(ops.begin(), ops.end()) ==
+          std::vector<std::string_view>{"A+B", "A-B", "AxB", "A/B", "MIN", "MAX"});
+    const auto inv = mod_ctl_choices(ModCtl::macro_b_inv);
+    CHECK(std::vector<std::string_view>(inv.begin(), inv.end()) == std::vector<std::string_view>{"OFF", "INV"});
+    CHECK(mod_ctl_label(ModCtl::macro_a) == "A");
+    CHECK(mod_ctl_label(ModCtl::macro_b_inv) == "B Inv");
+
+    // Defaults: A KNOB, Op AxB, B NONE; the readouts.
+    auto s = defaults(ModType::macro);
+    CHECK(mod_ctl_value(ModCtl::macro_a, s) == 0.0f);
+    CHECK(mod_ctl_text(ModCtl::macro_a, s, 0.0f) == "KNOB");
+    CHECK(mod_ctl_text(ModCtl::macro_a, s, 3.0f) == "M3");
+    CHECK(mod_ctl_text(ModCtl::macro_a, s, 16.0f) == "M16");
+    CHECK(mod_ctl_text(ModCtl::macro_b, s, 0.0f) == "NONE");
+    CHECK(mod_ctl_text(ModCtl::macro_b, s, 1.0f) == "KNOB");
+    CHECK(mod_ctl_text(ModCtl::macro_b, s, 2.0f) == "M1");
+    CHECK(mod_ctl_text(ModCtl::macro_b, s, 17.0f) == "M16");
+    CHECK(mod_ctl_spec(ModCtl::macro_a, s).max == 16.0f);
+    CHECK(mod_ctl_spec(ModCtl::macro_b, s).max == 17.0f);
+    CHECK(mod_ctl_spec(ModCtl::macro_b, s).def == 0.0f);
+    CHECK(mod_ctl_setting_value(ModCtl::macro_b, s, 4.4f) == 4.0f);
+    CHECK(mod_ctl_setting_value(ModCtl::macro_a, s, 30.0f) == 16.0f);
+    CHECK(mod_ctl_index(ModCtl::macro_op, s) == 2); // AxB
+    CHECK(modulator_summary(s) == "0% \xc2\xb7 20 MS");
+    // Dimming: Op and B Inv with B NONE; Value when neither input is KNOB.
+    CHECK(mod_ctl_dim(ModCtl::macro_op, s));
+    CHECK(mod_ctl_dim(ModCtl::macro_b_inv, s));
+    CHECK_FALSE(mod_ctl_dim(ModCtl::macro_value, s));
+    s.values[at(MacroSetting::a)] = 2.0f; // M2
+    CHECK(mod_ctl_dim(ModCtl::macro_value, s));
+    s.values[at(MacroSetting::b)] = 4.0f; // M3
+    s.values[at(MacroSetting::b_inv)] = 1.0f;
+    CHECK_FALSE(mod_ctl_dim(ModCtl::macro_op, s));
+    CHECK(mod_ctl_dim(ModCtl::macro_value, s));
+    CHECK(modulator_summary(s) == "M2 x INV M3 \xc2\xb7 20 MS");
+    s.values[at(MacroSetting::b)] = 1.0f; // KNOB
+    CHECK_FALSE(mod_ctl_dim(ModCtl::macro_value, s));
+
+    // Learn names: A and B value actions (as ENV's Track), INV and Op presses.
+    CHECK(mod_action_name({ModAction::Kind::ctl, 10, ModCtl::macro_a}) == "mod_m11_macro_a");
+    CHECK(is_mod_value_action("mod_m11_macro_a"));
+    CHECK(is_mod_value_action("mod_m11_macro_b"));
+    CHECK_FALSE(is_mod_value_action("mod_m11_macro_op"));
+    CHECK_FALSE(is_mod_value_action("mod_m11_macro_b_inv"));
+    // The panel in reading order: Type, the top row, Value, Smooth, Knob.
+    const auto p = mod_knob_panel(10, defaults(ModType::macro));
+    CHECK(p.controls == std::vector<std::string>{"mod_m11_type", "mod_m11_macro_a", "mod_m11_macro_a_inv",
+                                            "mod_m11_macro_op", "mod_m11_macro_b", "mod_m11_macro_b_inv",
+                                            "mod_m11_macro_value", "mod_m11_macro_smoothing", "mod_m11_macro_pickup"});
+
+    // The layout: 5 columns, each a target at least as wide as tall (72 px
+    // at 1280, 80 at 1920), at 220 and 400.
+    for (const int width : {1096, 1736}) {
+        for (const auto h : {BottomHeight::normal, BottomHeight::grown}) {
+            INFO("width " << width << " height " << static_cast<int>(h));
+            const auto L = layout_modulators(width, h, 0);
+            const auto E = layout_mod_editor(L.editor, h, ModType::macro);
+            CHECK(E.columns == 5);
+            for (std::size_t i = 0; i < 5; ++i) {
+                CHECK(inside(E.choice[i], E.controls));
+                CHECK(inside(E.knob[i], E.controls));
+                CHECK(E.choice[i].h - 18 >= 44);
+                CHECK(E.knob[i].h - 18 >= 44);
+                CHECK(E.choice[i].w >= E.choice[i].h - 18);
+                CHECK(E.knob[i].w >= 44);
+            }
+            CHECK(inside(E.controls, E.area));
+        }
+    }
+
+    // The demo: M11 = M2 x INV M3.
+    const auto d = parse_modulators_demo("macro-op");
+    REQUIRE(d);
+    CHECK(d->selected == 10);
+    CHECK(d->bank[10].values[at(MacroSetting::a)] == pun::engine::macro_a_of(1));
+    CHECK(d->bank[10].values[at(MacroSetting::b)] == pun::engine::macro_b_of(2));
+    CHECK(d->bank[10].values[at(MacroSetting::b_inv)] == 1.0f);
+    // Its demo output: the result, not its Value (62%); in range.
+    for (const double t : {0.0, 125.0, 250.0, 400.0}) {
+        const float o = demo_modulator_output(d->bank, 10, t, 120.0);
+        CHECK(o >= 0.0f);
+        CHECK(o <= 1.0f);
+        CHECK(o != Approx(0.62f));
+    }
+}
+
+TEST_CASE("modulator editor: MACRO's A and B drive the engine and skip itself (issue #441)", "[ui][modulators][macro]")
+{
+    using namespace pun::ui;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 256);
+    ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    (void)model.update(0.0);
+    const auto bank = [&](std::size_t m) { return engine.modulation().modulator(m); };
+    REQUIRE(set_mod_type(model, 4, ModType::macro)); // M5
+    CHECK(set_mod_ctl(model, 4, ModCtl::macro_a, 2.0f));
+    CHECK(bank(4).values[at(MacroSetting::a)] == 2.0f); // M2
+    // Turning up onto M5 (itself) goes on to M6; down onto it, to M4.
+    CHECK(set_mod_ctl(model, 4, ModCtl::macro_a, 5.0f));
+    CHECK(bank(4).values[at(MacroSetting::a)] == 6.0f);
+    CHECK(set_mod_ctl(model, 4, ModCtl::macro_a, 5.0f));
+    CHECK(bank(4).values[at(MacroSetting::a)] == 4.0f);
+    CHECK(set_mod_ctl(model, 4, ModCtl::macro_b, 6.0f)); // B's M5: itself, from NONE: up to M6
+    CHECK(bank(4).values[at(MacroSetting::b)] == 7.0f);
+    // M16 at the top of A: itself goes back to M15.
+    REQUIRE(set_mod_type(model, 15, ModType::macro));
+    CHECK(set_mod_ctl(model, 15, ModCtl::macro_a, 16.0f));
+    CHECK(bank(15).values[at(MacroSetting::a)] == 15.0f);
+    // A learned value: 0..1 over the steps.
+    CHECK(perform_mod_value(model, {ModAction::Kind::ctl, 4, ModCtl::macro_b}, 1.0f / 17.0f));
+    CHECK(bank(4).values[at(MacroSetting::b)] == 1.0f); // KNOB
+    // Op and INV are presses: the next choice, wrapping.
+    CHECK(press_mod_choice(model, 4, ModCtl::macro_op));
+    CHECK(bank(4).values[at(MacroSetting::op)] == 3.0f); // A/B
+    ModulatorsUi ui;
+    CHECK(perform_mod_action(model, ui, {ModAction::Kind::ctl, 4, ModCtl::macro_a_inv}));
+    CHECK(bank(4).values[at(MacroSetting::a_inv)] == 1.0f);
 }

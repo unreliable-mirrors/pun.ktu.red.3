@@ -1729,6 +1729,15 @@ constexpr std::array<const char*, 9> env_keys{"mode",    "attack_ms",     "decay
 constexpr std::array<const char*, 6> note_keys{"source", "low", "high", "glide_ms", "release", "note_track"};
 constexpr std::array<const char*, 5> random_keys{"trigger", "division", "seed", "smoothing_ms", "note_track"};
 constexpr std::array<const char*, 4> step_keys{"count", "length", "glide_ms", "retrigger"};
+// MACRO's inputs and operation (issue #441, ADR 0464), written only when not
+// at their defaults (A "knob", B "none", "op" "mul", no INV): an older build
+// reads such a MACRO as its plain value. "b" names NONE, KNOB or M1..M16;
+// "a" the same without NONE.
+constexpr std::array<const char*, 18> macro_input_names{"none", "knob", "m1",  "m2",  "m3",  "m4",
+                                                        "m5",   "m6",   "m7",  "m8",  "m9",  "m10",
+                                                        "m11",  "m12",  "m13", "m14", "m15", "m16"};
+constexpr std::array<const char*, engine::macro_op_count> macro_op_names{"add", "sub", "mul", "div", "min", "max"};
+static_assert(static_cast<int>(engine::MacroOp::max) == 5 && static_cast<int>(engine::MacroSetting::b_inv) == 6);
 // Every type's GATE (issue #298, ADR 0343), an object "gate", from
 // GateSetting::low on; its "on" is true / false. Absent (an older set): OFF.
 constexpr std::array<const char*, 5> gate_keys{"low", "low_to", "high", "high_to", "smooth_ms"};
@@ -1802,6 +1811,30 @@ juce::var modulator_to_json(const engine::ModulatorSettings& s)
         o->setProperty("steps", steps);
         o->setProperty("feel", static_cast<double>(s.values[static_cast<std::size_t>(engine::StepSetting::feel)]));
     }
+    if (s.type == engine::ModType::macro) { // issue #441
+        using engine::MacroSetting;
+        const auto get = [&](MacroSetting k) { return s.values[static_cast<std::size_t>(k)]; };
+        const auto d = engine::default_modulator_settings(engine::ModType::macro);
+        const auto name = [](float v, std::size_t offset) {
+            return macro_input_names[std::min<std::size_t>(static_cast<std::size_t>(std::max(v, 0.0f)) + offset,
+                                                           macro_input_names.size() - 1)];
+        };
+        if (get(MacroSetting::a) != 0.0f) {
+            o->setProperty("a", name(get(MacroSetting::a), 1));
+        }
+        if (get(MacroSetting::a_inv) != 0.0f) {
+            o->setProperty("a_inv", true);
+        }
+        if (get(MacroSetting::op) != d.values[static_cast<std::size_t>(MacroSetting::op)]) {
+            o->setProperty("op", enum_name(static_cast<engine::MacroOp>(get(MacroSetting::op)), macro_op_names));
+        }
+        if (get(MacroSetting::b) != 0.0f) {
+            o->setProperty("b", name(get(MacroSetting::b), 0));
+        }
+        if (get(MacroSetting::b_inv) != 0.0f) {
+            o->setProperty("b_inv", true);
+        }
+    }
     auto* gate = object();
     o->setProperty("gate", juce::var(gate));
     gate->setProperty("on", s.values[static_cast<std::size_t>(engine::GateSetting::on)] != 0.0f);
@@ -1840,6 +1873,21 @@ void modulator_from_json(const juce::var& v, engine::ModulatorSettings& s)
         }
         const auto feel = static_cast<std::size_t>(engine::StepSetting::feel);
         s.values[feel] = float_or(v, "feel", s.values[feel]); // absent (before issue #285): straight
+    }
+    if (type == engine::ModType::macro) { // issue #441: absent (an older set): the defaults
+        using engine::MacroSetting;
+        const auto input = [&](const char* key, std::size_t offset, float fallback) {
+            const auto i = enum_or(v, key, macro_input_names, macro_input_names.size());
+            return i >= offset && i < macro_input_names.size() ? static_cast<float>(i - offset) : fallback;
+        };
+        float& a = s.values[static_cast<std::size_t>(MacroSetting::a)];
+        float& b = s.values[static_cast<std::size_t>(MacroSetting::b)];
+        float& op = s.values[static_cast<std::size_t>(MacroSetting::op)];
+        a = input("a", 1, a);
+        b = input("b", 0, b);
+        op = static_cast<float>(enum_or(v, "op", macro_op_names, static_cast<engine::MacroOp>(op)));
+        s.values[static_cast<std::size_t>(MacroSetting::a_inv)] = bool_or(v, "a_inv", false) ? 1.0f : 0.0f;
+        s.values[static_cast<std::size_t>(MacroSetting::b_inv)] = bool_or(v, "b_inv", false) ? 1.0f : 0.0f;
     }
     if (const juce::var& gate = v["gate"]; gate.isObject()) { // absent (before issue #298): OFF
         s.values[static_cast<std::size_t>(engine::GateSetting::on)] = bool_or(gate, "on", false) ? 1.0f : 0.0f;

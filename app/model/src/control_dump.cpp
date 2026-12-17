@@ -415,19 +415,19 @@ void add_midi_fx(Controls& out)
 constexpr ModCtl macro_pickup = ModCtl::count;
 
 // The editor's controls in the order mod_knob_panel reads them: the rows,
-// with what is drawn outside them (issue #379): MACRO's Knob between its top
-// row (empty) and its knobs, SCENE's Default (the grid's DEFAULT bar) before
+// with what is drawn outside them (issue #379): MACRO's Knob after its
+// knobs (issue #441), SCENE's Default (the grid's DEFAULT bar) before
 // Smooth.
 std::vector<ModCtl> mod_editor_ctls(engine::ModType type, ModCtlRows rows)
 {
     std::vector<ModCtl> all(rows.top.begin(), rows.top.end());
-    if (type == engine::ModType::macro) {
-        all.push_back(macro_pickup);
-    }
     if (type == engine::ModType::scene) {
         all.push_back(ModCtl::scene_default);
     }
     all.insert(all.end(), rows.bottom.begin(), rows.bottom.end());
+    if (type == engine::ModType::macro) {
+        all.push_back(macro_pickup);
+    }
     return all;
 }
 

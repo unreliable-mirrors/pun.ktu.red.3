@@ -3114,3 +3114,61 @@ TEST_CASE("+ ADD LAST's length round-trips through a set file; an older set read
     REQUIRE(eight.state.has_value());
     CHECK(eight.state->transport.add_last_bars == 8);
 }
+
+TEST_CASE("a MACRO's inputs, INV and operation round-trip through set.json, written only off their defaults",
+          "[sets][file][modulation]")
+{
+    // Issue #441 (ADR 0464): "a" / "b" by name, "op", "a_inv" / "b_inv";
+    // absent (an older set, or a MACRO at its defaults): KNOB, NONE, AxB.
+    using pun::engine::MacroOp;
+    using pun::engine::MacroSetting;
+    using pun::engine::ModType;
+    const auto at = [](MacroSetting k) { return static_cast<std::size_t>(k); };
+    const auto base = SetFile::from_json(R"({ "format": 1 })");
+    REQUIRE(base.state.has_value());
+    SetState s = *base.state;
+    s.modulators.slots[0] = pun::engine::default_modulator_settings(ModType::lfo);
+    s.modulators.slots[1] = pun::engine::default_modulator_settings(ModType::env);
+    auto duck = pun::engine::default_modulator_settings(ModType::macro);
+    duck.values[at(MacroSetting::a)] = pun::engine::macro_a_of(0);   // M1
+    duck.values[at(MacroSetting::b)] = pun::engine::macro_b_of(15);  // M16
+    duck.values[at(MacroSetting::b_inv)] = 1.0f;
+    s.modulators.slots[2] = duck;
+    auto depth = pun::engine::default_modulator_settings(ModType::macro);
+    depth.values[at(MacroSetting::value)] = 0.5f;
+    depth.values[at(MacroSetting::b)] = pun::engine::macro_b_knob;
+    depth.values[at(MacroSetting::op)] = static_cast<float>(MacroOp::div);
+    depth.values[at(MacroSetting::a_inv)] = 1.0f;
+    s.modulators.slots[3] = depth;
+    auto plain = pun::engine::default_modulator_settings(ModType::macro);
+    plain.values[at(MacroSetting::value)] = 0.4f;
+    s.modulators.slots[4] = plain;
+
+    const std::string text = SetFile::to_json(s);
+    const auto r = SetFile::from_json(text);
+    REQUIRE(r.state.has_value());
+    CHECK(r.state->modulators == s.modulators);
+
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    const juce::var& slots = json["modulators"]["slots"];
+    CHECK(slots[2]["a"].toString() == "m1");
+    CHECK(slots[2]["b"].toString() == "m16");
+    CHECK(static_cast<bool>(slots[2]["b_inv"]));
+    CHECK_FALSE(slots[2].hasProperty("op")); // AxB, the default
+    CHECK_FALSE(slots[2].hasProperty("a_inv"));
+    CHECK(slots[3]["b"].toString() == "knob");
+    CHECK(slots[3]["op"].toString() == "div");
+    CHECK(static_cast<bool>(slots[3]["a_inv"]));
+    CHECK_FALSE(slots[3].hasProperty("a")); // KNOB
+    for (const char* key : {"a", "b", "op", "a_inv", "b_inv"}) {
+        CHECK_FALSE(slots[4].hasProperty(key)); // the MACRO before #441, as it was written
+    }
+
+    // An older set's MACRO: the defaults. Names this build doesn't know: the defaults too.
+    const auto old = SetFile::from_json(R"({ "format": 1, "modulators": { "slots": [
+        { "type": "macro", "value": 0.4, "smoothing_ms": 20 },
+        { "type": "macro", "value": 0.4, "a": "m99", "b": "wobble", "op": "pow" } ] } })");
+    REQUIRE(old.state.has_value());
+    CHECK(old.state->modulators.slots[0] == plain);
+    CHECK(old.state->modulators.slots[1] == plain);
+}

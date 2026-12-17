@@ -131,10 +131,58 @@ enum class ModPolarity : std::uint8_t { bi, uni };
 }
 
 // MACRO's settings: its value (0..1) and how long it glides to a new one
-// (linear, 0..10000 ms; 0 jumps).
-enum class MacroSetting : std::uint8_t { value, smoothing_ms };
+// (linear, 0..10000 ms; 0 jumps). Issue #441 (ADR 0464): two inputs and an
+// operation, all whole numbers:
+// - a: what input A reads, 0 KNOB (the MACRO's own value) or 1..16 for
+//   M1..M16 (macro_a_of).
+// - a_inv, b_inv: 0 / 1, INV on the input: it mirrors in its own range (a BI
+//   input -x, a UNI one 1 - x; KNOB is UNI).
+// - op: MacroOp, the operation on A and B (default AxB).
+// - b: input B, 0 NONE (the output is A), 1 KNOB or 2..17 for M1..M16
+//   (macro_b_of).
+// The defaults (A KNOB, B NONE, no INV) are the MACRO before #441 exactly. An
+// input is read as it is in this sub-block when it is earlier in the bank,
+// else as it was in the one before; a MACRO reading itself reads KNOB (A) or
+// NONE (B); an input switched off or empty is 0 in its range. BI inputs are
+// LFO, RANDOM, STEP and a MACRO with a BI result (mod_output_bipolar); a BI
+// input x is 2v - 1 of its output v. The result is BI when either input is,
+// else UNI, clamped to its range (macro_combine), and put out as v = (x + 1)
+// / 2 (BI) or x (UNI); SMOOTH glides the result as it glides the value.
+enum class MacroSetting : std::uint8_t { value, smoothing_ms, a, a_inv, op, b, b_inv };
 inline constexpr float macro_smoothing_max_ms = 10000.0f;
 inline constexpr float macro_default_smoothing_ms = 20.0f;
+enum class MacroOp : std::uint8_t { add, sub, mul, div, min, max };
+inline constexpr std::size_t macro_op_count = 6;
+inline constexpr MacroOp macro_default_op = MacroOp::mul;
+inline constexpr float macro_a_choices = 1.0f + 16.0f; // KNOB, M1..M16
+inline constexpr float macro_b_choices = 2.0f + 16.0f; // NONE, KNOB, M1..M16
+inline constexpr float macro_b_knob = 1.0f;
+// A/B with |B| below this gives the clamp with A's sign (ADR 0464).
+inline constexpr float macro_div_min = 1.0f / 64.0f;
+[[nodiscard]] constexpr float macro_a_of(std::size_t modulator) noexcept
+{
+    return static_cast<float>(modulator) + 1.0f;
+}
+[[nodiscard]] constexpr float macro_b_of(std::size_t modulator) noexcept
+{
+    return static_cast<float>(modulator) + 2.0f;
+}
+// What an input reads: NONE, KNOB, or modulator `modulator` (0..15).
+struct MacroInput {
+    enum class Kind : std::uint8_t { none, knob, modulator };
+    Kind kind = Kind::none;
+    std::size_t modulator = 0;
+
+    friend bool operator==(const MacroInput&, const MacroInput&) = default;
+};
+// Inputs A and B of MACRO `self`'s settings (itself: KNOB, NONE).
+[[nodiscard]] MacroInput macro_input_a(const std::array<float, mod_setting_count>& values, std::size_t self) noexcept;
+[[nodiscard]] MacroInput macro_input_b(const std::array<float, mod_setting_count>& values, std::size_t self) noexcept;
+// The operation on two outputs va, vb (0..1) of BI (a_bi, b_bi) or UNI
+// inputs: INV, then op, clamped; the output v (0..1). `has_b` false: A after
+// INV. `bi` gets the result's polarity.
+[[nodiscard]] float macro_combine(float va, bool a_bi, bool a_inv, bool has_b, float vb, bool b_bi, bool b_inv,
+                                  MacroOp op, bool& bi) noexcept;
 
 // LFO's settings (issue #109, ADR 0064, 0137). Choices are stored as whole
 // numbers (clamp_modulator_setting rounds them).
@@ -468,8 +516,16 @@ static_assert(modulator_mod_slots == modulator_count && modulator_mod_params == 
 // (a log time landing on 0 gives 0) and clamped to the setting's range.
 [[nodiscard]] float modulator_setting_effective(ModType type, std::size_t setting, float base, float sum) noexcept;
 
-// A type's defaults (MACRO: value 0, 20 ms).
+// A type's defaults (MACRO: value 0, 20 ms, A KNOB, AxB, B NONE).
 [[nodiscard]] ModulatorSettings default_modulator_settings(ModType type) noexcept;
+// Whether modulator `m` of `bank` puts out a BI signal (ADR 0464): LFO,
+// RANDOM and STEP; a MACRO when an input is (through other MACROs, 16 deep
+// at most); the others UNI.
+[[nodiscard]] bool mod_output_bipolar(std::span<const ModulatorSettings, modulator_count> bank, std::size_t m) noexcept;
+// The range a tap assigns for modulator `m` of `bank`: default_mod_range of
+// its type, a BI MACRO's -25%..+25%.
+[[nodiscard]] ModRange default_mod_range(std::span<const ModulatorSettings, modulator_count> bank,
+                                         std::size_t m) noexcept;
 // `now` as another type (the player picks a type): the type's defaults, with
 // ON and the GATE kept; an empty slot's comes on.
 [[nodiscard]] ModulatorSettings modulator_settings_as(const ModulatorSettings& now, ModType type) noexcept;
@@ -696,6 +752,13 @@ private:
     // of the two lengths). True if it landed, `after` being the frames since
     // the line.
     bool land_length(std::size_t m, double beat, double origin, double line, double& after) noexcept;
+    // Issue #441 (ADR 0464): whether MACRO `m` reads an input (A not KNOB,
+    // or a B), and its result now (0..1) with its polarity; the simple
+    // target (KNOB, INV) otherwise.
+    [[nodiscard]] bool macro_reads(std::size_t m) const noexcept;
+    [[nodiscard]] float macro_result(std::size_t m, bool& bi) const noexcept;
+    // A MACRO's glide to `target` over its SMOOTH (from the next sub-block).
+    void macro_to(std::size_t m, float target) noexcept;
 
     // A GATE at work (issue #298): the zone, the output, and the glide into
     // the zone: from `from` over `length` frames, `t` frames into it at the
@@ -728,6 +791,10 @@ private:
         float target = 0.0f;
         float step = 0.0f;
         std::uint32_t left = 0; // frames still to glide
+        // Issue #441: the output is BI (a BI LFO, RANDOM, STEP; a MACRO with a
+        // BI result), and a MACRO with inputs lands its first result at once.
+        bool bi = false;
+        bool macro_jump = false;
         ModType type = ModType::none;
         bool sounding = false; // on, and of a type that runs: its assignments add
         bool gate_on = false;

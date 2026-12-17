@@ -353,7 +353,7 @@ public:
     [[nodiscard]] DeleteButton& clear_button() noexcept { return *clear_; }
     [[nodiscard]] ChoiceTile* choice(ui::ModCtl ctl) noexcept { return choices_[static_cast<std::size_t>(ctl)].get(); }
     [[nodiscard]] TileKnob* knob(ui::ModCtl ctl) noexcept { return knobs_[static_cast<std::size_t>(ctl)].get(); }
-    // Issue #128: MACRO's Knob choice (PICKUP / JUMP; in the top row).
+    // Issue #128: MACRO's Knob choice (PICKUP / JUMP; below Op, issue #441).
     [[nodiscard]] ChoiceTile& knob_mode() noexcept { return *knob_mode_; }
     // Debug (--demo-modulators): the selection and page.
     void show_demo(const ui::ModulatorsDemo& demo);

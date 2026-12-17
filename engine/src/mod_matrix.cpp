@@ -212,6 +212,8 @@ ModulatorSettings default_modulator_settings(ModType type) noexcept
     if (type == ModType::macro) {
         s.values[static_cast<std::size_t>(MacroSetting::value)] = 0.0f;
         s.values[static_cast<std::size_t>(MacroSetting::smoothing_ms)] = macro_default_smoothing_ms;
+        // Issue #441: A KNOB, B NONE, no INV (all 0); AxB once B is picked.
+        s.values[static_cast<std::size_t>(MacroSetting::op)] = static_cast<float>(macro_default_op);
     }
     if (type == ModType::lfo) {
         s.values[at(LfoSetting::division)] = static_cast<float>(lfo_default_division);
@@ -242,6 +244,133 @@ ModulatorSettings default_modulator_settings(ModType type) noexcept
     return s;
 }
 
+namespace {
+
+[[nodiscard]] constexpr std::size_t at(MacroSetting s) noexcept
+{
+    return static_cast<std::size_t>(s);
+}
+
+// A BI signal x (-1..1) of an output v (0..1), or a UNI one (v).
+[[nodiscard]] float signal_of(float v, bool bi) noexcept
+{
+    return bi ? 2.0f * v - 1.0f : v;
+}
+
+[[nodiscard]] float inverted(float x, bool bi) noexcept
+{
+    return bi ? -x : 1.0f - x;
+}
+
+} // namespace
+
+MacroInput macro_input_a(const std::array<float, mod_setting_count>& values, std::size_t self) noexcept
+{
+    const auto a = static_cast<std::size_t>(std::clamp(std::round(values[at(MacroSetting::a)]), 0.0f, 16.0f));
+    if (a == 0 || a - 1 == self) {
+        return {MacroInput::Kind::knob, 0};
+    }
+    return {MacroInput::Kind::modulator, a - 1};
+}
+
+MacroInput macro_input_b(const std::array<float, mod_setting_count>& values, std::size_t self) noexcept
+{
+    const auto b = static_cast<std::size_t>(std::clamp(std::round(values[at(MacroSetting::b)]), 0.0f, 17.0f));
+    if (b == 0 || b - 2 == self) {
+        return {};
+    }
+    if (b == 1) {
+        return {MacroInput::Kind::knob, 0};
+    }
+    return {MacroInput::Kind::modulator, b - 2};
+}
+
+float macro_combine(float va, bool a_bi, bool a_inv, bool has_b, float vb, bool b_bi, bool b_inv, MacroOp op,
+                    bool& bi) noexcept
+{
+    if (!has_b) {
+        bi = a_bi;
+        return a_inv ? 1.0f - va : va; // the mirror in its range, either polarity
+    }
+    float xa = signal_of(va, a_bi);
+    float xb = signal_of(vb, b_bi);
+    if (a_inv) {
+        xa = inverted(xa, a_bi);
+    }
+    if (b_inv) {
+        xb = inverted(xb, b_bi);
+    }
+    bi = a_bi || b_bi;
+    const float lo = bi ? -1.0f : 0.0f;
+    float r = 0.0f;
+    switch (op) {
+    case MacroOp::add: r = xa + xb; break;
+    case MacroOp::sub: r = xa - xb; break;
+    case MacroOp::mul: r = xa * xb; break;
+    case MacroOp::div:
+        if (std::abs(xb) < macro_div_min) {
+            r = xa > 0.0f ? 1.0f : (xa < 0.0f ? lo : 0.0f); // the clamp with A's sign
+        } else {
+            r = xa / xb;
+        }
+        break;
+    case MacroOp::min: r = std::min(xa, xb); break;
+    case MacroOp::max: r = std::max(xa, xb); break;
+    }
+    r = std::clamp(r, lo, 1.0f);
+    return bi ? 0.5f * (r + 1.0f) : r;
+}
+
+namespace {
+
+[[nodiscard]] bool bipolar_type(ModType type) noexcept
+{
+    return type == ModType::lfo || type == ModType::random || type == ModType::step;
+}
+
+} // namespace
+
+bool mod_output_bipolar(std::span<const ModulatorSettings, modulator_count> bank, std::size_t m) noexcept
+{
+    if (m >= modulator_count) {
+        return false;
+    }
+    // A MACRO is BI when a modulator it reads (through other MACROs) is: the
+    // ones it reaches, each looked at once (a loop of MACROs is UNI).
+    std::uint32_t seen = std::uint32_t{1} << m;
+    std::uint32_t todo = seen;
+    while (todo != 0) {
+        const auto i = static_cast<std::size_t>(std::countr_zero(todo));
+        todo &= todo - 1;
+        const ModulatorSettings& s = bank[i];
+        if (s.type != ModType::macro) {
+            if (bipolar_type(s.type)) {
+                return true;
+            }
+            continue;
+        }
+        const std::array<MacroInput, 2> inputs{macro_input_a(s.values, i), macro_input_b(s.values, i)};
+        for (const MacroInput in : inputs) {
+            if (in.kind == MacroInput::Kind::modulator && ((seen >> in.modulator) & 1u) == 0) {
+                seen |= std::uint32_t{1} << in.modulator;
+                todo |= std::uint32_t{1} << in.modulator;
+            }
+        }
+    }
+    return false;
+}
+
+ModRange default_mod_range(std::span<const ModulatorSettings, modulator_count> bank, std::size_t m) noexcept
+{
+    if (m >= modulator_count) {
+        return {};
+    }
+    if (bank[m].type == ModType::macro && mod_output_bipolar(bank, m)) {
+        return default_mod_range(ModType::lfo);
+    }
+    return default_mod_range(bank[m].type);
+}
+
 bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) noexcept
 {
     if (setting >= mod_setting_count || value != value) {
@@ -259,6 +388,12 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
         switch (static_cast<MacroSetting>(setting)) {
         case MacroSetting::value: value = std::clamp(value, 0.0f, 1.0f); break;
         case MacroSetting::smoothing_ms: value = std::clamp(value, 0.0f, macro_smoothing_max_ms); break;
+        case MacroSetting::a: value = choice(value, macro_a_choices); break; // issue #441
+        case MacroSetting::b: value = choice(value, macro_b_choices); break;
+        case MacroSetting::a_inv:
+        case MacroSetting::b_inv: value = choice(value, 2.0f); break;
+        case MacroSetting::op: value = choice(value, static_cast<float>(macro_op_count)); break;
+        default: break;
         }
     }
     if (type == ModType::lfo) {
@@ -643,8 +778,11 @@ void ModMatrix::settle(std::size_t m) noexcept
     if (const std::size_t length = modulator_length_setting(s.type); length < mod_setting_count) {
         st.length_next = values(m)[length]; // nothing waits (issue #300)
     }
+    st.bi = bipolar_type(s.type); // a MACRO's from its first run (issue #441)
     if (s.type == ModType::macro) {
-        st.out = st.target = values(m)[static_cast<std::size_t>(MacroSetting::value)];
+        const float knob = values(m)[at(MacroSetting::value)];
+        st.out = st.target = values(m)[at(MacroSetting::a_inv)] != 0.0f ? 1.0f - knob : knob;
+        st.macro_jump = macro_reads(m); // its first result lands at once
     }
     if (s.type == ModType::lfo) {
         // Starts at phase 0 here (FREE) or on the grid's origin (synced).
@@ -804,21 +942,66 @@ void ModMatrix::configure(std::size_t m) noexcept
         return; // a new DEFAULT is glided to from the next sub-block (run); SMOOTH latches at a change
     }
     if (s.type == ModType::macro) {
-        const float target = values(m)[static_cast<std::size_t>(MacroSetting::value)];
-        if (target == st.target) {
-            return;
+        if (macro_reads(m)) {
+            return; // run() follows the result (issue #441)
         }
-        st.target = target;
-        const double ms = values(m)[static_cast<std::size_t>(MacroSetting::smoothing_ms)];
-        const auto frames = static_cast<std::uint32_t>(std::llround(ms * 0.001 * sample_rate_));
-        if (frames == 0) {
-            st.out = target;
-            st.left = 0;
-            return;
-        }
-        st.step = (target - st.out) / static_cast<float>(frames);
-        st.left = frames;
+        const auto& v = values(m);
+        const float knob = v[at(MacroSetting::value)];
+        st.bi = false;
+        st.macro_jump = false;
+        macro_to(m, v[at(MacroSetting::a_inv)] != 0.0f ? 1.0f - knob : knob);
     }
+}
+
+void ModMatrix::macro_to(std::size_t m, float target) noexcept
+{
+    State& st = state_[m];
+    if (target == st.target) {
+        return;
+    }
+    st.target = target;
+    const double ms = values(m)[at(MacroSetting::smoothing_ms)];
+    const auto glide = static_cast<std::uint32_t>(std::llround(ms * 0.001 * sample_rate_));
+    if (glide == 0) {
+        st.out = target;
+        st.left = 0;
+        return;
+    }
+    st.step = (target - st.out) / static_cast<float>(glide);
+    st.left = glide;
+}
+
+bool ModMatrix::macro_reads(std::size_t m) const noexcept
+{
+    const auto& v = values(m);
+    return macro_input_a(v, m).kind != MacroInput::Kind::knob || macro_input_b(v, m).kind != MacroInput::Kind::none;
+}
+
+float ModMatrix::macro_result(std::size_t m, bool& bi) const noexcept
+{
+    // Issue #441 (ADR 0464): an input earlier in the bank has run this
+    // sub-block, a later one is as it was in the one before.
+    const auto& v = values(m);
+    const float knob = v[at(MacroSetting::value)];
+    const auto read = [&](const MacroInput& in, bool& in_bi) noexcept {
+        if (in.kind != MacroInput::Kind::modulator) {
+            in_bi = false; // KNOB is UNI
+            return knob;
+        }
+        const State& x = state_[in.modulator];
+        in_bi = x.bi;
+        return x.sounding ? x.output() : (x.bi ? 0.5f : 0.0f); // off or empty: 0 in its range
+    };
+    const MacroInput a = macro_input_a(v, m);
+    const MacroInput b = macro_input_b(v, m);
+    bool a_bi = false;
+    bool b_bi = false;
+    const float va = read(a, a_bi);
+    const bool has_b = b.kind != MacroInput::Kind::none;
+    const float vb = has_b ? read(b, b_bi) : 0.0f;
+    const auto op = static_cast<MacroOp>(std::min(index_of(v[at(MacroSetting::op)]), macro_op_count - 1));
+    return macro_combine(va, a_bi, v[at(MacroSetting::a_inv)] != 0.0f, has_b, vb, b_bi,
+                         v[at(MacroSetting::b_inv)] != 0.0f, op, bi);
 }
 
 double ModMatrix::beat_at(std::uint32_t frame) const noexcept
@@ -1440,6 +1623,18 @@ void ModMatrix::run(std::size_t m, std::uint32_t start, std::uint32_t frames) no
         return;
     }
     if (st.type == ModType::macro) {
+        if (macro_reads(m)) { // issue #441: the result, glided over SMOOTH
+            bool bi = false;
+            const float target = macro_result(m, bi);
+            st.bi = bi;
+            if (st.macro_jump) {
+                st.macro_jump = false;
+                st.out = st.target = target;
+                st.left = 0;
+                return;
+            }
+            macro_to(m, target);
+        }
         if (st.left == 0) {
             return;
         }

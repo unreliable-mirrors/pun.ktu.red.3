@@ -1455,8 +1455,9 @@ void ModulatorsComponent::place_editor()
         row(rows.top, E.choice);
         row(rows.bottom, E.knob);
     }
-    // Issue #128: MACRO's Knob choice, in its empty top row.
-    place_ed(*knob_mode_, E.choice[0], controls && s.type == ModType::macro && !gate);
+    // Issue #128: MACRO's Knob choice; below, after Value and Smooth (issue
+    // #441: the top row is the inputs' and the Op).
+    place_ed(*knob_mode_, E.knob[2], controls && s.type == ModType::macro && !gate);
     refresh_editor(true);
     build_hits();
     apply_learn_mode();

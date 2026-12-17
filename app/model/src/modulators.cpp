@@ -204,8 +204,18 @@ std::string modulator_summary(const ModulatorSettings& s)
     }
     case ModType::macro: {
         using engine::MacroSetting;
-        return join({std::to_string(static_cast<int>(std::lround(get(s, MacroSetting::value) * 100.0f))) + "%",
-                     ms_text(get(s, MacroSetting::smoothing_ms))});
+        // Issue #441: "62%", "M2 x INV M3", "INV M5", "62% MIN M4".
+        const std::string knob = std::to_string(static_cast<int>(std::lround(get(s, MacroSetting::value) * 100.0f))) + "%";
+        const auto input = [&](int v, bool inv) { // v: B's numbering (0 NONE, 1 KNOB, 2.. M1..)
+            return (inv ? "INV " : "") + (v <= 1 ? knob : mod_slot_name(static_cast<std::size_t>(v - 2)));
+        };
+        static constexpr std::array<std::string_view, engine::macro_op_count> ops{"+", "-", "x", "/", "MIN", "MAX"};
+        std::string what = input(choice(s, MacroSetting::a) + 1, choice(s, MacroSetting::a_inv) != 0);
+        if (const int b = choice(s, MacroSetting::b); b > 0) {
+            what += " " + std::string(pick(ops, choice(s, MacroSetting::op))) + " " +
+                    input(b, choice(s, MacroSetting::b_inv) != 0);
+        }
+        return join({what, ms_text(get(s, MacroSetting::smoothing_ms))});
     }
     case ModType::scene: {
         using engine::SceneModSetting;
@@ -766,7 +776,13 @@ constexpr std::array<ModCtl, 3> lfo_knobs{ModCtl::lfo_rate, ModCtl::lfo_phase, M
 constexpr std::array<ModCtl, 1> random_choices{ModCtl::random_trigger};
 constexpr std::array<ModCtl, 4> random_knobs{ModCtl::random_division, ModCtl::random_seed, ModCtl::random_smoothing,
                                              ModCtl::random_track};
-constexpr std::array<ModCtl, 2> macro_knobs{ModCtl::macro_value, ModCtl::macro_smoothing};
+constexpr std::array<ModCtl, 4> macro_knobs{ModCtl::macro_value, ModCtl::macro_smoothing, ModCtl::macro_a,
+                                            ModCtl::macro_b};
+// Issue #441 (ADR 0464): A, its INV, Op, B, its INV on top; Value, Smooth below.
+constexpr std::array<ModCtl, 3> macro_choices{ModCtl::macro_a_inv, ModCtl::macro_op, ModCtl::macro_b_inv};
+constexpr std::array<ModCtl, 5> macro_top{ModCtl::macro_a, ModCtl::macro_a_inv, ModCtl::macro_op, ModCtl::macro_b,
+                                          ModCtl::macro_b_inv};
+constexpr std::array<ModCtl, 2> macro_bottom{ModCtl::macro_value, ModCtl::macro_smoothing};
 constexpr std::array<ModCtl, 3> env_choices{ModCtl::env_mode, ModCtl::env_trigger, ModCtl::env_every};
 constexpr std::array<ModCtl, 6> env_knobs{ModCtl::env_track,   ModCtl::env_attack,  ModCtl::env_decay,
                                           ModCtl::env_sustain, ModCtl::env_release, ModCtl::env_velocity};
@@ -814,6 +830,9 @@ float step_count_stored(int index) noexcept
 }
 constexpr std::array<std::string_view, 2> step_retrigger_choices{"FREE", "SCENE"};
 constexpr std::array<std::string_view, 2> gate_on_choices{"OFF", "ON"};
+constexpr std::array<std::string_view, 2> macro_inv_choices{"OFF", "INV"}; // issue #441
+constexpr std::array<std::string_view, engine::macro_op_count> macro_op_choices{"A+B", "A-B", "AxB", "A/B", "MIN", "MAX"};
+static_assert(static_cast<int>(engine::MacroOp::mul) == 2 && static_cast<int>(engine::MacroOp::max) == 5);
 
 bool env_grid(const ModulatorSettings& s) noexcept
 {
@@ -915,7 +934,7 @@ ModType mod_ctl_type(ModCtl ctl) noexcept
     if (ctl <= ModCtl::random_track) {
         return ModType::random;
     }
-    if (ctl <= ModCtl::macro_smoothing) {
+    if (ctl <= ModCtl::macro_b_inv) {
         return ModType::macro;
     }
     if (ctl <= ModCtl::env_velocity) {
@@ -957,6 +976,9 @@ bool mod_ctl_is_choice(ModCtl ctl) noexcept
     case ModCtl::step_length:
     case ModCtl::step_feel:
     case ModCtl::step_retrigger:
+    case ModCtl::macro_a_inv: // issue #441
+    case ModCtl::macro_op:
+    case ModCtl::macro_b_inv:
     case ModCtl::gate_on: return true;
     default: return false;
     }
@@ -979,6 +1001,11 @@ std::string_view mod_ctl_key(ModCtl ctl) noexcept
     case ModCtl::random_track: return "random_track";
     case ModCtl::macro_value: return "macro_value";
     case ModCtl::macro_smoothing: return "macro_smoothing";
+    case ModCtl::macro_a: return "macro_a"; // issue #441
+    case ModCtl::macro_a_inv: return "macro_a_inv";
+    case ModCtl::macro_op: return "macro_op";
+    case ModCtl::macro_b: return "macro_b";
+    case ModCtl::macro_b_inv: return "macro_b_inv";
     case ModCtl::env_mode: return "env_mode";
     case ModCtl::env_trigger: return "env_trigger";
     case ModCtl::env_every: return "env_every";
@@ -1033,6 +1060,11 @@ std::string_view mod_ctl_label(ModCtl ctl) noexcept
     case ModCtl::gate_smooth: return "Smooth";
     case ModCtl::scene_default: return "Default";
     case ModCtl::macro_value: return "Value";
+    case ModCtl::macro_a: return "A"; // issue #441
+    case ModCtl::macro_a_inv: return "A Inv";
+    case ModCtl::macro_op: return "Op";
+    case ModCtl::macro_b: return "B";
+    case ModCtl::macro_b_inv: return "B Inv";
     case ModCtl::env_mode: return "Mode";
     case ModCtl::env_trigger: return "Trigger";
     case ModCtl::env_every: return "Every";
@@ -1070,6 +1102,7 @@ std::span<const ModCtl> mod_type_choices(ModType type) noexcept
     case ModType::env: return env_choices;
     case ModType::note: return note_choices;
     case ModType::step: return step_choices;
+    case ModType::macro: return macro_choices; // issue #441
     default: return {};
     }
 }
@@ -1101,6 +1134,9 @@ ModCtlRows mod_type_rows(ModType type) noexcept
     if (type == ModType::step) {
         return {step_top, step_bottom};
     }
+    if (type == ModType::macro) {
+        return {macro_top, macro_bottom}; // issue #441
+    }
     if (type == ModType::scene) {
         return {{}, scene_bottom};
     }
@@ -1115,7 +1151,8 @@ ModCtlRows mod_gate_rows() noexcept
 int mod_type_columns(ModType type) noexcept
 {
     switch (type) {
-    case ModType::env: return mods::ctl_cols_max;
+    case ModType::env:
+    case ModType::macro: return mods::ctl_cols_max; // issue #441: A, INV, Op, B, INV
     case ModType::step: return mods::step_cols;
     case ModType::scene: return mods::scene_cols;
     default: return mods::ctl_cols;
@@ -1139,6 +1176,11 @@ std::size_t mod_ctl_setting(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::random_track: return at(RandomSetting::note_track);
     case ModCtl::macro_value: return at(MacroSetting::value);
     case ModCtl::macro_smoothing: return at(MacroSetting::smoothing_ms);
+    case ModCtl::macro_a: return at(MacroSetting::a); // issue #441
+    case ModCtl::macro_a_inv: return at(MacroSetting::a_inv);
+    case ModCtl::macro_op: return at(MacroSetting::op);
+    case ModCtl::macro_b: return at(MacroSetting::b);
+    case ModCtl::macro_b_inv: return at(MacroSetting::b_inv);
     case ModCtl::env_mode: return at(EnvSetting::mode);
     case ModCtl::env_trigger: return at(EnvSetting::trigger);
     case ModCtl::env_every: return at(EnvSetting::grid_division);
@@ -1186,6 +1228,10 @@ bool mod_ctl_dim(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::env_sustain:
     case ModCtl::env_release: return env_ad(s);
     case ModCtl::note_release: return choice(s, NoteSetting::source) == static_cast<int>(engine::NoteSource::aftertouch);
+    case ModCtl::macro_value: // issue #441: no input reads it
+        return choice(s, MacroSetting::a) != 0 && choice(s, MacroSetting::b) != static_cast<int>(engine::macro_b_knob);
+    case ModCtl::macro_op:
+    case ModCtl::macro_b_inv: return choice(s, MacroSetting::b) == 0; // B NONE
     case ModCtl::gate_low:
     case ModCtl::gate_low_to:
     case ModCtl::gate_high:
@@ -1213,6 +1259,9 @@ std::span<const std::string_view> mod_ctl_choices(ModCtl ctl) noexcept
     case ModCtl::step_length: return grid_names;
     case ModCtl::step_retrigger: return step_retrigger_choices;
     case ModCtl::gate_on: return gate_on_choices;
+    case ModCtl::macro_a_inv:
+    case ModCtl::macro_b_inv: return macro_inv_choices; // issue #441
+    case ModCtl::macro_op: return macro_op_choices;
     default: return {};
     }
 }
@@ -1270,6 +1319,8 @@ ValueSpec mod_ctl_spec(ModCtl ctl, const ModulatorSettings& s)
     case ModCtl::env_velocity: return ValueSpec{0.0f, 100.0f, d, 0, Curve::linear, "%"};
     case ModCtl::note_low:
     case ModCtl::note_high: return ValueSpec{0.0f, engine::note_window_max, d, 0, Curve::linear, ""};
+    case ModCtl::macro_a: return ValueSpec{0.0f, engine::macro_a_choices - 1.0f, d, 0, Curve::linear, ""}; // #441
+    case ModCtl::macro_b: return ValueSpec{0.0f, engine::macro_b_choices - 1.0f, d, 0, Curve::linear, ""};
     default: break;
     }
     return ValueSpec{};
@@ -1343,6 +1394,8 @@ float mod_ctl_setting_value(ModCtl ctl, const ModulatorSettings& s, float value)
     case ModCtl::note_low:
     case ModCtl::note_high: return std::clamp(std::round(value), 0.0f, engine::note_window_max); // whole notes
     case ModCtl::step_count: return step_count_stored(static_cast<int>(std::lround(value)));
+    case ModCtl::macro_a: return std::clamp(std::round(value), 0.0f, engine::macro_a_choices - 1.0f); // #441
+    case ModCtl::macro_b: return std::clamp(std::round(value), 0.0f, engine::macro_b_choices - 1.0f);
     default: return value; // a choice's index
     }
 }
@@ -1389,6 +1442,10 @@ std::string mod_ctl_text(ModCtl ctl, const ModulatorSettings& s, float value)
         return note_pitched(s) ? note_name(n) : std::to_string(n); // C3 = 60
     }
     case ModCtl::step_count: return std::string(pick(step_count_names, static_cast<int>(std::lround(value))));
+    case ModCtl::macro_a: // issue #441: KNOB, M1 ..
+        return v < 1.0f ? std::string("KNOB") : mod_slot_name(static_cast<std::size_t>(v) - 1);
+    case ModCtl::macro_b: // NONE, KNOB, M1 ..
+        return v < 1.0f ? std::string("NONE") : v < 2.0f ? std::string("KNOB") : mod_slot_name(static_cast<std::size_t>(v) - 2);
     default: break;
     }
     const auto names = mod_ctl_choices(ctl);
@@ -1418,7 +1475,18 @@ bool set_mod_ctl(ViewModel& model, std::size_t modulator, ModCtl ctl, float valu
     if (!mod_ctl_fits(ctl, s.type)) {
         return false;
     }
-    const float v = mod_ctl_setting_value(ctl, s, value);
+    float v = mod_ctl_setting_value(ctl, s, value);
+    if (ctl == ModCtl::macro_a || ctl == ModCtl::macro_b) {
+        // Issue #441: a MACRO doesn't read itself: the step past it, the way
+        // the knob moves (back from the top).
+        const bool a = ctl == ModCtl::macro_a;
+        const float self = a ? engine::macro_a_of(modulator) : engine::macro_b_of(modulator);
+        const float top = (a ? engine::macro_a_choices : engine::macro_b_choices) - 1.0f;
+        if (v == self) {
+            const float up = self + 1.0f;
+            v = s.values[mod_ctl_setting(ctl, s)] < self && up <= top ? up : self - 1.0f;
+        }
+    }
     // The GATE's LOW and HIGH push each other along (issue #299): the other
     // first, so LOW is never above HIGH.
     if (ctl == ModCtl::gate_low && v > get(s, GateSetting::high) &&
@@ -1919,15 +1987,16 @@ KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings&
     }
     const auto rows = mod_type_rows(s.type);
     row(rows.top);
-    if (s.type == ModType::macro) {
-        p.add(mod_action_name({ModAction::Kind::pickup, modulator}), KnobControlKind::choice(2)); // its empty top row
-    }
     if (s.type == ModType::step) {
         for (std::size_t i = 0; i < step_count_of(s); ++i) {
             p.add(mod_action_name({ModAction::Kind::step, modulator, ModCtl::count, i}));
         }
     }
     row(rows.bottom);
+    if (s.type == ModType::macro) {
+        // Its Knob choice, after Value and Smooth (issue #441: the top row is the inputs').
+        p.add(mod_action_name({ModAction::Kind::pickup, modulator}), KnobControlKind::choice(2));
+    }
     return p;
 }
 
@@ -2133,7 +2202,8 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
     const bool gate = name == "gate" || name == "gate-step"; // issue #299
     const bool lengths = name == "lengths" || name == "lengths-random" || name == "lengths-step" ||
                          name == "lengths-targets" || name == "lengths-assign"; // issue #301
-    const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note" ||
+    const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "macro-op" || name == "env" ||
+                        name == "note" ||
                         name == "step" || name == "targets" || name == "targets-step" || name == "targets-end" ||
                         name.starts_with("assign") || name.starts_with("brackets") || scene || gate || lengths;
     const bool bank = editor || name == "bank" || name == "page2" || name == "full" || name == "off";
@@ -2351,6 +2421,12 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         d.selected = 0; // M1: LFO SINE, 14 targets
     } else if (name == "targets-step") {
         d.selected = 8; // M9: STEP, 15 targets
+    } else if (name == "macro-op") {
+        // Issue #441: M11 (MACRO) is M2 (LFO S&H) x INV M3 (ENV): a duck.
+        d.selected = 10;
+        put(d.bank[10], engine::MacroSetting::a, engine::macro_a_of(1));
+        put(d.bank[10], engine::MacroSetting::b, engine::macro_b_of(2));
+        put(d.bank[10], engine::MacroSetting::b_inv, 1.0f);
     } else if (name == "page2" || name == "macro") {
         d.selected = 10; // M11: MACRO 62%
     } else if (name == "lfo") {
@@ -2492,6 +2568,52 @@ float demo_type_output(const ModulatorSettings& s, std::size_t modulator, double
 float demo_modulator_output(const ModulatorSettings& s, std::size_t modulator, double now_ms, double bpm)
 {
     return mod_gated(s, demo_type_output(s, modulator, now_ms, bpm)); // issue #299
+}
+
+namespace {
+
+// Issue #441: a MACRO with inputs from the bank's demo outputs (a loop of
+// MACROs stops 16 deep).
+float demo_bank_output(std::span<const ModulatorSettings, engine::modulator_count> bank, std::size_t m,
+                       double now_ms, double bpm, std::size_t depth)
+{
+    using engine::MacroInput;
+    using engine::MacroSetting;
+    const ModulatorSettings& s = bank[m];
+    if (s.type != ModType::macro || depth >= engine::modulator_count) {
+        return demo_modulator_output(s, m, now_ms, bpm);
+    }
+    const MacroInput a = engine::macro_input_a(s.values, m);
+    const MacroInput b = engine::macro_input_b(s.values, m);
+    const auto read = [&](const MacroInput& in, bool& bi) {
+        if (in.kind != MacroInput::Kind::modulator) {
+            bi = false;
+            return get(s, MacroSetting::value);
+        }
+        bi = engine::mod_output_bipolar(bank, in.modulator);
+        const ModulatorSettings& x = bank[in.modulator];
+        if (x.type == ModType::none || !x.on) {
+            return bi ? 0.5f : 0.0f;
+        }
+        return demo_bank_output(bank, in.modulator, now_ms, bpm, depth + 1);
+    };
+    bool a_bi = false;
+    bool b_bi = false;
+    const float va = read(a, a_bi);
+    const bool has_b = b.kind != MacroInput::Kind::none;
+    const float vb = has_b ? read(b, b_bi) : 0.0f;
+    bool bi = false;
+    const auto op = static_cast<engine::MacroOp>(std::clamp(choice(s, MacroSetting::op), 0, 5));
+    return mod_gated(s, engine::macro_combine(va, a_bi, choice(s, MacroSetting::a_inv) != 0, has_b, vb, b_bi,
+                                              choice(s, MacroSetting::b_inv) != 0, op, bi));
+}
+
+} // namespace
+
+float demo_modulator_output(std::span<const ModulatorSettings, engine::modulator_count> bank, std::size_t modulator,
+                            double now_ms, double bpm)
+{
+    return modulator < engine::modulator_count ? demo_bank_output(bank, modulator, now_ms, bpm, 0) : 0.0f;
 }
 
 int demo_modulator_step(const ModulatorSettings& s, double now_ms, double bpm)

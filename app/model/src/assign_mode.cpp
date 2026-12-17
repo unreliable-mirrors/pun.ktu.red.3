@@ -422,7 +422,7 @@ bool AssignMode::press(const ViewModel& model, const ModAddress& target)
     }
     down_ = true;
     target_ = target;
-    fallback_ = engine::default_mod_range(model.modulators().settings[modulator_].type);
+    fallback_ = engine::default_mod_range(model.modulators().settings, modulator_); // a BI MACRO's symmetric (#441)
     const auto found = find_assignment(model, modulator_, target);
     exists_ = found.has_value();
     follow_selected_ = found && found->follow_selected;

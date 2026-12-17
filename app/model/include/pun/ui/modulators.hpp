@@ -436,6 +436,12 @@ enum class ModCtl : std::uint8_t {
     random_track,    // knob: T01 .. T16, SEL (NOTE only)
     macro_value,     // knob: 0 .. 100%
     macro_smoothing, // knob: 0 .. 10000 MS (log from 1 ms)
+    // MACRO's inputs and operation (issue #441, ADR 0464).
+    macro_a,         // knob: KNOB, M1 .. M16 (not itself)
+    macro_a_inv,     // choice: OFF INV
+    macro_op,        // choice: A+B A-B AxB A/B MIN MAX (dim with B NONE)
+    macro_b,         // knob: NONE, KNOB, M1 .. M16 (not itself)
+    macro_b_inv,     // choice: OFF INV (dim with B NONE)
     // ENV (issue #122; 0138).
     env_mode,        // choice: ADSR AD
     env_trigger,     // choice: NOTE GRID
@@ -495,7 +501,9 @@ inline constexpr std::size_t mod_ctl_count = static_cast<std::size_t>(ModCtl::co
 // Attack, Decay, Sustain, Release and Velocity below (issue #122); STEP:
 // Count and Length on top, Glide and Retrig (a choice) below (issue #123);
 // SCENE: nothing on top (PAGE's place), Smooth below; its Default is the
-// grid's DEFAULT bar (issue #259).
+// grid's DEFAULT bar (issue #259); MACRO (issue #441, ADR 0464): A, A Inv,
+// Op, B and B Inv on top (A and B knobs), Value and Smooth below, then its
+// Knob choice (PICKUP / JUMP, the app's) in the third column.
 struct ModCtlRows {
     std::span<const ModCtl> top;
     std::span<const ModCtl> bottom;
@@ -503,7 +511,7 @@ struct ModCtlRows {
 [[nodiscard]] ModCtlRows mod_type_rows(engine::ModType type) noexcept;
 // The GATE's page (issue #299): On; Low, Low To, High, High To, Smooth.
 [[nodiscard]] ModCtlRows mod_gate_rows() noexcept;
-// The controls' columns: 4; 5 for ENV; 2 for STEP, 1 for SCENE (their grids
+// The controls' columns: 4; 5 for ENV and MACRO; 2 for STEP, 1 for SCENE (their grids
 // beside them).
 [[nodiscard]] int mod_type_columns(engine::ModType type) noexcept;
 // The setting a control writes (LFO Rate: division when synced, free_hz in
@@ -512,7 +520,8 @@ struct ModCtlRows {
 // Dimmed (40%) where the setting isn't heard: LFO Feel in FREE, LFO Track
 // unless NOTE retriggers it, RANDOM's division on NOTE, its Track on GRID;
 // ENV's Every on NOTE, its Track and Velocity on GRID, Sustain and Release
-// on AD; NOTE's Release on AFTERTOUCH; the GATE's knobs while it is OFF.
+// on AD; NOTE's Release on AFTERTOUCH; the GATE's knobs while it is OFF;
+// MACRO's Value when neither input is KNOB, its Op and B Inv with B NONE.
 [[nodiscard]] bool mod_ctl_dim(ModCtl ctl, const engine::ModulatorSettings& s) noexcept;
 
 // Choices.
@@ -704,8 +713,9 @@ bool perform_mod_value(ViewModel& model, const ModAction& action, float normal);
 // Rate Mode, Feel, Retrig, Rate, Phase, Track; ENV: Type, Mode, Trigger,
 // Every, Track, Attack, Decay, Sustain, Release, Velocity; NOTE: Type,
 // Source, Release, Low, High, Glide, Track; RANDOM: Type, Trigger, Division,
-// Seed, Smooth, Track; MACRO: Type, Knob (PICKUP / JUMP, issue #128), Value,
-// Smooth; STEP: Type, Count, Length, the steps, Glide, Retrig; SCENE (issue
+// Seed, Smooth, Track; MACRO: Type, A, A Inv, Op, B, B Inv (issue #441),
+// Value, Smooth, Knob (PICKUP / JUMP, issue #128);
+// STEP: Type, Count, Length, the steps, Glide, Retrig; SCENE (issue
 // #259, ADR 0303): Type, Default, Smooth, then the bars of the scenes in
 // view (`scenes_shown` from position `scene_first`; PAGE stays off). CLEAR,
 // the TARGETS toggle and the target list stay off. Its id is mod_panel_id;
@@ -743,7 +753,8 @@ struct ModulatorsDemo {
 // bank (two of each type, some off, target counts), empty, page2 (bank, M11
 // selected on page 2), full (all 16 typed), off (bank, all switched off);
 // the editor (issue #121) on the bank with a type selected: lfo (M2), random
-// (M7), macro (M11), env (M3: ADSR on NOTE T01), note (M6: PITCH C1-C5, SEL,
+// (M7), macro (M11), macro-op (M11: M2 x INV M3; issue #441), env (M3: ADSR
+// on NOTE T01), note (M6: PITCH C1-C5, SEL,
 // FALL; issue #122), step (M9: 16 steps of 1/16, a pattern; issue #123);
 // the target list (issue #124): targets (M1, 14 targets of every domain:
 // active, an empty slot, a choice, SEL), targets-step (M9 with them),
@@ -776,6 +787,9 @@ void demo_scene_overlay(ViewModel::ModulatorsView& view, const ViewModel::Scenes
 // An output for a typed modulator at `now_ms` at `bpm`, worked out from its
 // settings (the engine's shapes; ENV, NOTE: a stand-in pattern), gated
 // (mod_gated).
+// Issue #441: in its bank, a MACRO with inputs worked out from theirs.
+[[nodiscard]] float demo_modulator_output(std::span<const engine::ModulatorSettings, engine::modulator_count> bank,
+                                          std::size_t modulator, double now_ms, double bpm);
 [[nodiscard]] float demo_modulator_output(const engine::ModulatorSettings& s, std::size_t modulator, double now_ms,
                                           double bpm);
 // A STEP's playing step at `now_ms` (the readout's `step`); -1 for the other

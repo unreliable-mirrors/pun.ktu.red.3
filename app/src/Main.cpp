@@ -126,7 +126,8 @@
 //                        the master fader down, issue #226): engine settings, meters and GR in the view state
 //   --demo-modulators=<s> debug: a modulator bank in the engine, MODULATORS (F3) latched, the outputs drawn
 //                        from the settings (bank, empty, page2, full, off; issue #120; the editor on a
-//                        selected type: lfo, random, macro, env, note, step; issues #121-#123; the target
+//                        selected type: lfo, random, macro, env, note, step; issues #121-#123; macro-op:
+//                        M11 = M2 x INV M3, issue #441; the target
 //                        list: targets, targets-step, targets-end; issue #124; SCENE: scene,
 //                        scene-page2, scene-none; issue #259)
 //   --demo-scenes=<s>    debug: scenes and clips in the engine, SCENES shown, the tracks' clips and launches

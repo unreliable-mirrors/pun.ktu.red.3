@@ -235,10 +235,12 @@ TEST_CASE("panel knobs modulators: the editor's panel id and each type's control
     CHECK(mod_names(6, e::ModType::random) ==
           std::vector<std::string>{"mod_m07_type", "mod_m07_random_trigger", "mod_m07_random_division",
                                    "mod_m07_random_seed", "mod_m07_random_smoothing", "mod_m07_random_track"});
-    // MACRO: its Knob choice (PICKUP / JUMP) in its top row.
+    // MACRO: its inputs and Op on top (issue #441), Value, Smooth, then its
+    // Knob choice (PICKUP / JUMP).
     CHECK(mod_names(10, e::ModType::macro) ==
-          std::vector<std::string>{"mod_m11_type", "mod_m11_macro_pickup", "mod_m11_macro_value",
-                                   "mod_m11_macro_smoothing"});
+          std::vector<std::string>{"mod_m11_type", "mod_m11_macro_a", "mod_m11_macro_a_inv", "mod_m11_macro_op",
+                                   "mod_m11_macro_b", "mod_m11_macro_b_inv", "mod_m11_macro_value",
+                                   "mod_m11_macro_smoothing", "mod_m11_macro_pickup"});
 
     // The kinds: the type a choice of 7 (SCENE the seventh, issue #259); each
     // choice of its options; knobs continuous.
@@ -252,7 +254,9 @@ TEST_CASE("panel knobs modulators: the editor's panel id and each type's control
                                                           KnobControlKind::choice(3), KnobControlKind{},
                                                           KnobControlKind{}, KnobControlKind{}});
         const auto m = u::mod_knob_panel(10, u::mod_type_settings(e::ModType::macro, true));
-        CHECK(m.kind_of(1) == KnobControlKind::choice(2)); // PICKUP / JUMP: a choice, not a switch
+        CHECK(m.kind_of(1) == KnobControlKind{});           // A: a knob (issue #441)
+        CHECK(m.kind_of(3) == KnobControlKind::choice(6)); // Op
+        CHECK(m.kind_of(8) == KnobControlKind::choice(2)); // PICKUP / JUMP: a choice, not a switch
     }
 
     // STEP: Count, Length and Feel (issue #285), the steps up to its count

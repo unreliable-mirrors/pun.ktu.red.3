@@ -170,7 +170,7 @@ constexpr Word parts[] = {
     {"balance", "BALANCE"}, {"capture", "CAPTURE"}, {"cents", "CENTS"}, {"channels", "CHANNELS"}, // issue #295
     {"crossfade", "CROSSFADE"},
     {"direction", "DIRECTION"}, {"dither", "DITHER"}, {"envelope", "ENVELOPE"}, {"feedback", "FEEDBACK"},
-    {"filter", "FILTER"}, {"fine", "FINE"}, {"free", "FREE"}, {"into", "INTO"}, {"inversion", "INVERSION"},
+    {"filter", "FILTER"}, {"fine", "FINE"}, {"free", "FREE"}, {"into", "INTO"}, {"inv", "INV"}, {"inversion", "INVERSION"},
     {"latch", "LATCH"}, {"nudge", "NUDGE"}, {"octaves", "OCTAVES"}, {"offset", "OFFSET"}, {"out", "OUT"},
     {"slide", "SLIDE"}, // ADR 0358: OFFSET's
     {"readout", "READOUT"}, {"rewind", "REWIND"}, {"slope", "SLOPE"}, {"sound", "SOUND"}, {"strum", "STRUM"},
@@ -194,7 +194,7 @@ constexpr Word parts[] = {
     {"makeup", "MAKEUP"}, {"master", "MASTER"}, {"mine", "MINE"}, {"mix", "MIX"}, {"mode", "MODE"},
     {"modulators", "MODULATORS"}, {"monitor", "MONITOR"}, {"mono", "MONO"}, {"mute", "MUTE"},
     {"new", "NEW"}, {"next", "NEXT"}, {"note", "NOTE"}, {"on", "ON"}, {"one", "ONE"},
-    {"open", "OPEN"}, {"pack", "PACK"}, {"page", "PAGE"}, {"palette", "PALETTE"}, {"pan", "PAN"}, {"phase", "PHASE"},
+    {"op", "OP"}, {"open", "OPEN"}, {"pack", "PACK"}, {"page", "PAGE"}, {"palette", "PALETTE"}, {"pan", "PAN"}, {"phase", "PHASE"},
     {"pickup", "PICKUP"}, {"ping", "PING"}, {"pitch", "PITCH"}, {"play", "PLAY"},
     {"previous", "PREVIOUS"},
     {"put", "PUT"}, {"random", "RANDOM"}, {"rate", "RATE"}, {"ratio", "RATIO"}, {"recent", "RECENT"},
