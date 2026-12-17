@@ -574,12 +574,10 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             on_open_settings();
         }
     };
-    recent_.on_hum = [this] { toggle_hum(); }; // issue #357: a track without a sound has no CLIP BAR
     hum_panel_.set_learn(&top_bar_.learn());
     hum_panel_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     hum_panel_.on_open_changed = [this](bool open) {
         clip_bar_.set_hum_open(open);
-        recent_.set_hum_open(open);
         raise_hum();
     };
     // The keymap editor (issue #201, ADR 0233): EDIT KEYMAP in SHAPE opens it

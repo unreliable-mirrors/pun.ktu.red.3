@@ -11,7 +11,6 @@
 
 #include "ClipBar.h"
 #include "HumPanel.h"
-#include "SoundIn.h"
 
 #include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
@@ -264,7 +263,7 @@ TEST_CASE("hum panel ui: HUM on the CLIP BAR, FROM, the choices, AGAIN, KEEP, le
     std::filesystem::remove_all(folder, ec);
 }
 
-TEST_CASE("hum panel ui: SING records, finds the notes, AGAIN, cancel, no input, the last FROM, the empty track's key",
+TEST_CASE("hum panel ui: SING records, finds the notes, AGAIN, cancel, no input, the last FROM, a track with nothing loaded",
           "[ui][hum][sing][desktop]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
@@ -277,7 +276,6 @@ TEST_CASE("hum panel ui: SING records, finds the notes, AGAIN, cancel, no input,
     const auto folder = pun::test::unique_temp_path("hum-sing-ui");
     const auto settings = folder / "hum-settings.txt";
     juce::Component window;
-    pun::app::RecentSoundsComponent recent; // the bottom row of a track with nothing loaded
     auto panel = std::make_unique<HumPanel>(model);
     pun::ui::LearnSession learn;
     std::vector<juce::String> messages;
@@ -290,10 +288,7 @@ TEST_CASE("hum panel ui: SING records, finds the notes, AGAIN, cancel, no input,
         window.addChildComponent(*panel);
         panel->post_message = [&](const juce::String& text, pun::ui::MessageKind) { messages.push_back(text); };
         panel->on_open_settings = [&] { ++settings_opened; };
-        panel->on_open_changed = [&](bool open) {
-            panel->setVisible(open);
-            recent.set_hum_open(open);
-        };
+        panel->on_open_changed = [&](bool open) { panel->setVisible(open); };
         panel->track_sound = [&] {
             const auto& s = model.shape();
             return pun::ui::HumTrackSound{s.track, "T01",
@@ -301,11 +296,7 @@ TEST_CASE("hum panel ui: SING records, finds the notes, AGAIN, cancel, no input,
                                                                  pun::engine::SoundSlot::a, "T01 TAKE")};
         };
     };
-    window.setSize(960, 444 + 220);
-    recent.setBounds(0, 444, 960, 220);
-    recent.set_learn(&learn);
-    recent.on_hum = [&] { panel->is_open() ? panel->close() : panel->open_last(); };
-    window.addAndMakeVisible(recent);
+    window.setSize(960, 444);
     set_up();
     pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
@@ -329,7 +320,6 @@ TEST_CASE("hum panel ui: SING records, finds the notes, AGAIN, cancel, no input,
         }
         (void)model.update(static_cast<double>(now) / 48.0);
         panel->tick();
-        recent.tick(static_cast<double>(now) / 48.0, 0);
     };
     const auto run_to = [&](std::int64_t at) {
         while (now < at) {
@@ -352,18 +342,15 @@ TEST_CASE("hum panel ui: SING records, finds the notes, AGAIN, cancel, no input,
         frame();
     };
 
-    // HUM on RECENT SOUNDS' strip opens the panel on SING, which doesn't
-    // record by itself; without a device it says so, with the way there.
+    // HUM (the frame's toggle_hum, as a learned clip_hum; the key is on the
+    // CLIP BAR only, ADR 0461) opens the panel on SING, which doesn't record
+    // by itself; without a device it says so, with the way there.
+    const auto hum = [&] {
+        panel->is_open() ? panel->close() : panel->open_last();
+        frame();
+    };
     frame();
-    auto& key = recent.part(pun::app::RecentSoundsComponent::hum);
-    learn.start();
-    frame();
-    click(key);
-    CHECK(learn.marked() == "clip_hum");
-    CHECK_FALSE(panel->is_open());
-    learn.stop();
-    frame();
-    click(key);
+    hum();
     REQUIRE(panel->isVisible());
     CHECK(panel->preview().phase() == pun::ui::HumPhase::sing);
     CHECK(panel->sing_button().selected());
@@ -459,13 +446,13 @@ TEST_CASE("hum panel ui: SING records, finds the notes, AGAIN, cancel, no input,
     panel = std::make_unique<HumPanel>(model);
     set_up();
     frame();
-    click(key);
+    hum();
     CHECK(panel->preview().phase() == pun::ui::HumPhase::sing);
     CHECK(panel->bars_button(0).selected());
     click(panel->track_sound_button());
     CHECK(panel->preview().phase() == pun::ui::HumPhase::nothing);
-    click(key);
-    click(key);
+    hum();
+    hum();
     CHECK(panel->preview().phase() == pun::ui::HumPhase::nothing); // TRACK SOUND now
 
     // KEEP on the track with nothing loaded says what it takes to hear it.

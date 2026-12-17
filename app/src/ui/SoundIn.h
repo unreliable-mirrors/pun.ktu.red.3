@@ -169,7 +169,7 @@ private:
 
 class RecentSoundsComponent final : public juce::Component {
 public:
-    enum Part { rows, up, down, hum };
+    enum Part { rows, up, down };
 
     RecentSoundsComponent();
     ~RecentSoundsComponent() override;
@@ -177,10 +177,6 @@ public:
     // A tap on a row (its index in rows()), and on OPEN FILE....
     std::function<void(std::size_t row)> on_pick;
     std::function<void()> on_open_file;
-    // HUM (issue #357): the CLIP BAR's key, here while the track has no sound
-    // (learned as clip_hum).
-    std::function<void()> on_hum;
-    void set_hum_open(bool open);
 
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping);
@@ -206,7 +202,6 @@ private:
     void pick(std::size_t item);
     void paint_rows(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_arrow(juce::Graphics& g, juce::Rectangle<int> r, bool up) const;
-    void paint_hum(juce::Graphics& g, juce::Rectangle<int> r) const;
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
     [[nodiscard]] juce::String learn_tag(const std::string& action) const;
 
@@ -217,8 +212,6 @@ private:
     std::unique_ptr<OwnedTile> rows_;
     std::unique_ptr<OwnedTile> up_;
     std::unique_ptr<OwnedTile> down_;
-    std::unique_ptr<OwnedTile> hum_;
-    bool hum_open_ = false;
     juce::String note_;
     std::int64_t now_unix_ms_ = 0;
     std::size_t drag_offset_ = 0;

@@ -351,14 +351,16 @@ TEST_CASE("sound in: RECENT SOUNDS rows, OPEN FILE... last, whole-row scrolling 
     CHECK_FALSE(l.header.empty());
     CHECK(pun::ui::layout_recent(1736, 64).visible == 1);
     CHECK(pun::ui::layout_recent(1736, 400).visible == 8);
-    // Issue #357: HUM beside the arrows, at every height.
+    // Issue #439 (ADR 0461): no HUM key; the rows and the arrows take the
+    // whole width, at every height.
     for (const int height : {64, 220, 400}) {
         INFO(height);
         const auto h = pun::ui::layout_recent(960, height);
-        CHECK(h.hum.w >= 44);
-        CHECK(h.hum.h >= 44);
-        CHECK(h.hum.x >= h.down.right());
-        CHECK(h.hum.right() <= 960);
+        CHECK(h.down.right() <= 960 - pun::ui::recent::pad);
+        CHECK(h.down.right() >= 960 - pun::ui::recent::pad - 4);
+        CHECK((h.header.empty() || h.header.right() == 960 - pun::ui::recent::pad));
+        CHECK(h.up.w >= h.up.h); // never narrower than tall
+        CHECK(h.down.w >= h.down.h);
     }
 
     CHECK(list.scroll(10, 4));

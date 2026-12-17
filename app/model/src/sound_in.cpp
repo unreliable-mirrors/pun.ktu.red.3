@@ -573,32 +573,30 @@ std::string bars_text(double bars)
 RecentLayout layout_recent(int width, int height) noexcept
 {
     using namespace recent;
-    const int full = width;
-    width = std::max(0, width - hum_w - pad);
     RecentLayout l;
     const bool header = height >= header_h + row_h + 2 * pad;
     int y = pad;
     if (header) {
-        l.header = {pad, y, std::max(0, full - 2 * pad), header_h};
+        l.header = {pad, y, std::max(0, width - 2 * pad), header_h};
         y += header_h;
     } else {
         y = std::max(0, (height - row_h) / 2);
     }
     const int rows_h = std::max(row_h, height - y - pad);
     const bool stacked = rows_h >= 2 * row_h;
-    const int arrows = stacked ? arrows_w : 2 * arrows_w;
+    // Stacked, each arrow is at least as wide as it is tall (never narrower).
+    const int half = (rows_h - 4) / 2;
+    const int arrows = stacked ? std::max(arrows_w, half) : 2 * arrows_w;
     l.rows = {pad, y, std::max(0, width - 2 * pad - arrows - pad), rows_h};
     l.visible = std::max(1, rows_h / row_h);
     const int ax = l.rows.right() + pad;
     if (stacked) {
-        const int half = (rows_h - 4) / 2;
-        l.up = {ax, y, arrows_w, half};
-        l.down = {ax, y + rows_h - half, arrows_w, half};
+        l.up = {ax, y, arrows, half};
+        l.down = {ax, y + rows_h - half, arrows, half};
     } else {
         l.up = {ax, y, arrows_w - 4, row_h};
         l.down = {ax + arrows_w, y, arrows_w - 4, row_h};
     }
-    l.hum = {full - pad - hum_w, y, hum_w, std::min(rows_h, stacked ? 120 : row_h)};
     // Columns: when on the right, root before it, bars before that.
     l.col_when = std::max(0, l.rows.w - 150);
     l.col_root = std::max(0, l.col_when - 70);
