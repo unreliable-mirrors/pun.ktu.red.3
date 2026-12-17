@@ -214,6 +214,7 @@ private:
     ui::ShapeCtlStates shown_{}; // as last applied
     bool applied_ = false;
     engine::TimeMode time_mode_ = engine::TimeMode::speed;
+    bool cutoff_key_ = false; // issue #440: the Cutoff tile's range is KEY's
     // Issue #418: the voice kind the SPEECH controls' double-click defaults are for.
     ui::SpeechVoiceKind speech_kind_ = ui::SpeechVoiceKind::classic;
     std::vector<ui::TapeLeft> tape_left_;

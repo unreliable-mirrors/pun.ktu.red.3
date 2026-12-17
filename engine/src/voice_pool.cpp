@@ -606,7 +606,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     // The note's filter envelope (ADR 0174) and filter (issue #24), from
     // silence at the zone's settings.
     start_filter_envelope(slot, z.filter_targets, std::clamp(velocity, 0.0f, 1.0f));
-    filters_[slot].start(z.filter_targets, filter_level(slot));
+    filters_[slot].start(z.filter_targets, filter_level(slot), filter_note(slot, z.filter_targets));
     start_fm(slot, z.fm_targets, std::clamp(velocity, 0.0f, 1.0f)); // its FM (issue #170)
     // An oscillator is mono (issue #168).
     filter_stereo_[slot] =
@@ -976,7 +976,7 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
         slots_array_[slot].zone = static_cast<std::uint8_t>(zi);
         b_array_[slot].zone = static_cast<std::uint8_t>(zi);
         start_filter_envelope(slot, z.filter_targets, level);
-        filters_[slot].start(z.filter_targets, filter_level(slot));
+        filters_[slot].start(z.filter_targets, filter_level(slot), filter_note(slot, z.filter_targets));
         start_fm(slot, z.fm_targets, level);
         filter_stereo_[slot] = stereo;
         slots_array_[slot].fresh = true;
@@ -2164,7 +2164,7 @@ void VoicePool::restart_fresh(std::size_t s, const Zone& z) noexcept
     if (filter_envs_[s].envelope.stage() != AmpEnvelope::Stage::release) { // let go at its first frame: as it is
         start_filter_envelope(s, z.filter_targets, filter_envs_[s].velocity);
     }
-    filters_[s].start(z.filter_targets, filter_level(s));
+    filters_[s].start(z.filter_targets, filter_level(s), filter_note(s, z.filter_targets));
     if (fm_[s].envelope.stage() != AmpEnvelope::Stage::release) { // issue #170: as the filter envelope
         start_fm(s, z.fm_targets, fm_[s].velocity);
     }
@@ -3918,7 +3918,8 @@ bool VoicePool::render_filtered(std::size_t s, float* left, float* right, std::u
     std::uint32_t done = 0;
     while (done < frames) {
         if (filter.left() == 0) {
-            filter.begin_chunk(zones_[slots_array_[s].zone].filter_targets, filter_level(s));
+            const FilterTargets& t = zones_[slots_array_[s].zone].filter_targets;
+            filter.begin_chunk(t, filter_level(s), filter_note(s, t)); // issue #440: KEY reads the note's pitch now
             if (!filter.active()) { // turned off and back at the input: the rest unfiltered
                 if (!filter_envs_[s].envelope.idle()) {
                     filter_envs_[s].behind += frames - done;
@@ -3984,7 +3985,7 @@ bool VoicePool::render_slot(std::size_t s, const Zone& z, float* left, float* ri
     }
     VoiceFilter& filter = filters_[s];
     if (z.filter_targets.on && !filter.active()) { // turned on under the note: wakes from the input
-        filter.wake(z.filter_targets, filter_level(s));
+        filter.wake(z.filter_targets, filter_level(s), filter_note(s, z.filter_targets));
     }
     if (!fm_engaged(s, z)) { // FM off: its envelope and operator catch up when needed
         fm.behind += frames;

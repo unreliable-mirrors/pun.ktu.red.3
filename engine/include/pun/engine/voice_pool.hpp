@@ -1462,6 +1462,19 @@ private:
         e.skip(filter_envs_[s].behind);
         return e.level();
     }
+    // Issue #440 (ADR 0462): the pitch slot s's filter follows in KEY, log2
+    // Hz: its first sounding layer's key, slide (GLIDE) and VARI (with the
+    // pitch envelope and whatever bends VARI); 0 when `t` is in HZ (unused).
+    [[nodiscard]] double filter_note(std::size_t s, const FilterTargets& t) const noexcept
+    {
+        if (!t.key) {
+            return 0.0;
+        }
+        const Voice& a = slots_array_[s];
+        const Voice& v = a.envelope.idle() && !b_array_[s].envelope.idle() ? b_array_[s] : a;
+        const double vari = v.vari > 0.0 ? std::log2(v.vari) : 0.0;
+        return VoiceFilter::note_pitch(static_cast<double>(v.note) + glide_offset(v, v.frames_played)) + vari;
+    }
     // The level the slot's filter follows: its filter envelope's x the VEL scale.
     [[nodiscard]] float filter_level(std::size_t s) noexcept
     {

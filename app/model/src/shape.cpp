@@ -1323,11 +1323,12 @@ namespace {
 std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
 {
     ShapeDemo d;
-    if (name == "tape") {
+    if (name == "tape" || name == "filterkey") {
         d.loop = true;
         d.tape = true;
         d.filter = true;
         d.playheads = true;
+        d.filter_key = name == "filterkey"; // issue #440
         return d;
     }
     if (name == "take") {
@@ -1568,6 +1569,8 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
         z.filter.cutoff_hz = 1200.0;
         z.filter.resonance = 0.3f;
         z.filter.env_octaves = 2.0;
+        z.filter.key = demo.filter_key; // issue #440: KEY at +12 ST
+        z.filter.key_offset = demo.filter_key ? 12.0 : 0.0;
     }
     if (demo.filter_env) {
         // A plucked sweep against the amp's slower shape.

@@ -264,6 +264,11 @@ inline constexpr ModParamSpec channel_pan_spec{-1.0f, 1.0f, ModCurve::linear};
 // it maps to 0, and any modulation lifts it to at least 1 ms); the rest
 // linear. B offset is rounded to whole semitones where it is read.
 inline constexpr ModParamSpec sound_cutoff_spec{20.0f, 20000.0f, ModCurve::log};
+// Issue #440 (ADR 0462): Cutoff in KEY, the offset from the note, -48..+48
+// semitones (linear). A readout's kind for it is sound_cutoff_key_kind
+// (mod_target_spec); 0 is HZ's.
+inline constexpr ModParamSpec sound_cutoff_key_spec{-48.0f, 48.0f, ModCurve::linear};
+inline constexpr std::uint8_t sound_cutoff_key_kind = 1;
 inline constexpr ModParamSpec sound_resonance_spec{0.0f, 1.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_filter_env_spec{-10.0f, 10.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_time_spec{0.001f, 30.0f, ModCurve::log}; // attack, decay, release (s)

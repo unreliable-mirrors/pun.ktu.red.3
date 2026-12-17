@@ -185,6 +185,43 @@ TEST_CASE("a set written before the filter envelope opens with the amp ADSR in i
     CHECK(wild.state->tracks[0].filter.env_velocity == 1.0f);
 }
 
+TEST_CASE("Cutoff KEY and its offset round-trip through set.json with HZ's cutoff; an old set opens in HZ",
+          "[sets][file][filter-key]")
+{
+    // Issue #440 (ADR 0462): both values are kept, so a toggle returns to each.
+    pun::engine::SetState s;
+    s.tracks.resize(3);
+    s.tracks[1].filter.type = pun::engine::FilterType::low_pass;
+    s.tracks[1].filter.cutoff_hz = 1234.5;
+    s.tracks[1].filter.key = true;
+    s.tracks[1].filter.key_offset = 12.25;
+    s.tracks[2].filter.cutoff_hz = 400.0; // HZ, with an offset kept from an earlier KEY
+    s.tracks[2].filter.key_offset = -7.0;
+    const std::string json = SetFile::to_json(s);
+    const auto back = SetFile::from_json(json);
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->tracks.size() == 3);
+    for (std::size_t t = 0; t < 3; ++t) {
+        CHECK(back.state->tracks[t].filter == s.tracks[t].filter);
+    }
+    const juce::var root = juce::JSON::parse(juce::String::fromUTF8(json.c_str()));
+    CHECK(static_cast<bool>(root["tracks"][1]["filter"]["key"]));
+    CHECK(static_cast<double>(root["tracks"][1]["filter"]["key_offset"]) == 12.25);
+    // From before KEY: HZ, offset 0.
+    const auto old = SetFile::from_json(R"({ "format": 1, "tracks": [
+        { "filter": { "type": "low_pass", "cutoff_hz": 900, "resonance": 0.3, "env_octaves": 2.5 } } ] })");
+    REQUIRE(old.state.has_value());
+    CHECK_FALSE(old.state->tracks[0].filter.key);
+    CHECK(old.state->tracks[0].filter.key_offset == 0.0);
+    CHECK(old.state->tracks[0].filter.cutoff_hz == 900.0);
+    // Out of range: clamped to +-48.
+    const auto wild = SetFile::from_json(
+        R"({ "format": 1, "tracks": [ { "filter": { "key": true, "key_offset": 99 } } ] })");
+    REQUIRE(wild.state.has_value());
+    CHECK(wild.state->tracks[0].filter.key);
+    CHECK(wild.state->tracks[0].filter.key_offset == pun::engine::FilterSettings::max_key_offset);
+}
+
 TEST_CASE("a set without an amp Release opens with the old 30 ms; a saved one is kept (ADR 0195)", "[sets][file]")
 {
     // New sounds start at 200 ms; a set from before that keeps its 30 ms.

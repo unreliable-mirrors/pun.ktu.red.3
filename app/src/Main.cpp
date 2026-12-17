@@ -77,7 +77,8 @@
 //                        zones sounding (issue #201); =drag: the selected zone's Key Hi edge dragged
 //                        to and fro (issue #202)
 //   --demo-shape=<s>     debug: a generated sound published to the selected track in a SHAPE state (a, ab,
-//                        loop, pingpong, reverse, playheads, drag, tape, struck, take, cut, cutdrag, fenv; osc,
+//                        loop, pingpong, reverse, playheads, drag, tape, struck, take, cut, cutdrag, fenv;
+//                        filterkey: tape with Cutoff in KEY at +12 ST, issue #440; osc,
 //                        oscab: oscillators, issue #169; pitchenv: fenv with PITCH +24 ST, P.DECAY
 //                        80 ms, the PITCH view, issue #334, #358; fm: FM on, the FM
 //                        envelope chosen, issue #171; tempo: the loop on and

@@ -811,6 +811,12 @@ juce::var track_to_json(const engine::SetTrack& t, const std::vector<NamedSample
     auto* filter = object();
     filter->setProperty("type", enum_name(t.filter.type, filter_types));
     filter->setProperty("cutoff_hz", t.filter.cutoff_hz);
+    // Issue #440 (ADR 0462): Cutoff KEY and its offset (semitones from the note),
+    // once either is used, so a set that never had KEY writes as before.
+    if (t.filter.key || t.filter.key_offset != 0.0) {
+        filter->setProperty("key", t.filter.key);
+        filter->setProperty("key_offset", t.filter.key_offset);
+    }
     filter->setProperty("resonance", static_cast<double>(t.filter.resonance));
     filter->setProperty("env_octaves", t.filter.env_octaves);
     o->setProperty("filter", juce::var(filter));
@@ -885,6 +891,8 @@ void track_from_json(const juce::var& o, std::size_t index, engine::SetTrack& t,
     if (const juce::var& filter = o["filter"]; filter.isObject()) {
         t.filter.type = enum_or(filter, "type", filter_types, t.filter.type);
         t.filter.cutoff_hz = number_or(filter, "cutoff_hz", t.filter.cutoff_hz);
+        t.filter.key = bool_or(filter, "key", false); // issue #440: an old set is HZ
+        t.filter.key_offset = number_or(filter, "key_offset", t.filter.key_offset);
         t.filter.resonance = static_cast<float>(number_or(filter, "resonance", t.filter.resonance));
         t.filter.env_octaves = number_or(filter, "env_octaves", t.filter.env_octaves);
     }

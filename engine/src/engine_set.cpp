@@ -474,6 +474,8 @@ void clamp_set_track(SetTrack& t) noexcept
         f.type = df.type;
     }
     f.cutoff_hz = finite_clamp(f.cutoff_hz, FilterSettings::min_cutoff_hz, FilterSettings::max_cutoff_hz, df.cutoff_hz);
+    f.key_offset = finite_clamp(f.key_offset, -FilterSettings::max_key_offset, FilterSettings::max_key_offset,
+                                df.key_offset); // issue #440
     f.resonance = finite_clamp(f.resonance, 0.0f, 1.0f, df.resonance);
     f.env_octaves =
         finite_clamp(f.env_octaves, -FilterSettings::max_env_octaves, FilterSettings::max_env_octaves, df.env_octaves);

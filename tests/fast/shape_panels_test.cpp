@@ -85,7 +85,7 @@ TEST_CASE("shape panels: each group's controls, choices and switches in reading 
     CHECK(names(ShapeGroup::tape, EnvView::amp, sample) ==
           Names{"shape_tape", "shape_tape_length", "shape_tape_rewind", "shape_tape_mode"});
     CHECK(names(ShapeGroup::filter, EnvView::amp, sample) ==
-          Names{"shape_filter", "shape_cutoff", "shape_reso", "shape_filter_env"});
+          Names{"shape_filter", "shape_cutoff", "shape_reso", "shape_filter_env", "shape_cutoff_mode"}); // issue #440: HZ / KEY last
     CHECK(names(ShapeGroup::fm, EnvView::amp, sample) ==
           Names{"shape_fm_ratio", "shape_fm_fine", "shape_fm_amount", "shape_fm_feedback"});
     CHECK(names(ShapeGroup::ab, EnvView::amp, sample) == Names{"shape_balance", "shape_b_offset"});
@@ -140,7 +140,7 @@ TEST_CASE("shape panels: an oscillator, a keymap, SLICES and WARP keep the group
     CHECK(names(ShapeGroup::pitch, EnvView::amp, keymap) == Names{"shape_sound", "shape_vari"});
     CHECK(names(ShapeGroup::loop, EnvView::amp, keymap) == Names{"shape_direction"});
     CHECK(names(ShapeGroup::env, EnvView::filter, keymap).size() == 6);
-    CHECK(names(ShapeGroup::filter, EnvView::amp, keymap).size() == 4);
+    CHECK(names(ShapeGroup::filter, EnvView::amp, keymap).size() == 5); // issue #440: HZ / KEY
     CHECK(names(ShapeGroup::fm, EnvView::amp, keymap).size() == 4);
     CHECK(names(ShapeGroup::tape, EnvView::amp, keymap).size() == 4);
     CHECK(names(ShapeGroup::ab, EnvView::amp, keymap).size() == 2);

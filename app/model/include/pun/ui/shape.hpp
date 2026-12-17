@@ -609,6 +609,8 @@ struct ShapeDemo {
     bool speech_voices = false;
     // Issue #436: "removeb", "ab" with REMOVE B armed (cancel and confirm).
     bool remove_b = false;
+    // Issue #440 ("filterkey"): "tape" with the filter's Cutoff in KEY at +12 ST.
+    bool filter_key = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);
@@ -618,7 +620,8 @@ struct ShapeDemo {
 // #171: fm (FM on, the FM envelope chosen); issue #189: stretch (BARS with
 // KEEP PITCH, always stretching); issue #191: warp (32 warp markers, the WARP
 // view on); issue #295: channels (a silent left side, CHANNELS R); issue
-// #334: pitchenv (fenv with PITCH +24 ST, P.DECAY 80 ms, the PITCH view). A suffix
+// #334: pitchenv (fenv with PITCH +24 ST, P.DECAY 80 ms, the PITCH view); issue
+// #440: filterkey (tape with Cutoff in KEY at +12 ST). A suffix
 // "-p<n>" shows the controls' page n (from 1): "ab-p3".
 // Issue #97: a view suffix before it: "-zoom", "-whole", "-zooming" ("-fit" is
 // the default): "ab-zoom", "drag-zoom-p2".

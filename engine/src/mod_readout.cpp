@@ -85,6 +85,12 @@ const ModParamSpec* mod_target_spec(const ModAddress& address, std::uint8_t kind
             return &old_master_specs[std::min<std::size_t>(kind, old_master_tops) - 1];
         }
         return mod_param_spec(address);
+    case ModDomain::sound: // issue #440: Cutoff in KEY, the offset in semitones
+        if (address.param == static_cast<std::uint8_t>(SoundParam::cutoff) && kind == sound_cutoff_key_kind &&
+            mod_param_spec(address) != nullptr) {
+            return &sound_cutoff_key_spec;
+        }
+        return mod_param_spec(address);
     default: return mod_param_spec(address);
     }
 }

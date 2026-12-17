@@ -94,6 +94,7 @@ enum class ShapeCtl : std::uint8_t {
     tape_left,    // display: tape left per sounding note
     filter_type,  // choice OFF / LP / HP / BP
     cutoff,
+    cutoff_mode,  // choice HZ / KEY (issue #440, ADR 0462): Cutoff in Hz, or semitones from the note
     reso,
     filter_env,
     // Issue #102 (ADR 0127): a new sound A, as B's below: REC, KEEP 1 / 2 /
@@ -264,6 +265,9 @@ struct ShapeCtlSpec {
 [[nodiscard]] std::vector<std::string> shape_ctl_choices(ShapeCtl ctl);
 // The range of a tile or slider. TIME's depends on the time mode.
 [[nodiscard]] ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode = engine::TimeMode::speed);
+// Issue #440 (ADR 0462): Cutoff's range in HZ (shape_ctl_value_spec's) or
+// in KEY: -48..+48 semitones from the note, "+12 ST", 0 in the centre.
+[[nodiscard]] ValueSpec shape_cutoff_value_spec(bool key);
 // Issue #171: a tile's readout where format_value would not say it: FM
 // RATIO "×3.5" ("×3.47" off a step; padded to one width), AMOUNT 0 "OFF".
 // None for the others.

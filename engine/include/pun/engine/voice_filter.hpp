@@ -45,6 +45,16 @@
 // When a note ends (its envelope or a steal's fade reaches 0), the filter's
 // own ringing is not cut: it runs on with no input for ~1 ms, fading
 // linearly to 0 (begin_tail, tail).
+//
+// Cutoff KEY (issue #440, ADR 0462): with `key` on, the cutoff follows the
+// note: the frequency of the note's sounding pitch (the voice pool's
+// note_pitch, log2 Hz: the key after MIDI FX and transpose, its GLIDE slide
+// and its VARI, which carries a pitch bend, and the pitch envelope; not B
+// Offset) shifted by `key_offset` semitones (-48..+48), clamped to the
+// cutoff range. Env sweeps from it as in HZ. The pool reads the pitch at
+// each chunk start, and the cutoff glides to it through the same one-pole,
+// so a slide or a bend moves it without a step. `cutoff_hz` is kept for HZ
+// (both are saved, so a toggle returns to each).
 
 #include <pun/engine/amp_envelope.hpp>
 
@@ -65,9 +75,12 @@ struct FilterSettings {
     static constexpr double min_cutoff_hz = 20.0;
     static constexpr double max_cutoff_hz = 20000.0;
     static constexpr double max_env_octaves = 10.0;
+    static constexpr double max_key_offset = 48.0; // semitones (ADR 0462)
 
     FilterType type = FilterType::off;
     double cutoff_hz = max_cutoff_hz; // clamped to min..max
+    bool key = false;                 // ADR 0462: the cutoff follows the note (KEY); off: HZ
+    double key_offset = 0.0;          // KEY: semitones from the note, -48..+48
     float resonance = 0.0f;           // 0-1
     double env_octaves = 0.0;         // -10..+10: octaves at full filter envelope level
     // The filter envelope (ADR 0174): A 1 ms, D 500 ms, S 0, R 300 ms for a
@@ -91,6 +104,8 @@ struct FilterSettings {
 struct FilterTargets {
     bool on = false;      // a type other than off
     double pitch = 0.0;   // log2 of the cutoff in Hz
+    bool key = false;     // ADR 0462: the cutoff is the note's pitch + key_offset
+    double key_offset = 0.0; // octaves, -4..+4
     double min_pitch = 0.0;
     double max_pitch = 0.0;
     double env = 0.0;     // octaves
@@ -125,6 +140,29 @@ public:
         const double pitch = std::log2(cutoff);
         return pitch < max_pitch ? pitch : max_pitch;
     }
+    // KEY's offset in semitones as targets() keeps it: octaves, clamped to
+    // +-48 semitones (NaN: 0). Issue #440: a modulated offset alone moves only this.
+    [[nodiscard]] static double key_octaves(double semitones) noexcept
+    {
+        constexpr double m = FilterSettings::max_key_offset;
+        const double st = semitones == semitones ? (semitones < -m ? -m : semitones > m ? m : semitones) : 0.0;
+        return st / 12.0;
+    }
+    // The sounding pitch of MIDI note `semitones` (fractional), log2 Hz.
+    [[nodiscard]] static double note_pitch(double semitones) noexcept
+    {
+        return std::log2(440.0) + (semitones - 69.0) / 12.0;
+    }
+    // The cutoff the filter glides to, log2 Hz: HZ's, or KEY's from the
+    // note's pitch `note` (log2 Hz), within the range.
+    [[nodiscard]] static double target_pitch(const FilterTargets& t, double note) noexcept
+    {
+        if (!t.key) {
+            return t.pitch;
+        }
+        const double p = note + t.key_offset;
+        return p == p ? (p < t.min_pitch ? t.min_pitch : p > t.max_pitch ? t.max_pitch : p) : t.max_pitch;
+    }
     [[nodiscard]] static FilterTargets targets(const FilterSettings& s, double sample_rate) noexcept
     {
         FilterTargets t;
@@ -134,6 +172,8 @@ public:
         const double top = 0.49 * rate < FilterSettings::max_cutoff_hz ? 0.49 * rate : FilterSettings::max_cutoff_hz;
         t.max_pitch = std::log2(top);
         t.pitch = cutoff_pitch(s.cutoff_hz, t.max_pitch);
+        t.key = s.key;
+        t.key_offset = key_octaves(s.key_offset);
         const double env = s.env_octaves == s.env_octaves ? s.env_octaves : 0.0; // NaN: 0
         t.env = env < -FilterSettings::max_env_octaves  ? -FilterSettings::max_env_octaves
                 : env > FilterSettings::max_env_octaves ? FilterSettings::max_env_octaves
@@ -154,12 +194,12 @@ public:
 
     // A note on: from silence, at the settings (no glide), with the envelope
     // at `level`. Inactive if the filter is off.
-    void start(const FilterTargets& t, float level) noexcept
+    void start(const FilterTargets& t, float level, double note = 0.0) noexcept
     {
         clear_state();
         tail_left_ = 0;
         active_ = t.on;
-        pitch_ = t.pitch;
+        pitch_ = target_pitch(t, note);
         reso_ = t.reso;
         for (int i = 0; i < 3; ++i) {
             w_[i] = t.weights[i];
@@ -175,9 +215,9 @@ public:
 
     // The filter is turned on under a sounding note: from silence, with the
     // weights at off (the input), gliding to the type's.
-    void wake(const FilterTargets& t, float level) noexcept
+    void wake(const FilterTargets& t, float level, double note = 0.0) noexcept
     {
-        start(t, level);
+        start(t, level, note);
         for (int i = 0; i < 3; ++i) {
             w_[i] = w_at_[i] = wn_[i] = 1.0;
         }
@@ -204,9 +244,9 @@ public:
     // envelope's `level`, and sets the coefficients to move linearly to
     // theirs over the chunk. Turns the filter off (inactive) once it was
     // set off and its weights reached the input's.
-    void begin_chunk(const FilterTargets& t, float level) noexcept
+    void begin_chunk(const FilterTargets& t, float level, double note = 0.0) noexcept
     {
-        pitch_ = glide(pitch_, t.pitch, t.glide, 1e-6);
+        pitch_ = glide(pitch_, target_pitch(t, note), t.glide, 1e-6);
         reso_ = glide(reso_, t.reso, t.glide, 1e-6);
         bool bypass = true;
         for (int i = 0; i < 3; ++i) {

@@ -441,7 +441,14 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
         const SamplerZone& zone = snapshot->zone;
         const auto p = static_cast<SoundParam>(a.param);
         switch (p) {
-        case SoundParam::cutoff: value = static_cast<float>(zone.filter.cutoff_hz); break;
+        case SoundParam::cutoff:
+            if (zone.filter.key) { // issue #440: KEY's offset, in its own spec
+                unit = mod_to_unit(sound_cutoff_key_spec, static_cast<float>(zone.filter.key_offset));
+                kind = sound_cutoff_key_kind;
+                return true;
+            }
+            value = static_cast<float>(zone.filter.cutoff_hz);
+            break;
         case SoundParam::resonance: value = zone.filter.resonance; break;
         case SoundParam::filter_env: value = static_cast<float>(zone.filter.env_octaves); break;
         case SoundParam::attack: value = static_cast<float>(zone.amp.attack_seconds); break;
@@ -725,7 +732,8 @@ void Engine::sound_mod_update() noexcept
         if (st.base_of != snapshot) {
             st.base_of = snapshot;
             st.unit[static_cast<std::size_t>(SoundParam::cutoff)] =
-                mod_to_unit(sound_cutoff_spec, static_cast<float>(zone.filter.cutoff_hz));
+                zone.filter.key ? mod_to_unit(sound_cutoff_key_spec, static_cast<float>(zone.filter.key_offset)) // issue #440
+                                : mod_to_unit(sound_cutoff_spec, static_cast<float>(zone.filter.cutoff_hz));
             st.unit[static_cast<std::size_t>(SoundParam::resonance)] = mod_to_unit(sound_resonance_spec, zone.filter.resonance);
             st.unit[static_cast<std::size_t>(SoundParam::filter_env)] =
                 mod_to_unit(sound_filter_env_spec, static_cast<float>(zone.filter.env_octaves));
@@ -794,8 +802,10 @@ void Engine::sound_mod_update() noexcept
                     return base; // as it is: bit-identical
                 }
                 moved = true;
-                return static_cast<double>(
-                    mod_from_unit(sound_param_spec(p), std::clamp(st.unit[i] + off[i][k], 0.0f, 1.0f)));
+                // Issue #440: Cutoff in KEY moves its offset, over the offset's range.
+                const ModParamSpec& spec =
+                    p == SoundParam::cutoff && zone.filter.key ? sound_cutoff_key_spec : sound_param_spec(p);
+                return static_cast<double>(mod_from_unit(spec, std::clamp(st.unit[i] + off[i][k], 0.0f, 1.0f)));
             };
             ZoneModFrame& f = frames[k];
             AmpEnvelopeSettings amp = zone.amp;
@@ -815,12 +825,18 @@ void Engine::sound_mod_update() noexcept
             filter.envelope.release_seconds = value(SoundParam::filter_release, filter.envelope.release_seconds);
             filter.env_velocity = static_cast<float>(value(SoundParam::filter_vel, filter.env_velocity));
             const bool others = moved;
-            filter.cutoff_hz = value(SoundParam::cutoff, filter.cutoff_hz);
+            if (filter.key) { // issue #440: KEY's offset
+                filter.key_offset = value(SoundParam::cutoff, filter.key_offset);
+            } else {
+                filter.cutoff_hz = value(SoundParam::cutoff, filter.cutoff_hz);
+            }
             if (others) {
                 f.filter = VoiceFilter::targets(filter, sample_rate_);
             } else {
                 f.filter = st.filter;
-                if (moved) { // the cutoff alone (issue #119): its pitch, as targets() works it out
+                if (moved && filter.key) { // KEY's offset alone, as targets() works it out
+                    f.filter.key_offset = VoiceFilter::key_octaves(filter.key_offset);
+                } else if (moved) { // the cutoff alone (issue #119): its pitch, as targets() works it out
                     f.filter.pitch = VoiceFilter::cutoff_pitch(filter.cutoff_hz, f.filter.max_pitch);
                 }
             }

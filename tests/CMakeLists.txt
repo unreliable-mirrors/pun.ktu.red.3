@@ -107,6 +107,7 @@ pun_add_test_suite(tests_fast fast
     fast/engine_render_test.cpp
     fast/filter_test.cpp
     fast/filter_envelope_test.cpp
+    fast/filter_key_test.cpp # issue #440: Cutoff KEY
     fast/oscillator_test.cpp
     fast/fm_test.cpp
     fast/instruments_test.cpp
@@ -520,6 +521,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/settings_cue_ui_test.cpp
         fast/remove_b_shape_test.cpp # issue #436: REMOVE B in SHAPE
         fast/shape_controls_test.cpp
+        fast/filter_key_shape_test.cpp # issue #440: Cutoff HZ / KEY in SHAPE
         fast/shape_panels_test.cpp
         fast/shape_panels_ui_test.cpp
         fast/shape_release_test.cpp

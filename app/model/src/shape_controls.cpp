@@ -65,13 +65,19 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // (120 -> 86), so 1280's third row stays 878 px of 878.
     {ShapeCtl::tape_on, CtlKind::on, CtlSection::tape, 48, "Tape", "tape"},
     {ShapeCtl::tape_length, CtlKind::slider, CtlSection::tape, 116, "Length", "tape_length"},
-    {ShapeCtl::tape_rewind, CtlKind::tile, CtlSection::tape, 64, "Rewind", "tape_rewind"},
-    {ShapeCtl::tape_mode, CtlKind::choice, CtlSection::tape, 80, "Mode", "tape_mode"},
-    {ShapeCtl::tape_left, CtlKind::display, CtlSection::tape, 86, "Tape Left", "tape_left"},
-    {ShapeCtl::filter_type, CtlKind::choice, CtlSection::filter, 64, "Filter", "filter"},
-    {ShapeCtl::cutoff, CtlKind::tile, CtlSection::filter, 80, "Cutoff", "cutoff"},
-    {ShapeCtl::reso, CtlKind::tile, CtlSection::filter, 64, "Reso", "reso"},
-    {ShapeCtl::filter_env, CtlKind::tile, CtlSection::filter, 72, "Env", "filter_env"},
+    {ShapeCtl::tape_rewind, CtlKind::tile, CtlSection::tape, 56, "Rewind", "tape_rewind"},
+    {ShapeCtl::tape_mode, CtlKind::choice, CtlSection::tape, 74, "Mode", "tape_mode"},
+    {ShapeCtl::tape_left, CtlKind::display, CtlSection::tape, 80, "Tape Left", "tape_left"},
+    // Issue #440 (ADR 0462): the HZ / KEY switch after Cutoff, "Mode", 44 px
+    // (square). Its 50 px (with the gap) come from Filter (64 -> 54),
+    // Cutoff (80 -> 74), Reso (64 -> 54), Env (72 -> 68) and the tape's Rewind
+    // (64 -> 56), Mode (80 -> 74) and Tape Left (86 -> 80), so 1280's third row
+    // stays 878 px of 878.
+    {ShapeCtl::filter_type, CtlKind::choice, CtlSection::filter, 54, "Filter", "filter"},
+    {ShapeCtl::cutoff, CtlKind::tile, CtlSection::filter, 74, "Cutoff", "cutoff"},
+    {ShapeCtl::cutoff_mode, CtlKind::choice, CtlSection::filter, 44, "Mode", "cutoff_mode"},
+    {ShapeCtl::reso, CtlKind::tile, CtlSection::filter, 54, "Reso", "reso"},
+    {ShapeCtl::filter_env, CtlKind::tile, CtlSection::filter, 68, "Env", "filter_env"},
     {ShapeCtl::rec_into_a, CtlKind::tap, CtlSection::new_a, 52, "Rec A", "rec_into_a"}, // issue #182: 80 -> 58; #194: 52
     {ShapeCtl::keep_into_a_1, CtlKind::tap, CtlSection::new_a, 44, "Keep A", "keep_into_a_1"},
     {ShapeCtl::keep_into_a_2, CtlKind::tap, CtlSection::new_a, 44, "", "keep_into_a_2"},
@@ -778,6 +784,7 @@ std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
     case ShapeCtl::direction: return {"FWD", "REV", "P-P"};
     case ShapeCtl::tape_mode: return {"RESTART", "RESUME"};
     case ShapeCtl::filter_type: return {"OFF", "LP", "HP", "BP"};
+    case ShapeCtl::cutoff_mode: return {"HZ", "KEY"}; // issue #440
     case ShapeCtl::envelope: return {"AMP", "FILTER", "FM", "PITCH"}; // issue #171: FM; issue #358: PITCH
     // Issue #185 (ADR 0209, 0212).
     case ShapeCtl::play: return {"KEYS", "SLICES"};
@@ -825,6 +832,15 @@ std::string_view time_label(engine::TimeMode mode) noexcept
     case engine::TimeMode::seconds: return "Seconds";
     }
     return "Speed";
+}
+
+ValueSpec shape_cutoff_value_spec(bool key)
+{
+    if (!key) {
+        return shape_ctl_value_spec(ShapeCtl::cutoff);
+    }
+    const auto m = static_cast<float>(engine::FilterSettings::max_key_offset);
+    return {-m, m, 0.0f, 0, Curve::linear, " ST", true};
 }
 
 ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
@@ -1405,10 +1421,11 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     // The filter (0057).
     const bool filter = zone.filter.type != engine::FilterType::off;
     set(ShapeCtl::filter_type).index = static_cast<int>(zone.filter.type);
-    set(ShapeCtl::cutoff).value = static_cast<float>(zone.filter.cutoff_hz);
+    set(ShapeCtl::cutoff).value = static_cast<float>(zone.filter.key ? zone.filter.key_offset : zone.filter.cutoff_hz);
+    set(ShapeCtl::cutoff_mode).index = zone.filter.key ? 1 : 0; // issue #440
     set(ShapeCtl::reso).value = zone.filter.resonance;
     set(ShapeCtl::filter_env).value = static_cast<float>(zone.filter.env_octaves);
-    for (const auto c : {ShapeCtl::cutoff, ShapeCtl::reso, ShapeCtl::filter_env, ShapeCtl::filter_attack,
+    for (const auto c : {ShapeCtl::cutoff, ShapeCtl::cutoff_mode, ShapeCtl::reso, ShapeCtl::filter_env, ShapeCtl::filter_attack,
                          ShapeCtl::filter_decay, ShapeCtl::filter_sustain, ShapeCtl::filter_release,
                          ShapeCtl::filter_vel}) {
         set(c).dim = !filter;
@@ -1790,6 +1807,13 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
     case ShapeCtl::tape_length: z.tape.length_seconds = knob_seconds(ctl, value); return z;
     case ShapeCtl::tape_rewind: z.tape.rewind_seconds = knob_seconds(ctl, value); return z;
     case ShapeCtl::cutoff:
+        if (z.filter.key) { // issue #440: KEY's offset, in semitones
+            if (std::isfinite(value)) {
+                z.filter.key_offset = std::clamp(static_cast<double>(value), -engine::FilterSettings::max_key_offset,
+                                                 engine::FilterSettings::max_key_offset);
+            }
+            return z;
+        }
         z.filter.cutoff_hz = std::clamp(static_cast<double>(value), engine::FilterSettings::min_cutoff_hz,
                                         engine::FilterSettings::max_cutoff_hz);
         return z;
@@ -1933,6 +1957,7 @@ engine::SamplerZone set_shape_choice(const engine::SamplerZone& zone, ShapeCtl c
         return z;
     case ShapeCtl::tape_mode: z.tape.mode = static_cast<engine::TapeMode>(index); return z;
     case ShapeCtl::filter_type: z.filter.type = static_cast<engine::FilterType>(index); return z;
+    case ShapeCtl::cutoff_mode: z.filter.key = index == 1; return z; // issue #440: each mode keeps its value
     case ShapeCtl::osc_wave: { // issue #169: the sound the controls edit
         auto& o = osc_of(z, target_of(zone, context));
         if (o.on()) {
@@ -2598,6 +2623,11 @@ std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeS
     if (group == ShapeGroup::env && env == EnvView::pitch) {
         // Issue #358 (ADR 0378): Pitch is K1, P.Decay K2; the switch after them.
         std::stable_partition(out.begin(), out.end(), [](ShapeCtl c) { return c != ShapeCtl::envelope; });
+    }
+    if (group == ShapeGroup::filter) {
+        // Issue #440: the HZ / KEY switch after Env, so Filter, Cutoff, Reso
+        // and Env stay on knobs 1-4.
+        std::stable_partition(out.begin(), out.end(), [](ShapeCtl c) { return c != ShapeCtl::cutoff_mode; });
     }
     return out;
 }

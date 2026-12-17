@@ -616,7 +616,8 @@ void add_shape(Controls& out)
                 case CtlKind::choice: set_choice(c, shape_ctl_choices(ctl), st.index); break;
                 case CtlKind::tile:
                 case CtlKind::slider: {
-                    const auto vs = shape_ctl_value_spec(ctl, mode);
+                    const auto vs = ctl == ShapeCtl::cutoff ? shape_cutoff_value_spec(zone.filter.key) // issue #440
+                                                            : shape_ctl_value_spec(ctl, mode);
                     set_knob(c, vs, st.value, [&](float v) {
                         const auto t = shape_ctl_value_text(ctl, v, mode);
                         return t ? *t : format_value(vs, v);

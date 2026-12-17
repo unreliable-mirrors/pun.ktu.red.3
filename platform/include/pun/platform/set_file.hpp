@@ -143,7 +143,8 @@
 //     "amp": { "attack_seconds", "decay_seconds", "sustain_level", "release_seconds" }
 //            (ADR 0195; a set without "release_seconds" opens with 30 ms),
 //     "filter": { "type": "off" | "low_pass" | "high_pass" | "band_pass",
-//                 "cutoff_hz", "resonance", "env_octaves" },
+//                 "cutoff_hz", "key" (issue #440: Cutoff KEY; absent: HZ), "key_offset"
+//                 (KEY: semitones from the note, -48..+48), "resonance", "env_octaves" },
 //     "filter_env": { "attack_seconds", "decay_seconds", "sustain_level",
 //                     "release_seconds", "vel" } (ADR 0174; a set without
 //                     it takes the amp's ADSR and vel 0),

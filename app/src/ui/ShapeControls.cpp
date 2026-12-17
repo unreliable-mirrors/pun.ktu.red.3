@@ -779,6 +779,12 @@ void ShapeControls::apply(bool force)
                     knob->set_spec(ui::shape_ctl_value_spec(c, mode));
                     knob->set_label(str(ui::time_label(mode)));
                 }
+            } else if (c == ShapeCtl::cutoff) {
+                // Issue #440 (ADR 0462): HZ's range, or KEY's semitones.
+                if (zone_.filter.key != cutoff_key_ || force || !applied_) {
+                    cutoff_key_ = zone_.filter.key;
+                    knob->set_spec(ui::shape_cutoff_value_spec(cutoff_key_));
+                }
             } else if (new_kind && ui::speech_kind_ctl(c)) {
                 knob->set_spec(ui::speech_ctl_value_spec(c, voice_kind));
             }

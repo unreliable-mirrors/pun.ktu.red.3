@@ -60,7 +60,8 @@ struct ModAssignmentReadout {
     // The type in the resolved target's slot, for mod_target_spec: the
     // EffectType (TRACK FX), MidiFxType (MIDI FX) or the target modulator's
     // ModType (modulator settings); master_level_mod_kind for the master
-    // Level; 0 for the other domains.
+    // Level; sound_cutoff_key_kind for a sound's Cutoff in KEY (issue #440); 0
+    // for the other domains.
     std::uint8_t kind = 0;
     bool follow_selected = false;
     float from = 0.0f; // the range, as assigned (ADR 0188)

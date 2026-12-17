@@ -220,7 +220,7 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
     case ModDomain::channel: return a.param == at(engine::ChannelParam::pan) ? Fmt::pan : Fmt::db;
     case ModDomain::sound:
         switch (static_cast<engine::SoundParam>(a.param)) {
-        case engine::SoundParam::cutoff: return Fmt::hz;
+        case engine::SoundParam::cutoff: return kind == engine::sound_cutoff_key_kind ? Fmt::st : Fmt::hz; // issue #440
         case engine::SoundParam::filter_env: return Fmt::oct;
         case engine::SoundParam::attack:
         case engine::SoundParam::decay:
