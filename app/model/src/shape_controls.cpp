@@ -170,12 +170,16 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::speech_vib_delay, CtlKind::tile, CtlSection::time, 64, "Vib Delay", "speech_vib_delay"},
     {ShapeCtl::speech_drift, CtlKind::tile, CtlSection::time, 64, "Drift", "speech_drift"},
     {ShapeCtl::speech_scoop, CtlKind::tile, CtlSection::time, 64, "Scoop", "speech_scoop"},
+    // Issue #417: VOICE COLOUR's BRIGHT and BREATH, the same (issue #421 places them).
+    {ShapeCtl::speech_bright, CtlKind::tile, CtlSection::time, 64, "Bright", "speech_bright"},
+    {ShapeCtl::speech_breath, CtlKind::tile, CtlSection::time, 64, "Breath", "speech_breath"},
 }};
 
 // Issue #413: TUNE's pitch movement.
 constexpr ShapeCtl speech_movement_ctls[] = {ShapeCtl::speech_vibrato, ShapeCtl::speech_vib_rate,
                                              ShapeCtl::speech_vib_delay, ShapeCtl::speech_drift,
-                                             ShapeCtl::speech_scoop};
+                                             ShapeCtl::speech_scoop, ShapeCtl::speech_bright, // issue #417
+                                             ShapeCtl::speech_breath};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
 {
@@ -366,7 +370,9 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::speech_vib_rate:
     case ShapeCtl::speech_vib_delay:
     case ShapeCtl::speech_drift:
-    case ShapeCtl::speech_scoop: return ShapeCtl::time_readout;
+    case ShapeCtl::speech_scoop:
+    case ShapeCtl::speech_bright: // issue #417
+    case ShapeCtl::speech_breath: return ShapeCtl::time_readout;
     // Issue #358: the PITCH view's two, in the first two.
     case ShapeCtl::pitch_env: return ShapeCtl::attack;
     case ShapeCtl::pitch_decay: return ShapeCtl::decay;
@@ -427,7 +433,9 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::speech_vib_rate:
     case ShapeCtl::speech_vib_delay:
     case ShapeCtl::speech_drift:
-    case ShapeCtl::speech_scoop: return false;
+    case ShapeCtl::speech_scoop:
+    case ShapeCtl::speech_bright: // issue #417
+    case ShapeCtl::speech_breath: return false;
     case ShapeCtl::a_oct:
     case ShapeCtl::a_cents:
         if (sound.speech) {
@@ -764,6 +772,8 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     case ShapeCtl::speech_scoop:
         return {0.0f, static_cast<float>(SpeechControls::max_scoop_ms), static_cast<float>(SpeechControls{}.scoop_ms), 0,
                 Curve::linear, "MS"};
+    case ShapeCtl::speech_bright: // issue #417: 0-100 %
+    case ShapeCtl::speech_breath: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
     case ShapeCtl::filter_vel:
     case ShapeCtl::fm_vel: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
     // Issue #171 (ADR 0192): the FM row. RATIO's readout is
@@ -1439,6 +1449,8 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         set(ShapeCtl::speech_vib_delay).value = static_cast<float>(sc.vib_delay_ms);
         set(ShapeCtl::speech_drift).value = static_cast<float>(sc.drift);
         set(ShapeCtl::speech_scoop).value = static_cast<float>(sc.scoop_ms);
+        set(ShapeCtl::speech_bright).value = static_cast<float>(sc.bright * 100.0); // issue #417
+        set(ShapeCtl::speech_breath).value = static_cast<float>(sc.breath * 100.0);
         for (const auto c : speech_movement_ctls) {
             set(c).dim = robot;
         }
@@ -1718,7 +1730,9 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
     case ShapeCtl::speech_vib_rate:
     case ShapeCtl::speech_vib_delay:
     case ShapeCtl::speech_drift:
-    case ShapeCtl::speech_scoop: {
+    case ShapeCtl::speech_scoop:
+    case ShapeCtl::speech_bright: // issue #417
+    case ShapeCtl::speech_breath: {
         if (engine::speech_of(z, target) == nullptr || !std::isfinite(value)) {
             return z;
         }
@@ -1737,6 +1751,8 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
         case ShapeCtl::speech_vib_delay: c.vib_delay_ms = v; break;
         case ShapeCtl::speech_drift: c.drift = v; break;
         case ShapeCtl::speech_scoop: c.scoop_ms = v; break;
+        case ShapeCtl::speech_bright: c.bright = v / 100.0; break; // issue #417
+        case ShapeCtl::speech_breath: c.breath = v / 100.0; break;
         default: c.blend = v / 100.0; break;
         }
         engine::clamp_speech_controls(c);

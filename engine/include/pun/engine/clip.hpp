@@ -180,6 +180,11 @@ public:
     // none), and which syllable note `i` (of notes()) sings.
     [[nodiscard]] std::uint64_t text_id() const noexcept { return text_id_; }
     [[nodiscard]] std::uint32_t note_syllable(std::size_t i) const noexcept { return syllables_[i]; }
+    // BREATH (issue #417). Audio-thread safe: the ticks without a note
+    // sounding before note `i` starts (0: none), round the loop: from the
+    // latest end of the notes starting before it, or of the loop's notes
+    // one pass earlier.
+    [[nodiscard]] ClipTick rest_before(std::size_t i) const noexcept { return rests_[i]; }
 
 private:
     ClipId id_;
@@ -187,6 +192,7 @@ private:
     ClipContents contents_;
     std::uint64_t text_id_ = 0;
     std::vector<std::uint32_t> syllables_; // one per note
+    std::vector<ClipTick> rests_;          // one per note (issue #417)
 };
 
 // The syllable each note sings (issue #350, ADR 0374), one per note: the
@@ -197,6 +203,8 @@ private:
 // joined part-way sing the same words.
 inline constexpr ClipTick syllable_chord_ticks = 40; // ~20 ms at 120 BPM; half a 1/32T step
 [[nodiscard]] std::vector<std::uint32_t> note_syllables(std::span<const ClipNote> notes);
+// Clip::rest_before's, one per note; `notes` sorted by start, `length` the loop's.
+[[nodiscard]] std::vector<ClipTick> note_rests(std::span<const ClipNote> notes, ClipTick length);
 
 // ---------------------------------------------------------------------------
 // The step view (ADR 0056). Pure functions on ClipContents, control thread.

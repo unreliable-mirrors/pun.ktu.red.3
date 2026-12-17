@@ -62,6 +62,8 @@ void clamp_speech_controls(SpeechControls& c) noexcept
     c.vib_delay_ms = in(c.vib_delay_ms, 0.0, SpeechControls::max_vib_delay_ms, SpeechControls::default_vib_delay_ms);
     c.drift = in(c.drift, 0.0, SpeechControls::max_drift, 0.0);
     c.scoop_ms = in(c.scoop_ms, 0.0, SpeechControls::max_scoop_ms, 0.0);
+    c.bright = in(c.bright, 0.0, 1.0, 0.0); // issue #417
+    c.breath = in(c.breath, 0.0, 1.0, 0.0);
 }
 
 SpeechRequest speech_request(const SpeechSettings& s, std::string text)
@@ -323,6 +325,23 @@ void SpeechAudio::find_marks(Pitch pitch)
         holds_.push_back(find_hold(*audio_, s, pitch_));
     }
     bands_ = SpeechBands(*audio_, pitch_);
+    // Issue #417: the vowels' RMS (BREATH's level is set against it).
+    const float* x = audio_->channel(0);
+    double sum = 0.0;
+    std::int64_t count = 0;
+    for (const SpeechSyllable& s : syllables_) {
+        for (std::int64_t i = s.vowel_start; i < s.vowel_end; ++i) {
+            sum += static_cast<double>(x[i]) * x[i];
+        }
+        count += s.vowel_end - s.vowel_start;
+    }
+    if (count == 0) {
+        for (std::int64_t i = 0; i < audio_->frames(); ++i) {
+            sum += static_cast<double>(x[i]) * x[i];
+        }
+        count = audio_->frames();
+    }
+    vowel_level_ = count > 0 ? static_cast<float>(std::sqrt(sum / static_cast<double>(count))) : 0.0f;
 }
 
 std::shared_ptr<const SpeechAudio> SpeechAudio::make(std::shared_ptr<const Sample> audio,

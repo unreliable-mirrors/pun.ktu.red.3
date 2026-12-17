@@ -325,3 +325,32 @@ TEST_CASE("speech set: a SPEECH track's DIRECTION REV round-trips", "[speech][se
     CHECK(read.state->tracks[1].direction == PlayDirection::forward);
     CHECK(read.state->tracks[0].a.speech == s.tracks[0].a.speech);
 }
+
+TEST_CASE("speech set: BRIGHT and BREATH round-trip; a set saved without them has none", "[speech][set]")
+{
+    // Issue #417 (ADR 0433 decision 7).
+    SetState s = speech_set();
+    SpeechControls& c = s.tracks[0].a.speech_controls;
+    c.bright = 0.6;
+    c.breath = 0.35;
+    const std::string json = SetFile::to_json(s);
+    const auto read = SetFile::from_json(json);
+    REQUIRE(read.state);
+    CHECK(read.state->tracks[0].a.speech_controls == c);
+    CHECK(read.state->tracks[1].b.speech_controls == s.tracks[1].b.speech_controls);
+
+    std::string old = json;
+    for (const char* name : {"\"bright\"", "\"breath\""}) {
+        const std::string key(name);
+        int removed = 0;
+        for (auto at = old.find(key); at != std::string::npos; at = old.find(key)) {
+            old.replace(at, key.size(), "\"unknown\"");
+            ++removed;
+        }
+        CHECK(removed == 2);
+    }
+    const auto before = SetFile::from_json(old);
+    REQUIRE(before.state);
+    CHECK(before.state->tracks[0].a.speech_controls.bright == 0.0);
+    CHECK(before.state->tracks[0].a.speech_controls.breath == 0.0);
+}

@@ -96,6 +96,8 @@ void VoicePool::reset_zone(Zone& z) noexcept
     z.correct_ms[0] = z.correct_ms[1] = 0.0; // issue #351
     z.correct[0] = z.correct[1] = 1.0;
     z.last_sung[0] = z.last_sung[1] = std::numeric_limits<double>::quiet_NaN(); // issue #413
+    z.breath.stop(); // issue #417
+    z.last_key = no_key;
     z.fm_settings = FmSettings{};
     z.fm_targets = fm_targets(z.fm_settings, sample_rate_);
     z.pitch_env_settings = PitchEnvSettings{}; // issue #333
@@ -152,6 +154,8 @@ void VoicePool::prepare(double sample_rate)
     mix_coeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.005 * sample_rate)));
     fm_coeff_ = 1.0 - std::exp(-1.0 / (0.005 * sample_rate)); // issue #170: the same glide
     bank_ = VocoderBank::make(sample_rate); // issue #352
+    bright_eq_ = BrightEq::at(sample_rate, SpeechGrains::control_frames); // issue #417
+    breath_filters_ = BreathFilters::at(sample_rate);
     vari_window_ = static_cast<std::uint32_t>(
         std::clamp<long>(std::lround(sample_rate * 0.020 / vari_step), 1, static_cast<long>(Vari::max_window))); // issue #296
     steals_ = 0;
@@ -407,6 +411,14 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
         note_off(zi, note, now);
         return KeySource::none;
     }
+    // Issue #417: BREATH from the note on, after a rest (unless one was
+    // drawn ahead of it).
+    float breath = breath_level(zone, words, velocity);
+    if (breath > 0.0f &&
+        (!rested(zi, now) || zones_[zi].breath.near(now, std::llround(SpeechBreath::rest_seconds * sample_rate_)))) {
+        breath = 0.0f;
+    }
+    zones_[zi].last_key = now;
     if (has_keymap(zone)) {
         return note_on_keymap(zi, zone, may_play_uncached, owner, pitches, pitches_b, note, velocity, now); // issue #196
     }
@@ -563,7 +575,79 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
         return a.source;
     }
     ++active_;
+    if (breath > 0.0f) { // issue #417
+        z.breath.start(now,
+                       static_cast<std::uint32_t>(std::lround(SpeechBreath::at_note_seconds * sample_rate_)), breath,
+                       breath_seed(zi, now));
+    }
     return a.source;
+}
+
+float VoicePool::breath_level(const SamplerZone& zone, const SpeechNote& words, float velocity) noexcept
+{
+    float level = 0.0f;
+    for (const SoundSlot slot : {SoundSlot::a, SoundSlot::b}) {
+        const SpeechSound* sound = speech_of(zone, slot);
+        const SpeechControls& c = slot == SoundSlot::a ? zone.speech_controls : zone.b.speech_controls;
+        if (sound == nullptr || sound->settings().mode != SpeechMode::tune || !(c.breath > 0.0)) {
+            continue;
+        }
+        const SpeechAudio* speech = sound->find(words.text);
+        if (speech == nullptr) {
+            continue;
+        }
+        const double l = std::min(c.breath, 1.0) * SpeechBreath::under_vowels * static_cast<double>(speech->vowel_level()) *
+                         std::clamp(static_cast<double>(velocity), 0.0, 1.0);
+        level = std::max(level, static_cast<float>(l));
+    }
+    return level;
+}
+
+bool VoicePool::rested(std::size_t zi, std::int64_t now) const noexcept
+{
+    const Zone& z = zones_[zi];
+    if (z.last_key != no_key && now - z.last_key < std::llround(SpeechBreath::rest_seconds * sample_rate_)) {
+        return false;
+    }
+    for (std::size_t i = 0; i < voices_; ++i) {
+        for (const Voice* layers : {slots_array_.get(), b_array_.get()}) {
+            const Voice& v = layers[i];
+            if (v.zone == zi && !v.envelope.idle() && v.envelope.held() && !v.carrier && !v.one_shot &&
+                !(v.source == KeySource::speech && v.speech.leaving())) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+std::uint64_t VoicePool::breath_seed(std::size_t zi, std::int64_t at) noexcept
+{
+    return (static_cast<std::uint64_t>(zi) + 1) * 0x9E3779B97F4A7C15ull ^ static_cast<std::uint64_t>(at);
+}
+
+void VoicePool::breathe_before(std::size_t zi, const SamplerZone& zone, const SpeechNote& words, float velocity,
+                               std::int64_t note_at, double rest_frames, std::int64_t now) noexcept
+{
+    const double rate = sample_rate_;
+    if (zi >= zone_count_ || !(rest_frames >= SpeechBreath::rest_seconds * rate - 0.5)) {
+        return;
+    }
+    const float level = breath_level(zone, words, velocity);
+    if (!(level > 0.0f)) {
+        return;
+    }
+    double length = std::min(SpeechBreath::longest_seconds * rate, rest_frames - SpeechBreath::room_seconds * rate);
+    double start = static_cast<double>(note_at) - SpeechBreath::before_seconds * rate - length;
+    if (start < static_cast<double>(now)) { // late: what is left of it
+        length -= static_cast<double>(now) - start;
+        start = static_cast<double>(now);
+    }
+    if (length < SpeechBreath::shortest_seconds * rate) {
+        return;
+    }
+    const auto at = static_cast<std::int64_t>(std::llround(start));
+    zones_[zi].breath.start(at, static_cast<std::uint32_t>(std::lround(length)), level, breath_seed(zi, at));
 }
 
 std::size_t VoicePool::take_slot() noexcept
@@ -1160,6 +1244,7 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
         return;
     }
     Zone& z = zones_[zi];
+    z.last_key = now; // issue #417: BREATH's rest from here
     KeyTape& key = z.keys[note];
     if (key.down) { // the tape starts rewinding
         key.used = tape_used(z, key, now);
@@ -1740,6 +1825,7 @@ void VoicePool::release_zones(std::size_t only, std::int64_t now, std::uint32_t 
             continue;
         }
         Zone& z = zones_[zi];
+        z.breath.cancel_pending(now); // issue #417: one still to come doesn't
         for (KeyTape& key : z.keys) {
             if (key.down) { // the tape starts rewinding
                 key.used = tape_used(z, key, now);
@@ -1783,6 +1869,9 @@ void VoicePool::release_zones(std::size_t only, std::int64_t now, std::uint32_t 
 
 void VoicePool::cut_all() noexcept
 {
+    for (std::size_t z = 0; z < zone_count_; ++z) {
+        zones_[z].breath.stop(); // issue #417
+    }
     for (std::size_t s = 0; s < slots_; ++s) {
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& v = layers[s];
@@ -3379,6 +3468,8 @@ std::uint32_t VoicePool::render_tuned(Voice& v, float* left, float* right, std::
             const double moved =
                 grains.movement.next(z.speech[v.layer], played, SpeechGrains::control_frames, sample_rate_);
             v.speech.sing(grains, note + moved, v.vari, z.correct[v.layer], sample_rate_);
+            // Issue #417: BRIGHT, on the vowels.
+            grains.bright.aim(bright_eq_, z.speech[v.layer].bright, v.speech.vowel(), SpeechGrains::control_frames);
             v.fm_scale = v.sample->sample_rate() / (osc_frequency(note) * v.vari * 2.0 * std::numbers::pi);
             grains.blend(z.speech[v.layer].blend, sample_rate_); // issue #422
         }
@@ -3394,7 +3485,8 @@ std::uint32_t VoicePool::render_tuned(Voice& v, float* left, float* right, std::
         if (grains.blending()) {
             moved = 1.0f + (moved - 1.0f) * grains.sung_share();
         }
-        const float s = v.speech.next_tuned(sinc_, grains, v.unit_rate, offset) * (env * v.velocity * next_mix(v) * moved);
+        const float s = grains.bright.run(bright_eq_, v.speech.next_tuned(sinc_, grains, v.unit_rate, offset)) *
+                        (env * v.velocity * next_mix(v) * moved);
         left[i] += s;
         right[i] += s;
     }
@@ -3913,6 +4005,13 @@ void VoicePool::render_part(float* const* lefts, float* const* rights, std::uint
             --j;
         }
         finished_[j] = t;
+    }
+    // Issue #417: each zone's BREATH, into its bus.
+    for (std::size_t zi = 0; zi < zone_count_; ++zi) {
+        SpeechBreath& b = zones_[zi].breath;
+        if (b.active() && b.render(breath_filters_, lefts[zi] + offset, rights[zi] + offset, frames, start)) {
+            zone_touched_[zi] = true;
+        }
     }
 }
 

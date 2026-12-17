@@ -448,6 +448,8 @@ juce::var speech_to_json(const engine::SetSound& s, const std::vector<NamedSampl
     o->setProperty("vib_delay_ms", s.speech_controls.vib_delay_ms);
     o->setProperty("drift", s.speech_controls.drift);
     o->setProperty("scoop_ms", s.speech_controls.scoop_ms);
+    o->setProperty("bright", s.speech_controls.bright); // issue #417
+    o->setProperty("breath", s.speech_controls.breath);
     o->setProperty("oct", s.osc.oct);
     o->setProperty("cents", s.osc.cents);
     o->setProperty("voice", juce::String::fromUTF8(s.speech.voice.c_str()));
@@ -501,6 +503,8 @@ void speech_from_json(const juce::var& o, engine::SetSound& sound)
     sound.speech_controls.vib_delay_ms = number_or(o, "vib_delay_ms", engine::SpeechControls::default_vib_delay_ms);
     sound.speech_controls.drift = number_or(o, "drift", 0.0);
     sound.speech_controls.scoop_ms = number_or(o, "scoop_ms", 0.0);
+    sound.speech_controls.bright = number_or(o, "bright", 0.0); // issue #417: a set saved before: none
+    sound.speech_controls.breath = number_or(o, "breath", 0.0);
     sound.osc.oct = static_cast<int>(std::clamp<std::int64_t>(int_or(o, "oct", sound.osc.oct), -100, 100));
     sound.osc.cents = number_or(o, "cents", sound.osc.cents);
     const auto string = [&o](const char* name, std::string& out) {

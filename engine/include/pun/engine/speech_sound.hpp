@@ -121,6 +121,13 @@ struct SpeechControls {
     double drift = 0.0;
     double scoop_ms = 0.0;
 
+    // Voice colour, TUNE (issue #417, ADR 0433 decision 7; speech_colour.hpp).
+    // BRIGHT: a singer's formant on the vowels, 0-1 (+6 dB round 3 kHz at 1);
+    // BREATH: a breath before a phrase, 0-1. 0: not there (the sound of
+    // before; a set saved without them reads 0). ROBOT doesn't use them.
+    double bright = 0.0;
+    double breath = 0.0;
+
     friend bool operator==(const SpeechControls&, const SpeechControls&) = default;
 };
 void clamp_speech_controls(SpeechControls& c) noexcept;
@@ -291,12 +298,17 @@ public:
     // The reversed one's own reversed() is itself.
     [[nodiscard]] const SpeechAudio& reversed() const noexcept { return reversed_ != nullptr ? *reversed_ : *this; }
 
+    // BREATH's measure (issue #417): the RMS of the syllables' vowels (none:
+    // of the whole audio).
+    [[nodiscard]] float vowel_level() const noexcept { return vowel_level_; }
+
 private:
     struct Backwards {};
     SpeechAudio(Backwards, const SpeechAudio& forward, Pitch pitch);
     void find_marks(Pitch pitch); // the holds, the pitch, the bands
 
     std::shared_ptr<const SpeechAudio> reversed_; // nullptr in the reversed one
+    float vowel_level_ = 0.0f;
     std::shared_ptr<const Sample> audio_;
     std::vector<SpeechSyllable> syllables_;
     std::vector<SpeechHold> holds_; // one per syllable

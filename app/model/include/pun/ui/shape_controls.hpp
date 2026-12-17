@@ -211,6 +211,9 @@ enum class ShapeCtl : std::uint8_t {
     speech_vib_delay, // tile: 0-1000 ms
     speech_drift,     // tile: 0-20 cents
     speech_scoop,     // tile: 0-300 ms
+    // Issue #417 (ADR 0433): VOICE COLOUR, per sound; the same (issue #421 places them).
+    speech_bright, // tile: 0-100 %
+    speech_breath, // tile: 0-100 %
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);

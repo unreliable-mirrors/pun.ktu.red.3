@@ -793,3 +793,27 @@ TEST_CASE("speech panel: DIRECTION is lit for SPEECH and toggles FWD / REV; the 
     // Every sound an oscillator: still nothing to turn.
     CHECK(states_of(with_osc(SamplerZone{}, SoundSlot::a))[idx(ShapeCtl::direction)].reason == "OSC");
 }
+
+TEST_CASE("speech panel: BRIGHT and BREATH are in the model, mappable, not on the panel yet", "[speech][shape]")
+{
+    // Issue #417: VOICE COLOUR's two, 0-100 %; placed by issue #421.
+    ShapeCtlContext c;
+    const auto z = speech_zone(SpeechMode::tune, false);
+    CHECK(set_shape_value(z, ShapeCtl::speech_bright, 60.0f, c).speech_controls.bright == 0.6);
+    CHECK(set_shape_value(z, ShapeCtl::speech_breath, 150.0f, c).speech_controls.breath == 1.0);
+    CHECK(set_shape_value(z, ShapeCtl::speech_breath, -5.0f, c).speech_controls.breath == 0.0);
+    CHECK(set_shape_value(SamplerZone{}, ShapeCtl::speech_bright, 50.0f, c).speech_controls.bright == 0.0);
+    const auto s = states_of(set_shape_value(z, ShapeCtl::speech_breath, 40.0f, c));
+    CHECK(s[idx(ShapeCtl::speech_breath)].value == 40.0f);
+    CHECK(s[idx(ShapeCtl::speech_bright)].value == 0.0f);
+    CHECK_FALSE(s[idx(ShapeCtl::speech_bright)].dim);
+    CHECK(states_of(speech_zone(SpeechMode::robot, false))[idx(ShapeCtl::speech_bright)].dim);
+    CHECK(states_of(speech_zone(SpeechMode::robot, false))[idx(ShapeCtl::speech_breath)].dim);
+    CHECK(shape_ctl_value_spec(ShapeCtl::speech_bright).def == 0.0f);
+    CHECK(shape_ctl_value_spec(ShapeCtl::speech_breath).max == 100.0f);
+    CHECK(shape_action_name(ShapeCtl::speech_bright) == "shape_speech_bright");
+    CHECK(shape_action_name(ShapeCtl::speech_breath) == "shape_speech_breath");
+    for (const auto ctl : {ShapeCtl::speech_bright, ShapeCtl::speech_breath}) {
+        CHECK_FALSE(shape_ctl_in_view(ctl, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
+    }
+}

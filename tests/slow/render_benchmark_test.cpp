@@ -80,7 +80,7 @@
 // SPEECH sound (ADR 0374), its vowel held, instead of the sample: no cache,
 // moved reads, the hold's crossfades; TUNE with VIBRATO, DRIFT and SCOOP on
 // (issue #413), and BLEND half too (issue #422: the plain read beside the
-// grains). Gated.
+// grains), BRIGHT and BREATH at half (issue #417). Gated.
 // FM rows (issue #170; "fm"): cache with FM on every voice (ADR 0192: RATIO
 // 2, AMOUNT 2, FEEDBACK 0.3, the default FM envelope): the operator per voice
 // and the moved reads. Gated.
@@ -623,6 +623,8 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
             s->zone.speech_controls.vib_delay_ms = 0.0;
             s->zone.speech_controls.drift = 5.0;
             s->zone.speech_controls.scoop_ms = 50.0;
+            s->zone.speech_controls.bright = 0.5; // issue #417: BRIGHT and BREATH too
+            s->zone.speech_controls.breath = 0.5;
         }
     }
     if (row.fm) { // issue #170: FM on every voice, the default FM envelope (S 0.3)

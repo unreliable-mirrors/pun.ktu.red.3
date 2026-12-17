@@ -552,6 +552,30 @@ public:
     void note_off(std::uint8_t note, std::int64_t now) noexcept { note_off(0, note, now); }
     void note_off(std::size_t z, std::uint8_t note, std::int64_t now) noexcept;
 
+    // BREATH (issue #417, ADR 0433 decision 7; speech_colour.hpp): a breath
+    // before a phrase, on a zone whose sound (A or B) is SPEECH in TUNE with
+    // BREATH above 0; its level the loudest such layer's.
+    //   live      note_on draws one from the note on, at_note_seconds long,
+    //             when no key of the zone was down for rest_seconds (none
+    //             held: a held SPEECH voice saying its end counts as up)
+    //             and no breath of the zone sounds, is due or ended within
+    //             rest_seconds (one drawn ahead for this note).
+    // Audio thread. Ahead of a note known in advance (a clip's, `words` its
+    // words, at engine time `note_at`) after a rest of `rest_frames`: a
+    // breath ending before_seconds before it, as long as the rest leaves
+    // room for (at most longest_seconds, room_seconds of the rest kept
+    // free); begun late if `now` is past its start, none if what is left is
+    // shorter than shortest_seconds. Replaces one of the zone not finished.
+    void breathe_before(std::size_t z, const SamplerZone& zone, const SpeechNote& words, float velocity,
+                        std::int64_t note_at, double rest_frames, std::int64_t now) noexcept;
+    // Audio thread: zone `z`'s breath not begun at `now` doesn't come.
+    void cancel_breath(std::size_t z, std::int64_t now) noexcept
+    {
+        if (z < zone_count_) {
+            zones_[z].breath.cancel_pending(now);
+        }
+    }
+
     // Audio thread (GLIDE, ADR 0205): `note` legato from `from` in zone `z`.
     // The newest held voice of `from` becomes `note`'s (note_off(note) ends
     // it), and every layer slides from the pitch it is at now to its pitch
@@ -1162,6 +1186,7 @@ private:
     [[nodiscard]] static bool path_behind(const Voice& v) noexcept { return v.path != nullptr && v.vari != v.path_vari; }
     // A heard move of v's live shifter: `rate` and `position` are the heard ones.
     static void hear_pending(Voice& v, const ShifterState::Pending& p, double& position, double& rate) noexcept;
+    static constexpr std::int64_t no_key = std::numeric_limits<std::int64_t>::min(); // issue #417
     // A zone's state (issue #29): everything set per zone, and its keys.
     struct Zone {
         PlayDirection direction = PlayDirection::forward; // the last set_direction()
@@ -1202,6 +1227,9 @@ private:
         PitchEnvSettings pitch_env_settings;
         PitchEnvTargets pitch_env;
         Vari vari; // issue #296
+        // Issue #417: BREATH, and the last key down or up (no_key: none yet).
+        SpeechBreath breath;
+        std::int64_t last_key = no_key;
         KeyTape keys[128] = {};
         double tape_length = 0.0;      // frames; 0: the tape is off (as of the zone's last note on)
         double rewind_per_frame = 0.0; // tape frames rewound per frame with the key up; 0: at once
@@ -1636,6 +1664,14 @@ private:
     double fm_coeff_ = 1.0; // the AMOUNT and FEEDBACK glide per frame (~5 ms)
     SpeechNote words_; // the note being started (issue #350)
     bool speech_reverse_ = false; // and its zone's DIRECTION REV (issue #408)
+    // Issue #417: BRIGHT's peak and BREATH's filters, for sample_rate_.
+    BrightEq bright_eq_ = BrightEq::at(48000.0, SpeechGrains::control_frames);
+    BreathFilters breath_filters_ = BreathFilters::at(48000.0);
+    // The level of a breath before `words` on `zone` (0: none), at `velocity`.
+    [[nodiscard]] static float breath_level(const SamplerZone& zone, const SpeechNote& words, float velocity) noexcept;
+    // No key of zone `zi` down, nor any in the rest before `now`.
+    [[nodiscard]] bool rested(std::size_t zi, std::int64_t now) const noexcept;
+    [[nodiscard]] static std::uint64_t breath_seed(std::size_t zi, std::int64_t at) noexcept;
     double song_tempo_ = 0.0; // issue #339 (0: not said)
     std::unique_ptr<SpeechGrains[]> speech_grains_; // issue #351: per slot, A and B
     std::unique_ptr<Vocoder[]> vocoders_;           // issue #352: the same

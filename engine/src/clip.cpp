@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <utility>
 
 namespace pun::engine {
@@ -57,7 +58,7 @@ ClipContents normalize(ClipContents contents)
 
 Clip::Clip(ClipId id, std::uint64_t version, ClipContents contents)
     : id_(id), version_(version), contents_(normalize(std::move(contents))), text_id_(speech_text_id(contents_.text)),
-      syllables_(note_syllables(contents_.notes))
+      syllables_(note_syllables(contents_.notes)), rests_(note_rests(contents_.notes, contents_.length_ticks()))
 {
 }
 
@@ -75,6 +76,32 @@ std::vector<std::uint32_t> note_syllables(std::span<const ClipNote> notes)
             first = n.start;
         }
         out.push_back(syllable);
+    }
+    return out;
+}
+
+std::vector<ClipTick> note_rests(std::span<const ClipNote> notes, ClipTick length)
+{
+    // Issue #417: from the latest end before each start (the previous pass's
+    // notes a loop earlier).
+    std::vector<ClipTick> out;
+    out.reserve(notes.size());
+    std::int64_t latest = std::numeric_limits<std::int64_t>::min();
+    for (const ClipNote& n : notes) {
+        latest = std::max(latest, static_cast<std::int64_t>(n.end()) - static_cast<std::int64_t>(length));
+    }
+    std::size_t i = 0;
+    while (i < notes.size()) {
+        std::size_t j = i; // the notes starting together
+        while (j < notes.size() && notes[j].start == notes[i].start) {
+            ++j;
+        }
+        const auto rest = std::max<std::int64_t>(static_cast<std::int64_t>(notes[i].start) - latest, 0);
+        for (std::size_t k = i; k < j; ++k) {
+            out.push_back(static_cast<ClipTick>(std::min<std::int64_t>(rest, std::numeric_limits<ClipTick>::max())));
+            latest = std::max(latest, static_cast<std::int64_t>(notes[k].end()));
+        }
+        i = j;
     }
     return out;
 }

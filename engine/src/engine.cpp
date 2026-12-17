@@ -2582,6 +2582,24 @@ void Engine::note_on(std::uint32_t track, std::uint8_t note, float velocity, std
     }
 }
 
+void Engine::breathe_ahead(std::uint32_t track, const Clip& clip, std::size_t j, std::int64_t ticks, double tick_frames,
+                           std::int64_t now) noexcept
+{
+    const Instrument& in = *instruments_[track];
+    const double rest = static_cast<double>(clip.rest_before(j)) * tick_frames;
+    if (in.snapshot == nullptr || rest < SpeechBreath::rest_seconds * sample_rate_ - 0.5) {
+        return;
+    }
+    const SamplerZone& zone = in.snapshot->zone;
+    if (speech_of(zone, SoundSlot::a) == nullptr && speech_of(zone, SoundSlot::b) == nullptr) {
+        return;
+    }
+    const ClipNote& n = clip.notes()[j];
+    pool_.breathe_before(track, zone, SpeechNote{clip.text_id(), clip.note_syllable(j)},
+                         static_cast<float>(n.velocity) / 127.0f,
+                         now + std::llround(static_cast<double>(ticks) * tick_frames), rest, now);
+}
+
 void Engine::legato_on(std::uint32_t track, std::uint8_t from, std::uint8_t note, float velocity,
                        std::uint32_t glide_frames, std::int64_t now) noexcept
 {
@@ -3602,6 +3620,8 @@ void Engine::stop_player(std::size_t track, ClipPlayer& p, ClipId clip, std::int
     }
     p.started = false;
     p.step = -1;
+    pool_.cancel_breath(track, now); // issue #417: one drawn ahead of a note that won't come
+    p.breath_tick = std::numeric_limits<std::int64_t>::min();
 }
 
 namespace {
@@ -3887,8 +3907,15 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
         next_event = std::min(next_event, base_now + (step + 1) * step_ticks);
         if (!notes.empty()) {
             const std::size_t j = clip->first_note_at_or_after(static_cast<ClipTick>(c_now + 1));
-            next_event = std::min(next_event, j < notes.size() ? base_now + static_cast<std::int64_t>(notes[j].start)
-                                                               : base_now + len + notes.front().start);
+            const std::int64_t next_on = j < notes.size() ? base_now + static_cast<std::int64_t>(notes[j].start)
+                                                          : base_now + len + notes.front().start;
+            next_event = std::min(next_event, next_on);
+            // Issue #417: BREATH ahead of the next note, once the rest before it has begun.
+            if (p.sounding_count == 0 && p.breath_tick != next_on) {
+                p.breath_tick = next_on;
+                breathe_ahead(static_cast<std::uint32_t>(t), *clip, j < notes.size() ? j : 0, next_on - tick_now,
+                              60.0 * sample_rate_ / std::max(g.tempo_bpm, 1.0) / static_cast<double>(tpb), now);
+            }
         }
     }
 

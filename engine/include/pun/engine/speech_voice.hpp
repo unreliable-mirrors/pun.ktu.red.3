@@ -60,6 +60,7 @@
 
 #include <pun/engine/oscillator.hpp>
 #include <pun/engine/resampler.hpp>
+#include <pun/engine/speech_colour.hpp>
 #include <pun/engine/speech_movement.hpp>
 #include <pun/engine/speech_sound.hpp>
 
@@ -71,11 +72,12 @@
 
 namespace pun::engine {
 
-// One note's grains (TUNE, see above), its CORRECT and its pitch movement.
+// One note's grains (TUNE, see above), its CORRECT, its pitch movement and BRIGHT.
 class SpeechGrains {
 public:
     static constexpr std::uint32_t control_frames = 16; // the pitch is worked out this often
     SpeechMovement movement; // issue #413: VIBRATO, DRIFT, SCOOP
+    SpeechBright bright;     // issue #417: BRIGHT
 
     // BLEND (issue #422, ADR 0434), as ROBOT's: from the sung voice (0) to the
     // plain one (1), at equal power, gliding over 10 ms. Every control_frames
@@ -159,6 +161,7 @@ public:
         reversed_ = reverse;
         const Sample& sample = speech.sample();
         pitch_ = &speech.pitch();
+        syllables_ = speech.syllables(); // issue #417: BRIGHT's vowels
         bands_ = &speech.bands();
         audio_ = sample.channel(0);
         audio_rate_ = sample.sample_rate();
@@ -367,6 +370,35 @@ public:
     [[nodiscard]] std::int32_t syllable() const noexcept { return said_; }
     [[nodiscard]] bool holding() const noexcept { return now_.holds && (now_.went_round || now_.position >= hold_.start); }
     [[nodiscard]] bool leaving() const noexcept { return leaving_; }
+    // BRIGHT (issue #417, speech_colour.hpp): how much of a vowel the speech
+    // is where it is now, 0 to 1: 0 outside the syllables' vowels, rising
+    // over vowel_ramp_seconds from a vowel's start and falling over them to
+    // its end; a vowel that holds has no end while it does. PHRASE: the
+    // vowel of the syllable it is in.
+    static constexpr double vowel_ramp_seconds = 0.020;
+    [[nodiscard]] float vowel() const noexcept
+    {
+        if (syllables_.empty()) {
+            return 0.0f;
+        }
+        const double at = now_.position;
+        const SpeechSyllable* s = nullptr;
+        if (syllable_ >= 0) {
+            s = &syllables_[static_cast<std::size_t>(syllable_)];
+        } else {
+            const auto it = std::partition_point(syllables_.begin(), syllables_.end(), [at](const SpeechSyllable& x) {
+                return static_cast<double>(x.start) <= at;
+            });
+            if (it == syllables_.begin()) {
+                return 0.0f;
+            }
+            s = &*(it - 1);
+        }
+        const double ramp = std::max(audio_rate_ * vowel_ramp_seconds, 1.0);
+        const double in = (at - static_cast<double>(s->vowel_start)) / ramp;
+        const double out = now_.holds ? 1.0 : (static_cast<double>(s->vowel_end) - at) / ramp;
+        return static_cast<float>(std::clamp(std::min(in, out), 0.0, 1.0));
+    }
 
 private:
     static constexpr double jump_seconds = 0.010; // from the held vowel to its end
@@ -743,6 +775,7 @@ private:
     const float* audio_ = nullptr;
     const SpeechPitch* pitch_ = nullptr;
     const SpeechBands* bands_ = nullptr;
+    std::span<const SpeechSyllable> syllables_; // issue #417
     // part_at()'s last answer, good in [part_from_, part_to_).
     mutable const SpeechPitch::Voiced* part_ = nullptr;
     mutable double part_from_ = 0.0;
