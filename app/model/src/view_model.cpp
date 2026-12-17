@@ -744,6 +744,10 @@ bool ViewModel::edit_speech(std::size_t track, engine::SoundSlot slot,
     if (s == speech->settings()) {
         return false;
     }
+    // Issue #418 (ADR 0433 decision 8): a voice of the other kind; the
+    // movement controls still at the old kind's settings take the new one's.
+    move_speech_kind(slot == engine::SoundSlot::b ? zone->b.speech_controls : zone->speech_controls,
+                     speech_voice_kind(speech->settings().voice), speech_voice_kind(s.voice));
     speech = engine::SpeechSound::with_settings(speech, std::move(s));
     return publish_zone(track, *zone);
 }

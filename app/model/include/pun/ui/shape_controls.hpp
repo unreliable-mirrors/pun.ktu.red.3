@@ -383,8 +383,30 @@ struct ShapeSoundView {
 [[nodiscard]] engine::SamplerZone with_osc(const engine::SamplerZone& zone, engine::SoundSlot slot);
 // Issue #353: the zone with `slot` a SPEECH sound in the default voice with
 // no words yet: its sample, shape, loop and root cleared; the rest of the
-// zone stays. A SPEECH sound stays as it is.
+// zone stays. A SPEECH sound stays as it is. Issue #418: its controls the
+// default voice's kind's (speech_kind_controls).
 [[nodiscard]] engine::SamplerZone with_speech(const engine::SamplerZone& zone, engine::SoundSlot slot);
+
+// Issue #418 (ADR 0433 decision 8): a SPEECH voice's kind, and the movement
+// settings each kind starts with. CLASSIC as sing-lab's D (CORRECT 40 ms,
+// VIBRATO 35 CT at 5.5 Hz from 250 ms, DRIFT 4 CT, SCOOP 50 ms; no EARLY,
+// BRIGHT or BREATH); NEURAL the same, plus EARLY, BRIGHT and BREATH at 50 %.
+// The kind controls: CORRECT, VIBRATO, VIB RATE, VIB DELAY, DRIFT, SCOOP,
+// EARLY, BRIGHT, BREATH (not BLEND, BANDS, SHIFT, RATE, OCT, cents).
+enum class SpeechVoiceKind : std::uint8_t { classic, neural };
+// NEURAL: an id "neural/..."; any other (CLASSIC's, "classic", "") CLASSIC.
+[[nodiscard]] SpeechVoiceKind speech_voice_kind(std::string_view voice) noexcept;
+// `kind`'s movement settings; the other fields SpeechControls' own defaults.
+[[nodiscard]] engine::SpeechControls speech_kind_controls(SpeechVoiceKind kind) noexcept;
+// One of the kind controls.
+[[nodiscard]] bool speech_kind_ctl(ShapeCtl ctl) noexcept;
+// The voice changed from a `from` voice to a `to` one: each kind control the
+// player hasn't touched, i.e. still at `from`'s setting, takes `to`'s. A
+// touched one stays. The same kind: nothing changes.
+void move_speech_kind(engine::SpeechControls& controls, SpeechVoiceKind from, SpeechVoiceKind to) noexcept;
+// A SPEECH control's range, its default (a double-click's) a kind control's
+// for `kind`; shape_ctl_value_spec's for the others.
+[[nodiscard]] ValueSpec speech_ctl_value_spec(ShapeCtl ctl, SpeechVoiceKind kind);
 // The sound singing for `slot`'s SPEECH in ROBOT: the track's other sound,
 // "A" or "B"; "SAW" when that is empty or SPEECH too. "" for no SPEECH.
 [[nodiscard]] std::string_view speech_carrier(const engine::SamplerZone& zone, engine::SoundSlot slot) noexcept;

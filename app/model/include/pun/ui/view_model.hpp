@@ -224,7 +224,9 @@ public:
     bool make_speech(std::size_t track, engine::SoundSlot slot = engine::SoundSlot::a);
     // A SPEECH sound's settings changed by `change`, published as
     // publish_zone; its renders stay while its voice, language and rate do.
-    // False when it isn't SPEECH, or nothing changed.
+    // False when it isn't SPEECH, or nothing changed. Issue #418: a voice of
+    // the other kind (CLASSIC, NEURAL) moves the movement controls still at
+    // the old kind's settings to the new one's (ui::move_speech_kind).
     bool edit_speech(std::size_t track, engine::SoundSlot slot,
                      const std::function<void(engine::SpeechSettings&)>& change);
     // The TEXT of the clip playing on the track, when it has words to sing

@@ -616,10 +616,95 @@ engine::SamplerZone with_speech(const engine::SamplerZone& zone, SoundSlot slot)
     engine::SamplerSound s; // no sample, shape, loop; root 60
     engine::SpeechSettings settings;
     settings.on = true;
+    s.speech_controls = speech_kind_controls(speech_voice_kind(settings.voice)); // issue #418
     s.speech = engine::SpeechSound::make(std::move(settings));
     engine::set_sound(z, slot, s);
     (slot == SoundSlot::a ? z.shape_readout : z.b.shape_readout) = engine::ShapeReadout{};
     return z;
+}
+
+SpeechVoiceKind speech_voice_kind(std::string_view voice) noexcept
+{
+    return voice.starts_with("neural/") ? SpeechVoiceKind::neural : SpeechVoiceKind::classic;
+}
+
+engine::SpeechControls speech_kind_controls(SpeechVoiceKind kind) noexcept
+{
+    // Issue #418: sing-lab's D for CLASSIC; between E and F for NEURAL.
+    engine::SpeechControls c;
+    c.correct_ms = engine::SpeechControls::default_correct_ms; // 40 ms
+    c.vibrato = 35.0;
+    c.vib_rate = engine::SpeechControls::default_vib_rate;         // 5.5 Hz
+    c.vib_delay_ms = engine::SpeechControls::default_vib_delay_ms; // 250 ms
+    c.drift = 4.0;
+    c.scoop_ms = 50.0;
+    const double colour = kind == SpeechVoiceKind::neural ? 0.5 : 0.0;
+    c.early = colour;
+    c.bright = colour;
+    c.breath = colour;
+    return c;
+}
+
+namespace {
+
+// A kind control's field, in SpeechControls' units.
+double* kind_field(engine::SpeechControls& c, ShapeCtl ctl) noexcept
+{
+    switch (ctl) {
+    case ShapeCtl::speech_correct: return &c.correct_ms;
+    case ShapeCtl::speech_vibrato: return &c.vibrato;
+    case ShapeCtl::speech_vib_rate: return &c.vib_rate;
+    case ShapeCtl::speech_vib_delay: return &c.vib_delay_ms;
+    case ShapeCtl::speech_drift: return &c.drift;
+    case ShapeCtl::speech_scoop: return &c.scoop_ms;
+    case ShapeCtl::speech_early: return &c.early;
+    case ShapeCtl::speech_bright: return &c.bright;
+    case ShapeCtl::speech_breath: return &c.breath;
+    default: return nullptr;
+    }
+}
+
+constexpr std::array<ShapeCtl, 9> speech_kind_ctls{
+    ShapeCtl::speech_correct, ShapeCtl::speech_vibrato, ShapeCtl::speech_vib_rate,
+    ShapeCtl::speech_vib_delay, ShapeCtl::speech_drift, ShapeCtl::speech_scoop,
+    ShapeCtl::speech_early, ShapeCtl::speech_bright, ShapeCtl::speech_breath};
+
+} // namespace
+
+bool speech_kind_ctl(ShapeCtl ctl) noexcept
+{
+    return std::ranges::find(speech_kind_ctls, ctl) != speech_kind_ctls.end();
+}
+
+void move_speech_kind(engine::SpeechControls& controls, SpeechVoiceKind from, SpeechVoiceKind to) noexcept
+{
+    if (from == to) {
+        return;
+    }
+    auto old_defaults = speech_kind_controls(from);
+    auto new_defaults = speech_kind_controls(to);
+    for (const auto ctl : speech_kind_ctls) {
+        double& value = *kind_field(controls, ctl);
+        const double was = *kind_field(old_defaults, ctl);
+        // Untouched: still at the old kind's setting (a knob's float round
+        // trip within a hair of it).
+        if (std::abs(value - was) <= 1e-4 * std::max(1.0, std::abs(was))) {
+            value = *kind_field(new_defaults, ctl);
+        }
+    }
+}
+
+ValueSpec speech_ctl_value_spec(ShapeCtl ctl, SpeechVoiceKind kind)
+{
+    auto spec = shape_ctl_value_spec(ctl);
+    if (speech_kind_ctl(ctl)) {
+        auto defaults = speech_kind_controls(kind);
+        const double v = *kind_field(defaults, ctl);
+        const bool percent =
+            ctl == ShapeCtl::speech_early || ctl == ShapeCtl::speech_bright || ctl == ShapeCtl::speech_breath;
+        spec.def = static_cast<float>(percent ? v * 100.0 : v);
+    }
+    return spec;
 }
 
 std::string_view speech_carrier(const engine::SamplerZone& zone, SoundSlot slot) noexcept

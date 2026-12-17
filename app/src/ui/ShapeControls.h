@@ -207,6 +207,8 @@ private:
     ui::ShapeCtlStates shown_{}; // as last applied
     bool applied_ = false;
     engine::TimeMode time_mode_ = engine::TimeMode::speed;
+    // Issue #418: the voice kind the SPEECH controls' double-click defaults are for.
+    ui::SpeechVoiceKind speech_kind_ = ui::SpeechVoiceKind::classic;
     std::vector<ui::TapeLeft> tape_left_;
     std::optional<double> pending_cents_; // Fine, to the engine once per frame
     juce::String learn_key_;

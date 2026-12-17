@@ -703,6 +703,12 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
 
 void ShapeControls::apply(bool force)
 {
+    // Issue #418: the SPEECH movement controls' double-click defaults are
+    // their voice kind's.
+    const auto* speech = engine::speech_of(zone_, target_);
+    const auto voice_kind = speech != nullptr ? ui::speech_voice_kind(speech->settings().voice) : speech_kind_;
+    const bool new_kind = voice_kind != speech_kind_ || force || !applied_;
+    speech_kind_ = voice_kind;
     // The setters repaint a control only when what it shows changes.
     for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
         const auto c = static_cast<ShapeCtl>(i);
@@ -731,6 +737,8 @@ void ShapeControls::apply(bool force)
                     knob->set_spec(ui::shape_ctl_value_spec(c, mode));
                     knob->set_label(str(ui::time_label(mode)));
                 }
+            } else if (new_kind && ui::speech_kind_ctl(c)) {
+                knob->set_spec(ui::speech_ctl_value_spec(c, voice_kind));
             }
             if (!(c == ShapeCtl::root_fine && pending_cents_)) {
                 knob->set_value(s.value);
