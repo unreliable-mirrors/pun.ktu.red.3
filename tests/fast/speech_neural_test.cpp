@@ -24,6 +24,7 @@
 
 #include <pun/engine/set_state.hpp>
 #include <pun/engine/speech_sound.hpp>
+#include <pun/engine/speech_world.hpp>
 #include <pun/engine/voice_pool.hpp>
 #include <pun/speech/japanese.hpp>
 #include <pun/speech/render_set.hpp>
@@ -932,6 +933,180 @@ TEST_CASE("speech neural: Japanese syllables join N, cl and long vowels, as many
         CHECK(kana.size() == classic.speech.syllables.size());
         if (!c.syllables.empty())
             CHECK(kana == c.syllables);
+    }
+    pun::speech::set_japanese_dictionary("");
+}
+
+// Issue #435, with the voices (skipped without them): a syllable that is a
+// vowel alone after a pause (the second オー of "オーバー、オーバー") starts
+// where the vowel sounds, not in the pause the model's durations gave it;
+// a short note on it sings, in WORLD and in TUNE, about as loud as on the
+// first オー.
+TEST_CASE("speech neural: real Japanese voices: a vowel after a pause sounds from its start, in WORLD too",
+          "[speech][neural][japanese]")
+{
+    bool any = false;
+    for (const char* variable : {"PUN_TEST_VOICE_JA", "PUN_TEST_VOICE_PLUS"}) {
+        const fs::path model = path_from_environment(variable);
+        if (model.empty() || !runtime())
+            continue;
+        any = true;
+        CAPTURE(variable);
+        REQUIRE(fs::exists(model));
+        pun::speech::set_neural_voice_folder(utf8(model.parent_path()));
+        pun::speech::set_japanese_dictionary(PUN_TEST_OPENJTALK_DIC);
+        const std::string prefix = "neural/" + utf8(model.stem());
+        std::vector<std::string> voices; // each speaker
+        for (const auto& v : pun::speech::neural_voices())
+            if (v.id == prefix || v.id.starts_with(prefix + "/"))
+                voices.push_back(v.id);
+        REQUIRE_FALSE(voices.empty());
+        for (const std::string& voice : voices) {
+            CAPTURE(voice);
+            const auto r = pun::speech::render({voice, "ja", 175, "オーバー、オーバー"});
+            INFO(r.error);
+            REQUIRE(r.ok());
+            const auto world = SpeechWorld::analyse(*r.speech);
+            REQUIRE(world->usable());
+            const auto syllables = r.speech->syllables();
+            REQUIRE(syllables.size() == 4);
+            const Sample& sample = r.speech->sample();
+            const std::span<const float> audio(sample.channel(0), static_cast<std::size_t>(sample.frames()));
+            const auto window = static_cast<std::size_t>(0.030 * sample.sample_rate());
+            for (const std::size_t i : {std::size_t{0}, std::size_t{2}}) {
+                const SpeechSyllable& y = syllables[i];
+                CAPTURE(i, y.start, y.vowel_start, y.vowel_end);
+                CHECK(y.start == y.vowel_start); // a vowel alone
+                const auto vowel = audio.subspan(static_cast<std::size_t>(y.vowel_start),
+                                                 static_cast<std::size_t>(y.vowel_end - y.vowel_start));
+                const auto onset = audio.subspan(static_cast<std::size_t>(y.start), window);
+                CHECK(pun::test::rms(onset) > pun::test::rms(vowel) * 0.1); // sounding within 30 ms
+            }
+            // 150 ms of a note on each オー, as a short sung note.
+            double level[2][2] = {};
+            for (int mode = 0; mode < 2; ++mode)
+                for (int which = 0; which < 2; ++which) {
+                    SpeechSettings s = pun::test::speech_settings("x");
+                    s.mode = mode == 0 ? SpeechMode::world : SpeechMode::tune;
+                    SamplerZone z;
+                    z.speech = SpeechSound::make(s, {{"x", r.speech, world}});
+                    z.speech_controls.correct_ms = 0.0;
+                    z.amp = pun::test::instant_envelope();
+                    VoicePool pool(4, 4, 0);
+                    pool.prepare(48000.0);
+                    pool.set_envelope(z);
+                    pool.set_osc(z);
+                    pool.set_speech(z);
+                    REQUIRE(pool.note_on(0, z, false, nullptr, nullptr, nullptr, 59, 1.0f, 0,
+                                         SpeechNote{0, static_cast<std::uint32_t>(2 * which)}) == KeySource::speech);
+                    std::vector<float> out(7200, 0.0f);
+                    std::vector<float> right(out.size(), 0.0f);
+                    for (std::size_t at = 0; at < out.size(); at += 240)
+                        pool.render(out.data() + at, right.data() + at, 240, static_cast<std::int64_t>(at));
+                    level[mode][which] = 20.0 * std::log10(pun::test::rms(out) + 1e-12);
+                }
+            std::printf("%s: the first and second O, 150 ms: WORLD %.1f / %.1f dB, TUNE %.1f / %.1f dB\n", voice.c_str(),
+                        level[0][0], level[0][1], level[1][0], level[1][1]);
+            for (int mode = 0; mode < 2; ++mode) {
+                CAPTURE(mode);
+                CHECK(level[mode][1] > -40.0);
+                CHECK(level[mode][1] > level[mode][0] - 12.0);
+            }
+        }
+    }
+    pun::speech::set_japanese_dictionary("");
+    if (!any)
+        SKIP("set PUN_TEST_VOICE_JA or PUN_TEST_VOICE_PLUS to a Japanese voice's .onnx to run this");
+}
+
+// Issue #435: a ー written after hiragana is a word of its own to MeCab
+// (ご + ー), its mora JPCommon's previous word's; the word's text and reading
+// take it, so the long vowel joins as its katakana form's does (as many
+// syllables as CLASSIC) and each syllable's text is its written kana.
+TEST_CASE("speech neural: a long vowel written after hiragana joins, its syllable spelled as written",
+          "[speech][neural][japanese]")
+{
+    pun::speech::set_japanese_dictionary(PUN_TEST_OPENJTALK_DIC);
+    REQUIRE(pun::speech::japanese_available());
+    struct Case {
+        const char* text;
+        std::vector<std::string> syllables; // each syllable's written text
+    };
+    const Case cases[] = {
+        {"ばんごー", {"ばん", "ごー"}},
+        {"バンゴー", {"バン", "ゴー"}},
+        {"むこーの", {"む", "こー", "の"}},
+        {"ろーか", {"ろー", "か"}},
+        {"おーごんの", {"おー", "ごん", "の"}},
+        {"わすれるだろー", {"わ", "す", "れ", "る", "だ", "ろー"}},
+        {"りゆーも", {"り", "ゆー", "も"}},
+        {"もー", {"もー"}},
+        {"おはよー", {"お", "は", "よー"}},
+        {"なつかしそーに", {"な", "つ", "か", "し", "そー", "に"}},
+        {"すなに かかれた ばんごー", {}},
+        {"むこーの きしで まってるよ", {}},
+        {"ランプと かがみ はてない ろーか", {}},
+        {"こえも わすれるだろー", {}},
+        {"りゆーも きえるけど", {}},
+        {"ねーさん", {}},
+        {"とーきょー", {}},
+        {"ちーずけーき", {}},
+        {"きれーだね", {}},
+        {"すーぱーで", {}},
+        {"ゆーびん", {}},
+        {"ぴーまんと", {}},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.text);
+        const auto read = jp::read(c.text);
+        REQUIRE(read.ok);
+        std::vector<std::string> texts;
+        for (const jp::Sentence& s : read.sentences) {
+            // Each mora's spelling, word by word, as speak_japanese has it.
+            std::vector<std::string> spelled(s.morae.size());
+            for (std::size_t w = 0; w < s.words.size(); ++w) {
+                std::vector<std::size_t> morae;
+                std::vector<std::string> kana;
+                for (std::size_t k = 0; k < s.morae.size(); ++k)
+                    if (s.morae[k].word == w) {
+                        morae.push_back(k);
+                        kana.push_back(s.morae[k].kana);
+                    }
+                const auto parts = neural::mora_spellings(s.words[w].text, kana);
+                for (std::size_t i = 0; i < morae.size(); ++i)
+                    spelled[morae[i]] = parts[i];
+            }
+            for (const jp::Span span : neural::japanese_syllables(s)) {
+                std::string text;
+                for (std::size_t k = span.begin; k < span.end; ++k)
+                    text += spelled[k];
+                texts.push_back(text);
+            }
+        }
+        const pun::speech::Result classic = pun::speech::speak({c.text, "ja", 150, "classic"});
+        REQUIRE(classic.ok());
+        std::string got;
+        std::string written;
+        for (const auto& t : texts)
+            got += " " + t;
+        for (const char ch : std::string_view(c.text))
+            if (ch != ' ')
+                written += ch;
+        std::string said;
+        for (const auto& y : classic.speech.syllables)
+            said += " [" + y.phonemes + "]";
+        CAPTURE(got, said);
+        CHECK(texts.size() == classic.speech.syllables.size());
+        // Every syllable has its own written kana, together the text.
+        std::string joined;
+        for (const auto& t : texts) {
+            CHECK_FALSE(t.empty());
+            CHECK_FALSE(t.starts_with("\xe3\x83\xbc")); // no syllable starts with ー
+            joined += t;
+        }
+        CHECK(joined == written);
+        if (!c.syllables.empty())
+            CHECK(texts == c.syllables);
     }
     pun::speech::set_japanese_dictionary("");
 }

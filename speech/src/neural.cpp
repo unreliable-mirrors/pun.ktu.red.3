@@ -454,6 +454,35 @@ void onto_sound(std::vector<Syllable>& list, std::span<const float> audio, doubl
     }
 }
 
+// A Japanese syllable that is a vowel alone after a pause (the second オー of
+// "オーバー、オーバー", issue #435, ADR 0457): the model's durations can give the vowel
+// much of the pause, a quarter of a second of silence before it sounds, and a
+// note reading the syllable from its start at the speech's own pace stays
+// silent there. A syllable that starts with its vowel starts where the vowel
+// sounds: its first 10 ms within 30 dB of the vowel's loudest. A syllable
+// with a consonant first keeps its start (a closure's silence is its own).
+constexpr double onset_quiet = 0.03; // of the vowel's loudest level (RMS): 30 dB under
+
+void vowel_onto_onset(std::vector<Syllable>& list, std::span<const float> audio, double rate)
+{
+    const auto window = std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(rate * vowel_window_seconds)));
+    const auto step = std::max<std::size_t>(1, window / 4);
+    for (Syllable& y : list) {
+        if (y.vowel_start != y.start || y.vowel_end > audio.size() || y.vowel_end <= y.vowel_start + window)
+            continue;
+        std::vector<double> levels;
+        for (std::size_t at = y.vowel_start; at + window <= y.vowel_end; at += step)
+            levels.push_back(rms(audio.subspan(at, window)));
+        const double loudest = *std::ranges::max_element(levels);
+        if (!(loudest > 0.0))
+            continue;
+        std::size_t first = 0;
+        while (levels[first] < loudest * onset_quiet)
+            ++first; // stops at the loudest at the latest
+        y.start = y.vowel_start = y.vowel_start + first * step;
+    }
+}
+
 } // namespace
 
 bool is_neural_voice(const std::string& id) noexcept
@@ -815,6 +844,7 @@ Result speak_japanese(const Request& request, const neural::InstalledVoice& voic
     for (float& x : audio)
         x = static_cast<float>(x * gain);
 
+    vowel_onto_onset(speech.syllables, audio, config.sample_rate); // issue #435
     tidy(speech.syllables, audio.size());
     if (aligned != nullptr) {
         tidy(evenly, audio.size());

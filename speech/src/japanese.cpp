@@ -298,6 +298,18 @@ std::string strip_devoicing_mark(std::string s)
     return s;
 }
 
+// Whether a reading is one or more ー and nothing else.
+bool is_long_vowels(std::string_view s)
+{
+    const std::string_view mark = "ー";
+    if (s.empty())
+        return false;
+    for (; !s.empty(); s.remove_prefix(mark.size()))
+        if (!s.starts_with(mark))
+            return false;
+    return true;
+}
+
 // The sentence `text` (bytes [offset, ...) of the text read) through OpenJTalk;
 // the mutex held. False with nothing to say.
 bool read_sentence(OpenJTalk* jtalk, const std::string& text, std::size_t offset, japanese::Sentence& out)
@@ -402,6 +414,20 @@ bool read_sentence(OpenJTalk* jtalk, const std::string& text, std::size_t offset
                 const char* s = NJDNode_get_string(n);
                 word.text = s != nullptr ? s : "";
                 cursor = n->next;
+                // A node written and said as ー alone (MeCab's ー after
+                // hiragana, ご+ー): JPCommon gives its morae to this word
+                // (issue #435), so its text and reading are this word's too.
+                // Not a う said ー (でしょ+う): said apart, as CLASSIC.
+                while (cursor != nullptr) {
+                    const char* lp = NJDNode_get_pron(cursor);
+                    const char* ls = NJDNode_get_string(cursor);
+                    if (lp == nullptr || ls == nullptr || !is_long_vowels(ls) ||
+                        !is_long_vowels(strip_devoicing_mark(lp)))
+                        break;
+                    word.text += ls;
+                    word.reading += strip_devoicing_mark(lp);
+                    cursor = cursor->next;
+                }
                 break;
             }
         }
