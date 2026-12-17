@@ -757,9 +757,10 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
         v.pitch = ui::pitch_line_of(slot == engine::SoundSlot::b ? zone_.b.speech_controls : zone_.speech_controls,
                                     s.mode);
         p.show(v, now_ms);
-        if (languages_next_) {
-            languages_next_ = false;
-            open_list(Picking::language, slot);
+        if (list_next_ != Picking::none) {
+            const auto what = list_next_;
+            list_next_ = Picking::none;
+            open_list(what, slot);
         }
         if (type_next_ == slot && p.isShowing()) {
             type_next_.reset();

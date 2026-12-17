@@ -1390,9 +1390,11 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
     }
     // Issue #353: SPEECH.
     if (name == "speech" || name == "speechab" || name == "robot" || name == "speechlist" || name == "speechmaking" ||
-        name == "speechja") {
+        name == "speechja" || name == "world" || name == "speechvoices") {
         d.speech = true;
         d.robot = name == "robot";
+        d.world = name == "world";                // issue #431
+        d.speech_voices = name == "speechvoices"; // issue #431
         d.b = d.robot || name == "speechab";
         d.speech_list = name == "speechlist";
         d.speech_ja = name == "speechja";
@@ -1631,7 +1633,9 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
             s.language = "ja";
             s.text = "\xe3\x81\x93\xe3\x82\x93\xe3\x81\xab\xe3\x81\xa1\xe3\x81\xaf \xe3\x82\xbb\xe3\x82\xab\xe3\x82\xa4 \xe4\xb8\x96\xe7\x95\x8c";
         }
-        s.mode = demo.robot ? engine::SpeechMode::robot : engine::SpeechMode::tune;
+        s.mode = demo.robot   ? engine::SpeechMode::robot
+                 : demo.world ? engine::SpeechMode::world // issue #431
+                              : engine::SpeechMode::tune;
         z.speech = engine::SpeechSound::make(s);
         if (demo.robot) {
             z = with_osc(z, engine::SoundSlot::b);

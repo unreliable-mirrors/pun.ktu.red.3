@@ -184,7 +184,8 @@ public:
     [[nodiscard]] engine::SamplerZone choose(const engine::SamplerZone& zone, std::size_t track, engine::SoundSlot slot);
     // The cursor in the sound's TEXT once its panel shows (a tap chose it).
     void type_next(engine::SoundSlot slot) noexcept { type_next_ = slot; }
-    void languages_when_ready() noexcept { languages_next_ = true; } // debug: A's list
+    void languages_when_ready() noexcept { list_next_ = Picking::language; } // debug: A's list
+    void voices_when_ready() noexcept { list_next_ = Picking::voice; }       // debug: A's VOICE list (issue #431)
     void next_voice(engine::SoundSlot slot);
     void toggle_languages(engine::SoundSlot slot);
     void undo(engine::SoundSlot slot);
@@ -227,7 +228,7 @@ private:
     ui::Pause<Typed> typed_{ui::text_pause_ms};
     std::array<std::shared_ptr<const engine::SpeechAudio>, 2> shown_{}; // last, while its text is made again
     std::optional<engine::SoundSlot> type_next_;
-    bool languages_next_ = false;
+    Picking list_next_ = Picking::none; // debug: the list a demo opens once A's panel shows
 };
 
 } // namespace pun::app

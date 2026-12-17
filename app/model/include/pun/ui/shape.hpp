@@ -603,6 +603,10 @@ struct ShapeDemo {
     bool speech_making = false;
     bool osc_strip = false; // "oscstrip": a sample, OSC A's strip open
     bool speech_ja = false; // "speechja": Japanese with a kanji word, the hint
+    // Issue #431 (ADR 0402, the manual's pictures): "world", "speech" in MODE
+    // WORLD; "speechvoices", "speech" with A's VOICE list open.
+    bool world = false;
+    bool speech_voices = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);

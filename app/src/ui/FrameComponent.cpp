@@ -1050,6 +1050,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         if (options_.demo_shape->speech_list) {
             sound_in_.shape().speech().languages_when_ready(); // "speechlist" (issue #353)
         }
+        if (options_.demo_shape->speech_voices) {
+            sound_in_.shape().speech().voices_when_ready(); // "speechvoices" (issue #431)
+        }
         if (options_.demo_shape->warp) {
             sound_in_.shape().controls().warp_edit_when_ready(); // "warp" (issue #191)
         }

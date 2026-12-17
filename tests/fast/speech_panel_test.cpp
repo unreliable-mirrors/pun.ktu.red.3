@@ -962,3 +962,25 @@ TEST_CASE("speech panel: EARLY is in the model, mappable, dimmed in ROBOT, on th
     CHECK(shape_action_name(ShapeCtl::speech_early) == "shape_speech_early");
     CHECK(shape_ctl_in_view(ShapeCtl::speech_early, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
 }
+
+TEST_CASE("speech panel: the demo states world and speechvoices", "[speech][shape]")
+{
+    // Issue #431 (ADR 0402, the manual's pictures): "world", the SPEECH demo
+    // in MODE WORLD; "speechvoices", it in TUNE with A's VOICE list open.
+    const auto world = parse_shape_demo("world");
+    REQUIRE(world);
+    CHECK(world->speech);
+    CHECK(world->world);
+    CHECK_FALSE(world->speech_voices);
+    const auto wz = demo_shape_zone(*world, 48000.0);
+    REQUIRE(wz.speech);
+    CHECK(wz.speech->settings().mode == SpeechMode::world);
+    const auto voices = parse_shape_demo("speechvoices");
+    REQUIRE(voices);
+    CHECK(voices->speech_voices);
+    CHECK_FALSE(voices->speech_list);
+    const auto vz = demo_shape_zone(*voices, 48000.0);
+    REQUIRE(vz.speech);
+    CHECK(vz.speech->settings().mode == SpeechMode::tune);
+    CHECK(demo_shape_zone(*parse_shape_demo("speech"), 48000.0).speech->settings().mode == SpeechMode::tune);
+}

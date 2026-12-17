@@ -88,7 +88,8 @@
 //                        120-zone keymap, issue #199; channels: a silent left
 //                        side, CHANNELS R, issue #295; speech, speechab,
 //                        robot: SPEECH, its words made, speechja: with the
-//                        hint for kana, speechlist: its languages open,
+//                        hint for kana, speechlist: its languages open, world: in
+//                        MODE WORLD, speechvoices: its VOICE list open (issue #431),
 //                        speechmaking: its words never done, oscstrip: OSC
 //                        A's strip (OSC, SPEECH) over a sample, issue #353;
 //                        "-vari" after a state
