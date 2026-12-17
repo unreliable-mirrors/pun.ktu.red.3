@@ -78,6 +78,9 @@ GetVoicesPanel::~GetVoicesPanel()
     if (download_.valid()) {
         download_.wait();
     }
+    if (removal_.valid()) {
+        removal_.wait();
+    }
     if (listing_.valid()) {
         listing_.wait();
     }
@@ -139,12 +142,14 @@ void GetVoicesPanel::take_listing()
     Listing l = listing_.get();
     if (!l.index.ok()) {
         offline_ = true;
-        // A list read before stays (a download may be running from it).
-        if (!downloading()) {
+        // A list read before stays (a download or a removal may be running from it).
+        if (!downloading() && !removing()) {
+            confirm_.clear();
             packs_.clear();
             rows_.clear();
         }
-    } else if (!downloading()) {
+    } else if (!downloading() && !removing()) {
+        confirm_.clear(); // the rows may have moved
         packs_ = std::move(l.index.packs);
         rebuild_rows(l.installed);
     } else {
@@ -171,6 +176,11 @@ bool GetVoicesPanel::get(std::size_t index)
         set_line(str(ui::get_voices_busy), true);
         return false;
     }
+    if (removing()) {
+        set_line(str(ui::get_voices_wait), true);
+        return false;
+    }
+    confirm_.clear();
     const platform::VoiceIndexPack pack = packs_[index];
     getting_ = index;
     getting_name_ = pack.name;
@@ -251,6 +261,82 @@ void GetVoicesPanel::take_download()
     refresh();
 }
 
+double GetVoicesPanel::now_ms() const
+{
+    return clock ? clock() : juce::Time::getMillisecondCounterHiRes();
+}
+
+bool GetVoicesPanel::remove(std::size_t index)
+{
+    if (index >= packs_.size() || index >= rows_.size() || !ui::voice_pack_removable(rows_[index].state) ||
+        getting_ == index) {
+        return false;
+    }
+    if (downloading() || removing()) {
+        confirm_.clear();
+        set_line(str(ui::get_voices_wait), true);
+        refresh();
+        return false;
+    }
+    if (confirm_.tap(index, now_ms()) == ui::RemoveConfirm::Tap::ask) {
+        set_line(str(ui::remove_pack_question(rows_[index])), false);
+        refresh();
+        return false;
+    }
+    const std::string name = packs_[index].name;
+    removing_ = index;
+    removing_name_ = name;
+    removal_ = std::async(std::launch::async, [name, folder = voices_folder_, list = list_voices,
+                                               data_use = data_folder_use, release = release_voices, to_trash = trash] {
+        Removal o;
+        try {
+            o.result = platform::remove_voice_pack(folder, name, data_use, to_trash);
+            if (release) {
+                for (const auto& f : o.result.removed) {
+                    release(f);
+                }
+            }
+            if (!o.result.removed.empty() && list) {
+                o.voice_items = list();
+            }
+        } catch (const std::exception&) {
+            o.result.ok = false;
+            o.result.reason = "OUT OF MEMORY";
+        }
+        o.installed = platform::installed_voice_packs(folder);
+        return o;
+    });
+    set_line(str(ui::get_voices_removing) + " " + str(name), false);
+    refresh();
+    return true;
+}
+
+void GetVoicesPanel::finish_removal()
+{
+    if (removal_.valid()) {
+        removal_.wait();
+        take_removal();
+    }
+}
+
+void GetVoicesPanel::take_removal()
+{
+    Removal o = removal_.get();
+    const std::string name = removing_name_;
+    removing_.reset();
+    rebuild_rows(o.installed);
+    if (o.voice_items && on_voices_installed) {
+        on_voices_installed(std::move(*o.voice_items)); // the VOICE list without its voices
+    }
+    const auto& r = o.result;
+    if (r.ok) {
+        say(str(ui::pack_removed_text(name)), false);
+    } else {
+        say(str(ui::pack_not_removed_text(name, r.reason, r.detail)), true);
+    }
+    refresh();
+}
+
 void GetVoicesPanel::tick(bool shown)
 {
     if (open_ && !shown) {
@@ -258,6 +344,16 @@ void GetVoicesPanel::tick(bool shown)
     }
     if (ready(listing_)) {
         take_listing();
+    }
+    if (ready(removal_)) {
+        take_removal();
+    }
+    if (const auto asked = confirm_.asking(); asked.has_value() && confirm_.tick(now_ms())) {
+        // SURE? ran out: REMOVE again, its question gone from the line.
+        if (*asked < rows_.size() && line_ == str(ui::remove_pack_question(rows_[*asked]))) {
+            set_line({}, false);
+        }
+        refresh();
     }
     if (ready(download_)) {
         take_download();
@@ -296,6 +392,11 @@ TapButton* GetVoicesPanel::row_key(std::size_t i) noexcept
 {
     const std::size_t at = page_ * layout_.rows.size() + i;
     return i < keys_.size() && at < rows_.size() ? keys_[i].get() : nullptr;
+}
+
+TapButton* GetVoicesPanel::remove_key(std::size_t i) noexcept
+{
+    return i < remove_keys_.size() && remove_keys_[i]->isVisible() ? remove_keys_[i].get() : nullptr;
 }
 
 juce::Rectangle<int> GetVoicesPanel::row_bounds(std::size_t i) const
@@ -339,8 +440,24 @@ void GetVoicesPanel::refresh()
         } else {
             k.set_text(str(ui::voice_pack_state_text(rows_[at].state)));
             k.set_selected(false);
-            k.set_dim(rows_[at].state == ui::VoicePackRowState::installed || downloading());
+            k.set_dim(rows_[at].state == ui::VoicePackRowState::installed || downloading() || removing());
         }
+    }
+    // Issue #426: REMOVE on an installed pack's row; not on the one
+    // downloading or installing.
+    for (std::size_t i = 0; i < remove_keys_.size(); ++i) {
+        auto& k = *remove_keys_[i];
+        const std::size_t at = page_ * per + i;
+        const bool shown = at < rows_.size() && ui::voice_pack_removable(rows_[at].state) && getting_ != at;
+        k.setVisible(shown);
+        if (!shown) {
+            continue;
+        }
+        const bool gone = removing_ == at;
+        const bool asked = confirm_.asking() == at;
+        k.set_text(str(gone ? ui::get_voices_removing : asked ? ui::get_voices_sure : ui::get_voices_remove));
+        k.set_selected(gone || asked);
+        k.set_dim(!gone && (downloading() || removing()));
     }
     const bool paged = pages() > 1;
     up_.setVisible(paged);
@@ -384,9 +501,24 @@ void GetVoicesPanel::resized()
         addChildComponent(*k);
         keys_.push_back(std::move(k));
     }
+    while (remove_keys_.size() > layout_.rows.size()) {
+        remove_keys_.pop_back();
+    }
+    while (remove_keys_.size() < layout_.rows.size()) {
+        const std::size_t i = remove_keys_.size();
+        auto k = std::make_unique<TapButton>(juce::String(ui::get_voices_remove.data()));
+        k->set_colour(theme::lavender); // what goes: not the green of GET
+        k->set_text_height(18.0f);
+        k->setWantsKeyboardFocus(false);
+        k->setMouseClickGrabsKeyboardFocus(false);
+        k->on_tap = [this, i] { (void)remove(page_ * layout_.rows.size() + i); };
+        addChildComponent(*k);
+        remove_keys_.push_back(std::move(k));
+    }
     for (std::size_t i = 0; i < keys_.size(); ++i) {
-        const auto r = to_juce(layout_.rows[i]);
-        keys_[i]->setBounds(r.withLeft(r.getRight() - ui::get_voices::state_w));
+        const auto parts = ui::layout_get_voices_row(layout_.rows[i]);
+        keys_[i]->setBounds(to_juce(parts.key));
+        remove_keys_[i]->setBounds(to_juce(parts.remove));
     }
     page_ = std::min(page_, pages() - 1);
     refresh();
@@ -421,7 +553,7 @@ void GetVoicesPanel::paint(juce::Graphics& g)
         }
         const auto& row = rows_[at];
         const auto r = to_juce(layout_.rows[i]);
-        const auto info = r.withRight(r.getRight() - ui::get_voices::state_w - ui::get_voices::gap);
+        const auto info = r.withWidth(ui::layout_get_voices_row(layout_.rows[i]).info.w);
         const bool installed = row.state == ui::VoicePackRowState::installed;
         g.setColour(theme::dim(theme::green));
         g.drawRect(info, 1);

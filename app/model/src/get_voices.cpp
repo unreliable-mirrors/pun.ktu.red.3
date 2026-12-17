@@ -136,4 +136,60 @@ std::size_t get_voices_pages(std::size_t count, std::size_t rows) noexcept
     return std::max<std::size_t>(1, (count + rows - 1) / rows);
 }
 
+GetVoicesRowParts layout_get_voices_row(const Rect& row)
+{
+    using namespace get_voices;
+    GetVoicesRowParts p;
+    p.key = {row.right() - state_w, row.y, state_w, row.h};
+    p.remove = {p.key.x - gap - remove_w, row.y, remove_w, row.h};
+    p.info = {row.x, row.y, std::max(0, p.remove.x - gap - row.x), row.h};
+    return p;
+}
+
+bool voice_pack_removable(VoicePackRowState state) noexcept
+{
+    return state == VoicePackRowState::installed || state == VoicePackRowState::update;
+}
+
+std::string remove_pack_question(const VoicePackRow& row)
+{
+    return "REMOVE " + upper(row.name) + ": " + std::to_string(row.voices) + (row.voices == 1 ? " VOICE, " : " VOICES, ") +
+           download_size_text(row.size) + "?";
+}
+
+std::string pack_removed_text(std::string_view name)
+{
+    return upper(name) + " REMOVED";
+}
+
+std::string pack_not_removed_text(std::string_view name, std::string_view reason, std::string_view detail)
+{
+    std::string out = upper(name) + " NOT REMOVED: " + upper(reason.empty() ? std::string_view("UNKNOWN") : reason);
+    if (!detail.empty()) {
+        out += std::string(dot) + upper(detail);
+    }
+    return out;
+}
+
+RemoveConfirm::Tap RemoveConfirm::tap(std::size_t pack, double now_ms) noexcept
+{
+    (void)tick(now_ms);
+    if (asking_ == pack) {
+        asking_.reset();
+        return Tap::remove;
+    }
+    asking_ = pack;
+    since_ = now_ms;
+    return Tap::ask;
+}
+
+bool RemoveConfirm::tick(double now_ms) noexcept
+{
+    if (asking_.has_value() && now_ms - since_ >= get_voices::sure_ms) {
+        asking_.reset();
+        return true;
+    }
+    return false;
+}
+
 } // namespace pun::ui

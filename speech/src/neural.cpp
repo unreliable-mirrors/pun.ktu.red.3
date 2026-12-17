@@ -467,6 +467,20 @@ void set_neural_voice_folder(const std::string& folder)
     voice_folder = from_utf8(folder);
 }
 
+bool release_neural_voices(const std::string& folder)
+{
+    const auto under = from_utf8(folder).lexically_normal();
+    const std::lock_guard lock(model_mutex);
+    if (model_loaded == nullptr)
+        return false;
+    const auto inside = model_file.lexically_normal().lexically_relative(under);
+    if (!folder.empty() && (inside.empty() || *inside.begin() == ".."))
+        return false; // another folder's
+    model_loaded.reset();
+    model_file.clear();
+    return true;
+}
+
 std::vector<Voice> neural_voices()
 {
     std::vector<Voice> list;

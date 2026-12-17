@@ -1094,4 +1094,109 @@ VoicePackInstallResult install_voice_pack(const fs::path& pack, const fs::path& 
     }
 }
 
+// ---- removing a pack (issue #426, ADR 0451) ----------------------------------------
+
+bool move_to_trash(const fs::path& folder)
+{
+    const juce::File f = to_juce(folder);
+    return f.exists() && f.moveToTrash() && !f.exists();
+}
+
+VoicePackRemoveResult remove_voice_pack(const fs::path& voices_folder, std::string_view name,
+                                        const DataFolderUse& data_use, const MoveToTrash& trash)
+{
+    VoicePackRemoveResult r;
+    try {
+        const std::string wanted = upper(std::string(name));
+        std::vector<InstalledVoicePack> mine;
+        std::vector<InstalledVoicePack> others;
+        for (auto& p : installed_voice_packs(voices_folder)) {
+            (upper(p.info.name) == wanted ? mine : others).push_back(std::move(p));
+        }
+        if (mine.empty()) {
+            r.reason = std::string(voice_pack_reason::not_installed);
+            return r;
+        }
+        // To the trash where there is one, else deleted; true when it is gone.
+        const auto take_away = [&](const fs::path& folder) {
+            bool trashed = false;
+            try {
+                trashed = trash ? trash(folder) : move_to_trash(folder);
+            } catch (...) {
+                trashed = false;
+            }
+            std::error_code ec;
+            if (trashed && !fs::exists(folder, ec)) {
+                r.trashed.push_back(folder);
+                r.removed.push_back(folder);
+                return true;
+            }
+            // Moved aside first, whole or not at all (a file in use: Windows
+            // refuses), so no half pack is left listed; then deleted.
+            fs::path old = folder;
+            old += ".old";
+            remove_quietly(old);
+            fs::rename(folder, old, ec);
+            if (ec) {
+                return false;
+            }
+            remove_quietly(old);
+            r.removed.push_back(folder);
+            return true;
+        };
+        for (const auto& p : mine) {
+            if (!take_away(p.folder)) {
+                r.reason = std::string(voice_pack_reason::cant_remove);
+                r.detail = upper(p.folder.filename().string());
+                return r;
+            }
+        }
+        // Its data folders, unless another installed pack carries the same.
+        std::vector<std::string> data;
+        for (const auto& p : mine) {
+            for (const PackData& d : p.info.data) {
+                if (std::find(data.begin(), data.end(), d.folder) == data.end()) {
+                    data.push_back(d.folder);
+                }
+            }
+        }
+        std::vector<fs::path> going;
+        for (const auto& folder : data) {
+            const bool shared = std::any_of(others.begin(), others.end(), [&folder](const InstalledVoicePack& p) {
+                return std::any_of(p.info.data.begin(), p.info.data.end(),
+                                   [&folder](const PackData& d) { return d.folder == folder; });
+            });
+            const fs::path path = voices_folder / folder;
+            std::error_code ec;
+            if (shared) {
+                r.kept.push_back(path);
+            } else if (fs::exists(path, ec)) {
+                going.push_back(path);
+            }
+        }
+        if (!going.empty()) {
+            if (data_use.let_go) {
+                data_use.let_go();
+            }
+            for (const auto& path : going) {
+                if (!take_away(path)) {
+                    r.left.push_back(path);
+                }
+            }
+            if (data_use.take_again) {
+                try {
+                    data_use.take_again();
+                } catch (...) {
+                }
+            }
+        }
+        r.ok = true;
+        return r;
+    } catch (...) {
+        r.ok = false;
+        r.reason = std::string(voice_pack_reason::cant_remove);
+        return r;
+    }
+}
+
 } // namespace pun::platform

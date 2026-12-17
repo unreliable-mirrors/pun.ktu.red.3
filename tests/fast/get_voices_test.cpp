@@ -153,3 +153,62 @@ TEST_CASE("get voices: the VOICE list's GET VOICES... key; the INSTRUMENTS tab's
     CHECK(words.known);
     CHECK(words.text == "SOUND IN SOUNDS GET VOICES");
 }
+
+TEST_CASE("get voices: REMOVE on an installed pack's row; SURE? for 3 s; the line's texts", "[ui][voices]")
+{
+    // Issue #426 (ADR 0451).
+    CHECK(u::voice_pack_removable(u::VoicePackRowState::installed));
+    CHECK(u::voice_pack_removable(u::VoicePackRowState::update));
+    CHECK_FALSE(u::voice_pack_removable(u::VoicePackRowState::get));
+
+    u::VoicePackRow row;
+    row.name = "Voices English";
+    row.size = 2'200'000'000u;
+    row.voices = 34;
+    CHECK(u::remove_pack_question(row) == "REMOVE VOICES ENGLISH: 34 VOICES, 2.2 GB?");
+    row.voices = 1;
+    row.size = 64'000'000u;
+    CHECK(u::remove_pack_question(row) == "REMOVE VOICES ENGLISH: 1 VOICE, 64 MB?");
+    CHECK(u::pack_removed_text("VOICES ENGLISH") == "VOICES ENGLISH REMOVED");
+    CHECK(u::pack_not_removed_text("VOICES ENGLISH", "CAN'T REMOVE THE FOLDER", "voices-english") ==
+          "VOICES ENGLISH NOT REMOVED: CAN'T REMOVE THE FOLDER \xc2\xb7 VOICES-ENGLISH");
+    CHECK(u::get_voices_remove == "REMOVE");
+    CHECK(u::get_voices_sure == "SURE?");
+
+    // The first tap asks, the second within 3 s removes.
+    u::RemoveConfirm c;
+    CHECK_FALSE(c.asking().has_value());
+    CHECK(c.tap(2, 1000.0) == u::RemoveConfirm::Tap::ask);
+    CHECK(c.asking() == std::optional<std::size_t>(2));
+    CHECK_FALSE(c.tick(3999.0));
+    CHECK(c.tap(2, 3999.0) == u::RemoveConfirm::Tap::remove);
+    CHECK_FALSE(c.asking().has_value());
+    // Later than 3 s: REMOVE again; the next tap asks once more.
+    CHECK(c.tap(2, 10000.0) == u::RemoveConfirm::Tap::ask);
+    CHECK_FALSE(c.tick(12999.0));
+    CHECK(c.tick(13000.0));
+    CHECK_FALSE(c.asking().has_value());
+    CHECK_FALSE(c.tick(13001.0)); // once
+    CHECK(c.tap(2, 14000.0) == u::RemoveConfirm::Tap::ask);
+    CHECK(c.tap(2, 17500.0) == u::RemoveConfirm::Tap::ask); // ran out on the way
+    // A tap on another pack asks about that one.
+    CHECK(c.tap(3, 17600.0) == u::RemoveConfirm::Tap::ask);
+    CHECK(c.asking() == std::optional<std::size_t>(3));
+    CHECK(c.tap(2, 17700.0) == u::RemoveConfirm::Tap::ask);
+    CHECK(c.tap(2, 17800.0) == u::RemoveConfirm::Tap::remove);
+
+    // A row's parts: the name, REMOVE, the key at the right, side by side.
+    for (const int w : {640, 960, 1600}) {
+        const u::Rect r{8, 100, w, gv::row_h};
+        const auto p = u::layout_get_voices_row(r);
+        CHECK(p.key.right() == r.right());
+        CHECK(p.key.w == gv::state_w);
+        CHECK(p.remove.w == gv::remove_w);
+        CHECK(p.remove.right() + gv::gap == p.key.x);
+        CHECK(p.info.x == r.x);
+        CHECK(p.info.right() + gv::gap == p.remove.x);
+        CHECK_FALSE(overlap(p.info, p.remove));
+        CHECK_FALSE(overlap(p.remove, p.key));
+        CHECK(inside(p.info, r));
+    }
+}

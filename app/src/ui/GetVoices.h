@@ -22,6 +22,11 @@
 //   CANCEL stops it. One download at a time. It goes on with the panel
 //   closed; its end is said in the message slot, and its voices are listed
 //   at once (on_voices_installed, as INSTALL PACK... does).
+// - Issue #426 (ADR 0451): an installed pack's row has REMOVE left of its
+//   key; tapped, SURE? for 3 s with the line "REMOVE VOICES ENGLISH: 34
+//   VOICES, 2.2 GB?"; tapped again, its folder goes to the system's trash
+//   (else deleted) on a thread of its own, with its data folders no other
+//   pack carries; "VOICES ENGLISH REMOVED", the VOICE list without its voices.
 //
 // No part takes keyboard focus: the instrument keys keep playing. The plain
 // part is pun/ui/get_voices.hpp.
@@ -62,9 +67,17 @@ public:
     // Issue #396: around the install replacing its data folders (the speech
     // library lets go of the Japanese dictionary, and takes it again).
     platform::DataFolderUse data_folder_use;
+    // Also after a removal (issue #426): the VOICE list without its voices.
     std::function<void(std::vector<ui::PickItem> voices)> on_voices_installed;
+    // Issue #426: each folder a removal took away, on its thread (the speech
+    // library lets go of a voice of it kept in memory; never the audio thread).
+    std::function<void(const std::filesystem::path& folder)> release_voices;
     // Tests: reads the index and the packs from elsewhere (unset: the network or a file).
     platform::VoiceOpener opener;
+    // Tests: where a removed pack goes (unset: the system's trash, else deleted).
+    platform::MoveToTrash trash;
+    // Tests: the time in ms for SURE?'s 3 s (unset: juce's counter).
+    std::function<double()> clock;
 
     void set_voices_folder(std::filesystem::path folder) { voices_folder_ = std::move(folder); }
     [[nodiscard]] const std::filesystem::path& voices_folder() const noexcept { return voices_folder_; }
@@ -92,6 +105,20 @@ public:
     [[nodiscard]] bool downloading() const noexcept { return download_.valid(); }
     [[nodiscard]] std::optional<std::size_t> downloading_pack() const noexcept { return getting_; }
     void finish_download(); // waits for the download and takes it (tests)
+
+    // Issue #426 (ADR 0451): REMOVE on pack `index` (into packs()): the first
+    // tap asks (SURE?, the line saying what goes), a second within 3 s
+    // removes it on a thread of its own; true when that started. False with
+    // the line saying why while a download or another removal runs, or for a
+    // pack not installed.
+    bool remove(std::size_t index);
+    [[nodiscard]] bool removing() const noexcept { return removal_.valid(); }
+    [[nodiscard]] std::optional<std::size_t> removing_pack() const noexcept { return removing_; }
+    [[nodiscard]] std::optional<std::size_t> asking_pack() const noexcept { return confirm_.asking(); }
+    void finish_removal(); // waits for the removal and takes it (tests)
+    // REMOVE / SURE? of row `i` of the shown page (nullptr: no such row, or
+    // the row has none: not installed, or downloading).
+    [[nodiscard]] TapButton* remove_key(std::size_t i) noexcept;
 
     void turn(int by);
     [[nodiscard]] std::size_t page() const noexcept { return page_; }
@@ -128,10 +155,17 @@ private:
         std::vector<platform::InstalledVoicePack> installed; // the folder listed again
         std::optional<std::vector<ui::PickItem>> voice_items;
     };
+    struct Removal {
+        platform::VoicePackRemoveResult result;
+        std::vector<platform::InstalledVoicePack> installed; // the folder listed again
+        std::optional<std::vector<ui::PickItem>> voice_items;
+    };
 
     void start_listing();
     void take_listing();
     void take_download();
+    void take_removal();
+    [[nodiscard]] double now_ms() const;
     void rebuild_rows(const std::vector<platform::InstalledVoicePack>& installed);
     void refresh();
     void set_line(const juce::String& text, bool warn);
@@ -152,6 +186,11 @@ private:
     std::string getting_name_;
     std::uint64_t shown_done_ = ~std::uint64_t{0};
 
+    std::future<Removal> removal_;
+    std::optional<std::size_t> removing_; // the pack being removed (into packs_)
+    std::string removing_name_;
+    ui::RemoveConfirm confirm_;
+
     ui::GetVoicesLayout layout_;
     std::size_t page_ = 0;
     juce::String line_;
@@ -162,6 +201,7 @@ private:
     TapButton down_{">"};
     TapButton close_{"CLOSE"};
     std::vector<std::unique_ptr<TapButton>> keys_;
+    std::vector<std::unique_ptr<TapButton>> remove_keys_; // issue #426
 };
 
 } // namespace pun::app

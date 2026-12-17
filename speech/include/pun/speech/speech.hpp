@@ -97,6 +97,11 @@ void set_neural_voice_folder(const std::string& folder);
 // are "neural/<name>" (a voice of several speakers: one per speaker,
 // "neural/<name>/<speaker>").
 std::vector<Voice> neural_voices();
+// Issue #426 (ADR 0451): lets go of the NEURAL voice kept in memory (the last
+// one spoken) when its model is in `folder` or a folder in it (empty: any),
+// as its VOICES pack is removed; true when one was let go. A render under way
+// finishes first (it waits for it). Any thread but the audio thread.
+bool release_neural_voices(const std::string& folder);
 // A voice id of the NEURAL kind, installed or not.
 [[nodiscard]] bool is_neural_voice(const std::string& id) noexcept;
 

@@ -458,3 +458,118 @@ TEST_CASE("get voices ui: the INSTRUMENTS tab's GET VOICES... asks for the list"
     CHECK(asked == 1);
     learn.stop();
 }
+
+TEST_CASE("get voices ui: REMOVE on an installed pack: SURE? for 3 s, then to the trash; the voices listed again",
+          "[ui][voices]")
+{
+    // Issue #426 (ADR 0451).
+    Rig rig;
+    const fs::path server = rig.t.dir / "server";
+    fs::create_directories(server);
+    const auto index = write_index(server, {{"VOICES STARTER", make_pack(rig.t.dir, "VOICES STARTER")},
+                                            {"VOICES ENGLISH", make_pack(rig.t.dir, "VOICES ENGLISH")}});
+    double now = 1000.0;
+    rig.panel.clock = [&now] { return now; };
+    std::vector<fs::path> trashed;
+    const fs::path trash_can = rig.t.dir / "trash"; // never the system's recycle bin in a test
+    rig.panel.trash = [&trashed, trash_can](const fs::path& folder) {
+        trashed.push_back(folder); // on the removal's thread; read after it is taken
+        fs::create_directories(trash_can);
+        std::error_code ec;
+        fs::rename(folder, trash_can / folder.filename(), ec);
+        return !ec;
+    };
+    std::vector<fs::path> released;
+    rig.panel.release_voices = [&released](const fs::path& folder) { released.push_back(folder); };
+    rig.panel.set_index(utf8(index));
+    rig.panel.open();
+    rig.panel.finish_listing();
+    REQUIRE(rig.panel.rows().size() == 2);
+    // Nothing installed: no REMOVE.
+    CHECK(rig.panel.remove_key(0) == nullptr);
+    CHECK(rig.panel.remove_key(1) == nullptr);
+    REQUIRE(rig.panel.get(0));
+    // Not offered on the row downloading or installing.
+    CHECK(rig.panel.remove_key(0) == nullptr);
+    CHECK_FALSE(rig.panel.remove(0));
+    rig.panel.finish_download();
+    REQUIRE(rig.panel.rows()[0].state == u::VoicePackRowState::installed);
+    REQUIRE(rig.listed.size() == 1);
+    const fs::path folder = rig.t.dir / "voices" / "voices-starter";
+    REQUIRE(fs::is_directory(folder));
+
+    // REMOVE beside INSTALLED; the row to GET has none.
+    REQUIRE(rig.panel.remove_key(0) != nullptr);
+    CHECK(rig.panel.remove_key(0)->text() == "REMOVE");
+    CHECK(rig.panel.remove_key(0)->getRight() < rig.panel.row_key(0)->getX());
+    CHECK(rig.panel.remove_key(1) == nullptr);
+    (void)rig.panel.createComponentSnapshot(rig.panel.getLocalBounds()); // it paints
+
+    // The first tap asks; 3 s later it is REMOVE again, nothing removed.
+    rig.click(*rig.panel.remove_key(0));
+    CHECK(rig.panel.asking_pack() == std::optional<std::size_t>(0));
+    CHECK(rig.panel.remove_key(0)->text() == "SURE?");
+    CHECK(rig.panel.line() == "REMOVE VOICES STARTER: 2 VOICES, " +
+                                  juce::String(u::download_size_text(rig.panel.rows()[0].size)) + "?");
+    now += 2999.0;
+    rig.panel.tick();
+    CHECK(rig.panel.remove_key(0)->text() == "SURE?");
+    now += 1.0;
+    rig.panel.tick();
+    CHECK(rig.panel.remove_key(0)->text() == "REMOVE");
+    CHECK_FALSE(rig.panel.asking_pack().has_value());
+    CHECK(rig.panel.line().isEmpty());
+    CHECK_FALSE(rig.panel.removing());
+    CHECK(fs::is_directory(folder));
+
+    // While a download runs another row's REMOVE waits.
+    REQUIRE(rig.panel.get(1));
+    CHECK(rig.panel.remove_key(1) == nullptr);
+    CHECK_FALSE(rig.panel.remove(0));
+    CHECK(rig.panel.line() == juce::String(u::get_voices_wait.data()));
+    CHECK_FALSE(rig.panel.asking_pack().has_value());
+    rig.panel.finish_download();
+    REQUIRE(rig.listed.size() == 2);
+    REQUIRE(rig.panel.rows()[1].state == u::VoicePackRowState::installed);
+
+    // Two taps within 3 s: removed, to the trash, on its own thread.
+    rig.click(*rig.panel.remove_key(0));
+    now += 2000.0;
+    rig.click(*rig.panel.remove_key(0));
+    CHECK(rig.panel.removing());
+    CHECK(rig.panel.removing_pack() == std::optional<std::size_t>(0));
+    CHECK(rig.panel.remove_key(0)->text() == "REMOVING");
+    CHECK_FALSE(rig.panel.get(1)); // one thing at a time
+    rig.panel.finish_removal();
+    CHECK_FALSE(rig.panel.removing());
+    CHECK(trashed == std::vector<fs::path>{folder});
+    CHECK(released == std::vector<fs::path>{folder}); // a voice of it kept in memory let go of
+    CHECK_FALSE(fs::exists(folder));
+    CHECK(fs::is_directory(trash_can / "voices-starter"));
+    REQUIRE_FALSE(rig.messages.empty());
+    CHECK(rig.messages.back().first == "VOICES STARTER REMOVED");
+    CHECK(rig.messages.back().second == u::MessageKind::info);
+    CHECK(rig.panel.line() == "VOICES STARTER REMOVED");
+    // The VOICE list listed again at once; the row is GET again, no REMOVE.
+    CHECK(rig.listed.size() == 3);
+    CHECK(rig.list_calls == 3);
+    CHECK(rig.panel.rows()[0].state == u::VoicePackRowState::get);
+    CHECK(rig.panel.row_key(0)->text() == "GET");
+    CHECK(rig.panel.remove_key(0) == nullptr);
+    // The other pack as it was.
+    CHECK(rig.panel.rows()[1].state == u::VoicePackRowState::installed);
+    CHECK(fs::is_directory(rig.t.dir / "voices" / "voices-english"));
+    const auto left = pf::installed_voice_packs(rig.t.dir / "voices");
+    REQUIRE(left.size() == 1);
+    CHECK(left[0].info.name == "VOICES ENGLISH");
+
+    // No trash: deleted.
+    rig.panel.trash = [](const fs::path&) { return false; };
+    REQUIRE_FALSE(rig.panel.remove(1));
+    REQUIRE(rig.panel.remove(1));
+    rig.panel.finish_removal();
+    CHECK(rig.messages.back().first == "VOICES ENGLISH REMOVED");
+    CHECK_FALSE(fs::exists(rig.t.dir / "voices" / "voices-english"));
+    CHECK(pf::installed_voice_packs(rig.t.dir / "voices").empty());
+    CHECK(rig.listed.size() == 4);
+}

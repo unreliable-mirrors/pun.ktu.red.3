@@ -282,4 +282,44 @@ VoicePackInstallResult install_voice_pack(const std::filesystem::path& pack,
                                           const std::filesystem::path& voices_folder,
                                           const PackProgress& progress = {}, const DataFolderUse& data_use = {});
 
+// ---- removing a pack (issue #426, ADR 0451) ----------------------------------------
+
+namespace voice_pack_reason {
+// No installed pack of that name.
+inline constexpr std::string_view not_installed = "NOT INSTALLED";
+// Its folder is neither in the trash nor deleted (a file in use, no rights).
+inline constexpr std::string_view cant_remove = "CAN'T REMOVE THE FOLDER";
+} // namespace voice_pack_reason
+
+// Moves a folder to the system's trash (recycle bin); true when it went
+// there. False where there is none (then it is deleted instead).
+using MoveToTrash = std::function<bool(const std::filesystem::path& folder)>;
+// juce::File::moveToTrash: Windows' recycle bin, macOS' Trash, the
+// freedesktop trash on Linux (false without one).
+[[nodiscard]] bool move_to_trash(const std::filesystem::path& folder);
+
+struct VoicePackRemoveResult {
+    bool ok = false;
+    std::string reason; // empty when removed
+    std::string detail; // the folder that stayed
+    std::vector<std::filesystem::path> removed; // the pack's folders, then its data folders gone
+    std::vector<std::filesystem::path> trashed; // those of them in the trash (the rest deleted)
+    std::vector<std::filesystem::path> kept;    // its data folders another installed pack carries
+    std::vector<std::filesystem::path> left;    // its data folders that couldn't go (the pack itself did)
+
+    explicit operator bool() const noexcept { return ok; }
+};
+
+// Removes the installed pack named `name` (case ignored, as
+// installed_voice_packs reads them; a copy of an older version too): each of
+// its folders to the trash (`trash`; unset: move_to_trash), else deleted.
+// Then each data folder it brought, unless another installed pack lists the
+// same folder: `data_use.let_go` before those go and `data_use.take_again`
+// after (the speech library lets go of the Japanese dictionary), neither when
+// none goes. A folder in the voices folder that isn't a pack is never
+// touched. Reasons: NOT INSTALLED, CAN'T REMOVE THE FOLDER (detail: its name).
+// Any thread but the audio thread; nothing throws out of it.
+VoicePackRemoveResult remove_voice_pack(const std::filesystem::path& voices_folder, std::string_view name,
+                                        const DataFolderUse& data_use = {}, const MoveToTrash& trash = {});
+
 } // namespace pun::platform

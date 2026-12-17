@@ -54,6 +54,10 @@ void set_voices_folder(std::filesystem::path folder);
 // speech library lets go of the Japanese dictionary and takes it again
 // (Windows can't replace a folder whose files are open). Nothing without speech.
 [[nodiscard]] platform::DataFolderUse speech_data_folder_use();
+// Issue #426 (ADR 0451): a VOICES pack removed, the speech library lets go of
+// a voice of `folder` kept in memory. Nothing without speech. Off the audio
+// thread (GET VOICES' worker).
+void speech_release_voices(const std::filesystem::path& folder);
 // Issue #397 (ADR 0417): the voices folder has the Japanese dictionary (as
 // the voices were last listed), so CLASSIC reads kanji too: kanji don't ask
 // for kana (SpeechLineInput::japanese_dictionary). False without speech.

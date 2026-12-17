@@ -612,7 +612,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     get_voices_.set_voices_folder(voices_folder());
     get_voices_.list_voices = [] { return speech_voice_items(); };
     get_voices_.data_folder_use = speech_data_folder_use();
-    get_voices_.on_voices_installed = voices_installed;
+    get_voices_.on_voices_installed = voices_installed; // and after a REMOVE (issue #426)
+    get_voices_.release_voices = [](const std::filesystem::path& folder) { speech_release_voices(folder); };
     get_voices_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     sound_picker_.on_get_voices = [this] { open_get_voices(); };
     sound_in_.shape().speech().on_get_voices = [this] { open_get_voices(); };

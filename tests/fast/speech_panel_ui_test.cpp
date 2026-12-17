@@ -713,3 +713,37 @@ TEST_CASE("speech panel ui: each voice's pitch range shows in the VOICE list and
     rig.frame();
     CHECK(rig.panel().view().voice == juce::String::fromUTF8("NORMAN \xc2\xb7 LOW"));
 }
+
+TEST_CASE("speech panel ui: a voice in use whose pack is removed: its saved words still play, the line says so",
+          "[ui][speech][voices]")
+{
+    // Issue #426 (ADR 0451): GET VOICES' REMOVE hands the VOICE list over
+    // without the pack's voices (as an install does); a sound using one keeps
+    // its saved words.
+    Rig rig;
+    const std::vector<pun::ui::PickItem> before{{SpeechSettings::default_voice, "SILVER", "FEMININE", ""},
+                                                {"neural/en_US-gone-medium", "GONE", "NEURAL EN-US", "en-us"}};
+    rig.shape().speech().set_speech(&rig.work, before, Rig::languages());
+    rig.click(rig.block.part(SoundInComponent::speech));
+    auto z = pun::ui::with_speech({}, SoundSlot::a);
+    auto s = z.speech->settings();
+    s.voice = "neural/en_US-gone-medium";
+    s.language = "en-us";
+    s.text = "one two";
+    z.speech = pun::engine::SpeechSound::make(s);
+    REQUIRE(rig.model.publish_zone(0, z));
+    rig.model.add_speech(pun::engine::speech_request(s, s.text), pun::test::tone_speech(2));
+    rig.frame();
+    rig.frame();
+    CHECK(rig.panel().syllables().count() == 2);
+    CHECK(rig.panel().view().line.text != "THIS VOICE ISN'T INSTALLED: IT PLAYS THE SAVED WORDS");
+
+    // Removed: the list without it.
+    rig.shape().speech().set_speech(&rig.work, {before[0]}, Rig::languages());
+    rig.frame();
+    rig.frame();
+    CHECK(rig.settings().voice == "neural/en_US-gone-medium"); // the sound keeps its voice
+    CHECK(rig.panel().syllables().count() == 2);              // and its words
+    CHECK(rig.panel().view().line
+          == SpeechLine{"THIS VOICE ISN'T INSTALLED: IT PLAYS THE SAVED WORDS", SpeechLine::Kind::hint});
+}

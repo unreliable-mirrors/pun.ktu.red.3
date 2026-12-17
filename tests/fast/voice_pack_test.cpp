@@ -956,3 +956,131 @@ TEST_CASE("voice pack: the builder writes each voice's measured pitch into pack.
     CHECK(plain_report.find("  pitch ") == std::string::npos);
 }
 #endif
+
+// ---- removing a pack (issue #426, ADR 0451) ----------------------------------------
+
+namespace {
+
+// A pack named `name` of one tiny voice and the dictionary's data folder.
+void make_named_data_pack(const fs::path& path, const fs::path& sources, const std::string& name,
+                          const std::string& stem)
+{
+    VoicePackInfo info = info_of({stem});
+    info.name = name;
+    info.data.push_back(dictionary_data());
+    const fs::path dic = sources / "dic";
+    fs::create_directories(dic);
+    write_file(dic / "sys.dic", "dictionary of " + name);
+    std::vector<pun::platform::PackTextEntry> extras{{stem + ".licence.txt", "Licence\n"},
+                                                     {"openjtalk-dic.licence.txt", "BSD\n"}};
+    REQUIRE(VoicePack::write(path, info, {make_voice(sources, stem)}, extras, {dic}).ok);
+}
+
+} // namespace
+
+TEST_CASE("voice pack: removed to the trash, else deleted; a shared data folder kept while another pack has it",
+          "[voice_pack]")
+{
+    const TempDir t;
+    const fs::path voices = t / "voices";
+    const fs::path trash_can = t / "trash"; // never the system's recycle bin in a test
+    make_named_data_pack(t / "ja.punk3pack", t / "src-ja", "VOICES JAPANESE", "ja_JP-a-medium");
+    make_named_data_pack(t / "jah.punk3pack", t / "src-jah", "VOICES JAPANESE HIGH", "ja_JP-b-high");
+    VoicePackInfo english = info_of({"en_US-a-medium"});
+    english.name = "VOICES ENGLISH";
+    make_pack(t / "en.punk3pack", t / "src-en", english);
+    REQUIRE(pun::platform::install_voice_pack(t / "ja.punk3pack", voices).ok);
+    REQUIRE(pun::platform::install_voice_pack(t / "jah.punk3pack", voices).ok);
+    REQUIRE(pun::platform::install_voice_pack(t / "en.punk3pack", voices).ok);
+    fs::create_directories(voices / "by-hand"); // voices copied in by hand: not a pack, never touched
+    make_voice(voices / "by-hand", "en_US-hand-low");
+    REQUIRE(pun::platform::installed_voice_packs(voices).size() == 3);
+    const fs::path dic = voices / "openjtalk-dic";
+    REQUIRE(fs::is_directory(dic));
+
+    std::vector<std::string> calls;
+    pun::platform::DataFolderUse use;
+    use.let_go = [&] { calls.emplace_back("let go"); };
+    use.take_again = [&] { calls.emplace_back(fs::exists(dic) ? "take again: there" : "take again: gone"); };
+    std::vector<fs::path> asked;
+    const pun::platform::MoveToTrash to_trash = [&](const fs::path& folder) {
+        asked.push_back(folder);
+        fs::create_directories(trash_can);
+        std::error_code ec;
+        fs::rename(folder, trash_can / (folder.filename().string() + "-" + std::to_string(asked.size())), ec);
+        return !ec;
+    };
+
+    // VOICES JAPANESE (its name in any case): to the trash; the dictionary
+    // stays, VOICES JAPANESE HIGH carries it too.
+    const auto first = pun::platform::remove_voice_pack(voices, "voices japanese", use, to_trash);
+    REQUIRE(first.ok);
+    CHECK(first.reason.empty());
+    CHECK(first.removed == std::vector<fs::path>{voices / "voices-japanese"});
+    CHECK(first.trashed == first.removed);
+    CHECK(first.kept == std::vector<fs::path>{dic});
+    CHECK(first.left.empty());
+    CHECK(asked == std::vector<fs::path>{voices / "voices-japanese"});
+    CHECK_FALSE(fs::exists(voices / "voices-japanese"));
+    CHECK(fs::is_regular_file(trash_can / "voices-japanese-1" / "ja_JP-a-medium.onnx"));
+    CHECK(fs::is_regular_file(dic / "sys.dic"));
+    CHECK(calls.empty()); // the dictionary not touched: not let go of
+    CHECK(pun::platform::installed_voice_packs(voices).size() == 2);
+
+    // VOICES JAPANESE HIGH, no trash here: deleted, and the dictionary with
+    // it (the speech library let go of it first, and looks again after).
+    asked.clear();
+    const pun::platform::MoveToTrash no_trash = [&](const fs::path& folder) {
+        asked.push_back(folder);
+        return false;
+    };
+    const auto second = pun::platform::remove_voice_pack(voices, "VOICES JAPANESE HIGH", use, no_trash);
+    REQUIRE(second.ok);
+    CHECK(second.removed == std::vector<fs::path>{voices / "voices-japanese-high", dic});
+    CHECK(second.trashed.empty());
+    CHECK(second.kept.empty());
+    CHECK(asked == second.removed);
+    CHECK_FALSE(fs::exists(voices / "voices-japanese-high"));
+    CHECK_FALSE(fs::exists(dic));
+    CHECK(calls == std::vector<std::string>{"let go", "take again: gone"});
+
+    // Not installed (any more): said, nothing touched.
+    const auto again = pun::platform::remove_voice_pack(voices, "VOICES JAPANESE HIGH", use, to_trash);
+    CHECK_FALSE(again.ok);
+    CHECK(again.reason == "NOT INSTALLED");
+    CHECK(again.removed.empty());
+    CHECK(pun::platform::remove_voice_pack(voices, "VOICES", {}, to_trash).reason == "NOT INSTALLED");
+    CHECK(pun::platform::remove_voice_pack(t / "nowhere", "VOICES ENGLISH", {}, to_trash).reason == "NOT INSTALLED");
+
+    // The others as they were: VOICES ENGLISH, the voices by hand.
+    const auto left = pun::platform::installed_voice_packs(voices);
+    REQUIRE(left.size() == 1);
+    CHECK(left[0].info.name == "VOICES ENGLISH");
+    CHECK(fs::is_regular_file(voices / "by-hand" / "en_US-hand-low.onnx"));
+
+    // The last one, STARTER or not: removable too; the folder empty of packs.
+    REQUIRE(pun::platform::remove_voice_pack(voices, "VOICES ENGLISH", {}, no_trash).ok);
+    CHECK(pun::platform::installed_voice_packs(voices).empty());
+    CHECK(fs::is_directory(voices / "by-hand"));
+}
+
+#ifdef _WIN32
+TEST_CASE("voice pack: a pack whose files are in use isn't removed, and says so", "[voice_pack]")
+{
+    const TempDir t;
+    const fs::path voices = t / "voices";
+    VoicePackInfo english = info_of({"en_US-a-medium"});
+    english.name = "VOICES ENGLISH";
+    make_pack(t / "en.punk3pack", t / "src-en", english);
+    REQUIRE(pun::platform::install_voice_pack(t / "en.punk3pack", voices).ok);
+    auto held = std::make_unique<std::ifstream>(voices / "voices-english" / "en_US-a-medium.onnx", std::ios::binary);
+    REQUIRE(held->is_open());
+    const auto r = pun::platform::remove_voice_pack(voices, "VOICES ENGLISH", {},
+                                                    [](const fs::path&) { return false; });
+    CHECK_FALSE(r.ok);
+    CHECK(r.reason == "CAN'T REMOVE THE FOLDER");
+    CHECK(r.detail == "VOICES-ENGLISH");
+    held.reset();
+    CHECK(pun::platform::remove_voice_pack(voices, "VOICES ENGLISH", {}, [](const fs::path&) { return false; }).ok);
+}
+#endif

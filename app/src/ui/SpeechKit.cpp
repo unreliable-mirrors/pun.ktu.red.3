@@ -238,6 +238,11 @@ platform::DataFolderUse speech_data_folder_use()
             [] { use_japanese_dictionary(voices_folder()); }};
 }
 
+void speech_release_voices(const std::filesystem::path& folder)
+{
+    (void)speech::release_neural_voices(utf8_of(folder));
+}
+
 SpeechKit speech_kit()
 {
     SpeechKit kit;
@@ -266,6 +271,8 @@ platform::DataFolderUse speech_data_folder_use()
 {
     return {};
 }
+
+void speech_release_voices(const std::filesystem::path&) {}
 
 SpeechKit speech_kit()
 {
