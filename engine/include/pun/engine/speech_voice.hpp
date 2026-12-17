@@ -13,6 +13,11 @@
 //              after it are said ("ca-a-a-t"), at the note's level; with
 //              none after it, the vowel goes on through the release.
 //   PHRASE     the whole audio, once; the key up releases it.
+//   PHRASE LOOP  (issue #409) the whole audio, and again for as long as the
+//              note lasts: the phrase keeps its natural end (its own 5 ms
+//              fade), crossfaded over 10 ms into its start, nothing added
+//              between. The key up releases it as PHRASE; it goes on round
+//              through the release.
 // The speech ends with a ~5 ms fade, a syllable cut out of the running speech
 // begins with a ~2 ms one, a jump is crossfaded, so nothing clicks.
 // Everything goes by the position and by counted frames: the output doesn't
@@ -101,6 +106,7 @@ public:
         frames_ = static_cast<double>(sample.frames());
         fade_frames_ = static_cast<std::uint32_t>(std::max(1.0, std::round(rate * jump_seconds)));
         end_ = frames_;
+        loops_ = words == SpeechWords::phrase_loop;
         if (words == SpeechWords::syllables) {
             const std::size_t count = speech.syllables().size();
             if (count == 0) {
@@ -161,6 +167,7 @@ public:
     void pass(double step) noexcept
     {
         step_ = step;
+        wrap(step);
         advance(now_, step);
         if (fade_left_ > 0) {
             advance(old_, step);
@@ -299,6 +306,7 @@ private:
     float read_heads(const SincResampler& r, double step, double offset) noexcept
     {
         step_ = step;
+        wrap(step);
         float s = value<Unsung>(r, now_, step, offset);
         advance(now_, step);
         if (fade_left_ > 0) {
@@ -341,6 +349,19 @@ private:
         }
         const double left = end_ - h.position;
         return left >= end_fade_ ? s : s * static_cast<float>(std::max(left, 0.0) / end_fade_);
+    }
+    // PHRASE LOOP: the crossfade's length before the end, a new head at the
+    // start; the old one says the end, with its own fade, as it fades out.
+    // Not while another jump fades, nor for a phrase too short to hold two.
+    void wrap(double step) noexcept
+    {
+        const double over = step * static_cast<double>(fade_frames_);
+        if (!loops_ || fade_left_ > 0 || now_.position + over < end_ || end_ <= 2.0 * over) {
+            return;
+        }
+        old_ = now_;
+        fade_left_ = fade_frames_;
+        now_ = Head{};
     }
     void advance(Head& h, double step) const noexcept
     {
@@ -620,6 +641,7 @@ private:
     std::int32_t syllable_ = -1;
     bool tail_ = false;
     bool leaving_ = false;
+    bool loops_ = false; // PHRASE LOOP
 };
 
 } // namespace pun::engine

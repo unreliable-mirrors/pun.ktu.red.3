@@ -35,7 +35,15 @@ namespace pun::engine {
 enum class SpeechWords : std::uint8_t {
     syllables, // each note sings the next syllable; held, its vowel goes on
     phrase,    // each note says the whole text
+    // Issue #409 (ADR 0433): the whole text, and again from its start for as
+    // long as the note is held (speech_voice.hpp); the key up releases it.
+    phrase_loop,
 };
+// Each note says the whole text: PHRASE and PHRASE LOOP.
+[[nodiscard]] constexpr bool says_phrase(SpeechWords w) noexcept
+{
+    return w != SpeechWords::syllables;
+}
 
 // How the notes sing (ADR 0374). Taken at each note on.
 enum class SpeechMode : std::uint8_t {

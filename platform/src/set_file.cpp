@@ -428,8 +428,8 @@ juce::DynamicObject* object() { return new juce::DynamicObject(); }
 
 // ---- SPEECH (issue #350, ADR 0374) -------------------------------------------
 
-constexpr std::array<const char*, 2> speech_words{"syllables", "phrase"};
-static_assert(static_cast<int>(engine::SpeechWords::phrase) == 1);
+constexpr std::array<const char*, 3> speech_words{"syllables", "phrase", "phrase_loop"}; // issue #409
+static_assert(static_cast<int>(engine::SpeechWords::phrase) == 1 && static_cast<int>(engine::SpeechWords::phrase_loop) == 2);
 constexpr std::array<const char*, 2> speech_modes{"tune", "robot"}; // issue #351
 static_assert(static_cast<int>(engine::SpeechMode::robot) == 1);
 

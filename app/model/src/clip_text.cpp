@@ -10,7 +10,7 @@ ClipWords clip_words(const engine::SamplerZone& zone, std::string_view clip_text
     ClipWords out;
     for (const auto slot : {engine::SoundSlot::a, engine::SoundSlot::b}) {
         const auto* s = engine::speech_of(zone, slot);
-        if (s != nullptr && (out.sound == nullptr || (out.sound->settings().words == engine::SpeechWords::phrase &&
+        if (s != nullptr && (out.sound == nullptr || (engine::says_phrase(out.sound->settings().words) &&
                                                       s->settings().words == engine::SpeechWords::syllables))) {
             out.sound = s;
         }
@@ -77,6 +77,9 @@ ClipTextLine clip_text_line(const SpeechLineInput& in, const SungPlaces& places,
         out.brief = "MAKING THEM";
     } else if (in.syllables == 0) {
         out.brief = "CAN'T BE SAID";
+    } else if (in.settings->words == engine::SpeechWords::phrase_loop) { // issue #409
+        out.line = {"PHRASE LOOP: EACH NOTE SAYS ALL THE WORDS, OVER AND OVER", Kind::info};
+        out.brief = "ALL ON EACH NOTE";
     } else if (in.settings->words == engine::SpeechWords::phrase) {
         out.line = {"PHRASE: EACH NOTE SAYS ALL THE WORDS", Kind::info};
         out.brief = "ALL ON EACH NOTE";

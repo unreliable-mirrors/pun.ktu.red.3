@@ -680,7 +680,7 @@ std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
         return out;
     }
     case ShapeCtl::speech_mode: return {"TUNE", "ROBOT"}; // issue #353
-    case ShapeCtl::speech_words: return {"SYLLABLES", "PHRASE"};
+    case ShapeCtl::speech_words: return {"SYLLABLES", "PHRASE", "PHRASE LOOP"}; // issue #409: a tap cycles
     case ShapeCtl::osc_wave: {
         std::vector<std::string> out;
         for (const auto w : osc_waves) {

@@ -27,7 +27,7 @@ void cut_text(std::string& text, std::size_t max_bytes)
 void clamp_speech(SpeechSettings& s)
 {
     const SpeechSettings d;
-    if (s.words != SpeechWords::syllables && s.words != SpeechWords::phrase) {
+    if (s.words != SpeechWords::syllables && s.words != SpeechWords::phrase && s.words != SpeechWords::phrase_loop) {
         s.words = d.words;
     }
     if (s.mode != SpeechMode::tune && s.mode != SpeechMode::robot) {

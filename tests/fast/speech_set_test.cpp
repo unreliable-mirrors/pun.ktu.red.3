@@ -202,6 +202,37 @@ TEST_CASE("speech set: a new sound's CORRECT is 40 ms; a set saved without one k
     CHECK(before.state->tracks[1].b.speech_controls.bands == 11);
 }
 
+TEST_CASE("speech set: WORDS PHRASE LOOP round-trips; old sets keep theirs; an unknown one reads SYLLABLES",
+          "[speech][set][phrase-loop]")
+{
+    // Issue #409 (ADR 0433): a third WORDS, saved by name.
+    SetState s = speech_set();
+    s.tracks[0].a.speech.words = SpeechWords::phrase_loop;
+    const std::string json = SetFile::to_json(s);
+    CHECK(json.find("\"words\": \"phrase_loop\"") != std::string::npos);
+    const auto read = SetFile::from_json(json);
+    REQUIRE(read.state);
+    CHECK(read.state->tracks[0].a.speech.words == SpeechWords::phrase_loop);
+    CHECK(read.state->tracks[1].b.speech.words == SpeechWords::phrase);
+
+    // A set from before it: its SYLLABLES and PHRASE as they were.
+    const std::string old = SetFile::to_json(speech_set());
+    CHECK(old.find("phrase_loop") == std::string::npos);
+    const auto before = SetFile::from_json(old);
+    REQUIRE(before.state);
+    CHECK(before.state->tracks[0].a.speech.words == SpeechWords::syllables);
+    CHECK(before.state->tracks[1].b.speech.words == SpeechWords::phrase);
+
+    // A WORDS this build doesn't know (a newer set's): SYLLABLES.
+    std::string unknown = json;
+    const auto at = unknown.find("\"words\": \"phrase_loop\"");
+    REQUIRE(at != std::string::npos);
+    unknown.replace(at, 22, "\"words\": \"chant\"");
+    const auto later = SetFile::from_json(unknown);
+    REQUIRE(later.state);
+    CHECK(later.state->tracks[0].a.speech.words == SpeechWords::syllables);
+}
+
 TEST_CASE("speech set: every sound keeps its voice; one without a voice in the file is the plain one", "[speech][set]")
 {
     SetState s = speech_set();

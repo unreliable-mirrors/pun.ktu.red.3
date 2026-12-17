@@ -229,6 +229,8 @@ TEST_CASE("speech panel: each control sets its own, in its range; CORRECT reads 
     CHECK(set_shape_value(z, ShapeCtl::a_cents, -12.0f, c).osc.cents == -12.0);
     CHECK(set_shape_choice(z, ShapeCtl::speech_mode, 0, c).speech->settings().mode == SpeechMode::tune);
     CHECK(set_shape_choice(z, ShapeCtl::speech_words, 1, c).speech->settings().words == SpeechWords::phrase);
+    CHECK(set_shape_choice(z, ShapeCtl::speech_words, 2, c).speech->settings().words == SpeechWords::phrase_loop); // issue #409
+    CHECK(shape_ctl_choices(ShapeCtl::speech_words) == std::vector<std::string>{"SYLLABLES", "PHRASE", "PHRASE LOOP"});
     // B's, A left alone.
     c.target = SoundSlot::b;
     const auto b = set_shape_value(with_speech(z, SoundSlot::b), ShapeCtl::speech_bands, 12.0f, c);

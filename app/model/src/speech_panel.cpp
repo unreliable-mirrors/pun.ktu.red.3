@@ -356,7 +356,9 @@ SpeechLine speech_line(const SpeechLineInput& in)
         return {std::string(neural_licence_note), Kind::hint};
     }
     const std::string n = std::to_string(in.syllables) + (in.syllables == 1 ? " SYLLABLE" : " SYLLABLES");
-    return {n + (in.settings->words == engine::SpeechWords::phrase ? ": EACH NOTE SAYS THEM ALL" : ": ONE A NOTE"),
+    return {n + (in.settings->words == engine::SpeechWords::phrase_loop ? ": EACH NOTE SAYS THEM ALL, OVER AND OVER"
+                 : in.settings->words == engine::SpeechWords::phrase ? ": EACH NOTE SAYS THEM ALL"
+                                                                      : ": ONE A NOTE"),
             Kind::info};
 }
 

@@ -438,6 +438,13 @@ TEST_CASE("speech panel ui: RATE goes out after a pause; MODE, WORDS and the nex
     CHECK(rig.settings().mode == pun::engine::SpeechMode::robot);
     rig.click(*controls.control(ShapeCtl::speech_words));
     CHECK(rig.settings().words == pun::engine::SpeechWords::phrase);
+    // Issue #409 (ADR 0434): one button that cycles, PHRASE LOOP third.
+    rig.click(*controls.control(ShapeCtl::speech_words));
+    CHECK(rig.settings().words == pun::engine::SpeechWords::phrase_loop);
+    rig.click(*controls.control(ShapeCtl::speech_words));
+    CHECK(rig.settings().words == pun::engine::SpeechWords::syllables);
+    rig.click(*controls.control(ShapeCtl::speech_words));
+    CHECK(rig.settings().words == pun::engine::SpeechWords::phrase);
 
     const auto press = [&](std::string_view name) {
         pun::engine::AppAction a;

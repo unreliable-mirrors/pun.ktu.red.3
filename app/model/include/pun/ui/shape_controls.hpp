@@ -200,7 +200,7 @@ enum class ShapeCtl : std::uint8_t {
     speech_bands,   // tile: ROBOT, 8..32
     speech_shift,   // tile: ROBOT, -12..+12 semitones
     speech_blend,   // tile: ROBOT, 0-100%
-    speech_words,   // choice SYLLABLES / PHRASE
+    speech_words,   // choice SYLLABLES / PHRASE / PHRASE LOOP (issue #409)
     // Issue #413 (ADR 0433): TUNE's pitch movement, per sound. In the model
     // (values, MIDI learn, mapping, the controls list) but not yet on the
     // panel: shape_ctl_in_view() is false for them until the SPEECH panel's

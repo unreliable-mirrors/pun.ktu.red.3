@@ -72,6 +72,9 @@ TEST_CASE("clip text: a clip's own words, else the sound's; the sound that sings
     CHECK(clip_words(z, "").text == "b");
     z.b.speech = speech_zone("b", SpeechWords::phrase).speech;
     CHECK(clip_words(z, "").text == "a");
+    z.speech = speech_zone("a", SpeechWords::phrase_loop).speech; // issue #409: PHRASE LOOP says phrases too
+    z.b.speech = speech_zone("b").speech;
+    CHECK(clip_words(z, "").text == "b");
     // Only B is SPEECH.
     z.speech = nullptr;
     CHECK(clip_words(z, "").text == "b");
@@ -140,6 +143,8 @@ TEST_CASE("clip text: the line says how many there are and where they don't fit"
     // PHRASE: no counting.
     s.words = SpeechWords::phrase;
     CHECK(line(9, 8) == ClipTextLine{{"PHRASE: EACH NOTE SAYS ALL THE WORDS", Kind::info}, "ALL ON EACH NOTE"});
+    s.words = SpeechWords::phrase_loop; // issue #409
+    CHECK(line(9, 8) == ClipTextLine{{"PHRASE LOOP: EACH NOTE SAYS ALL THE WORDS, OVER AND OVER", Kind::info}, "ALL ON EACH NOTE"});
     s.words = SpeechWords::syllables;
     // Made, failed, nothing: as a sound's panel says it.
     in.wait = SpeechWait::making;
