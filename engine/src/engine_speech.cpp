@@ -252,6 +252,28 @@ void Engine::live_words(std::size_t track, std::int64_t now) noexcept
         w.live_at = now;
     }
     w.words = {text, w.live_syllable};
+    w.from_live = true;
+}
+
+void Engine::step_words(std::size_t track, std::uint32_t step) noexcept
+{
+    // Issue #410 (ADR 0433): each step of an ARP sings the next syllable. The
+    // first step after a note went in sings that note's (a clip's note by its
+    // place, so every pass and launch sings the same); the notes of one step
+    // share it (a CHORD after the ARP).
+    TrackWords& w = track_words_[track];
+    if (step == w.step) {
+        return;
+    }
+    w.step = step;
+    if (w.fresh) {
+        w.fresh = false;
+        return;
+    }
+    ++w.words.syllable;
+    if (w.from_live) {
+        w.live_syllable = w.words.syllable; // the next key goes on from here
+    }
 }
 
 void Engine::restart_live_words() noexcept

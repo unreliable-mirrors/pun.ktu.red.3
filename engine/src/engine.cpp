@@ -2628,6 +2628,9 @@ void Engine::instrument_note(std::uint32_t track, const MidiNote& note, std::int
     if (mod_.hears_notes()) { // issue #109: the track's notes after its MIDI FX, at their frame
         mod_.note(ModNote{track, note.pitch, note.velocity, note.on}, block_frame(now));
     }
+    if (note.on && note.step != 0) {
+        step_words(track, note.step); // issue #410: an ARP's step, the next syllable
+    }
     if (note.legato()) { // GLIDE (ADR 0205)
         legato_on(track, static_cast<std::uint8_t>(note.glide_from & 127), note.pitch, note.velocity,
                   note.glide_frames, now);
@@ -2644,6 +2647,9 @@ void Engine::track_note(std::uint32_t track, std::uint8_t note, float velocity, 
     // with none running, straight to the instrument.
     MidiFxChain& chain = *midi_fx_[track];
     const MidiNote n{note, on ? velocity : 0.0f, on};
+    if (on) {
+        track_words_[track].fresh = true; // issue #410: an ARP's next step says this note's syllable
+    }
     if (chain.running() == 0) {
         chain.note(n, MidiFxTime{now}, midi_sinks_[track]); // counts it as held, out at once
         return;
@@ -3850,6 +3856,7 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                     }
                 }
                 track_words_[t].words = {clip->text_id(), clip->note_syllable(j)}; // issue #350
+                track_words_[t].from_live = false;                                 // issue #410
                 track_note(static_cast<std::uint32_t>(t), n.pitch, static_cast<float>(n.velocity) / 127.0f, true,
                            now); // through MIDI FX (issue #54)
                 p.sounding[p.sounding_count++] =

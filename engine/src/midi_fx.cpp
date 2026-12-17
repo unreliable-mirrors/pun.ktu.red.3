@@ -443,7 +443,12 @@ void ArpMidiEffect::play_next(MidiNoteOut& out) noexcept
     if (velocity_ < 1.0f) { // issue #304
         played = std::max(played * velocity_, min_note_velocity);
     }
-    out.push(MidiNote{pitch, played, true});
+    MidiNote n{pitch, played, true};
+    if (++step_number_ == 0) { // issue #410: a new number each step, never 0
+        step_number_ = 1;
+    }
+    n.step = step_number_;
+    out.push(n);
     sounding_ = pitch;
     MidiFxStep s;
     s.index = static_cast<std::uint16_t>(idx);
@@ -895,7 +900,9 @@ void ChorderMidiEffect::send(std::uint8_t key, std::size_t index, float velocity
     h.sent[index] = true;
     const std::uint8_t p = h.pitch[index];
     if (out_count_[p] == 0) {
-        out.push(MidiNote{p, velocity, true});
+        MidiNote n{p, velocity, true};
+        n.step = h.step; // issue #410: the chord of an ARP's step is that step
+        out.push(n);
     }
     if (out_count_[p] < 255) {
         ++out_count_[p];
@@ -988,6 +995,7 @@ void ChorderMidiEffect::note(const MidiNote& in, const MidiFxTime& time, MidiNot
         return;
     }
     h.count = 1;
+    h.step = in.step;
     ++keys_down_;
     if (armed_) { // capturing: the chord as played
         capturing_ = true;
@@ -1181,6 +1189,7 @@ void OffsetMidiEffect::note(const MidiNote& in, const MidiFxTime& /*time*/, Midi
         ++held_total_;
         if (in_range) {
             MidiNote o{static_cast<std::uint8_t>(p), in.velocity, true};
+            o.step = in.step; // issue #410
             if (from >= 0) {
                 o.glide_from = from;
                 o.glide_frames = in.glide_frames;
@@ -1267,20 +1276,22 @@ void GlideMidiEffect::remove_key(std::uint8_t pitch) noexcept
     stack_count_ = w;
 }
 
-void GlideMidiEffect::sound(std::uint8_t pitch, float velocity, const MidiFxTime& at, MidiNoteOut& out) noexcept
+void GlideMidiEffect::sound(std::uint8_t pitch, float velocity, const MidiFxTime& at, MidiNoteOut& out,
+                            std::uint32_t step) noexcept
 {
     latched_ = false;
     if (sounding_ == pitch) {
         return; // already out: it keeps sounding
     }
+    MidiNote n{pitch, velocity, true};
+    n.step = step; // issue #410: an ARP's step before it
     if (sounding_ >= 0) { // legato: from the note sounding, which ends right after
-        MidiNote n{pitch, velocity, true};
         n.glide_from = static_cast<std::int16_t>(sounding_);
         n.glide_frames = glide_frames(at);
         out.push(n);
         out.push(MidiNote{static_cast<std::uint8_t>(sounding_), 0.0f, false});
     } else {
-        out.push(MidiNote{pitch, velocity, true});
+        out.push(n);
     }
     sounding_ = pitch;
 }
@@ -1332,7 +1343,7 @@ void GlideMidiEffect::note(const MidiNote& in, const MidiFxTime& at, MidiNoteOut
         }
         stack_[stack_count_++] = p;
         velocity_[p] = in.velocity;
-        sound(p, in.velocity, at, out);
+        sound(p, in.velocity, at, out, in.step);
         return;
     }
     if (down_[p] == 0 || --down_[p] > 0) {

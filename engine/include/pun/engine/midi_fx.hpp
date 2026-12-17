@@ -110,6 +110,12 @@ struct MidiNote {
     bool on = false;
     std::int16_t glide_from = -1; // -1: no mark
     std::uint32_t glide_frames = 0;
+    // The ARP's step (issue #410, ADR 0433): nonzero on a note on an ARP
+    // played as a step, a new number each step; the effects after it pass it
+    // on (CHORD on every note of the step's chord, OFFSET and GLIDE on the
+    // note they make of it). 0: not a step. A SPEECH track sings the next
+    // syllable on each new step.
+    std::uint32_t step = 0;
 
     [[nodiscard]] bool legato() const noexcept { return on && glide_from >= 0; }
 };
@@ -407,6 +413,7 @@ private:
     bool paused_ = false;
     std::uint64_t seed_ = default_seed;
     std::uint64_t rng_ = default_seed;
+    std::uint32_t step_number_ = 0; // the last step's MidiNote::step (kept through reset())
 };
 
 // The chorder (issue #56, ADR 0059, as built in ADR 0097). Each key in
@@ -525,6 +532,7 @@ private:
         std::array<bool, max_notes> sent{};
         std::uint8_t notes = 0;
         std::uint8_t count = 0; // note ons of this key not yet off
+        std::uint32_t step = 0; // the key's MidiNote::step, on every note of its chord (issue #410)
     };
     struct Pending {
         std::int64_t due = 0;
@@ -663,7 +671,8 @@ public:
     [[nodiscard]] std::size_t keys_held() const noexcept { return stack_count_; }
 
 private:
-    void sound(std::uint8_t pitch, float velocity, const MidiFxTime& time, MidiNoteOut& out) noexcept;
+    void sound(std::uint8_t pitch, float velocity, const MidiFxTime& time, MidiNoteOut& out,
+               std::uint32_t step = 0) noexcept;
     void end(MidiNoteOut& out) noexcept;
     void remove_key(std::uint8_t pitch) noexcept;
 

@@ -746,8 +746,11 @@ public:
     // Which syllable a note says: a clip's note by its place in the clip
     // (note_syllables); a live note the next one, notes within 30 ms together,
     // from the first again after PLAY, a launch on the track, PANIC or another
-    // text, in the TEXT of the clip playing on the track. MIDI FX don't count:
-    // the notes they make say what the last note that went in does.
+    // text, in the TEXT of the clip playing on the track. MIDI FX notes say
+    // what the last note that went in does, except an ARP's steps (issue
+    // #410, ADR 0433): the first step after a note went in says that note's
+    // syllable, each later step the next (live: the live count goes on with
+    // them); the notes of one step (a CHORD after the ARP) share it.
     [[nodiscard]] std::vector<SpeechRequest> missing_speech() const;
     std::size_t add_speech(const SpeechRequest& request, const std::shared_ptr<const SpeechAudio>& speech);
 
@@ -2619,6 +2622,12 @@ private:
         std::uint64_t live_text = 0;
         std::uint32_t live_syllable = 0;
         std::int64_t live_at = 0; // the last syllable's first note
+        // ARP steps (issue #410): `words` came from a live note; a note went
+        // in since the last step (the next step says its syllable); the last
+        // step's number (MidiNote::step).
+        bool from_live = false;
+        bool fresh = false;
+        std::uint32_t step = 0;
     };
     std::vector<TrackWords> track_words_;
     // Live notes this close after a chord's first one sing with it.
@@ -2626,6 +2635,8 @@ private:
     std::int64_t chord_frames_ = 1440;
     void live_words(std::size_t track, std::int64_t now) noexcept;
     void restart_live_words() noexcept;
+    // An ARP's step `step` (MidiNote::step, nonzero) reaches the instrument.
+    void step_words(std::size_t track, std::uint32_t step) noexcept;
     // Control side, with shape_mutex_: the zone just given takes the renders
     // its SPEECH sounds lack from those it replaces and the other tracks'.
     void share_speech_locked(Instrument& in, const std::shared_ptr<const SpeechSound> (&old)[2]);
