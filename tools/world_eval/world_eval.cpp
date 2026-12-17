@@ -18,6 +18,13 @@
 // MODE WORLD (world-mode-<voice>.wav, the voice kind's movement defaults;
 // -still: none) beside TUNE's (tune-<voice>.wav). Release build only: the times are measured on this
 // machine, the fastest of several runs.
+//
+//   world_eval <out dir> <voices folder> <onnxruntime library> japanese
+//
+// Issues #432, #433 (ADR 0454): Japanese phrases sung by the NEURAL voices
+// Hi Fi Captain (female) and Tsukuyomi-chan from a voices folder with VOICES
+// JAPANESE installed, in TUNE and WORLD: the weak notes and the long notes'
+// level swing; see japanese().
 
 #include <pun/engine/export_render.hpp>
 #include <pun/engine/oscillator.hpp>
@@ -25,6 +32,7 @@
 #include <pun/engine/set_state.hpp>
 #include <pun/engine/speech_sound.hpp>
 #include <pun/platform/voice_pack.hpp>
+#include <pun/speech/japanese.hpp>
 #include <pun/speech/render_set.hpp>
 #include <pun/speech/speech.hpp>
 #include <pun/ui/shape_controls.hpp>
@@ -687,10 +695,249 @@ double rms(const Audio& a)
     return std::sqrt(s / static_cast<double>(std::max<std::size_t>(1, a.size())));
 }
 
+// ---------------------------------------------------------------- Japanese NEURAL (issues #432, #433)
+
+// One per syllable: how alike one period is to the next at the note's pitch
+// (the most alike of five places in the note's middle), as the Signal
+// Cathedral experiment measured it: under 0.8 the note is whispered or gone.
+double likeness(const Audio& x, std::size_t a, std::size_t b, int key)
+{
+    const auto nccf = [&](std::size_t centre, int lag, int half) {
+        double xy = 0, xx = 1e-9, yy = 1e-9;
+        for (int i = -half; i < half; ++i) {
+            const long long p = static_cast<long long>(centre) + i - lag / 2;
+            const long long q = p + lag;
+            if (p < 0 || q >= static_cast<long long>(x.size())) {
+                continue;
+            }
+            const double u = x[static_cast<std::size_t>(p)];
+            const double v = x[static_cast<std::size_t>(q)];
+            xy += u * v;
+            xx += u * u;
+            yy += v * v;
+        }
+        return xy / std::sqrt(xx * yy);
+    };
+    const double period = out_rate / osc_frequency(key);
+    const int per = std::max(1, static_cast<int>(900.0 / period));
+    const int half = static_cast<int>(5 * period);
+    double top = -1.0;
+    for (const double at : {0.45, 0.55, 0.65, 0.75, 0.85}) {
+        const std::size_t c = a + static_cast<std::size_t>(at * static_cast<double>(b - a));
+        for (int lag = static_cast<int>(per * period * 0.955); lag <= static_cast<int>(per * period * 1.045) + 1; ++lag) {
+            top = std::max(top, nccf(c, lag, half));
+        }
+    }
+    return top;
+}
+
+// A long note's level swing: the 95th less the 5th percentile of its level
+// (two periods every 5 ms) over 35-90 % of it.
+double swing(const Audio& x, std::size_t a, std::size_t b, int key)
+{
+    const double period = out_rate / osc_frequency(key);
+    const auto h = static_cast<std::size_t>(2 * period);
+    std::vector<double> lev;
+    for (std::size_t c = a + (b - a) * 35 / 100; c < a + (b - a) * 90 / 100; c += static_cast<std::size_t>(0.005 * out_rate)) {
+        double g = 0;
+        for (std::size_t i = c; i < std::min(x.size(), c + h); ++i) {
+            g += static_cast<double>(x[i]) * x[i];
+        }
+        lev.push_back(10 * std::log10(std::max(1e-12, g / static_cast<double>(h))));
+    }
+    std::ranges::sort(lev);
+    return lev.empty() ? 0.0 : lev[lev.size() * 95 / 100] - lev[lev.size() * 5 / 100];
+}
+
+// The render of `request`, kept in `cache` so that every run sings the same
+// one (a NEURAL voice's renders differ every time).
+std::shared_ptr<const SpeechAudio> cached_render(const SpeechRequest& request, const fs::path& cache)
+{
+    if (std::ifstream in(cache, std::ios::binary); in) {
+        double rate = 0;
+        std::uint64_t frames = 0;
+        std::uint64_t count = 0;
+        in.read(reinterpret_cast<char*>(&rate), sizeof rate);
+        in.read(reinterpret_cast<char*>(&frames), sizeof frames);
+        Audio audio(frames);
+        in.read(reinterpret_cast<char*>(audio.data()), static_cast<std::streamsize>(frames * sizeof(float)));
+        in.read(reinterpret_cast<char*>(&count), sizeof count);
+        std::vector<SpeechSyllable> marks(count);
+        for (SpeechSyllable& m : marks) {
+            std::int64_t v[4];
+            in.read(reinterpret_cast<char*>(v), sizeof v);
+            m.start = v[0];
+            m.end = v[1];
+            m.vowel_start = v[2];
+            m.vowel_end = v[3];
+        }
+        if (in) {
+            return SpeechAudio::make(Sample::make_mono(rate, audio), std::move(marks));
+        }
+    }
+    const pun::speech::Rendered r = pun::speech::render(request);
+    if (!r.ok()) {
+        say("render failed: %s\n", r.error.c_str());
+        return nullptr;
+    }
+    std::ofstream o(cache, std::ios::binary);
+    const double rate = r.speech->sample().sample_rate();
+    const auto frames = static_cast<std::uint64_t>(r.speech->sample().frames());
+    o.write(reinterpret_cast<const char*>(&rate), sizeof rate);
+    o.write(reinterpret_cast<const char*>(&frames), sizeof frames);
+    o.write(reinterpret_cast<const char*>(r.speech->sample().channel(0)), static_cast<std::streamsize>(frames * sizeof(float)));
+    const std::uint64_t count = r.speech->syllables().size();
+    o.write(reinterpret_cast<const char*>(&count), sizeof count);
+    for (const SpeechSyllable& m : r.speech->syllables()) {
+        const std::int64_t v[4] = {m.start, m.end, m.vowel_start, m.vowel_end};
+        o.write(reinterpret_cast<const char*>(v), sizeof v);
+    }
+    return r.speech;
+}
+
+// world_eval <out dir> <voices folder> <onnxruntime> japanese: Japanese
+// phrases sung by Hi Fi Captain (female) and Tsukuyomi-chan, a note per
+// syllable (0.3, 0.3, 0.6 and 1.2 s in turn), in TUNE and WORLD at the NEURAL
+// kind's defaults: the weak notes (likeness under 0.8) and the long notes'
+// level swing. The renders are kept in <out dir>/cache, so a later run (a
+// changed build) sings the same ones.
+int japanese(const fs::path& out, const fs::path& folder)
+{
+    pun::speech::set_neural_voice_folder(folder.string());
+    pun::speech::set_japanese_dictionary((folder / pun::speech::japanese_dictionary_folder_name).string());
+    fs::create_directories(out / "cache");
+    report = std::fopen((out / "report.txt").string().c_str(), "w");
+    const std::vector<std::string> phrases = {
+        "かみの つきの したで めざめた", "すなに かかれた ばんごー", "ひかりだけで かおが ない",
+        "ちって ゆくのわ やくそく",     "わすれて しまうのならば", "きみの なまえを よぶよ",
+        "ふたりとも かてない",          "つめたい てを にぎって",
+    };
+    constexpr double jbpm = 100.0;
+    constexpr double beats[] = {0.5, 0.5, 1.0, 2.0};
+    constexpr int keys[] = {67, 69, 71, 72, 74, 72, 71, 69};
+    std::vector<std::pair<std::string, std::string>> voices; // id, tag
+    for (const auto& nv : pun::speech::neural_voices()) {
+        if (nv.id.find("hi_fi_captain") != std::string::npos && nv.id.find("female") != std::string::npos) {
+            voices.emplace_back(nv.id, "hifi-female");
+        } else if (nv.id.find("tsukuyomi") != std::string::npos) {
+            voices.emplace_back(nv.id, "tsukuyomi");
+        }
+    }
+    for (const auto& [id, tag] : voices) {
+        for (const SpeechMode mode : {SpeechMode::tune, SpeechMode::world}) {
+            const char* mode_name = mode == SpeechMode::world ? "WORLD" : "TUNE";
+            Audio all;
+            int notes = 0;
+            int weak = 0;
+            std::vector<double> swings;
+            std::string weak_list;
+            std::string long_list;
+            for (std::size_t p = 0; p < phrases.size(); ++p) {
+                SetState s;
+                s.transport.tempo_bpm = jbpm;
+                s.tracks.resize(1);
+                SpeechSettings sp;
+                sp.on = true;
+                sp.voice = id;
+                sp.language = "ja";
+                sp.text = phrases[p];
+                sp.mode = mode;
+                s.tracks[0].a.speech = sp;
+                s.tracks[0].a.speech_controls = pun::ui::speech_kind_controls(pun::ui::speech_voice_kind(id));
+                for (const SpeechRequest& rq : missing_speech(s)) {
+                    const auto speech = cached_render(rq, out / "cache" / (tag + "-" + std::to_string(p) + ".bin"));
+                    if (speech) {
+                        (void)add_speech(s, rq, speech);
+                    }
+                }
+                const auto& renders = s.tracks[0].a.speech_renders;
+                if (renders.empty() || !renders[0].speech) {
+                    continue;
+                }
+                const std::size_t count = renders[0].speech->syllables().size();
+                ClipContents c;
+                double at = 1.0;
+                std::vector<std::pair<double, double>> spans;
+                for (std::size_t i = 0; i < count; ++i) {
+                    ClipNote cn;
+                    cn.pitch = static_cast<std::uint8_t>(keys[i % 8]);
+                    cn.start = static_cast<ClipTick>(std::lround(at * 960));
+                    cn.length = static_cast<ClipTick>(std::lround(beats[i % 4] * 960));
+                    cn.velocity = 127;
+                    c.notes.push_back(cn);
+                    spans.emplace_back(at, beats[i % 4]);
+                    at += beats[i % 4];
+                }
+                c.beats = static_cast<std::uint32_t>(std::ceil((at + 1.0) / 4.0) * 4.0);
+                s.clips.push_back({1, c, false});
+                SceneContents scene;
+                scene.slots = {1};
+                scene.beats = c.beats;
+                s.scenes.push_back({1, scene});
+                clamp_set_state(s);
+                ExportSettings es;
+                es.range = ExportRange::scene_bars(1);
+                ExportSinkBuffer sink;
+                ExportRender ex(s, es);
+                if (ex.run(sink).status != ExportStatus::done) {
+                    say("export failed\n");
+                    continue;
+                }
+                const Audio& x = sink.mono;
+                for (std::size_t i = 0; i < count; ++i) {
+                    const double jbeat = 60.0 / jbpm;
+                    const auto a = static_cast<std::size_t>(spans[i].first * jbeat * out_rate);
+                    const auto b = std::min(x.size(), static_cast<std::size_t>((spans[i].first + spans[i].second) * jbeat * out_rate));
+                    if (b <= a) {
+                        continue;
+                    }
+                    ++notes;
+                    const int key = keys[i % 8];
+                    const double like = likeness(x, a, b, key);
+                    if (like < 0.8) {
+                        ++weak;
+                        char line[96];
+                        std::snprintf(line, sizeof line, " %zu.%zu(%.2f)", p + 1, i + 1, like);
+                        weak_list += line;
+                    }
+                    if (static_cast<double>(b - a) > 0.4 * out_rate) {
+                        swings.push_back(swing(x, a, b, key));
+                        if (spans[i].second >= 2.0) {
+                            char line[64];
+                            std::snprintf(line, sizeof line, " %.1f", swings.back());
+                            long_list += line;
+                        }
+                    }
+                }
+                all.insert(all.end(), x.begin(), x.end());
+                all.insert(all.end(), static_cast<std::size_t>(0.3 * out_rate), 0.0f);
+            }
+            std::ranges::sort(swings);
+            say("%-12s %-5s notes %3d, weak %2d (%4.1f %%)%s\n", tag.c_str(), mode_name, notes, weak,
+                notes > 0 ? 100.0 * weak / notes : 0.0, weak_list.c_str());
+            if (!swings.empty()) {
+                say("%-12s %-5s long notes %zu: swing %.1f dB in the middle, %.1f at most; 1.2 s notes:%s\n", tag.c_str(),
+                    mode_name, swings.size(), swings[swings.size() / 2], swings.back(), long_list.c_str());
+            }
+            // At the export's own level (before and after compare).
+            write_wav(out / (std::string(mode == SpeechMode::world ? "world-" : "tune-") + tag + ".wav"), all, 1.0);
+        }
+    }
+    std::fclose(report);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
+    if (argc >= 5 && std::string(argv[4]) == "japanese") {
+        std::string error;
+        if (!pun::speech::load_neural_runtime(argv[3], &error)) {
+            std::printf("runtime: %s\n", error.c_str());
+        }
+        return japanese(argv[1], argv[2]);
+    }
     if (argc < 4) {
         std::fprintf(stderr, "world_eval <out dir> <voices pack> <onnxruntime> [classic|neural]\n");
         return 2;

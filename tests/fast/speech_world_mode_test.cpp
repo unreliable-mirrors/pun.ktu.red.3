@@ -3,7 +3,8 @@
 
 // SPEECH, MODE WORLD (issue #420, ADR 0433 decision 17, ADR 0436), with
 // synthetic voices (support/test_speech.hpp): a held note on the note's pitch,
-// its vowel stretched over the note; CORRECT OFF follows the voice's own
+// its vowel stretched over the note; a vowel said without voice sung voiced
+// (issue #432); CORRECT OFF follows the voice's own
 // intonation; the pitch movement; REV; PHRASE LOOP; the key up; the voice
 // limit; the analysis made off the audio thread and published by the engine,
 // TUNE until then; the audio-thread guard. With a CLASSIC voice:
@@ -73,10 +74,10 @@ struct Pool {
         pool.set_fm(zone);
         pool.set_pitch_env(zone);
     }
-    KeySource on(int note)
+    KeySource on(int note, std::uint32_t syllable = 0)
     {
         return pool.note_on(0, zone, false, nullptr, nullptr, nullptr, static_cast<std::uint8_t>(note), 1.0f,
-                            static_cast<std::int64_t>(out.size()), SpeechNote{0, 0});
+                            static_cast<std::int64_t>(out.size()), SpeechNote{0, syllable});
     }
     void off(int note) { pool.note_off(static_cast<std::uint8_t>(note), static_cast<std::int64_t>(out.size())); }
     void render(std::size_t frames)
@@ -182,6 +183,37 @@ TEST_CASE("speech world: a held note on its pitch, the vowel stretched over it",
     p.off(key);
     p.render(static_cast<std::size_t>(0.2 * rate));
     CHECK(p.pool.active_voices() == 0);
+}
+
+TEST_CASE("speech world: a vowel said without voice sings at the note's pitch, voiced", "[speech][world][devoiced]")
+{
+    // Issue #432 (ADR 0454): "a", "i", then an "i" whispered (Japanese
+    // devoices i and u: shi, su, tsu), a hiss with no pulses.
+    const std::array<pun::test::Formants, 3> vowels{pun::test::vowel_a, pun::test::vowel_i, pun::test::vowel_i};
+    const auto speech = pun::test::sung_speech(150.0, 0.0, 0.0, vowels, 1);
+    const auto sing = [&](std::uint32_t syllable) {
+        Pool p(zone_of(world_sound(speech)));
+        REQUIRE(p.on(key, syllable) == KeySource::speech);
+        REQUIRE(p.pool.info(0).speech_world);
+        p.render(static_cast<std::size_t>(1.2 * rate));
+        return p.out;
+    };
+    const Audio voiced = sing(1);
+    const Audio whispered = sing(2);
+    // On the note, steadily: a pitch, not a hiss.
+    const auto c = cents_over(whispered, 0.25, 1.15);
+    INFO("mean " << mean_of(c) << " sd " << spread_of(c));
+    CHECK(std::abs(mean_of(c)) < 5.0);
+    CHECK(spread_of(c) < 5.0);
+    // About as loud as the voiced "i".
+    const double level = rms_at(whispered, 0.3, 1.1) / rms_at(voiced, 0.3, 1.1);
+    INFO("level " << 20.0 * std::log10(level) << " dB");
+    CHECK(level > 0.5);
+    CHECK(level < 2.0);
+    // Still an "i": its second formant (2250 Hz) over the "a"'s (1250 Hz).
+    const auto w = std::span<const float>(whispered).subspan(static_cast<std::size_t>(0.5 * rate), 4800);
+    const double hz = osc_frequency(key);
+    CHECK(pun::test::dft_magnitude(w, rate, 10.0 * hz) > 2.0 * pun::test::dft_magnitude(w, rate, 6.0 * hz));
 }
 
 TEST_CASE("speech world: CORRECT OFF follows the voice's own intonation; 0 ms is flat on the note", "[speech][world]")

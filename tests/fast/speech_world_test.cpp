@@ -3,9 +3,11 @@
 
 // WORLD (issue #419, ADR 0433): a CLASSIC render analysed and sung again by
 // the real-time voice keeps the pitch it is given, holds a vowel, sounds as
-// loud as WORLD's own synthesis, and renders without allocating.
+// loud as WORLD's own synthesis, and renders without allocating. A vowel said
+// without voice is sung voiced (issue #432).
 
 #include "support/realtime_stress.hpp"
+#include "support/test_speech.hpp"
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/speech/speech.hpp>
@@ -14,9 +16,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace w = pun::world;
@@ -157,6 +161,80 @@ TEST_CASE("WORLD fills the pitch of a vowel it found unvoiced", "[speech][world]
             CHECK(filled.f0[f] == plain.f0[f]);
         }
     }
+}
+
+TEST_CASE("WORLD sings a vowel said without voice voiced, the voiced ones as they were", "[speech][world][devoiced]")
+{
+    // Issue #432: only the whispered vowel's frames change.
+    const std::array<pun::test::Formants, 3> vowels{pun::test::vowel_a, pun::test::vowel_i, pun::test::vowel_i};
+    const auto speech = pun::test::sung_speech(150.0, 0.0, 0.0, vowels, 1);
+    const pun::engine::Sample& s = speech->sample();
+    const auto span = [](std::size_t i) {
+        const auto at = i * static_cast<std::size_t>(pun::test::sung_frames);
+        return std::pair<std::size_t, std::size_t>{at + static_cast<std::size_t>(pun::test::sung_vowel_from),
+                                                   at + static_cast<std::size_t>(pun::test::sung_vowel_to)};
+    };
+    w::AnalysisOptions voiced_only;
+    voiced_only.voiced_spans = {span(0), span(1)};
+    w::AnalysisOptions all = voiced_only;
+    all.voiced_spans.push_back(span(2));
+    const auto frames = static_cast<std::size_t>(s.frames());
+    const w::Analysis before = w::analyse(s.channel(0), frames, s.sample_rate(), voiced_only);
+    const w::Analysis after = w::analyse(s.channel(0), frames, s.sample_rate(), all);
+    REQUIRE(before.frames() == after.frames());
+    const auto bins = static_cast<std::size_t>(after.bins());
+    const double per_frame = s.sample_rate() * 0.005;
+    // Its power below 1.5 kHz, and the share of all its power that is aperiodic.
+    const auto low_db = [&](const w::Analysis& a, std::size_t f) {
+        double e = 0.0;
+        for (std::size_t k = 0; k < bins * 1500 / 12000; ++k) {
+            e += a.envelope[f * bins + k];
+        }
+        return 10.0 * std::log10(e + 1e-30);
+    };
+    const auto aperiodic_share = [&](const w::Analysis& a, std::size_t f) {
+        double all_power = 0.0;
+        double aperiodic = 0.0;
+        for (std::size_t k = 0; k < bins; ++k) {
+            const double e = a.envelope[f * bins + k];
+            const double r = a.aperiodicity[f * bins + k];
+            all_power += e;
+            aperiodic += e * r * r;
+        }
+        return aperiodic / all_power;
+    };
+    std::size_t whispered = 0;
+    std::size_t sung = 0;
+    double envelope_off = 0.0;     // the voiced vowels', at most
+    double aperiodicity_off = 0.0; // D4C adds a little noise of its own
+    for (std::size_t f = 0; f < after.frames(); ++f) {
+        const double at = static_cast<double>(f) * per_frame;
+        if (at >= static_cast<double>(span(2).first) + per_frame && at < static_cast<double>(span(2).second) - per_frame) {
+            ++whispered;
+            // Before: a hiss, D4C's unvoiced; now voiced, its power below
+            // 1.5 kHz a vowel's.
+            sung += before.aperiodicity[f * bins] > 0.999 && after.f0[f] > 0.0 && aperiodic_share(after, f) < 0.15 &&
+                            low_db(after, f) > low_db(before, f) + 20.0
+                        ? 1
+                        : 0;
+            continue;
+        }
+        if (at < static_cast<double>(span(1).second) + per_frame) {
+            CHECK(after.f0[f] == before.f0[f]);
+            for (std::size_t k = 0; k < bins; ++k) {
+                const double e = after.envelope[f * bins + k];
+                const double b = before.envelope[f * bins + k];
+                envelope_off = std::max(envelope_off, std::abs(e - b) / std::max(b, 1e-20));
+                aperiodicity_off = std::max(aperiodicity_off, static_cast<double>(std::abs(
+                                                                  after.aperiodicity[f * bins + k] - before.aperiodicity[f * bins + k])));
+            }
+        }
+    }
+    REQUIRE(whispered > 50);
+    CHECK(sung == whispered);
+    INFO("envelope off " << envelope_off << ", aperiodicity off " << aperiodicity_off);
+    CHECK(envelope_off < 1e-6);
+    CHECK(aperiodicity_off < 0.05);
 }
 
 TEST_CASE("WORLD resynthesis sings the pitch it is given", "[speech][world]")

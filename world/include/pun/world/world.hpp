@@ -49,7 +49,11 @@ struct AnalysisOptions {
     // is filled in from the voiced frames around it, or the median of the
     // whole, before the envelope and aperiodicity are analysed; and where D4C
     // calls a frame inside one unvoiced (all aperiodic), it takes the
-    // aperiodicity of the nearest frame there that it called voiced.
+    // aperiodicity of the nearest frame there that it called voiced. A frame
+    // there mostly aperiodic (a vowel said without voice, issue #432) takes a
+    // voiced frame's aperiodicity, and its envelope too where its own is thin:
+    // the nearest of the vowel's own voiced frames, or of the vowels beside
+    // it (world.cpp, voice_devoiced()).
     std::vector<std::pair<std::size_t, std::size_t>> voiced_spans;
 };
 

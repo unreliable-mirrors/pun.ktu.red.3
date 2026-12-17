@@ -70,11 +70,13 @@ inline constexpr Formants vowel_i{{300.0, 2250.0, 2950.0}};
 // pulses at the voice's pitch through three resonators) and a closing hiss
 // (50 ms), 15 ms of silence round the vowel. The pitch falls from `high` to
 // `low` semitones off `hz` along each vowel, exactly: a ramp of the pitch.
+// The last `whispered` vowels are said without voice (issue #432).
 inline constexpr std::int64_t sung_frames = 14400; // at speech_rate
 inline constexpr std::int64_t sung_vowel_from = 2760;
 inline constexpr std::int64_t sung_vowel_to = 12840;
 [[nodiscard]] inline std::shared_ptr<const engine::SpeechAudio> sung_speech(double hz, double high = 0.0, double low = 0.0,
-                                                                            std::span<const Formants> vowels = {&vowel_a, 1})
+                                                                            std::span<const Formants> vowels = {&vowel_a, 1},
+                                                                            std::size_t whispered = 0)
 {
     std::vector<float> v;
     std::vector<engine::SpeechSyllable> marks;
@@ -105,6 +107,15 @@ inline constexpr std::int64_t sung_vowel_to = 12840;
                     pulse = 1.0;
                 }
                 const double split = pulse > 0.0 ? phase / (f0 / speech_rate) : 0.0;
+                // Issue #432: the last `whispered` vowels said without voice: no
+                // pulses, a hiss above the formants (as Japanese devoices i and u).
+                const bool whisper = s + whispered >= vowels.size();
+                if (whisper) {
+                    pulse = 0.0;
+                    const double white = noise();
+                    out = 0.02 * (white - before);
+                    before = white;
+                }
                 for (int f = 0; f < 3; ++f) {
                     const double width = 60.0 + 40.0 * f;
                     const double r = std::exp(-std::numbers::pi * width / speech_rate);

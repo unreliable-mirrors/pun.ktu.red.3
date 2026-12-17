@@ -67,6 +67,155 @@ std::vector<double> track(const std::vector<double>& x, int fs, const AnalysisOp
     return f0;
 }
 
+// Issue #432 (ADR 0454): vowels said without voice. Japanese devoices i and u
+// between voiceless consonants (shi, su, tsu, hi, ku), and a voice may breathe
+// out the end of a vowel: there most of a frame's power is aperiodic, a hiss
+// above the vowel's formants, and WORLD would whisper the note. Such a frame
+// of a vowel (more than breathy_share of its power aperiodic, as D4C has it;
+// all of it where D4C called the frame unvoiced) is sung voiced: it takes the
+// aperiodicity of a voiced frame, so that it is no breathier than the voice's
+// voiced vowels, and where its own envelope is thin (its power below low_hz
+// more than thin_db under the voiced vowels' middle), that frame's envelope
+// too. The voiced frame: the nearest of the vowel's own voiced frames; in a
+// whispered vowel (none of its voiced frames full, not thin), the nearest
+// full one of the vowels on either side, which its thin frames all take (such
+// a vowel keeps nothing of its colour to go by). Otherwise voiced frames are
+// left as they are.
+constexpr double breathy_share = 0.15;
+constexpr double low_hz = 1500.0;
+constexpr double thin_db = 10.0;
+constexpr double steady_db = 6.0;
+
+using Spans = std::vector<std::pair<std::int64_t, std::int64_t>>;
+
+// Before the aperiodicity is filled: 1 for the vowels' frames to sing voiced.
+std::vector<std::uint8_t> devoiced_frames(const Spans& spans, const std::vector<double*>& sp,
+                                          const std::vector<double*>& ap, int bins)
+{
+    std::vector<std::uint8_t> out(sp.size(), 0);
+    const auto nb = static_cast<std::size_t>(bins);
+    for (const auto& [lo, hi] : spans) {
+        for (std::int64_t f = lo; f < hi; ++f) {
+            const auto row = static_cast<std::size_t>(f);
+            double all = 0.0;
+            double aperiodic = 0.0;
+            for (std::size_t k = 0; k < nb; ++k) {
+                all += sp[row][k];
+                aperiodic += sp[row][k] * ap[row][k] * ap[row][k];
+            }
+            out[row] = ap[row][0] > 0.999 || aperiodic > breathy_share * all ? 1 : 0;
+        }
+    }
+    return out;
+}
+
+void voice_devoiced(const Spans& spans, const std::vector<std::uint8_t>& devoiced, std::vector<double*>& sp,
+                    std::vector<double*>& ap, int bins, double sample_rate)
+{
+    if (std::ranges::find(devoiced, std::uint8_t{1}) == devoiced.end()) {
+        return;
+    }
+    const auto nb = static_cast<std::size_t>(bins);
+    const double hz_per_bin = sample_rate / (2.0 * static_cast<double>(bins - 1));
+    const auto low = std::min(nb, static_cast<std::size_t>(std::lround(low_hz / hz_per_bin)));
+    const auto level = [&](std::int64_t f, std::size_t to) {
+        double e = 0.0;
+        for (std::size_t k = 0; k < to; ++k) {
+            e += sp[static_cast<std::size_t>(f)][k];
+        }
+        return 10.0 * std::log10(std::max(e, 1e-30));
+    };
+    // The voiced vowels' middle level below low_hz, over each one's voiced
+    // frames within steady_db of its loudest.
+    std::vector<std::vector<std::int64_t>> steady(spans.size());
+    std::vector<double> lows;
+    for (std::size_t s = 0; s < spans.size(); ++s) {
+        const auto [lo, hi] = spans[s];
+        double loudest = -1e9;
+        for (std::int64_t f = lo; f < hi; ++f) {
+            if (devoiced[static_cast<std::size_t>(f)] == 0) {
+                loudest = std::max(loudest, level(f, nb));
+            }
+        }
+        for (std::int64_t f = lo; f < hi; ++f) {
+            if (devoiced[static_cast<std::size_t>(f)] == 0 && level(f, nb) >= loudest - steady_db) {
+                steady[s].push_back(f);
+                lows.push_back(level(f, low));
+            }
+        }
+    }
+    if (lows.empty()) {
+        return; // nothing voiced to sing it after
+    }
+    std::ranges::sort(lows);
+    const double voiced_low = lows[lows.size() / 2];
+    const auto thin = [&](std::int64_t f) { return level(f, low) < voiced_low - thin_db; };
+    // A vowel is whispered when none of its voiced frames is full.
+    std::vector<std::uint8_t> whispered(spans.size(), 1);
+    for (std::size_t s = 0; s < spans.size(); ++s) {
+        for (std::int64_t f = spans[s].first; f < spans[s].second && whispered[s] != 0; ++f) {
+            whispered[s] = devoiced[static_cast<std::size_t>(f)] == 0 && !thin(f) ? 0 : 1;
+        }
+    }
+
+    std::vector<double> envelope(nb);
+    std::vector<double> aperiodicity(nb);
+    const auto give = [&](std::size_t row, const double* from_sp, const double* from_ap, bool whole) {
+        for (std::size_t k = 0; k < nb; ++k) {
+            if (whole) {
+                sp[row][k] = from_sp[k];
+            }
+            ap[row][k] = whole ? from_ap[k] : std::min(ap[row][k], from_ap[k]);
+        }
+    };
+    for (std::size_t s = 0; s < spans.size(); ++s) {
+        const auto [lo, hi] = spans[s];
+        if (whispered[s] != 0) {
+            // The nearest full voiced frame of the vowels before and after it.
+            std::int64_t g = -1;
+            for (std::size_t b = s; b-- > 0;) {
+                if (whispered[b] == 0) {
+                    g = steady[b].back();
+                    break;
+                }
+            }
+            for (std::size_t a = s + 1; a < spans.size(); ++a) {
+                if (whispered[a] == 0) {
+                    if (g < 0 || steady[a].front() - hi < lo - g) {
+                        g = steady[a].front();
+                    }
+                    break;
+                }
+            }
+            if (g < 0) {
+                continue;
+            }
+            const auto from = static_cast<std::size_t>(g);
+            std::copy_n(sp[from], nb, envelope.data());
+            std::copy_n(ap[from], nb, aperiodicity.data());
+            for (std::int64_t f = lo; f < hi; ++f) {
+                if (devoiced[static_cast<std::size_t>(f)] != 0 || thin(f)) {
+                    give(static_cast<std::size_t>(f), envelope.data(), aperiodicity.data(), thin(f));
+                }
+            }
+            continue;
+        }
+        for (std::int64_t f = lo; f < hi; ++f) {
+            if (devoiced[static_cast<std::size_t>(f)] == 0) {
+                continue;
+            }
+            // The nearest of its own voiced frames.
+            std::int64_t g = -1;
+            for (std::int64_t h = lo; h < hi; ++h) {
+                if (devoiced[static_cast<std::size_t>(h)] == 0 && (g < 0 || std::abs(h - f) < std::abs(g - f))) {
+                    g = h;
+                }
+            }
+            give(static_cast<std::size_t>(f), sp[static_cast<std::size_t>(g)], ap[static_cast<std::size_t>(g)], thin(f));
+        }
+    }
+}
+
 } // namespace
 
 std::vector<double> track_pitch(const float* audio, std::size_t frames, double sample_rate,
@@ -163,6 +312,7 @@ Analysis analyse(const float* audio, std::size_t frames, double sample_rate, con
     // fades): inside the vowels, such a frame takes the aperiodicity of the
     // nearest frame it called voiced.
     const auto aperiodic = [&](std::int64_t f) { return ap.rows[static_cast<std::size_t>(f)][0] > 0.999; };
+    const std::vector<std::uint8_t> devoiced = devoiced_frames(spans, sp.rows, ap.rows, bins); // issue #432
     for (const auto& [lo, hi] : spans) {
         for (std::int64_t f = lo; f < hi; ++f) {
             if (!aperiodic(f)) {
@@ -181,6 +331,7 @@ Analysis analyse(const float* audio, std::size_t frames, double sample_rate, con
             }
         }
     }
+    voice_devoiced(spans, devoiced, sp.rows, ap.rows, bins, sample_rate);
 
     a.f0 = std::move(f0);
     const auto to_float = [](double v) { return static_cast<float>(v); };
