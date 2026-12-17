@@ -111,6 +111,9 @@ struct PitchLine {
 [[nodiscard]] Rect layout_pitch_line(const Rect& syllables, int used_bottom) noexcept;
 // The consonant box's start and end, seconds from the note on.
 [[nodiscard]] std::pair<double, double> pitch_line_consonant(const PitchLine& line) noexcept;
+// Whether the line shows EARLY's consonant box: not in ROBOT, where EARLY
+// does nothing (issue #430, ADR 0434; the line is dimmed there).
+[[nodiscard]] constexpr bool pitch_line_has_consonant(const PitchLine& line) noexcept { return !line.flat; }
 
 // ---------------------------------------------------------------------------
 // Publishing after a pause

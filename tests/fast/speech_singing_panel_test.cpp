@@ -404,6 +404,10 @@ TEST_CASE("speech singing panel: the pitch line from the settings", "[speech]")
     p = pitch_line_of(c, SpeechMode::robot);
     CHECK(p.flat);
     CHECK(std::all_of(p.cents.begin(), p.cents.end(), [](float v) { return v == 0.0f; }));
+    // Issue #430: no consonant box in ROBOT (EARLY does nothing there).
+    CHECK_FALSE(pitch_line_has_consonant(p));
+    CHECK(pitch_line_has_consonant(pitch_line_of(c, SpeechMode::tune)));
+    CHECK(pitch_line_has_consonant(pitch_line_of(c, SpeechMode::world)));
 }
 
 TEST_CASE("speech singing panel: the pitch line under the syllables, where there is room", "[speech][layout]")
