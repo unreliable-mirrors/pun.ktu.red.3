@@ -210,9 +210,9 @@ TEST_CASE("voice pack: each voice's pitch round trips in pack.json; none, or one
     CHECK(r.pack->voices[1].pitch == 0.0);
 
     const auto pitch_of = [](const std::string& value) {
-        std::string json = VoicePack::to_json(info_of({"a"}));
-        json.insert(json.find("\"model\""), "\"pitch\": " + value + ", ");
-        const auto read = VoicePack::from_json(json);
+        std::string broken = VoicePack::to_json(info_of({"a"}));
+        broken.insert(broken.find("\"model\""), "\"pitch\": " + value + ", ");
+        const auto read = VoicePack::from_json(broken);
         REQUIRE(read); // a bad pitch is no broken pack
         return read.pack->voices[0].pitch;
     };
