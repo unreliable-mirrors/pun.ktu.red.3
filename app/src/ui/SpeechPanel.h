@@ -189,6 +189,8 @@ public:
     void next_voice(engine::SoundSlot slot);
     void toggle_languages(engine::SoundSlot slot);
     void undo(engine::SoundSlot slot);
+    // Issue #436: the sound went (REMOVE B): nothing to UNDO back to.
+    void forget_before(std::size_t track, engine::SoundSlot slot) noexcept { before_.drop(track, slot); }
 
     [[nodiscard]] SpeechPanel& panel(engine::SoundSlot slot) noexcept { return panels_[slot == engine::SoundSlot::b ? 1 : 0]; }
     [[nodiscard]] PickListView& list() noexcept { return list_; }

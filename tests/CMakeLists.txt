@@ -80,6 +80,7 @@ endfunction()
 
 pun_add_test_suite(tests_fast fast
     fast/ab_test.cpp
+    fast/remove_b_test.cpp # issue #436: REMOVE B
     fast/amp_envelope_test.cpp
     fast/arp_mod_test.cpp
     fast/arp_test.cpp
@@ -515,6 +516,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/set_session_test.cpp
         fast/set_session_ui_test.cpp
         fast/settings_cue_ui_test.cpp
+        fast/remove_b_shape_test.cpp # issue #436: REMOVE B in SHAPE
         fast/shape_controls_test.cpp
         fast/shape_panels_test.cpp
         fast/shape_panels_ui_test.cpp

@@ -198,7 +198,7 @@ constexpr Word parts[] = {
     {"pickup", "PICKUP"}, {"ping", "PING"}, {"pitch", "PITCH"}, {"play", "PLAY"},
     {"previous", "PREVIOUS"},
     {"put", "PUT"}, {"random", "RANDOM"}, {"rate", "RATE"}, {"ratio", "RATIO"}, {"recent", "RECENT"},
-    {"redo", "REDO"}, {"release", "RELEASE"}, {"render", "RENDER"}, {"resume", "RESUME"},
+    {"redo", "REDO"}, {"release", "RELEASE"}, {"remove", "REMOVE"}, {"render", "RENDER"}, {"resume", "RESUME"},
     {"retrigger", "RETRIGGER"}, {"return", "RETURN"}, {"reverb", "REVERB"}, {"right", "RIGHT"},
     {"root", "ROOT"}, {"route", "ROUTE"}, {"rows", "ROWS"}, {"save", "SAVE"}, {"scene", "SCENE"}, {"scroll", "SCROLL"}, {"seed", "SEED"},
     {"select", "SELECT"}, {"selected", "SELECTED"}, {"send", "SEND"}, {"set", "SET"},

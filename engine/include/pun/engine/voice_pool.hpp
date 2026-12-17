@@ -661,6 +661,10 @@ public:
     // Audio thread (issue #92, a cleared track): release_all for zone `z`
     // only (< zone_count(); others: nothing).
     void release_zone(std::size_t z, std::int64_t now, std::uint32_t max_release_frames = UINT32_MAX) noexcept;
+    // Audio thread (REMOVE B, issue #436, ADR 0458): zone `z`'s sound B was
+    // taken away. Every sounding layer B of the zone fades out over
+    // declick_frames() (the steal fade, as CHOKE's); its layers A play on.
+    void fade_b(std::size_t z) noexcept;
     // Audio thread (PANIC HOLD, issue #53): every voice, fading or not, and
     // every filter tail stop at once, as after reset(), keeping the keys'
     // tapes. A hard cut: the engine calls it only while the tracks are

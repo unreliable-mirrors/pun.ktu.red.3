@@ -351,6 +351,9 @@ public:
 
     void arm(); // the gallery draws the armed state
     void reset();
+    // Issue #436: armed, deletes as a tap on the check does (a learned
+    // press's second step); else nothing.
+    void confirm();
     [[nodiscard]] ui::TwoStepDelete::State state() const noexcept { return model_.state(); }
     void paint(juce::Graphics& g) override;
     // Issue #329: a word beside the bin ("REMOVE"); the whole button is then

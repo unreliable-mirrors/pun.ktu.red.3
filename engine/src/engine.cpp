@@ -1674,11 +1674,18 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     // ever published for has no snapshot and is skipped.
     for (const auto& p : instruments_) {
         Instrument& in = *p;
+        const ProjectSnapshot* before = in.snapshot; // held until no voice plays from it: still there
         in.snapshot = acquire_snapshot(in);
         in.pitches[0] = acquire_pitch_set(in, 0);
         in.pitches[1] = acquire_pitch_set(in, 1);
         if (in.snapshot != nullptr) {
             const SamplerZone& zone = in.snapshot->zone;
+            // REMOVE B (issue #436, ADR 0458): B taken away, its sounding
+            // notes fade out (the steal fade); A's play on, at full level.
+            if (before != nullptr && before != in.snapshot && has_sound(before->zone, SoundSlot::b) &&
+                !has_sound(zone, SoundSlot::b)) {
+                pool_.fade_b(in.track);
+            }
             pool_.set_direction(in.track, zone.direction); // a change turns sounding notes around (issue #16)
             pool_.set_loop(in.track, zone);                // a moved loop moves under sounding notes (issue #22)
             pool_.set_balance(in.track, zone);             // the voices glide to a moved A/B balance (issue #17)

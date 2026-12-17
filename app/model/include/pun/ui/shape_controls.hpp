@@ -213,6 +213,10 @@ enum class ShapeCtl : std::uint8_t {
     speech_bright, // tile: 0-100 %
     speech_breath, // tile: 0-100 %
     speech_early,  // tile: 0-100 % (issue #416); "CLIPS ONLY" under its value
+    // Issue #436 (ADR 0458): REMOVE B, the two-step delete with its word
+    // (the app's DeleteButton), after OSC B; laid out and shown only while
+    // the track has a B (ShapeSoundView::b). Confirmed: without_b.
+    remove_b,
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -356,6 +360,8 @@ struct ShapeSoundView {
     bool stereo = false;
     // Issue #353: SPEECH (the oscillator wins over it, it wins over a keymap).
     bool speech = false;
+    // Issue #436 (ADR 0458): the track has a B (REMOVE B laid out and shown).
+    bool b = false;
     friend bool operator==(const ShapeSoundView&, const ShapeSoundView&) = default;
 };
 // The view of `zone` with the controls on `target` (B only when it has one).
@@ -386,6 +392,11 @@ struct ShapeSoundView {
 // zone stays. A SPEECH sound stays as it is. Issue #418: its controls the
 // default voice's kind's (speech_kind_controls).
 [[nodiscard]] engine::SamplerZone with_speech(const engine::SamplerZone& zone, engine::SoundSlot slot);
+// Issue #436 (ADR 0458): the zone without its B: B's own settings (its
+// sample, source, S/E, loop, slices, oscillator, keymap, SPEECH and its
+// controls) gone; the shared ones (envelopes, filter, FM, tape, A/B's
+// balance and B offset) kept, so a new B starts from them.
+[[nodiscard]] engine::SamplerZone without_b(const engine::SamplerZone& zone);
 
 // Issue #418 (ADR 0433 decision 8): a SPEECH voice's kind, and the movement
 // settings each kind starts with. CLASSIC as sing-lab's D (CORRECT 40 ms,
@@ -548,6 +559,7 @@ struct TapeLeft {
 // Layout
 
 namespace shape_ctl {
+inline constexpr int remove_b_w = 108;        // REMOVE B (issue #436): the bin and its word; armed, halves of 54
 inline constexpr int label_h = 18;            // the label line (0102)
 inline constexpr int row_h = label_h + 44;    // a row of 44 px targets
 inline constexpr int row_gap = 6;
@@ -562,8 +574,9 @@ inline constexpr int page_w = 56;             // the page button
 {
     return rows <= 0 ? 0 : shape_ctl::top + rows * shape_ctl::row_h + (rows - 1) * shape_ctl::row_gap;
 }
-// The rows every section needs at `width`, on one page.
-[[nodiscard]] int shape_control_rows(int width) noexcept;
+// The rows every section needs at `width`, on one page; `b`: with REMOVE B
+// (the track has a B, issue #436).
+[[nodiscard]] int shape_control_rows(int width, bool b = false) noexcept;
 
 // Issue #421 (ADR 0434): the SPEECH groups' heads, a column before each
 // group's controls in the second row: its name on two lines over a bar.

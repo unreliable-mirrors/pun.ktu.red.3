@@ -415,6 +415,22 @@ void VoicePool::choke(std::size_t zi, std::uint8_t layer) noexcept
     }
 }
 
+void VoicePool::fade_b(std::size_t zi) noexcept
+{
+    for (std::size_t i = 0; i < voices_; ++i) {
+        Voice& v = b_array_[i];
+        if (v.zone == zi && !v.envelope.idle()) {
+            v.envelope.fade(declick_frames_); // as a stolen voice ends; the slot ends with its last layer
+            if (v.envelope.idle()) {
+                free_slot(v);
+                if (slot_idle(i)) {
+                    --active_;
+                }
+            }
+        }
+    }
+}
+
 KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_play_uncached, const void* owner,
                              const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note, float velocity,
                              std::int64_t now, const SpeechNote& words) noexcept

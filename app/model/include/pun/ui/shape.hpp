@@ -607,6 +607,8 @@ struct ShapeDemo {
     // WORLD; "speechvoices", "speech" with A's VOICE list open.
     bool world = false;
     bool speech_voices = false;
+    // Issue #436: "removeb", "ab" with REMOVE B armed (cancel and confirm).
+    bool remove_b = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);

@@ -303,7 +303,7 @@ ShapeLayout layout_shape(int w, int h, bool has_b)
     // rows of 44 px targets while the waves keep their minimum, at least one.
     const int avail = h - header_h - readout_h - n * 2 * tab - bottom_pad;
     const int keep = n * (has_b ? min_wave_h_ab : min_wave_h);
-    int rows = shape_control_rows(iw);
+    int rows = shape_control_rows(iw, has_b); // issue #436: REMOVE B with a B
     while (rows > 1 && keep + shape_controls_height(rows) > avail) {
         --rows;
     }
@@ -1342,9 +1342,10 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
     if (name == "a") {
         return d;
     }
-    if (name == "ab") {
+    if (name == "ab" || name == "removeb") {
         d.b = true;
         d.playheads = true;
+        d.remove_b = name == "removeb"; // issue #436: REMOVE B armed
         return d;
     }
     if (name == "loop") {

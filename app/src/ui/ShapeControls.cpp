@@ -137,6 +137,17 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
             break;
         }
         case CtlKind::tap: {
+            if (c == ShapeCtl::remove_b) {
+                // Issue #436 (ADR 0458): the two-step delete with its word,
+                // framed whole (wide at rest; armed, cancel and confirm).
+                auto bin = std::make_unique<DeleteButton>();
+                bin->set_word("REMOVE B");
+                bin->setWantsKeyboardFocus(false);
+                bin->setMouseClickGrabsKeyboardFocus(false);
+                bin->on_delete = [this] { remove_b(); };
+                control = std::move(bin);
+                break;
+            }
             auto tap = std::make_unique<TapButton>("");
             tap->on_tap = [this, c] { tapped(c); };
             control = std::move(tap);
@@ -338,6 +349,29 @@ void ShapeControls::make_osc(engine::SoundSlot slot)
         target_ = engine::SoundSlot::b; // the controls show the new B
     }
     edit(z);
+}
+
+// ---------------------------------------------------------------------------
+// REMOVE B (issue #436, ADR 0458)
+
+DeleteButton* ShapeControls::remove_b_button() const noexcept
+{
+    return static_cast<DeleteButton*>(controls_[idx(ShapeCtl::remove_b)].get());
+}
+
+void ShapeControls::remove_b()
+{
+    if (!has_zone_ || !states_[idx(ShapeCtl::remove_b)].reason.empty()) {
+        return; // no B (any more)
+    }
+    if (osc_strip_for_ == engine::SoundSlot::b) {
+        close_osc_strip();
+    }
+    target_ = engine::SoundSlot::a; // the controls edit A
+    if (on_remove_b) {
+        on_remove_b();
+    }
+    edit(ui::without_b(zone_));
 }
 
 void ShapeControls::publish_rate()
@@ -632,6 +666,7 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
     if (track != track_) {
         publish_rate(); // issue #353: it is the other track's
         close_osc_strip();
+        remove_b_button()->reset(); // issue #436: armed for the other track's B
     }
     zone_ = zone;
     has_zone_ = has_zone;
@@ -663,6 +698,13 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
     sync_sound_view();
     states_ = ui::shape_ctl_states(zone, model_.shape().keys, context(), heads);
     apply(false);
+    // Issue #436: REMOVE B armed only while there is a B; the demo's armed.
+    if (auto* bin = remove_b_button(); !sound_view_.b && bin->state() != ui::TwoStepDelete::State::bin) {
+        bin->reset();
+    } else if (remove_b_next_ && has_zone_ && sound_view_.b && bin->isShowing()) {
+        remove_b_next_ = false;
+        bin->arm();
+    }
     // Issue #174: the strip follows the region (a moved marker, the time,
     // the metre), keeping its count; it closes when there is none.
     if (tempo_wanted_ && has_zone_ && !tempo_) {
@@ -750,6 +792,9 @@ void ShapeControls::apply(bool force)
         }
         case CtlKind::on: static_cast<OnSquare*>(control)->set_on(s.on); break;
         case CtlKind::tap: {
+            if (c == ShapeCtl::remove_b) {
+                break; // a DeleteButton: its word is its own
+            }
             auto* tap = static_cast<TapButton*>(control);
             tap->set_text(str(s.text));
             tap->set_selected(s.active);
@@ -923,6 +968,15 @@ void ShapeControls::tapped(ShapeCtl ctl)
     case ShapeCtl::sounds: // issue #182: the factory sounds picker
         if (on_sounds) {
             on_sounds();
+        }
+        return;
+    case ShapeCtl::remove_b: // issue #436: a learned press arms it; armed, confirms
+        if (auto* bin = remove_b_button(); bin != nullptr && bin->isShowing()) {
+            if (bin->state() == ui::TwoStepDelete::State::armed) {
+                bin->confirm();
+            } else {
+                bin->arm();
+            }
         }
         return;
     case ShapeCtl::save_sound: // issue #194: SAVE SOUND (crossed out without a sound: unavailable)

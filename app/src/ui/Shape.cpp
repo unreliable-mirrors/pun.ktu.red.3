@@ -115,6 +115,7 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
     };
     addChildComponent(edit_keymap_);
     controls_->on_speech = [this](engine::SoundSlot slot) { make_speech(slot, true); }; // issue #353
+    controls_->on_remove_b = [this] { speech_.forget_before(track_, engine::SoundSlot::b); }; // issue #436
     addAndMakeVisible(speech_);
 }
 

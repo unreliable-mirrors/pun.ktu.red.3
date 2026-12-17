@@ -105,6 +105,13 @@ public:
     [[nodiscard]] TapButton& osc_strip_cancel() noexcept { return osc_strip_cancel_; }
     // SPEECH chosen there (a tap): SHAPE makes the sound and opens its TEXT.
     std::function<void(engine::SoundSlot slot)> on_speech;
+    // Issue #436 (ADR 0458): REMOVE B, the two-step delete (a learned press
+    // arms it, a second confirms). Confirmed, the zone goes to `on_edit`
+    // without B (ui::without_b) and the controls edit A; `on_remove_b` is
+    // told first (SHAPE forgets what SPEECH kept for B's UNDO).
+    std::function<void()> on_remove_b;
+    [[nodiscard]] DeleteButton* remove_b_button() const noexcept;
+    void arm_remove_b_when_ready() noexcept { remove_b_next_ = true; } // debug: "removeb"
     [[nodiscard]] const ui::ShapeControlsLayout& controls_layout() const noexcept { return layout_; }
     [[nodiscard]] const ui::ShapeCtlStates& states() const noexcept { return states_; }
     [[nodiscard]] Control* control(ui::ShapeCtl ctl) const noexcept;
@@ -240,6 +247,8 @@ private:
     // pause (a new one needs the words made again).
     void make_osc(engine::SoundSlot slot);
     void publish_rate();
+    void remove_b();          // issue #436: confirmed
+    bool remove_b_next_ = false;
     std::optional<engine::SoundSlot> osc_strip_for_;
     ui::OscStripLayout osc_strip_layout_;
     bool osc_strip_next_ = false;

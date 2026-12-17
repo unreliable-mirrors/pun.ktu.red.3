@@ -176,6 +176,10 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::speech_bright, CtlKind::tile, CtlSection::speech_colour, 52, "Bright", "speech_bright"},
     {ShapeCtl::speech_breath, CtlKind::tile, CtlSection::speech_colour, 52, "Breath", "speech_breath"},
     {ShapeCtl::speech_early, CtlKind::tile, CtlSection::speech_colour, 52, "Early", "speech_early"},
+    // Issue #436 (ADR 0458): REMOVE B, after OSC B, only with a B: the bin
+    // and its word framed whole, wide (armed, cancel and confirm each wider
+    // than tall).
+    {ShapeCtl::remove_b, CtlKind::tap, CtlSection::ab, shape_ctl::remove_b_w, "", "remove_b"},
 }};
 
 // Issue #421 (ADR 0434): SPEECH's first row, left to right, with each
@@ -431,7 +435,7 @@ ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot targe
     const bool sample = !osc && !keymap && !speech;
     const bool warp = sample && sound_warpable(zone, t); // issue #191
     return {osc,  t,    sample && slices.slicing(), slice_mode, sample && shape.mode == engine::TimeMode::bars,
-            warp, warp && warp_edit, keymap, sample && stereo_sample(zone, t), speech};
+            warp, warp && warp_edit, keymap, sample && stereo_sample(zone, t), speech, has_b(zone)};
 }
 
 bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
@@ -456,6 +460,7 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::speech_bright:
     case ShapeCtl::speech_breath:
     case ShapeCtl::speech_early: return sound.speech;
+    case ShapeCtl::remove_b: return sound.b; // issue #436: only with a B
     case ShapeCtl::a_oct:
     case ShapeCtl::a_cents:
         if (sound.speech) {
@@ -620,6 +625,13 @@ engine::SamplerZone with_speech(const engine::SamplerZone& zone, SoundSlot slot)
     s.speech = engine::SpeechSound::make(std::move(settings));
     engine::set_sound(z, slot, s);
     (slot == SoundSlot::a ? z.shape_readout : z.b.shape_readout) = engine::ShapeReadout{};
+    return z;
+}
+
+engine::SamplerZone without_b(const engine::SamplerZone& zone)
+{
+    engine::SamplerZone z = zone;
+    z.b = engine::SamplerSound{}; // every field B has of its own; the zone's stay
     return z;
 }
 
@@ -1493,6 +1505,11 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     if (!has_a(zone)) {
         set(ShapeCtl::osc_into_b).reason = "NO SOUND";
     }
+    // Issue #436 (ADR 0458): REMOVE B, the bin's word; shown only with a B.
+    set(ShapeCtl::remove_b).text = "REMOVE B";
+    if (!b) {
+        set(ShapeCtl::remove_b).reason = "NO B";
+    }
     const auto& osc = osc_of(zone, target);
     set(ShapeCtl::osc_wave).index = osc_wave_index(osc.wave);
     set(ShapeCtl::osc_free).on = osc.free;
@@ -2018,7 +2035,8 @@ struct Section {
     int width = 0;
 };
 
-std::array<Section, static_cast<std::size_t>(CtlSection::count)> sections() noexcept
+// `b`: the track has a B, so REMOVE B has its place in A/B (issue #436).
+std::array<Section, static_cast<std::size_t>(CtlSection::count)> sections(bool b) noexcept
 {
     std::array<Section, static_cast<std::size_t>(CtlSection::count)> out{};
     for (std::size_t i = 0; i < out.size(); ++i) {
@@ -2028,6 +2046,9 @@ std::array<Section, static_cast<std::size_t>(CtlSection::count)> sections() noex
         if (shape_ctl_place_of(s.id)) {
             continue; // a filter tile: in its amp twin's place (issue #152)
         }
+        if (s.id == ShapeCtl::remove_b && !b) {
+            continue;
+        }
         auto& sec = out[static_cast<std::size_t>(s.section)];
         sec.width += (sec.width > 0 ? shape_ctl::item_gap : 0) + s.width;
     }
@@ -2036,12 +2057,12 @@ std::array<Section, static_cast<std::size_t>(CtlSection::count)> sections() noex
 
 // Sections into rows of `width`: the row of each section. SPEECH's own
 // rows aren't in it (layout_speech below).
-std::array<int, static_cast<std::size_t>(CtlSection::count)> flow(int width, int& rows) noexcept
+std::array<int, static_cast<std::size_t>(CtlSection::count)> flow(int width, int& rows, bool b) noexcept
 {
     std::array<int, static_cast<std::size_t>(CtlSection::count)> row_of{};
     int x = 0;
     int row = 0;
-    for (const auto& s : sections()) {
+    for (const auto& s : sections(b)) {
         if (is_speech_section(s.id)) {
             continue;
         }
@@ -2092,7 +2113,7 @@ struct SpeechBlock {
     int x = 0;
 };
 
-std::vector<SpeechBlock> speech_blocks()
+std::vector<SpeechBlock> speech_blocks(bool has_b_sound)
 {
     using namespace shape_ctl;
     std::vector<SpeechBlock> out;
@@ -2118,7 +2139,7 @@ std::vector<SpeechBlock> speech_blocks()
     }
     // The rest of SHAPE that SPEECH has (TIME, ROOT, the loop, TEMPO,
     // CHANNELS and WARP have nothing for it).
-    const auto all = sections();
+    const auto all = sections(has_b_sound);
     for (const auto s : {CtlSection::env, CtlSection::new_a, CtlSection::tape, CtlSection::filter, CtlSection::fm,
                          CtlSection::ab}) {
         SpeechBlock b;
@@ -2170,11 +2191,11 @@ ShapeControlsLayout layout_speech(const Rect& area, int page, EnvView env, Shape
     using namespace shape_ctl;
     ShapeControlsLayout l;
     const int fit = std::max(1, (area.h - top + row_gap) / (row_h + row_gap));
-    auto blocks = speech_blocks();
+    auto blocks = speech_blocks(sound.b);
     int rows = flow_speech(blocks, area.w);
     if (rows > fit) {
         // Pages: a page button at the right, the blocks flowed in the rest.
-        blocks = speech_blocks();
+        blocks = speech_blocks(sound.b);
         rows = flow_speech(blocks, area.w - page_w - item_gap);
         l.pages = (rows + fit - 1) / fit;
     }
@@ -2215,7 +2236,8 @@ ShapeControlsLayout layout_speech(const Rect& area, int page, EnvView env, Shape
         } else {
             bool started = false;
             for (const auto& spec : specs) {
-                if (spec.section != b.section || shape_ctl_place_of(spec.id)) {
+                if (spec.section != b.section || shape_ctl_place_of(spec.id) ||
+                    (spec.id == ShapeCtl::remove_b && !sound.b)) {
                     continue;
                 }
                 x += started ? item_gap : 0;
@@ -2264,10 +2286,10 @@ std::span<const ShapeCtl> speech_head_controls(SpeechHead head) noexcept
     return speech_group_ctls(head);
 }
 
-int shape_control_rows(int width) noexcept
+int shape_control_rows(int width, bool b) noexcept
 {
     int rows = 1;
-    (void)flow(width, rows);
+    (void)flow(width, rows, b);
     return rows;
 }
 
@@ -2283,12 +2305,12 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
     }
     const int fit = std::max(1, (area.h - top + row_gap) / (row_h + row_gap));
     int rows = 1;
-    auto row_of = flow(area.w, rows);
+    auto row_of = flow(area.w, rows, sound.b);
     int width = area.w;
     if (rows > fit) {
         // Pages: a page button at the right, the sections flowed in the rest.
         width = area.w - page_w - item_gap;
-        row_of = flow(width, rows);
+        row_of = flow(width, rows, sound.b);
         l.pages = (rows + fit - 1) / fit;
     }
     l.page = std::clamp(page, 0, l.pages - 1);
@@ -2298,7 +2320,7 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
     std::array<int, static_cast<std::size_t>(CtlSection::count)> x_of{};
     std::array<bool, static_cast<std::size_t>(CtlSection::count)> started{};
     std::vector<int> row_x(static_cast<std::size_t>(rows), 0);
-    for (const auto& s : sections()) {
+    for (const auto& s : sections(sound.b)) {
         if (is_speech_section(s.id)) {
             continue;
         }
@@ -2310,7 +2332,8 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
     for (const auto& spec : specs) {
         const auto sec = static_cast<std::size_t>(spec.section);
         const int row = row_of[sec] - first;
-        if (row < 0 || row >= fit || shape_ctl_place_of(spec.id) || is_speech_section(spec.section)) {
+        if (row < 0 || row >= fit || shape_ctl_place_of(spec.id) || is_speech_section(spec.section) ||
+            (spec.id == ShapeCtl::remove_b && !sound.b)) {
             continue;
         }
         const int x = x_of[sec] + (started[sec] ? item_gap : 0);

@@ -187,7 +187,10 @@
 // SoundSlot::b) keeps the take into B the same way STOP keeps it into A,
 // leaving the other sound as it is; a RECENT SOUNDS load goes into B by
 // publishing it as SamplerZone::b's source (expect_reloaded_take matches
-// either sound).
+// either sound). REMOVE B (issue #436, ADR 0458) publishes the zone with B
+// empty: the block that first plays it fades B's sounding notes out (the
+// steal fade, VoicePool::fade_b) while A's play on, and B's memory goes with
+// the held snapshot, off the audio thread.
 //
 // Instruments (issue #29, ADR 0058): each track has its own instrument, so
 // everything above about "the zone" holds per track: its own snapshots

@@ -184,8 +184,9 @@ TEST_CASE("osc sound: SHAPE hides the sample's controls and shows the oscillator
     CHECK(pun::ui::shape_sound_view(osc_a, SoundSlot::b) == ShapeSoundView{true, SoundSlot::a}); // no B
     CHECK(pun::ui::shape_sound_view(sample_zone(), SoundSlot::a) == ShapeSoundView{false, SoundSlot::a});
     const auto mixed = pun::ui::with_osc(sample_zone(), SoundSlot::b);
-    CHECK(pun::ui::shape_sound_view(mixed, SoundSlot::b) == ShapeSoundView{true, SoundSlot::b});
-    CHECK(pun::ui::shape_sound_view(mixed, SoundSlot::a) == ShapeSoundView{false, SoundSlot::a});
+    const auto with_b = [](ShapeSoundView v) { v.b = true; return v; }; // issue #436: the track has a B
+    CHECK(pun::ui::shape_sound_view(mixed, SoundSlot::b) == with_b(ShapeSoundView{true, SoundSlot::b}));
+    CHECK(pun::ui::shape_sound_view(mixed, SoundSlot::a) == with_b(ShapeSoundView{false, SoundSlot::a}));
 
     const std::vector<std::pair<ShapeCtl, ShapeCtl>> places{
         {ShapeCtl::osc_wave, ShapeCtl::time_mode},   {ShapeCtl::a_oct, ShapeCtl::time_value},

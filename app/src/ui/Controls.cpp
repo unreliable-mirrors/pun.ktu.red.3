@@ -1029,7 +1029,14 @@ void DeleteButton::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Relea
         if (on_disarm) {
             on_disarm();
         }
-    } else if (model_.tap_confirm(now_ms())) {
+    } else {
+        confirm();
+    }
+}
+
+void DeleteButton::confirm()
+{
+    if (model_.tap_confirm(now_ms())) {
         timeout_->stopTimer();
         if (on_delete) {
             on_delete();
