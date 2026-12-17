@@ -491,6 +491,163 @@ JapaneseIds japanese_ids(const VoiceConfig& config, const japanese::Sentence& se
     return out;
 }
 
+namespace {
+
+// A vowel phone of OpenJTalk's, devoiced ("U") or not, in lower case; 0 for
+// any other phone.
+char vowel_of(std::string_view phone) noexcept
+{
+    if (phone.size() != 1)
+        return 0;
+    const char c = phone[0] >= 'A' && phone[0] <= 'Z' ? static_cast<char>(phone[0] - 'A' + 'a') : phone[0];
+    return std::string_view("aiueo").find(c) != std::string_view::npos ? c : 0;
+}
+
+bool is_kana(char32_t c) noexcept
+{
+    return (c >= 0x3041 && c <= 0x309F) || (c >= 0x30A0 && c <= 0x30FF);
+}
+
+// The vowel a kana ends in (あ to ん: a, i, u, e, o; ー and the rest 0), by
+// its row in the hiragana block (katakana is the same, 0x60 on).
+char kana_vowel(char32_t c) noexcept
+{
+    if (c >= 0x30A1 && c <= 0x30F6)
+        c = static_cast<char32_t>(c - 0x60);
+    const auto in = [c](std::u32string_view row) { return row.find(c) != std::u32string_view::npos; };
+    if (in(U"ぁあかがさざただなはばぱまゃやらゎわ"))
+        return 'a';
+    if (in(U"ぃいきぎしじちぢにひびぴみりゐ"))
+        return 'i';
+    if (in(U"ぅうくぐすずっつづぬふぶぷむゅゆるゔ"))
+        return 'u';
+    if (in(U"ぇえけげせぜてでねへべぺめれゑ"))
+        return 'e';
+    if (in(U"ぉおこごそぞとどのほぼぽもょよろを"))
+        return 'o';
+    return 0;
+}
+
+} // namespace
+
+std::vector<std::string> mora_spellings(const std::string& written, const std::vector<std::string>& morae)
+{
+    std::vector<std::string> out(morae.size());
+    if (out.empty())
+        return out;
+    const auto points = decode_utf8(written);
+    std::size_t needed = 0;
+    for (const std::string& kana : morae)
+        if (const auto p = decode_utf8(kana))
+            needed += p->size();
+    const bool all_kana = points && points->size() == needed &&
+                          std::ranges::all_of(*points, [](const CodePoint& c) { return is_kana(c.value); });
+    if (!all_kana) {
+        out[0] = written;
+        return out;
+    }
+    std::size_t at = 0;
+    for (std::size_t m = 0; m < morae.size(); ++m) {
+        const auto p = decode_utf8(morae[m]);
+        const std::size_t n = p ? p->size() : 0;
+        if (n > 0) {
+            const std::size_t begin = (*points)[at].begin;
+            const std::size_t end = (*points)[at + n - 1].end;
+            out[m] = written.substr(begin, end - begin);
+        }
+        at += n;
+    }
+    return out;
+}
+
+std::vector<japanese::Span> japanese_syllables(const japanese::Sentence& sentence)
+{
+    std::vector<japanese::Span> out;
+    const auto& morae = sentence.morae;
+    const auto& phones = sentence.phones;
+    const auto has_phones = [&](const japanese::Mora& m) {
+        return m.phones.end > m.phones.begin && m.phones.end <= phones.size();
+    };
+    // A mora's only phone, or "" when it has none or several.
+    const auto only = [&](const japanese::Mora& m) -> std::string_view {
+        return has_phones(m) && m.phones.end == m.phones.begin + 1 ? std::string_view(phones[m.phones.begin].phone)
+                                                                   : std::string_view();
+    };
+    const auto last = [&](const japanese::Mora& m) -> std::string_view {
+        return has_phones(m) ? std::string_view(phones[m.phones.end - 1].phone) : std::string_view();
+    };
+    const auto first = [&](const japanese::Mora& m) -> std::string_view {
+        return has_phones(m) ? std::string_view(phones[m.phones.begin].phone) : std::string_view();
+    };
+    // What CLASSIC reads for each mora: a word written in kana as written, a
+    // word with kanji as OpenJTalk's reading of it (long vowels as ー), a kana
+    // a mora, in order. A mora past the end has none (a long vowel NJD took
+    // from the word after, as でしょ+う, 書こ+う: written う, said apart).
+    std::vector<std::u32string> seen(morae.size());
+    for (std::size_t w = 0; w < sentence.words.size(); ++w) {
+        const japanese::Word& word = sentence.words[w];
+        const auto written = decode_utf8(word.text);
+        const bool kana = written && !written->empty() &&
+                          std::ranges::all_of(*written, [](const CodePoint& c) { return is_kana(c.value); });
+        const auto source = kana ? written : decode_utf8(word.reading);
+        if (!source)
+            continue;
+        std::size_t at = 0;
+        for (std::size_t k = 0; k < morae.size(); ++k) {
+            if (morae[k].word != w)
+                continue;
+            const auto mora = decode_utf8(morae[k].kana);
+            const std::size_t n = mora ? mora->size() : 0;
+            if (at + n > source->size()) {
+                at = source->size();
+                continue;
+            }
+            for (std::size_t i = at; i < at + n; ++i)
+                seen[k] += (*source)[i].value;
+            at += n;
+        }
+    }
+    // Whether two morae, one after the other, are said in one go, as eSpeak
+    // reads a word: no pause between them, and in one word or in words
+    // written with nothing between them.
+    const auto together = [&](std::size_t a, std::size_t b) {
+        const japanese::Mora& x = morae[a];
+        const japanese::Mora& y = morae[b];
+        if (!has_phones(x) || !has_phones(y) || y.phones.begin != x.phones.end)
+            return false; // a pause between them
+        if (x.word == y.word || x.word >= sentence.words.size() || y.word >= sentence.words.size())
+            return true;
+        const japanese::Span u = sentence.words[x.word].bytes;
+        const japanese::Span v = sentence.words[y.word].bytes;
+        return u.empty() || v.empty() || u.end == v.begin;
+    };
+    for (std::size_t k = 0; k < morae.size(); ++k) {
+        const japanese::Mora& m = morae[k];
+        bool joins = false;
+        if (k > 0 && !out.empty() && together(k - 1, k)) {
+            const japanese::Mora& before = morae[k - 1];
+            const std::string_view phone = only(m);
+            if (phone == "cl") {
+                joins = true;
+            } else if (phone == "N") {
+                // eSpeak's ん: a consonant before these and at a word's end
+                // (part of the syllable), else a nasal vowel (a syllable).
+                const std::string_view next = k + 1 < morae.size() && together(k, k + 1) ? first(morae[k + 1]) : "";
+                joins = next.empty() || next == "N" || std::string_view("kgnmtdrc").find(next[0]) != std::string_view::npos;
+            } else if (const char vowel = vowel_of(phone); vowel != 0 && vowel == vowel_of(last(before)) && m.word == before.word) {
+                // A long vowel where CLASSIC reads one: ー, or the same vowel
+                // again (おお, ねえ), not おう or えい.
+                joins = seen[k] == U"ー" || (seen[k].size() == 1 && kana_vowel(seen[k][0]) == vowel);
+            }
+        }
+        if (joins)
+            out.back().end = k + 1;
+        else
+            out.push_back({k, k + 1});
+    }
+    return out;
+}
+
 PlusIds plus_ids(const VoiceConfig& config, const plus::Tokens& tokens)
 {
     PlusIds out;

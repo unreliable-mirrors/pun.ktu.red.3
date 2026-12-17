@@ -41,6 +41,7 @@
 #include <fstream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -848,6 +849,92 @@ TEST_CASE("speech neural: a Japanese text's ids from OpenJTalk's reading, every 
     }
     pun::speech::set_japanese_dictionary("");
 }
+
+// Issue #434, ADR 0454 (as built: 0455): a Japanese voice's syllables are
+// CLASSIC's (eSpeak NG's): っ joins the mora before; ん does where eSpeak says
+// it as a consonant (before k g n m t d r, at a word's end), not where it says
+// a nasal vowel (before p b s z h f y w or a vowel); a long vowel's second
+// half joins where CLASSIC reads it long (ー, the same vowel again, a kanji
+// word's reading), not おう or えい written in kana. As many syllables as
+// CLASSIC says, word by word and in kanji lines.
+TEST_CASE("speech neural: Japanese syllables join N, cl and long vowels, as many as CLASSIC's",
+          "[speech][neural][japanese]")
+{
+    pun::speech::set_japanese_dictionary(PUN_TEST_OPENJTALK_DIC);
+    REQUIRE(pun::speech::japanese_available());
+    struct Case {
+        const char* text;
+        std::vector<std::string> syllables; // the morae's kana joined; empty: the count alone
+    };
+    const Case cases[] = {
+        {"こんにちは", {"コン", "ニ", "チ", "ワ"}},
+        {"がっこう", {"ガッ", "コ", "ー"}}, // う written: two syllables, as CLASSIC
+        {"おねえさん", {"オ", "ネー", "サン"}},
+        {"ありがとう", {"ア", "リ", "ガ", "ト", "ー"}},
+        {"さんぽ", {"サ", "ン", "ポ"}},
+        {"ちょっと", {"チョッ", "ト"}},
+        {"ラーメン", {"ラー", "メン"}},
+        {"せんせい", {"セ", "ン", "セ", "イ"}}, // ん before s: a nasal vowel, as CLASSIC
+        {"学校", {"ガッ", "コー"}},              // OpenJTalk's reading, as CLASSIC
+        {"先生", {"セ", "ン", "セー"}},
+        {"ほん を", {"ホン", "ヲ"}}, // a word's end
+        {"ほんを", {"ホ", "ン", "ヲ"}},
+        {"ゆうえんち", {"ユウ", "エン", "チ"}},
+        {"おおきい", {"オー", "キイ"}},
+        {"にっぽん", {"ニッ", "ポン"}},
+        {"きんぎょ", {"キン", "ギョ"}},
+        {"でんわ", {"デ", "ン", "ワ"}},
+        {"書こう", {"カ", "コ", "ー"}}, // NJD's long vowel from the word after (う): said apart, as CLASSIC
+        {"東京の先生と学校で新聞を読んだ", {}},
+        {"今日は良い天気です。明日も晴れるでしょうか？", {}},
+        // ん before each kind of consonant, and long vowels written each way.
+        {"さんま", {}}, {"ほんや", {}}, {"はんい", {}}, {"ぜんぶ", {}}, {"かんじ", {}}, {"べんり", {}}, {"おんな", {}},
+        {"りんご", {}}, {"ほんとう", {}}, {"とおい", {}}, {"いいえ", {}}, {"すうがく", {}}, {"こうこう", {}},
+        {"えいが", {}}, {"ほっかいどう", {}}, {"コーヒー", {}}, {"おかあさん", {}}, {"おにいさん", {}}, {"ほん、", {}},
+        {"本屋", {}}, {"本当", {}}, {"映画", {}}, {"大きい", {}}, {"通り", {}}, {"かんぱい", {}}, {"きんようび", {}},
+        {"ふうせん", {}}, {"にほんご", {}}, {"しんぶん", {}}, {"あっ", {}}, {"きって", {}}, {"ゆうき", {}}, {"カレー", {}},
+        {"ひこうき", {}}, {"おとうさん", {}}, {"きのう", {}}, {"かう", {}}, {"ぜんぜん", {}}, {"てんちょ", {}},
+        {"かんしゃ", {}}, {"おんせん", {}}, {"ぜんはん", {}}, {"こんにゃく", {}}, {"さんみゃく", {}}, {"さんびゃく", {}},
+        {"げんつき", {}}, {"しんゆ", {}}, {"てんいん", {}}, {"しんふ", {}}, {"きんぴか", {}}, {"かんぴょ", {}},
+        {"ぶんひゃく", {}}, {"顔を", {}}, {"ほんっ", {}}, {"らーめんや", {}},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.text);
+        const auto read = jp::read(c.text);
+        REQUIRE(read.ok);
+        std::vector<std::string> kana;
+        std::size_t morae = 0;
+        for (const jp::Sentence& s : read.sentences) {
+            morae += s.morae.size();
+            const auto spans = neural::japanese_syllables(s);
+            std::size_t next = 0;
+            for (const jp::Span span : spans) {
+                CHECK(span.begin == next); // every mora, in order
+                CHECK(span.end > span.begin);
+                next = span.end;
+                std::string joined;
+                for (std::size_t k = span.begin; k < span.end; ++k)
+                    joined += s.morae[k].kana;
+                kana.push_back(joined);
+            }
+            CHECK(next == s.morae.size());
+        }
+        const pun::speech::Result classic = pun::speech::speak({c.text, "ja", 150, "classic"});
+        INFO(classic.message);
+        REQUIRE(classic.ok());
+        std::string spelled;
+        for (const auto& k : kana)
+            spelled += " " + k;
+        std::string said;
+        for (const auto& y : classic.speech.syllables)
+            said += " [" + y.phonemes + "]";
+        CAPTURE(morae, spelled, said);
+        CHECK(kana.size() == classic.speech.syllables.size());
+        if (!c.syllables.empty())
+            CHECK(kana == c.syllables);
+    }
+    pun::speech::set_japanese_dictionary("");
+}
 #endif
 
 TEST_CASE("speech neural: a Japanese voice without the dictionary is listed as needing it, and says so",
@@ -934,10 +1021,10 @@ TEST_CASE("speech neural: real Japanese voices speak, a syllable a mora, from th
         const std::string text = "今日は良い天気です。明日も晴れるでしょうか？";
         const auto read = jp::read(text);
         REQUIRE(read.ok);
-        std::size_t morae = 0;
+        std::size_t morae = 0; // as syllables: ん, っ and long vowels joined (#434)
         std::size_t words = 0;
         for (const auto& s : read.sentences) {
-            morae += s.morae.size();
+            morae += neural::japanese_syllables(s).size();
             words += s.words.size();
         }
         for (const int speed : {120, 175, 300}) {
@@ -960,13 +1047,14 @@ TEST_CASE("speech neural: real Japanese voices speak, a syllable a mora, from th
             CHECK(seconds < 7.0 * 175.0 / speed);
             CHECK(level > 0.05);
             CHECK(pun::test::peak(s.audio) <= 0.951);
-            // A syllable a mora, each word where it is written.
+            // A syllable a mora (ん, っ and long vowels joined), each word
+            // where it is written.
             CHECK(s.syllables.size() == morae);
             REQUIRE(s.words.size() == words);
             CHECK(s.words[0].text == "今日");
             CHECK(text.substr(s.words[0].begin, s.words[0].end - s.words[0].begin) == "今日");
-            CHECK(s.syllables[0].text == "今日"); // kanji: the first mora has the word
-            CHECK(s.syllables[1].text.empty());
+            CHECK(s.syllables[0].text == "今日"); // kanji: the first mora has the word; キョー one syllable
+            CHECK(s.syllables[1].text == "は");
             std::size_t before = 0;
             std::size_t loud = 0;
             std::size_t sounding = 0;
@@ -999,6 +1087,76 @@ TEST_CASE("speech neural: real Japanese voices speak, a syllable a mora, from th
                 off += std::abs(static_cast<double>(evenly[i].start) - static_cast<double>(s.syllables[i].start));
             std::printf("  marks: durations vs spread evenly, mean %.1f ms apart\n",
                         off / static_cast<double>(evenly.size()) / s.sample_rate * 1000.0);
+        }
+    }
+    pun::speech::set_japanese_dictionary("");
+    if (!any)
+        SKIP("set PUN_TEST_VOICE_JA or PUN_TEST_VOICE_PLUS to a Japanese voice's .onnx to run this");
+#endif
+}
+
+// Issue #434, ADR 0454, with the voices (skipped without them): the joined
+// syllables are CLASSIC's in number, their marks in order; the vowel is the
+// first mora's (after its consonant), a long vowel going on to its end, a
+// closing ん or っ after the vowel's end.
+TEST_CASE("speech neural: real Japanese voices join N, cl and long vowels, the vowel first", "[speech][neural][japanese]")
+{
+#if !defined(PUN_TEST_OPENJTALK_DIC)
+    SKIP("this build has no test dictionary");
+#else
+    bool any = false;
+    for (const char* variable : {"PUN_TEST_VOICE_JA", "PUN_TEST_VOICE_PLUS"}) {
+        const fs::path model = path_from_environment(variable);
+        if (model.empty() || !runtime())
+            continue;
+        any = true;
+        CAPTURE(variable);
+        REQUIRE(fs::exists(model));
+        pun::speech::set_neural_voice_folder(utf8(model.parent_path()));
+        pun::speech::set_japanese_dictionary(PUN_TEST_OPENJTALK_DIC);
+        const std::string prefix = "neural/" + utf8(model.stem());
+        std::string voice;
+        for (const auto& v : pun::speech::neural_voices())
+            if (voice.empty() && (v.id == prefix || v.id.starts_with(prefix + "/")))
+                voice = v.id;
+        REQUIRE_FALSE(voice.empty());
+        for (const char* text : {"こんにちは", "がっこう", "おねえさん", "ありがとう", "さんぽ", "ちょっと", "ラーメン",
+                                 "せんせい", "東京の先生と学校で新聞を読んだ"}) {
+            CAPTURE(text);
+            const auto classic = pun::speech::speak({text, "ja", 175, "classic"});
+            REQUIRE(classic.ok());
+            const auto r = pun::speech::speak_neural({text, "ja", 175, voice});
+            INFO(r.message);
+            REQUIRE(r.ok());
+            const pun::speech::Speech& s = r.speech;
+            std::printf("%s %s: %zu syllables (CLASSIC %zu):", voice.c_str(), text, s.syllables.size(),
+                        classic.speech.syllables.size());
+            CHECK(s.syllables.size() == classic.speech.syllables.size());
+            std::size_t before = 0;
+            for (const auto& y : s.syllables) {
+                CAPTURE(y.text, y.phonemes);
+                std::printf(" %s [%s] %.0f-%.0f-%.0f-%.0f ms;", y.text.c_str(), y.phonemes.c_str(),
+                            static_cast<double>(y.start) / s.sample_rate * 1000.0,
+                            static_cast<double>(y.vowel_start) / s.sample_rate * 1000.0,
+                            static_cast<double>(y.vowel_end) / s.sample_rate * 1000.0,
+                            static_cast<double>(y.end) / s.sample_rate * 1000.0);
+                CHECK(y.start >= before);
+                CHECK(y.start <= y.vowel_start);
+                CHECK(y.vowel_start < y.vowel_end);
+                CHECK(y.vowel_end <= y.end);
+                CHECK(y.end <= s.audio.size());
+                before = y.end;
+                const auto has = [&](const char* ipa) { return y.phonemes.find(ipa) != std::string::npos; };
+                // A closing ん (ɴ) or っ (ʔ) after a vowel: the vowel ends before it.
+                const bool vowel = y.phonemes.find_first_of("aiueo") != std::string::npos || has("\xC9\xAF"); // ɯ
+                const bool closed = (has("\xC9\xB4") || has("\xCA\x94")) && vowel;
+                if (closed)
+                    CHECK(y.vowel_end < y.end);
+                // A consonant first: the vowel after it, not on the closing consonant.
+                if (closed && std::string_view("aiueo").find(y.phonemes.front()) == std::string_view::npos)
+                    CHECK(y.vowel_start > y.start);
+            }
+            std::printf("\n");
         }
     }
     pun::speech::set_japanese_dictionary("");

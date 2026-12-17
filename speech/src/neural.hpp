@@ -61,7 +61,8 @@ void use_pack_languages(const std::filesystem::path& voices_folder);
 // the result's own from the model's durations (to measure one by the other).
 Result speak_neural(const Request& request, std::vector<Syllable>* aligned = nullptr);
 // A Japanese voice (issue #396): the text read by OpenJTalk, no CLASSIC; a
-// syllable a mora, each sentence one run of the model. `aligned`, if given,
+// syllable a mora or CLASSIC's few joined (japanese_syllables, #434), each
+// sentence one run of the model. `aligned`, if given,
 // gets the marks spread over each sentence's sound by its ids alone (the
 // fallback for a model without durations), to measure the others by.
 
@@ -145,6 +146,30 @@ struct JapaneseIds {
 //   among them, then $. A token's ids carry its A1/A2/A3; the marks, the
 //   pads, ^ and $ 0.
 JapaneseIds japanese_ids(const VoiceConfig& config, const japanese::Sentence& sentence);
+
+// Each of a word's morae's part of its spelling: written in kana with a
+// character a mora's, split as the morae are (は read ワ still splits);
+// else the first has it all, the rest "".
+std::vector<std::string> mora_spellings(const std::string& written, const std::vector<std::string>& morae);
+
+// A sentence's syllables as a Japanese voice says them (issue #434, ADR 0454,
+// as built in 0455): its morae, [begin, end) each, joined as CLASSIC's
+// (eSpeak NG's) syllables are, so that a line has as many either way.
+// - っ (cl) joins the mora before it, as its closing consonant.
+// - ん (N) joins the mora before it, as its closing consonant, where eSpeak
+//   says it as a consonant: before k, g, n, m, t, ch, ts, d, r (and their
+//   y forms), before っ, and at the end of a word written with a space
+//   after it or before a pause. Before p, b, s, sh, z, j, h, f, y, w or a
+//   vowel eSpeak says a nasal vowel: a syllable of its own.
+// - A long vowel's second half (a mora that is only the vowel before it
+//   again) continues the vowel before it, in its word, where CLASSIC reads
+//   it long: written ー or as the same vowel again (ねえ, ゆう, おお), or in a
+//   word written with kanji (OpenJTalk's reading: 先生 センセー); おう and
+//   えい written in kana (がっこう, せんせい), and a long vowel OpenJTalk
+//   took from the word after (書こ+う, でしょ+う), stay two syllables, as
+//   CLASSIC says them.
+// Never across a pause. Every mora is in one span, in order.
+std::vector<japanese::Span> japanese_syllables(const japanese::Sentence& sentence);
 
 // --- piper-plus's other languages (issue #398, ADR 0418) -------------------
 

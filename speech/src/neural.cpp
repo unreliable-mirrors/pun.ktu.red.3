@@ -579,11 +579,6 @@ namespace {
 // Japanese kana alike); never clipping.
 constexpr double japanese_level = 0.093;
 
-bool is_kana(char32_t c) noexcept
-{
-    return (c >= 0x3041 && c <= 0x309F) || (c >= 0x30A0 && c <= 0x30FF);
-}
-
 bool trimmed(char32_t c) noexcept // spaces and the punctuation around words
 {
     constexpr std::u32string_view marks = U" \t\r\n　、。，．！？!?,.「」『』（）()\"'";
@@ -638,39 +633,6 @@ void add_words(std::string_view text, const japanese::Sentence& sentence, std::v
     }
     for (std::size_t i = first; i < out.size(); ++i)
         out[i].text = std::string(text.substr(out[i].begin, out[i].end - out[i].begin));
-}
-
-// Each of a word's morae's part of its spelling: written in kana with a
-// character a mora's, split as the morae are (は read ワ still splits);
-// else the first has it all, the rest "".
-std::vector<std::string> spellings(const std::string& written, const std::vector<std::string>& morae)
-{
-    std::vector<std::string> out(morae.size());
-    if (out.empty())
-        return out;
-    const auto points = decode_utf8(written);
-    std::size_t needed = 0;
-    for (const std::string& kana : morae)
-        if (const auto p = decode_utf8(kana))
-            needed += p->size();
-    const bool all_kana = points && points->size() == needed &&
-                      std::ranges::all_of(*points, [](const CodePoint& c) { return is_kana(c.value); });
-    if (!all_kana) {
-        out[0] = written;
-        return out;
-    }
-    std::size_t at = 0;
-    for (std::size_t m = 0; m < morae.size(); ++m) {
-        const auto p = decode_utf8(morae[m]);
-        const std::size_t n = p ? p->size() : 0;
-        if (n > 0) {
-            const std::size_t begin = (*points)[at].begin;
-            const std::size_t end = (*points)[at + n - 1].end;
-            out[m] = written.substr(begin, end - begin);
-        }
-        at += n;
-    }
-    return out;
 }
 
 // Where a sentence's ids fall in its audio, in samples (one more than the
@@ -773,37 +735,57 @@ Result speak_japanese(const Request& request, const neural::InstalledVoice& voic
                     morae.push_back(k);
                     kana.push_back(sentence.morae[k].kana);
                 }
-            const auto parts = spellings(speech.words[w].text, kana);
+            const auto parts = neural::mora_spellings(speech.words[w].text, kana);
             for (std::size_t i = 0; i < morae.size(); ++i)
                 texts[morae[i]] = parts[i];
         }
-        // A mora a syllable: from its first phone's ids to its last's, the
-        // vowel (or N, or the held cl) its last phone's.
-        for (std::size_t k = 0; k < sentence.morae.size(); ++k) {
-            const japanese::Mora& m = sentence.morae[k];
+        // A syllable a mora, or a mora with the ん, っ or long vowel after it
+        // (issue #434, ADR 0454): from its first phone's ids to its last's.
+        // The vowel (or N, or the held cl) is the first mora's last phone's,
+        // going on through a long vowel; a ん or っ after it is its closing
+        // consonant, after the vowel's end.
+        for (const japanese::Span span : neural::japanese_syllables(sentence)) {
             std::optional<std::pair<std::size_t, std::size_t>> first;
-            std::optional<std::pair<std::size_t, std::size_t>> last;
-            for (std::size_t p = m.phones.begin; p < m.phones.end && p < ids.phones.size(); ++p)
-                if (ids.phones[p].second > ids.phones[p].first) {
-                    if (!first)
-                        first = ids.phones[p];
-                    last = ids.phones[p];
-                }
-            if (!first)
-                continue; // no ids for it: the voice can't say it
+            std::optional<std::pair<std::size_t, std::size_t>> vowel;
+            std::size_t vowel_end_id = 0;
+            std::size_t end_id = 0;
+            std::optional<std::size_t> head; // the first mora with ids
             Syllable y;
-            y.text = texts[k];
-            for (std::size_t i = m.piper.begin; i < m.piper.end && i < sentence.piper.size(); ++i)
-                y.phonemes += sentence.piper[i];
+            for (std::size_t k = span.begin; k < span.end; ++k) {
+                const japanese::Mora& m = sentence.morae[k];
+                std::optional<std::pair<std::size_t, std::size_t>> last;
+                for (std::size_t p = m.phones.begin; p < m.phones.end && p < ids.phones.size(); ++p)
+                    if (ids.phones[p].second > ids.phones[p].first) {
+                        if (!first)
+                            first = ids.phones[p];
+                        last = ids.phones[p];
+                    }
+                y.text += texts[k];
+                for (std::size_t i = m.piper.begin; i < m.piper.end && i < sentence.piper.size(); ++i)
+                    y.phonemes += sentence.piper[i];
+                y.stressed = y.stressed || m.nucleus;
+                if (!last)
+                    continue; // no ids for it: the voice can't say it
+                if (!head) {
+                    head = k;
+                    vowel = last;
+                    vowel_end_id = last->second;
+                } else if (const std::string& phone = sentence.phones[m.phones.begin].phone; phone != "N" && phone != "cl") {
+                    vowel_end_id = last->second; // a long vowel: the vowel goes on
+                }
+                end_id = last->second;
+            }
+            if (!head)
+                continue; // no ids for any of it
+            const japanese::Mora& m = sentence.morae[*head];
             const std::size_t word = m.word != japanese::none ? first_word + m.word : first_word;
             y.word = std::min(word, speech.words.size() - 1);
-            y.stressed = m.nucleus;
             const auto mark = [&](const std::vector<double>& t, Syllable& s) {
                 const auto sample = [&](std::size_t id) { return at + static_cast<std::size_t>(std::lround(t[id])); };
                 s.start = sample(first->first);
-                s.end = sample(last->second);
-                s.vowel_start = sample(last->first);
-                s.vowel_end = s.end;
+                s.end = sample(end_id);
+                s.vowel_start = sample(vowel->first);
+                s.vowel_end = sample(vowel_end_id);
             };
             if (aligned != nullptr) {
                 Syllable z = y;
