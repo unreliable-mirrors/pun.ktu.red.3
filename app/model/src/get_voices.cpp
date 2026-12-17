@@ -140,9 +140,9 @@ GetVoicesRowParts layout_get_voices_row(const Rect& row)
 {
     using namespace get_voices;
     GetVoicesRowParts p;
-    p.key = {row.right() - state_w, row.y, state_w, row.h};
-    p.remove = {p.key.x - gap - remove_w, row.y, remove_w, row.h};
-    p.info = {row.x, row.y, std::max(0, p.remove.x - gap - row.x), row.h};
+    p.bin = {row.right() - bin_w, row.y, bin_w, row.h};
+    p.key = {p.bin.x - gap - state_w, row.y, state_w, row.h};
+    p.info = {row.x, row.y, std::max(0, p.key.x - gap - row.x), row.h};
     return p;
 }
 
@@ -169,27 +169,6 @@ std::string pack_not_removed_text(std::string_view name, std::string_view reason
         out += std::string(dot) + upper(detail);
     }
     return out;
-}
-
-RemoveConfirm::Tap RemoveConfirm::tap(std::size_t pack, double now_ms) noexcept
-{
-    (void)tick(now_ms);
-    if (asking_ == pack) {
-        asking_.reset();
-        return Tap::remove;
-    }
-    asking_ = pack;
-    since_ = now_ms;
-    return Tap::ask;
-}
-
-bool RemoveConfirm::tick(double now_ms) noexcept
-{
-    if (asking_.has_value() && now_ms - since_ >= get_voices::sure_ms) {
-        asking_.reset();
-        return true;
-    }
-    return false;
 }
 
 } // namespace pun::ui

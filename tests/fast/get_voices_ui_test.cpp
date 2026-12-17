@@ -176,10 +176,12 @@ struct Rig {
         panel.on_voices_installed = [this](std::vector<u::PickItem> v) { listed.push_back(std::move(v)); };
     }
 
-    void click(juce::Component& c)
+    void click(juce::Component& c) { click_at(c, c.getLocalBounds().getCentre()); }
+    // Issue #428: a point in it (the bin's halves: cancel left, confirm right).
+    void click_at(juce::Component& c, juce::Point<int> point)
     {
         REQUIRE(c.isShowing());
-        const auto at = window.getLocalPoint(&c, c.getLocalBounds().getCentre()).toFloat();
+        const auto at = window.getLocalPoint(&c, point).toFloat();
         time += 1000;
         peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at,
                                juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
@@ -459,17 +461,16 @@ TEST_CASE("get voices ui: the INSTRUMENTS tab's GET VOICES... asks for the list"
     learn.stop();
 }
 
-TEST_CASE("get voices ui: REMOVE on an installed pack: SURE? for 3 s, then to the trash; the voices listed again",
+TEST_CASE("get voices ui: REMOVE is the bin right of INSTALLED: the line asks, confirm to the trash; the voices listed "
+          "again",
           "[ui][voices]")
 {
-    // Issue #426 (ADR 0451).
+    // Issue #426 (ADR 0451); the bin, issue #428 (ADR 0453).
     Rig rig;
     const fs::path server = rig.t.dir / "server";
     fs::create_directories(server);
     const auto index = write_index(server, {{"VOICES STARTER", make_pack(rig.t.dir, "VOICES STARTER")},
                                             {"VOICES ENGLISH", make_pack(rig.t.dir, "VOICES ENGLISH")}});
-    double now = 1000.0;
-    rig.panel.clock = [&now] { return now; };
     std::vector<fs::path> trashed;
     const fs::path trash_can = rig.t.dir / "trash"; // never the system's recycle bin in a test
     rig.panel.trash = [&trashed, trash_can](const fs::path& folder) {
@@ -485,12 +486,13 @@ TEST_CASE("get voices ui: REMOVE on an installed pack: SURE? for 3 s, then to th
     rig.panel.open();
     rig.panel.finish_listing();
     REQUIRE(rig.panel.rows().size() == 2);
-    // Nothing installed: no REMOVE.
-    CHECK(rig.panel.remove_key(0) == nullptr);
-    CHECK(rig.panel.remove_key(1) == nullptr);
+    // Nothing installed: no bin.
+    CHECK(rig.panel.remove_bin(0) == nullptr);
+    CHECK(rig.panel.remove_bin(1) == nullptr);
     REQUIRE(rig.panel.get(0));
     // Not offered on the row downloading or installing.
-    CHECK(rig.panel.remove_key(0) == nullptr);
+    CHECK(rig.panel.remove_bin(0) == nullptr);
+    CHECK_FALSE(rig.panel.ask_remove(0));
     CHECK_FALSE(rig.panel.remove(0));
     rig.panel.finish_download();
     REQUIRE(rig.panel.rows()[0].state == u::VoicePackRowState::installed);
@@ -498,47 +500,82 @@ TEST_CASE("get voices ui: REMOVE on an installed pack: SURE? for 3 s, then to th
     const fs::path folder = rig.t.dir / "voices" / "voices-starter";
     REQUIRE(fs::is_directory(folder));
 
-    // REMOVE beside INSTALLED; the row to GET has none.
-    REQUIRE(rig.panel.remove_key(0) != nullptr);
-    CHECK(rig.panel.remove_key(0)->text() == "REMOVE");
-    CHECK(rig.panel.remove_key(0)->getRight() < rig.panel.row_key(0)->getX());
-    CHECK(rig.panel.remove_key(1) == nullptr);
+    // The bin right of INSTALLED, at the row's right; the row to GET has none,
+    // its key in the same column.
+    auto* bin = rig.panel.remove_bin(0);
+    REQUIRE(bin != nullptr);
+    CHECK(bin->state() == pun::ui::TwoStepDelete::State::bin);
+    CHECK(rig.panel.row_key(0)->getRight() < bin->getX());
+    CHECK(bin->getRight() == rig.panel.row_bounds(0).getRight());
+    CHECK(bin->getWidth() == u::get_voices::bin_w);
+    CHECK_FALSE(bin->dim());
+    CHECK(rig.panel.remove_bin(1) == nullptr);
+    CHECK(rig.panel.row_key(1)->getX() == rig.panel.row_key(0)->getX());
     (void)rig.panel.createComponentSnapshot(rig.panel.getLocalBounds()); // it paints
 
-    // The first tap asks; 3 s later it is REMOVE again, nothing removed.
-    rig.click(*rig.panel.remove_key(0));
+    const auto left_half = [](juce::Component& c) { return juce::Point<int>(c.getWidth() / 4, c.getHeight() / 2); };
+    const auto right_half = [](juce::Component& c) {
+        return juce::Point<int>(c.getWidth() * 3 / 4, c.getHeight() / 2);
+    };
+    const juce::String question =
+        "REMOVE VOICES STARTER: 2 VOICES, " + juce::String(u::download_size_text(rig.panel.rows()[0].size)) + "?";
+
+    // The first tap arms it and the line asks; cancel: the bin again, the
+    // line clear, nothing removed.
+    rig.click_at(*bin, left_half(*bin));
+    CHECK(bin->state() == pun::ui::TwoStepDelete::State::armed);
     CHECK(rig.panel.asking_pack() == std::optional<std::size_t>(0));
-    CHECK(rig.panel.remove_key(0)->text() == "SURE?");
-    CHECK(rig.panel.line() == "REMOVE VOICES STARTER: 2 VOICES, " +
-                                  juce::String(u::download_size_text(rig.panel.rows()[0].size)) + "?");
-    now += 2999.0;
-    rig.panel.tick();
-    CHECK(rig.panel.remove_key(0)->text() == "SURE?");
-    now += 1.0;
-    rig.panel.tick();
-    CHECK(rig.panel.remove_key(0)->text() == "REMOVE");
+    CHECK(rig.panel.line() == question);
+    (void)rig.panel.createComponentSnapshot(rig.panel.getLocalBounds()); // armed, it paints
+    rig.click_at(*bin, left_half(*bin));
+    CHECK(bin->state() == pun::ui::TwoStepDelete::State::bin);
     CHECK_FALSE(rig.panel.asking_pack().has_value());
     CHECK(rig.panel.line().isEmpty());
     CHECK_FALSE(rig.panel.removing());
     CHECK(fs::is_directory(folder));
 
-    // While a download runs another row's REMOVE waits.
+    // While a download runs the bin is dim and stays the bin: one thing at a time.
     REQUIRE(rig.panel.get(1));
-    CHECK(rig.panel.remove_key(1) == nullptr);
-    CHECK_FALSE(rig.panel.remove(0));
-    CHECK(rig.panel.line() == juce::String(u::get_voices_wait.data()));
+    CHECK(rig.panel.remove_bin(1) == nullptr);
+    REQUIRE(rig.panel.remove_bin(0) == bin);
+    CHECK(bin->dim());
+    rig.click_at(*bin, left_half(*bin));
+    CHECK(bin->state() == pun::ui::TwoStepDelete::State::bin);
     CHECK_FALSE(rig.panel.asking_pack().has_value());
+    CHECK_FALSE(rig.panel.ask_remove(0)); // the line says why (the click's tick shows the progress again)
+    CHECK(rig.panel.line() == juce::String(u::get_voices_wait.data()));
+    CHECK(rig.panel.line_warns());
+    CHECK_FALSE(rig.panel.remove(0));
     rig.panel.finish_download();
     REQUIRE(rig.listed.size() == 2);
     REQUIRE(rig.panel.rows()[1].state == u::VoicePackRowState::installed);
+    CHECK_FALSE(bin->dim());
 
-    // Two taps within 3 s: removed, to the trash, on its own thread.
-    rig.click(*rig.panel.remove_key(0));
-    now += 2000.0;
-    rig.click(*rig.panel.remove_key(0));
+    // Armed on one row, a tap on the other's bin asks about that one; the
+    // first goes back to the bin.
+    auto* bin1 = rig.panel.remove_bin(1);
+    REQUIRE(bin1 != nullptr);
+    rig.click_at(*bin, left_half(*bin));
+    rig.click_at(*bin1, left_half(*bin1));
+    CHECK(rig.panel.asking_pack() == std::optional<std::size_t>(1));
+    CHECK(bin->state() == pun::ui::TwoStepDelete::State::bin);
+    CHECK(bin1->state() == pun::ui::TwoStepDelete::State::armed);
+    rig.click_at(*bin1, left_half(*bin1)); // cancelled
+    CHECK(rig.panel.line().isEmpty());
+
+    // Armed, then confirmed: removed, to the trash, on its own thread; the
+    // row says REMOVING, its bin hidden.
+    rig.click_at(*bin, left_half(*bin));
+    REQUIRE(bin->state() == pun::ui::TwoStepDelete::State::armed);
+    rig.click_at(*bin, right_half(*bin));
     CHECK(rig.panel.removing());
     CHECK(rig.panel.removing_pack() == std::optional<std::size_t>(0));
-    CHECK(rig.panel.remove_key(0)->text() == "REMOVING");
+    CHECK_FALSE(rig.panel.asking_pack().has_value());
+    CHECK(rig.panel.row_key(0)->text() == "REMOVING");
+    CHECK(rig.panel.line() == "REMOVING VOICES STARTER");
+    CHECK(rig.panel.remove_bin(0) == nullptr);
+    REQUIRE(rig.panel.remove_bin(1) != nullptr);
+    CHECK(rig.panel.remove_bin(1)->dim());
     CHECK_FALSE(rig.panel.get(1)); // one thing at a time
     rig.panel.finish_removal();
     CHECK_FALSE(rig.panel.removing());
@@ -550,12 +587,12 @@ TEST_CASE("get voices ui: REMOVE on an installed pack: SURE? for 3 s, then to th
     CHECK(rig.messages.back().first == "VOICES STARTER REMOVED");
     CHECK(rig.messages.back().second == u::MessageKind::info);
     CHECK(rig.panel.line() == "VOICES STARTER REMOVED");
-    // The VOICE list listed again at once; the row is GET again, no REMOVE.
+    // The VOICE list listed again at once; the row is GET again, no bin.
     CHECK(rig.listed.size() == 3);
     CHECK(rig.list_calls == 3);
     CHECK(rig.panel.rows()[0].state == u::VoicePackRowState::get);
     CHECK(rig.panel.row_key(0)->text() == "GET");
-    CHECK(rig.panel.remove_key(0) == nullptr);
+    CHECK(rig.panel.remove_bin(0) == nullptr);
     // The other pack as it was.
     CHECK(rig.panel.rows()[1].state == u::VoicePackRowState::installed);
     CHECK(fs::is_directory(rig.t.dir / "voices" / "voices-english"));
@@ -565,7 +602,7 @@ TEST_CASE("get voices ui: REMOVE on an installed pack: SURE? for 3 s, then to th
 
     // No trash: deleted.
     rig.panel.trash = [](const fs::path&) { return false; };
-    REQUIRE_FALSE(rig.panel.remove(1));
+    REQUIRE(rig.panel.ask_remove(1));
     REQUIRE(rig.panel.remove(1));
     rig.panel.finish_removal();
     CHECK(rig.messages.back().first == "VOICES ENGLISH REMOVED");

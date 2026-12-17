@@ -22,10 +22,11 @@
 //   CANCEL stops it. One download at a time. It goes on with the panel
 //   closed; its end is said in the message slot, and its voices are listed
 //   at once (on_voices_installed, as INSTALL PACK... does).
-// - Issue #426 (ADR 0451): an installed pack's row has REMOVE left of its
-//   key; tapped, SURE? for 3 s with the line "REMOVE VOICES ENGLISH: 34
-//   VOICES, 2.2 GB?"; tapped again, its folder goes to the system's trash
-//   (else deleted) on a thread of its own, with its data folders no other
+// - Issue #426 (ADR 0451), #428 (ADR 0453): an installed pack's row has the
+//   bin right of its key; tapped, cancel and confirm (4 s) with the line
+//   "REMOVE VOICES ENGLISH: 34 VOICES, 2.2 GB?"; confirmed, its folder goes
+//   to the system's trash (else deleted) on a thread of its own, with its
+//   data folders no other
 //   pack carries; "VOICES ENGLISH REMOVED", the VOICE list without its voices.
 //
 // No part takes keyboard focus: the instrument keys keep playing. The plain
@@ -76,8 +77,6 @@ public:
     platform::VoiceOpener opener;
     // Tests: where a removed pack goes (unset: the system's trash, else deleted).
     platform::MoveToTrash trash;
-    // Tests: the time in ms for SURE?'s 3 s (unset: juce's counter).
-    std::function<double()> clock;
 
     void set_voices_folder(std::filesystem::path folder) { voices_folder_ = std::move(folder); }
     [[nodiscard]] const std::filesystem::path& voices_folder() const noexcept { return voices_folder_; }
@@ -106,19 +105,23 @@ public:
     [[nodiscard]] std::optional<std::size_t> downloading_pack() const noexcept { return getting_; }
     void finish_download(); // waits for the download and takes it (tests)
 
-    // Issue #426 (ADR 0451): REMOVE on pack `index` (into packs()): the first
-    // tap asks (SURE?, the line saying what goes), a second within 3 s
-    // removes it on a thread of its own; true when that started. False with
-    // the line saying why while a download or another removal runs, or for a
-    // pack not installed.
+    // Issue #426 (ADR 0451), the bin (issue #428, ADR 0453): REMOVE on pack
+    // `index` (into packs()). ask_remove: the bin tapped, the line says what
+    // goes ("REMOVE VOICES ENGLISH: 34 VOICES, 2.2 GB?"); true when the bin
+    // may arm. remove: confirmed, removed on a thread of its own; true when
+    // that started. Both false with the line saying why while a download or
+    // another removal runs, or for a pack not installed. cancel_remove: the
+    // bin cancelled or timed out, the question gone from the line.
+    bool ask_remove(std::size_t index);
     bool remove(std::size_t index);
+    void cancel_remove();
     [[nodiscard]] bool removing() const noexcept { return removal_.valid(); }
     [[nodiscard]] std::optional<std::size_t> removing_pack() const noexcept { return removing_; }
-    [[nodiscard]] std::optional<std::size_t> asking_pack() const noexcept { return confirm_.asking(); }
+    [[nodiscard]] std::optional<std::size_t> asking_pack() const noexcept { return asking_; }
     void finish_removal(); // waits for the removal and takes it (tests)
-    // REMOVE / SURE? of row `i` of the shown page (nullptr: no such row, or
-    // the row has none: not installed, or downloading).
-    [[nodiscard]] TapButton* remove_key(std::size_t i) noexcept;
+    // The bin of row `i` of the shown page (nullptr: no such row, or the row
+    // has none: not installed, or downloading, or being removed).
+    [[nodiscard]] DeleteButton* remove_bin(std::size_t i) noexcept;
 
     void turn(int by);
     [[nodiscard]] std::size_t page() const noexcept { return page_; }
@@ -165,7 +168,6 @@ private:
     void take_listing();
     void take_download();
     void take_removal();
-    [[nodiscard]] double now_ms() const;
     void rebuild_rows(const std::vector<platform::InstalledVoicePack>& installed);
     void refresh();
     void set_line(const juce::String& text, bool warn);
@@ -189,7 +191,7 @@ private:
     std::future<Removal> removal_;
     std::optional<std::size_t> removing_; // the pack being removed (into packs_)
     std::string removing_name_;
-    ui::RemoveConfirm confirm_;
+    std::optional<std::size_t> asking_; // the pack whose bin is armed (issue #428)
 
     ui::GetVoicesLayout layout_;
     std::size_t page_ = 0;
@@ -201,7 +203,7 @@ private:
     TapButton down_{">"};
     TapButton close_{"CLOSE"};
     std::vector<std::unique_ptr<TapButton>> keys_;
-    std::vector<std::unique_ptr<TapButton>> remove_keys_; // issue #426
+    std::vector<std::unique_ptr<DeleteButton>> bins_; // REMOVE (issues #426, #428)
 };
 
 } // namespace pun::app

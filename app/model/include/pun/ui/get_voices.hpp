@@ -36,10 +36,10 @@ inline constexpr int title_w = 200;
 inline constexpr int close_w = 88;
 inline constexpr int cancel_w = 120;
 inline constexpr int page_w = 56;
-inline constexpr int state_w = 160; // GET / INSTALLED / UPDATE / the progress, at a row's right
-inline constexpr int remove_w = 120; // REMOVE / SURE?, left of it (issue #426)
-// SURE? waits this long for the second tap, then is REMOVE again.
-inline constexpr double sure_ms = 3000.0;
+inline constexpr int state_w = 160; // GET / INSTALLED / UPDATE / the progress, left of the bin
+// Issue #428 (ADR 0453): the bin, right of it: the two-step delete, two
+// targets wide (cancel and confirm when armed; ui::min_target_px each).
+inline constexpr int bin_w = 88;
 } // namespace get_voices
 
 struct GetVoicesLayout {
@@ -96,25 +96,24 @@ struct VoicePackRow {
 // The page with `rows` rows of `count` and how many pages.
 [[nodiscard]] std::size_t get_voices_pages(std::size_t count, std::size_t rows) noexcept;
 
-// ---- REMOVE (issue #426, ADR 0451) ----------------------------------------------
+// ---- REMOVE (issue #426, ADR 0451; the bin, issue #428, ADR 0453) ----------------
 //
-// An installed pack's row (INSTALLED or UPDATE) has REMOVE left of its key;
-// the first tap makes it SURE? for 3 s with the line saying what goes, a
-// second tap within that time removes it (to the system's trash, else
-// deleted). Not offered on the row of the pack downloading or installing.
+// An installed pack's row (INSTALLED or UPDATE) has the app's two-step
+// delete (the bin) right of its key: tapped, it shows cancel and confirm
+// (back to the bin after 4 s) with the line saying what goes; confirm
+// removes it (to the system's trash, else deleted). Not offered on the row
+// of the pack downloading or installing.
 
-// A row's parts: its name and detail, REMOVE, and its key at the right.
+// A row's parts: its name and detail, its key, and the bin at the right.
 struct GetVoicesRowParts {
     Rect info;
-    Rect remove;
     Rect key;
+    Rect bin;
 };
 [[nodiscard]] GetVoicesRowParts layout_get_voices_row(const Rect& row);
 
-inline constexpr std::string_view get_voices_remove = "REMOVE";
-inline constexpr std::string_view get_voices_sure = "SURE?";
 inline constexpr std::string_view get_voices_removing = "REMOVING";
-// A REMOVE tapped while a download (or a removal) runs.
+// The bin tapped while a download (or a removal) runs.
 inline constexpr std::string_view get_voices_wait = "ONE THING AT A TIME: WAIT FOR THIS ONE TO FINISH";
 
 // Whether a row in this state has REMOVE: INSTALLED and UPDATE.
@@ -126,21 +125,5 @@ inline constexpr std::string_view get_voices_wait = "ONE THING AT A TIME: WAIT F
 // "VOICES ENGLISH NOT REMOVED: CAN'T REMOVE THE FOLDER · VOICES-ENGLISH"
 [[nodiscard]] std::string pack_not_removed_text(std::string_view name, std::string_view reason,
                                                 std::string_view detail);
-
-// The two taps: the first asks (SURE?), the second on the same pack within
-// get_voices::sure_ms removes. A tap on another pack asks about that one.
-class RemoveConfirm {
-public:
-    enum class Tap : std::uint8_t { ask, remove };
-    Tap tap(std::size_t pack, double now_ms) noexcept;
-    // True when SURE? just ran out (it is REMOVE again).
-    bool tick(double now_ms) noexcept;
-    [[nodiscard]] std::optional<std::size_t> asking() const noexcept { return asking_; }
-    void clear() noexcept { asking_.reset(); }
-
-private:
-    std::optional<std::size_t> asking_;
-    double since_ = 0.0;
-};
 
 } // namespace pun::ui

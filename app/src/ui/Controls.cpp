@@ -975,9 +975,13 @@ struct DeleteButton::Timeout final : juce::Timer {
 DeleteButton::DeleteButton() : timeout_(std::make_unique<Timeout>())
 {
     timeout_->callback = [this] {
-        if (model_.update(now_ms()) || model_.state() != ui::TwoStepDelete::State::armed) {
+        const bool timed_out = model_.update(now_ms());
+        if (timed_out || model_.state() != ui::TwoStepDelete::State::armed) {
             timeout_->stopTimer();
             repaint();
+            if (timed_out && on_disarm) {
+                on_disarm();
+            }
         }
     };
 }
@@ -1013,7 +1017,7 @@ void DeleteButton::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Relea
     }
     const bool left = e.position.x < static_cast<float>(getWidth()) / 2.0f;
     if (model_.state() == ui::TwoStepDelete::State::bin) {
-        if (left || word_.isNotEmpty()) {
+        if ((left || word_.isNotEmpty()) && (!on_arm || on_arm())) {
             arm();
         }
         return;
@@ -1022,6 +1026,9 @@ void DeleteButton::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Relea
         model_.tap_cancel();
         timeout_->stopTimer();
         repaint();
+        if (on_disarm) {
+            on_disarm();
+        }
     } else if (model_.tap_confirm(now_ms())) {
         timeout_->stopTimer();
         if (on_delete) {

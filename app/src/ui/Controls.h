@@ -359,6 +359,11 @@ public:
     [[nodiscard]] const juce::String& word() const noexcept { return word_; }
 
     std::function<void()> on_delete;
+    // Issue #428: the bin tapped, before it arms (unset, or true: it arms;
+    // false: it stays the bin, the owner says why), and an armed delete
+    // cancelled or timed out (not after a confirm).
+    std::function<bool()> on_arm;
+    std::function<void()> on_disarm;
 
 private:
     juce::String word_;
