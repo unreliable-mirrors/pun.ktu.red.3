@@ -85,7 +85,7 @@ TEST_CASE("filter KEY in SHAPE: the switch keeps both values; Cutoff edits the o
     CHECK(pun::ui::mod_target_value_text(a, pun::engine::sound_cutoff_key_kind, 0.625f, nullptr) == "+12 ST");
 }
 
-TEST_CASE("filter KEY in SHAPE: the switch sits after Cutoff, square, learnable; the pages are as before",
+TEST_CASE("filter KEY in SHAPE: the switch sits before Cutoff, square, learnable; the pages are as before",
           "[ui][shape][filter-key]")
 {
     CHECK(pun::ui::shape_action_name(ShapeCtl::cutoff_mode) == "shape_cutoff_mode");
@@ -115,8 +115,8 @@ TEST_CASE("filter KEY in SHAPE: the switch sits after Cutoff, square, learnable;
             CHECK(sw.w >= sw.h - pun::ui::shape_ctl::label_h); // never narrower than its 44 px target is tall
             CHECK(sw.w == 44);
             CHECK(sw.y == r(ShapeCtl::cutoff).y);
-            CHECK(sw.x == r(ShapeCtl::cutoff).right() + pun::ui::shape_ctl::item_gap);
-            CHECK(r(ShapeCtl::reso).x == sw.right() + pun::ui::shape_ctl::item_gap);
+            CHECK(sw.x == r(ShapeCtl::filter_type).right() + pun::ui::shape_ctl::item_gap);
+            CHECK(r(ShapeCtl::cutoff).x == sw.right() + pun::ui::shape_ctl::item_gap);
             CHECK(r(ShapeCtl::filter_env).right() <= area.right());
         }
         CHECK(found);

@@ -93,8 +93,8 @@ enum class ShapeCtl : std::uint8_t {
     tape_mode,    // choice RESTART / RESUME
     tape_left,    // display: tape left per sounding note
     filter_type,  // choice OFF / LP / HP / BP
-    cutoff,
     cutoff_mode,  // choice HZ / KEY (issue #440, ADR 0462): Cutoff in Hz, or semitones from the note
+    cutoff,
     reso,
     filter_env,
     // Issue #102 (ADR 0127): a new sound A, as B's below: REC, KEEP 1 / 2 /

@@ -68,14 +68,14 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::tape_rewind, CtlKind::tile, CtlSection::tape, 56, "Rewind", "tape_rewind"},
     {ShapeCtl::tape_mode, CtlKind::choice, CtlSection::tape, 74, "Mode", "tape_mode"},
     {ShapeCtl::tape_left, CtlKind::display, CtlSection::tape, 80, "Tape Left", "tape_left"},
-    // Issue #440 (ADR 0462): the HZ / KEY switch after Cutoff, "Mode", 44 px
+    // Issue #440 (ADR 0462): the HZ / KEY switch before Cutoff (the player's call), "Mode", 44 px
     // (square). Its 50 px (with the gap) come from Filter (64 -> 54),
     // Cutoff (80 -> 74), Reso (64 -> 54), Env (72 -> 68) and the tape's Rewind
     // (64 -> 56), Mode (80 -> 74) and Tape Left (86 -> 80), so 1280's third row
     // stays 878 px of 878.
     {ShapeCtl::filter_type, CtlKind::choice, CtlSection::filter, 54, "Filter", "filter"},
-    {ShapeCtl::cutoff, CtlKind::tile, CtlSection::filter, 74, "Cutoff", "cutoff"},
     {ShapeCtl::cutoff_mode, CtlKind::choice, CtlSection::filter, 44, "Mode", "cutoff_mode"},
+    {ShapeCtl::cutoff, CtlKind::tile, CtlSection::filter, 74, "Cutoff", "cutoff"},
     {ShapeCtl::reso, CtlKind::tile, CtlSection::filter, 54, "Reso", "reso"},
     {ShapeCtl::filter_env, CtlKind::tile, CtlSection::filter, 68, "Env", "filter_env"},
     {ShapeCtl::rec_into_a, CtlKind::tap, CtlSection::new_a, 52, "Rec A", "rec_into_a"}, // issue #182: 80 -> 58; #194: 52
