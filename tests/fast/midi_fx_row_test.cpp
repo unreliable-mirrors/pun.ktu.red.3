@@ -217,7 +217,8 @@ TEST_CASE("midi fx row: each effect's controls show and write its parameters", "
     // ARP.
     auto p = pun::engine::default_midi_fx_params(MidiFxType::arp);
     CHECK(pun::ui::midi_fx_controls(MidiFxType::arp).size() == 10); // the Rate and its source share a place
-    CHECK(pun::ui::midi_fx_ctl_state(MidiFxType::arp, ctl(MidiFxType::arp, "rate"), p).index == 2); // 1/16
+    CHECK(pun::ui::midi_fx_ctl_state(MidiFxType::arp, ctl(MidiFxType::arp, "rate"), p).value == 2.0f); // 1/16
+    CHECK(pun::ui::midi_fx_ctl_state(MidiFxType::arp, ctl(MidiFxType::arp, "rate"), p).text == "1/16");
     CHECK(pun::ui::midi_fx_ctl_choices(MidiFxType::arp, ctl(MidiFxType::arp, "mode")).size() == 5);
     CHECK(pun::ui::midi_fx_ctl_state(MidiFxType::arp, ctl(MidiFxType::arp, "gate"), p).value == Approx(50.0f));
     auto w = pun::ui::midi_fx_set_value(MidiFxType::arp, ctl(MidiFxType::arp, "gate"), 75.0f);

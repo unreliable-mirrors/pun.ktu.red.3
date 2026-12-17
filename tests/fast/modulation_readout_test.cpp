@@ -215,7 +215,9 @@ TEST_CASE("modulation readout: a 0..1 value in its units for every domain, with 
     CHECK(mod_display_value(midi_fx_address(0, 0, pun::engine::ArpMidiEffect::gate), arp, 1.0f) == 1.0f);
     CHECK(mod_display_value(midi_fx_address(0, 0, pun::engine::ArpMidiEffect::gate), arp, 0.0f) ==
           pun::engine::ArpMidiEffect::min_gate);
-    CHECK(std::isnan(mod_display_value(midi_fx_address(0, 0, pun::engine::ArpMidiEffect::division), arp, 0.5f)));
+    CHECK(mod_display_value(midi_fx_address(0, 0, pun::engine::ArpMidiEffect::division), arp, 0.8f) ==
+          Approx(2.0f)); // issue #437: the Rate, 1 BAR (-2) .. 1/32 (3)
+    CHECK(std::isnan(mod_display_value(midi_fx_address(0, 0, pun::engine::ArpMidiEffect::octaves), arp, 0.5f)));
     CHECK(std::isnan(mod_display_value(midi_fx_address(0, 0, pun::engine::ArpMidiEffect::gate), 0, 0.5f)));
     // Modulator settings: the target modulator's type.
     const auto lfo_kind = static_cast<std::uint8_t>(ModType::lfo);

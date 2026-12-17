@@ -121,19 +121,24 @@ float clamped(const MidiFxParams& p, std::size_t i, float lo, float hi, float fa
 
 } // namespace
 
-double ArpMidiEffect::step_beats(int division_index, int feel_index) noexcept
+double ArpMidiEffect::step_beats(int division_index, int feel_index, std::uint32_t beats_per_bar) noexcept
 {
-    const int d = std::clamp(division_index, 0, division_count - 1);
+    const int d = std::clamp(division_index, min_division, max_division);
     const int f = std::clamp(feel_index, 0, feel_count - 1);
-    const double base = 1.0 / static_cast<double>(1 << d); // 1/4 = one beat
+    // 1/4 = one beat, 1/2 two; 1 BAR the meter's (issue #437).
+    const double base = d == bar_division ? static_cast<double>(beats_per_bar == 0 ? 4u : beats_per_bar)
+                        : d < 0           ? static_cast<double>(1 << -d)
+                                          : 1.0 / static_cast<double>(1 << d);
     return f == 1 ? base * 2.0 / 3.0 : f == 2 ? base * 1.5 : base;
 }
 
 const char* ArpMidiEffect::division_name(int division_index, int feel_index) noexcept
 {
     static constexpr const char* names[division_count][feel_count] = {
-        {"1/4", "1/4T", "1/4D"}, {"1/8", "1/8T", "1/8D"}, {"1/16", "1/16T", "1/16D"}, {"1/32", "1/32T", "1/32D"}};
-    return names[std::clamp(division_index, 0, division_count - 1)][std::clamp(feel_index, 0, feel_count - 1)];
+        {"1 BAR", "1 BAR T", "1 BAR D"}, {"1/2", "1/2T", "1/2D"},    {"1/4", "1/4T", "1/4D"},
+        {"1/8", "1/8T", "1/8D"},          {"1/16", "1/16T", "1/16D"}, {"1/32", "1/32T", "1/32D"}};
+    const int d = std::clamp(division_index, min_division, max_division) - min_division;
+    return names[d][std::clamp(feel_index, 0, feel_count - 1)];
 }
 
 const char* ArpMidiEffect::mode_name(int mode_index) noexcept
@@ -151,7 +156,7 @@ MidiFxParams ArpMidiEffect::defaults() noexcept
 {
     MidiFxParams p{};
     p.values[mode] = static_cast<float>(up);
-    p.values[division] = 2.0f; // 1/16
+    p.values[division] = static_cast<float>(default_division); // 1/16
     p.values[feel] = 0.0f;
     p.values[octaves] = 1.0f;
     p.values[gate] = 0.5f;
@@ -221,7 +226,9 @@ void ArpMidiEffect::set_params(const MidiFxParams& params) noexcept
 {
     const int m = static_cast<int>(std::lround(clamped(params, mode, 0.0f, mode_count - 1.0f, 0.0f)));
     const int o = static_cast<int>(std::lround(clamped(params, octaves, 1.0f, static_cast<float>(max_octaves), 1.0f)));
-    division_ = static_cast<int>(std::lround(clamped(params, division, 0.0f, division_count - 1.0f, 2.0f)));
+    division_ = static_cast<int>(std::lround(clamped(params, division, static_cast<float>(min_division),
+                                                     static_cast<float>(max_division),
+                                                     static_cast<float>(default_division))));
     feel_ = static_cast<int>(std::lround(clamped(params, feel, 0.0f, feel_count - 1.0f, 0.0f)));
     gate_ = clamped(params, gate, min_gate, 1.0f, 0.5f);
     swing_ = clamped(params, swing, min_swing, max_swing, 0.5f);
@@ -241,13 +248,34 @@ void ArpMidiEffect::set_params(const MidiFxParams& params) noexcept
     }
     mod_ = to_mod;
     source_ = src;
-    const double len = step_beats(division_, feel_);
-    if (len != step_len_) {
+    update_length();
+}
+
+void ArpMidiEffect::update_length() noexcept
+{
+    const double len = step_beats(division_, feel_, bar_beats_);
+    double origin = 0.0;
+    if (division_ == bar_division) { // issue #437: on the meter's bar lines
+        const auto bar = static_cast<std::int64_t>(bar_beats_);
+        origin = static_cast<double>(((meter_beat_ % bar) + bar) % bar);
+    }
+    if (len != step_len_ || origin != origin_) {
         step_len_ = len;
+        origin_ = origin;
         if (running_) {
             regrid_ = true; // the new rate from its next step on
             next_due_ = 0;
         }
+    }
+}
+
+void ArpMidiEffect::follow_meter(const MidiFxTime& time) noexcept
+{
+    const std::uint32_t bar = time.beats_per_bar == 0 ? 4u : time.beats_per_bar;
+    if (bar != bar_beats_ || time.meter_beat != meter_beat_) {
+        bar_beats_ = bar;
+        meter_beat_ = time.meter_beat;
+        update_length();
     }
 }
 
@@ -322,7 +350,7 @@ void ArpMidiEffect::build() noexcept
 
 double ArpMidiEffect::step_beat(std::int64_t s) const noexcept
 {
-    double b = static_cast<double>(s) * step_len_;
+    double b = origin_ + static_cast<double>(s) * step_len_;
     if ((s & 1) != 0) {
         b += (2.0 * static_cast<double>(swing_) - 1.0) * step_len_;
     }
@@ -356,7 +384,7 @@ std::int64_t ArpMidiEffect::step_frame(std::int64_t s, const MidiFxTime& time, s
 
 std::int64_t ArpMidiEffect::first_step(const MidiFxTime& time) const noexcept
 {
-    auto s = static_cast<std::int64_t>(std::floor(time.grid_beat / step_len_)) - 2;
+    auto s = static_cast<std::int64_t>(std::floor((time.grid_beat - origin_) / step_len_)) - 2;
     for (int i = 0; i < 8; ++i, ++s) {
         std::int64_t wake = 0;
         const std::int64_t f = step_frame(s, time, wake);
@@ -462,6 +490,7 @@ void ArpMidiEffect::play_next(MidiNoteOut& out) noexcept
 
 void ArpMidiEffect::note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept
 {
+    follow_meter(time); // issue #437: 1 BAR follows the meter
     const std::uint8_t p = in.pitch & 127u;
     take_cut(out);
     const auto from = static_cast<std::uint8_t>(in.glide_from & 127);
@@ -557,6 +586,7 @@ void ArpMidiEffect::advance_mod(const MidiFxTime& time, MidiNoteOut& out) noexce
 
 void ArpMidiEffect::advance(const MidiFxTime& time, MidiNoteOut& out) noexcept
 {
+    follow_meter(time);
     const std::int64_t now = time.now;
     take_cut(out);
     if (mod_) {
@@ -1436,6 +1466,9 @@ const ModParamSpec* midi_fx_mod_spec(MidiFxType type, std::size_t index) noexcep
     static constexpr ModParamSpec gate{ArpMidiEffect::min_gate, 1.0f, ModCurve::linear};
     static constexpr ModParamSpec swing{ArpMidiEffect::min_swing, ArpMidiEffect::max_swing, ModCurve::linear};
     static constexpr ModParamSpec arp_velocity{0.0f, 1.0f, ModCurve::linear}; // issue #304
+    // Issue #437 (ADR 0459): the Rate over its six steps, 1 BAR .. 1/32 (the ARP rounds).
+    static constexpr ModParamSpec arp_rate{static_cast<float>(ArpMidiEffect::min_division),
+                                           static_cast<float>(ArpMidiEffect::max_division), ModCurve::linear};
     static constexpr ModParamSpec strum{0.0f, ChorderMidiEffect::max_strum_ms, ModCurve::linear};
     static constexpr ModParamSpec tilt{-1.0f, 1.0f, ModCurve::linear};
     static constexpr ModParamSpec glide_time{0.0f, GlideMidiEffect::max_time_ms, ModCurve::linear};
@@ -1443,7 +1476,8 @@ const ModParamSpec* midi_fx_mod_spec(MidiFxType type, std::size_t index) noexcep
     switch (type) {
     case MidiFxType::glide: return index == GlideMidiEffect::time ? &glide_time : nullptr; // ADR 0205
     case MidiFxType::arp:
-        return index == ArpMidiEffect::gate       ? &gate
+        return index == ArpMidiEffect::division   ? &arp_rate
+               : index == ArpMidiEffect::gate     ? &gate
                : index == ArpMidiEffect::swing    ? &swing
                : index == ArpMidiEffect::velocity ? &arp_velocity
                                                   : nullptr;

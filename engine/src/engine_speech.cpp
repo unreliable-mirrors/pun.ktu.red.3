@@ -348,13 +348,15 @@ void Engine::live_words(std::size_t track, std::int64_t now) noexcept
 namespace {
 
 // The steps of an ARP on `g` at grid beats below `y`, from a fixed origin
-// (differences count the steps in a span). Step s sits at s x step, an odd
-// one `swing` later; a step a hair from `y` counts as at it (not below).
+// (differences count the steps in a span). Step s sits at origin + s x step
+// (issue #437: 1 BAR on the bar lines), an odd one `swing` later; a step a
+// hair from `y` counts as at it (not below).
 double steps_below(double y, const ArpMidiEffect::Grid& g) noexcept
 {
     constexpr double eps = 1e-4; // beats: a tenth of a tick
     const double two = 2.0 * g.step;
-    return std::ceil((y - eps) / two) + std::ceil((y - eps - g.step - g.swing) / two);
+    const double x = y - g.origin - eps;
+    return std::ceil(x / two) + std::ceil((x - g.step - g.swing) / two);
 }
 
 } // namespace

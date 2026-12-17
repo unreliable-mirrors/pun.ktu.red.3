@@ -166,17 +166,17 @@ TEST_CASE("arp rate mod ui: the mode and back keeps the values; the Rate tile pi
 {
     Rig r;
     CHECK(u::midi_fx_ctl_choices(MidiFxType::arp, ctl("ratemode")) == std::vector<std::string>{"SYNC", "MOD"});
-    r.choice("rate").on_change(3);
+    r.knob("rate").on_change(3.0f);
     r.choice("feel").on_change(1);
     r.knob("gate").on_change(75.0f);
     r.knob("swing").on_change(60.0f);
     r.frame();
-    CHECK(r.choice("rate").isVisible());
+    CHECK(r.knob("rate").isVisible());
     CHECK_FALSE(r.knob("source").isVisible());
     r.press("ratemode"); // a learned press
     CHECK(r.value(A::rate_mode) == 1.0f);
     CHECK(r.choice("ratemode").index() == 1);
-    CHECK_FALSE(r.choice("rate").isVisible());
+    CHECK_FALSE(r.knob("rate").isVisible());
     CHECK(r.knob("source").isVisible());
     CHECK(r.knob("source").source());
     CHECK(r.knob("source").shown_text() == "M1 MACRO");
@@ -203,7 +203,7 @@ TEST_CASE("arp rate mod ui: the mode and back keeps the values; the Rate tile pi
     CHECK(r.knob("source").shown_text() == "M9 EMPTY");
 
     r.mode(0);
-    CHECK(r.choice("rate").isVisible());
+    CHECK(r.knob("rate").isVisible());
     CHECK_FALSE(r.knob("source").isVisible());
     CHECK_FALSE(r.control("gate").dim());
     CHECK(r.value(A::division) == 3.0f);
@@ -218,7 +218,7 @@ TEST_CASE("arp rate mod ui: a learned CC, a learned press and the panel knobs", 
     Rig r;
     CHECK(u::is_midi_fx_value_action("midifx_fx1_source"));
     CHECK(u::is_midi_fx_value_action("midifx_t03_fx1_velocity"));
-    CHECK_FALSE(u::is_midi_fx_value_action("midifx_fx1_rate"));
+    CHECK(u::is_midi_fx_value_action("midifx_fx1_rate")); // issue #437: a slider
     CHECK_FALSE(u::is_midi_fx_value_action("midifx_fx1_ratemode"));
     const auto has = [&](std::string_view name) {
         const auto panels = r.row->knob_panels();
@@ -342,4 +342,76 @@ TEST_CASE("arp rate mod ui: at 1280 and 1920 MOD moves nothing and no target is 
             CHECK(c->getRight() <= width);
         }
     }
+}
+
+TEST_CASE("arp rate slider ui: Rate is a stepped slider, 1 BAR to 1/32, a target and a CC; on MOD the source",
+          "[ui][rate_mod][midi_fx][arp-rate]")
+{
+    // Issue #437 (ADR 0459).
+    Rig r;
+    const auto rate = ctl("rate");
+    REQUIRE(u::midi_fx_controls(MidiFxType::arp)[rate].kind == u::FxCtlKind::tile);
+    CHECK(u::midi_fx_ctl_choices(MidiFxType::arp, rate).empty());
+    const auto spec = u::midi_fx_ctl_value_spec(MidiFxType::arp, rate);
+    CHECK(spec.min == -2.0f); // 1 BAR on the left
+    CHECK(spec.max == 3.0f);  // 1/32 on the right
+    CHECK(spec.def == 2.0f);  // 1/16
+    CHECK(spec.decimals == 0);
+    CHECK_FALSE(spec.reversed);
+    // Square or wide, never narrower than tall.
+    const auto& knob = r.knob("rate");
+    CHECK(knob.getWidth() >= knob.getHeight() - u::midi_fx_detail::label_h);
+    CHECK(knob.shown_text() == "1/16");
+    CHECK_FALSE(knob.source());
+
+    // The slider's steps, slow to fast, by name; FEEL on every one.
+    const std::vector<std::string> names{"1 BAR", "1/2", "1/4", "1/8", "1/16", "1/32"};
+    for (int d = -2; d <= 3; ++d) {
+        CAPTURE(d);
+        r.knob("rate").on_change(static_cast<float>(d) + 0.3f); // a drag between steps: the nearest
+        r.frame();
+        CHECK(r.value(A::division) == static_cast<float>(d));
+        CHECK(r.knob("rate").shown_text().toStdString() == names[static_cast<std::size_t>(d + 2)]);
+    }
+    r.choice("feel").on_change(1);
+    r.knob("rate").on_change(-2.0f);
+    r.frame();
+    CHECK(r.knob("rate").shown_text() == "1 BAR T");
+    CHECK(r.row->tile_look(0).settings == "UP \xc2\xb7 1 BAR T \xc2\xb7 1 OCT");
+    r.choice("feel").on_change(0);
+    r.frame();
+
+    // A learned CC: from 1 BAR at 0 to 1/32 at 1; the knob reads where it is.
+    r.cc("rate", 0.0f);
+    CHECK(r.value(A::division) == -2.0f);
+    CHECK(r.row->knob_normal(r.action("rate")) == Approx(0.0f));
+    r.cc("rate", 0.4f);
+    CHECK(r.value(A::division) == 0.0f); // 1/4
+    r.cc("rate", 1.0f);
+    CHECK(r.value(A::division) == 3.0f);
+    CHECK(r.row->knob_normal(r.action("rate")) == Approx(1.0f));
+    // A learned press: the next step, round to 1 BAR.
+    r.press("rate");
+    CHECK(r.value(A::division) == -2.0f);
+    r.press("rate");
+    CHECK(r.value(A::division) == -1.0f);
+
+    // A modulation target, named RATE, read by name.
+    const auto target = u::mod_target_of(*r.model, "midifx_fx1_rate");
+    REQUIRE(target.has_value());
+    CHECK(*target == e::midi_fx_address(0, 0, A::division));
+    CHECK(u::mod_target_value_text(*target, static_cast<std::uint8_t>(MidiFxType::arp), 0.0f) == "1 BAR");
+    CHECK(u::mod_target_value_text(*target, static_cast<std::uint8_t>(MidiFxType::arp), 1.0f) == "1/32");
+
+    // On MOD the same place picks the modulator: a CC on "rate" sets the source.
+    r.mode(1);
+    CHECK_FALSE(r.knob("rate").isVisible());
+    r.cc("rate", 1.0f);
+    CHECK(r.value(A::source) == 15.0f);
+    CHECK(r.value(A::division) == -1.0f); // kept
+    CHECK(r.row->knob_normal(r.action("rate")) == Approx(1.0f));
+    r.cc("rate", 0.0f);
+    CHECK(r.value(A::source) == 0.0f);
+    r.mode(0);
+    CHECK(r.knob("rate").shown_text() == "1/2");
 }

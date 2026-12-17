@@ -330,9 +330,14 @@ using MidiFxWrites = std::vector<std::pair<std::size_t, float>>;
 [[nodiscard]] MidiFxWrites midi_fx_set_choice(engine::MidiFxType type, std::size_t ctl, int index);
 [[nodiscard]] MidiFxWrites midi_fx_set_value(engine::MidiFxType type, std::size_t ctl, float value);
 // A learned press on a choice: the next option, round to the first; the
-// ARP's Rate on MOD: the next modulator (issue #306).
+// ARP's Rate on MOD: the next modulator (issue #306); its Rate slider on
+// SYNC (issue #437): the next step, round to 1 BAR.
 [[nodiscard]] MidiFxWrites midi_fx_press_choice(engine::MidiFxType type, std::size_t ctl,
                                                 const engine::MidiFxParams& params);
+// Issue #437 (ADR 0459): the control an action on `ctl` reaches: the ARP's
+// Rate on MOD is its source (the same slider picks the modulator); else `ctl`.
+[[nodiscard]] std::size_t midi_fx_acting_control(engine::MidiFxType type, std::size_t ctl,
+                                                 const engine::MidiFxParams& params) noexcept;
 // A tap: CAPTURE arms or disarms, OFFSET's -1 / +1 / 0 nudge (by an octave
 // in OCTAVES).
 [[nodiscard]] MidiFxWrites midi_fx_tap(engine::MidiFxType type, std::size_t ctl, const engine::MidiFxParams& params);

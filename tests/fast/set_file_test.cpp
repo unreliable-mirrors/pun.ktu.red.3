@@ -1729,6 +1729,44 @@ TEST_CASE("a CHOP effect round-trips through set.json as type chop, its steps as
     }
 }
 
+TEST_CASE("the ARP's Rate round-trips through set.json, 1 BAR and 1/2 as -2 and -1; 1/4 .. 1/32 as before",
+          "[sets][file][arp]")
+{
+    // Issue #437 (ADR 0459): the division is params[1] as it always was:
+    // 0 1/4, 1 1/8, 2 1/16, 3 1/32; the new steps below them, so that a build
+    // from before them (which clamps to 0..3) opens 1 BAR and 1/2 as 1/4.
+    using pun::engine::ArpMidiEffect;
+    for (const int division : {-2, -1, 0, 1, 2, 3}) {
+        CAPTURE(division);
+        SetState s = rich_mixer();
+        auto& slot = s.channels[1].midi_fx.slots[2];
+        slot.type = MidiFxType::arp;
+        slot.on = true;
+        slot.params = pun::engine::default_midi_fx_params(MidiFxType::arp).values;
+        slot.params[ArpMidiEffect::division] = static_cast<float>(division);
+        slot.params[ArpMidiEffect::feel] = 1.0f;
+        const SetState unclamped = s;
+        pun::engine::clamp_set_state(s);
+        REQUIRE(s == unclamped);
+        const std::string text = SetFile::to_json(s);
+        const juce::var json = juce::JSON::parse(juce::String(text));
+        const juce::var a = json["channels"][1]["midi_fx"]["slots"][2];
+        CHECK(a["type"].toString() == "arp");
+        CHECK(static_cast<int>(a["params"][1]) == division);
+        const auto read = SetFile::from_json(text);
+        REQUIRE(read.state.has_value());
+        CHECK(read.state->channels[1].midi_fx.slots[2].params[ArpMidiEffect::division] == static_cast<float>(division));
+        CHECK(*read.state == s);
+    }
+    // A set written before: its 1/4 .. 1/32 open as they were.
+    const auto old = SetFile::from_json(
+        R"({ "format": 1, "channels": [ { "midi_fx": { "slots": [ { "type": "arp", "params": [0, 3, 1] } ] } } ] })");
+    REQUIRE(old.state.has_value());
+    CHECK(old.state->channels[0].midi_fx.slots[0].params[ArpMidiEffect::division] == 3.0f);
+    CHECK(ArpMidiEffect::step_beats(3, 0) == 0.125);
+    CHECK(ArpMidiEffect::step_beats(0, 0) == 1.0);
+}
+
 TEST_CASE("VARI and its modulation round-trip through set.json; a set without it opens at x1", "[sets][file][vari]")
 {
     // Issue #296 (ADR 0340): "vari" in a track's channel, written only when not x1.

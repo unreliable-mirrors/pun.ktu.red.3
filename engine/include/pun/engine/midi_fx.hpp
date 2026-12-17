@@ -134,6 +134,10 @@ struct MidiFxTime {
     std::int64_t frames_to_next_beat = 0; // from `now` to the grid's next beat boundary (0: `now` is one)
     std::int64_t next_beat = 0;         // that boundary's index
     std::uint32_t beats_per_bar = 4;
+    // Issue #437 (ADR 0459): the grid beat of the bar line where the current
+    // meter started (GridState::meter_beat): bar lines fall on it +
+    // k x beats_per_bar (the ARP's 1 BAR steps).
+    std::int64_t meter_beat = 0;
     double tempo_bpm = 120.0;
     bool playing = false;               // the transport
     double song_beat = 0.0;             // the transport's beat position (while playing)
@@ -256,7 +260,10 @@ public:
 // The arpeggiator (issue #55, ADR 0059). Takes the notes in and plays them
 // one at a time, on the grid, as a pattern:
 //   mode      0 UP, 1 DOWN, 2 UP-DN, 3 RANDOM, 4 AS PLAYED;
-//   division  0..3: 1/4, 1/8, 1/16 (default), 1/32 (a quarter note is a grid beat);
+//   division  -2..3: 1 BAR, 1/2, 1/4, 1/8, 1/16 (default), 1/32 (a quarter
+//             note is a grid beat; issue #437, ADR 0459: 1 BAR is the meter's
+//             bar, its steps on the bar lines; 1 BAR and 1/2 below 0 so that a
+//             build from before them, which clamps to 0..3, reads them as 1/4);
 //   feel      0 straight (default), 1 triplet (x 2/3), 2 dotted (x 3/2);
 //   octaves   1 (default) .. 4;
 //   gate      0.01 .. 1 of the step (default 0.5); 1 is legato;
@@ -267,7 +274,8 @@ public:
 //   rate_mode 0 SYNC (default), 1 MOD (issue #303, ADR 0348; see below);
 //   source    MOD's modulator, 0..15: M1 (default) .. M16.
 // rate_mode and source are choices, past the modulation targets
-// (midi_fx_mod_params). 8 is free.
+// (midi_fx_mod_params). 8 is free. division is a modulation target over its
+// six steps (rounded; a change lands at the next step, as any rate change).
 // velocity is a modulation target, and a note takes its value at the note's
 // own frame (MidiFxChain::set_arp_velocity), not the last sub-block's.
 // Note order with notes n (sorted by pitch, or in the order they were
@@ -277,8 +285,10 @@ public:
 //   UP-DN: U, then U reversed without its ends: C E G C' E' G' E' C' G E
 //          (2N - 2 steps for N > 1; one note: just it).
 //   RANDOM: each step one of U, uniform, from a seeded xorshift (seed()).
-// Steps sit on the grid: step s at grid beat s x L (L the step's length in
-// beats), every odd step later by (2 swing - 1) x L. A note sounds from its
+// Steps sit on the grid: step s at grid beat O + s x L (L the step's length
+// in beats; O 0, or for 1 BAR the meter's bar line, MidiFxTime::meter_beat,
+// modulo the bar), every odd step later by (2 swing - 1) x L. A meter change
+// moves 1 BAR's steps onto the new bar lines from the next step on. A note sounds from its
 // step's frame for gate x the step's length (to the next step at gate 1).
 // It starts at the first step on or after the first key, from the
 // pattern's start; notes joining or leaving keep the pattern's place. A
@@ -302,7 +312,14 @@ public:
     enum RateMode : int { rate_sync = 0, rate_mod = 1 };
     enum Mode : int { up = 0, down = 1, up_down = 2, random = 3, as_played = 4 };
     static constexpr int mode_count = 5;
-    static constexpr int division_count = 4;
+    // Issue #437 (ADR 0459): division runs min_division (1 BAR) ..
+    // max_division (1/32), division_count values, slow to fast.
+    static constexpr int bar_division = -2;
+    static constexpr int half_division = -1;
+    static constexpr int min_division = bar_division;
+    static constexpr int max_division = 3;
+    static constexpr int default_division = 2; // 1/16
+    static constexpr int division_count = max_division - min_division + 1;
     static constexpr int feel_count = 3;
     static constexpr int max_octaves = 4;
     static constexpr int source_count = 16; // the modulators (modulator_count)
@@ -313,9 +330,11 @@ public:
     static constexpr std::size_t max_pattern = 128 * max_octaves * 2;
     static constexpr std::uint64_t default_seed = 0x9E3779B97F4A7C15ull;
 
-    // A step's length in grid beats (quarter notes).
-    [[nodiscard]] static double step_beats(int division_index, int feel_index) noexcept;
-    // "1/16", "1/16T", "1/16D".
+    // A step's length in grid beats (quarter notes); 1 BAR's is
+    // `beats_per_bar` (0: 4).
+    [[nodiscard]] static double step_beats(int division_index, int feel_index,
+                                           std::uint32_t beats_per_bar = 4) noexcept;
+    // "1 BAR", "1 BAR T", "1/2D", "1/16", "1/16T", "1/16D".
     [[nodiscard]] static const char* division_name(int division_index, int feel_index) noexcept;
     // "UP", "DOWN", "UP-DN", "RANDOM", "AS PLAYED".
     [[nodiscard]] static const char* mode_name(int mode_index) noexcept;
@@ -353,19 +372,21 @@ public:
     [[nodiscard]] bool paused() const noexcept { return paused_; }
 
     // Where its steps fall (issue #424, ADR 0449: a SPEECH clip counts them
-    // from its position). Step s at grid beat s x step, odd steps `swing`
-    // beats later; `last` the grid beat of the step played last. `sync`
-    // false (rate MOD): the steps aren't on the grid.
+    // from its position). Step s at grid beat origin + s x step, odd steps
+    // `swing` beats later; `last` the grid beat of the step played last.
+    // `sync` false (rate MOD): the steps aren't on the grid.
     struct Grid {
         double step = 0.25;
         double swing = 0.0;
         double last = 0.0;
         bool latch = false;
         bool sync = true;
+        double origin = 0.0; // issue #437: 1 BAR's steps on the meter's bar lines
     };
     [[nodiscard]] Grid grid() const noexcept
     {
-        return Grid{step_len_, (2.0 * static_cast<double>(swing_) - 1.0) * step_len_, last_beat_, latch_, !mod_};
+        return Grid{step_len_, (2.0 * static_cast<double>(swing_) - 1.0) * step_len_, last_beat_, latch_, !mod_,
+                    origin_};
     }
 
 private:
@@ -390,16 +411,23 @@ private:
     void build() noexcept;
     void update_next(const MidiFxTime& time) noexcept;
     void take_regrid(const MidiFxTime& time) noexcept;
+    // Issue #437: the step's length and origin from the division, feel and
+    // meter; a change while running finds the next step again.
+    void update_length() noexcept;
+    void follow_meter(const MidiFxTime& time) noexcept;
 
     // Parameters.
     int mode_ = up;
-    int division_ = 2;
+    int division_ = default_division;
     int feel_ = 0;
     int octaves_ = 1;
     float gate_ = 0.5f;
     float swing_ = 0.5f;
     bool latch_ = false;
     double step_len_ = 0.25; // beats
+    double origin_ = 0.0;    // beats: step 0's (1 BAR: the bar line's place in the bar, else 0)
+    std::uint32_t bar_beats_ = 4;   // the meter, as last seen
+    std::int64_t meter_beat_ = 0;   // ... and its anchor
     float velocity_ = 1.0f;
     bool mod_ = false;       // rate MOD
     int source_ = 0;

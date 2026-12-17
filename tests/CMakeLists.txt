@@ -83,6 +83,7 @@ pun_add_test_suite(tests_fast fast
     fast/remove_b_test.cpp # issue #436: REMOVE B
     fast/amp_envelope_test.cpp
     fast/arp_mod_test.cpp
+    fast/arp_rate_slider_test.cpp
     fast/arp_test.cpp
     fast/audio_thread_guard_test.cpp
     fast/bar_grid_test.cpp

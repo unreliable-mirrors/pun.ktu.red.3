@@ -238,7 +238,7 @@ TEST_CASE("modulation fx: the registry addresses TRACK FX and MIDI FX by slot an
     REQUIRE(gate != nullptr);
     CHECK(gate->min == ArpMidiEffect::min_gate);
     CHECK(midi_fx_mod_spec(MidiFxType::arp, ArpMidiEffect::swing)->max == ArpMidiEffect::max_swing);
-    CHECK(midi_fx_mod_spec(MidiFxType::arp, ArpMidiEffect::division) == nullptr);
+    CHECK(midi_fx_mod_spec(MidiFxType::arp, ArpMidiEffect::division)->min == -2.0f); // issue #437: 1 BAR .. 1/32
     CHECK(midi_fx_mod_spec(MidiFxType::arp, ArpMidiEffect::octaves) == nullptr);
     CHECK(midi_fx_mod_spec(MidiFxType::chord, pun::engine::ChorderMidiEffect::strum)->max == 250.0f);
     CHECK(midi_fx_mod_spec(MidiFxType::chord, pun::engine::ChorderMidiEffect::vel_tilt)->min == -1.0f);

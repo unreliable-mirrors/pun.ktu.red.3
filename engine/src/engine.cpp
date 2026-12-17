@@ -2717,6 +2717,7 @@ MidiFxTime Engine::midi_fx_time(std::int64_t now) const noexcept
     t.frames_to_next_beat = g.frames_to_next_beat;
     t.next_beat = g.next_beat;
     t.beats_per_bar = g.beats_per_bar;
+    t.meter_beat = g.meter_beat; // issue #437
     t.tempo_bpm = tempo;
     t.playing = s.playing;
     t.song_beat = s.playing ? s.beat_position : 0.0;

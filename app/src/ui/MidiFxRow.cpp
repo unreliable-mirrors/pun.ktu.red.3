@@ -573,15 +573,20 @@ void MidiFxRowComponent::perform(const ui::MidiFxAction& action, const engine::A
             break;
         }
         const auto& s = c.slots[action.slot];
-        const auto ctl = ui::midi_fx_control_index(s.type, action.key);
-        if (!ctl) {
+        const auto learned = ui::midi_fx_control_index(s.type, action.key);
+        if (!learned) {
             break; // that slot's effect has no such control
         }
+        // Issue #437: the ARP's Rate on MOD picks the modulator.
+        const std::optional<std::size_t> ctl = ui::midi_fx_acting_control(s.type, *learned, s.params);
         switch (ui::midi_fx_controls(s.type)[*ctl].kind) {
         case FxCtlKind::tile:
             if (app.continuous) {
                 const float v = ui::from_normal(ui::midi_fx_ctl_value_spec(s.type, *ctl), app.value);
                 write(t, action.slot, ui::midi_fx_set_value(s.type, *ctl, v));
+            } else if (press && s.type == MidiFxType::arp && action.key == "rate") {
+                // A learned press on the ARP's Rate: the next step (or modulator, on MOD).
+                write(t, action.slot, ui::midi_fx_press_choice(s.type, *learned, s.params));
             }
             break;
         case FxCtlKind::choice:
@@ -616,7 +621,10 @@ std::optional<float> MidiFxRowComponent::knob_normal(const ui::MidiFxAction& act
     if (s.type == MidiFxType::none) {
         return std::nullopt;
     }
-    const auto ctl = ui::midi_fx_control_index(s.type, action.key);
+    auto ctl = ui::midi_fx_control_index(s.type, action.key);
+    if (ctl) {
+        ctl = ui::midi_fx_acting_control(s.type, *ctl, s.params); // issue #437
+    }
     if (!ctl || ui::midi_fx_controls(s.type)[*ctl].kind != FxCtlKind::tile) {
         return std::nullopt;
     }

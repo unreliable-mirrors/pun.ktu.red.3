@@ -109,7 +109,7 @@ constexpr std::array<std::string_view, 8> gate_names{"THRESH", "ATTACK", "HOLD",
 // CHOP in a slot (issue #337, ChopEffect's indices).
 constexpr std::array<std::string_view, 6> chop_names{"RATE", "PATTERN", "STEPS", "DEPTH", "SMOOTH", "SWING"};
 // MIDI FX by type (midi_fx.hpp).
-constexpr std::array<std::string_view, 8> arp_names{"MODE", "DIVISION", "FEEL",  "OCTAVES",
+constexpr std::array<std::string_view, 8> arp_names{"MODE", "RATE", "FEEL",  "OCTAVES",
                                                     "GATE", "SWING",    "LATCH", "VELOCITY"}; // issue #304
 constexpr std::array<std::string_view, 8> chord_names{"SHAPE",      "INVERSION", "VOICING",  "STRUM",
                                                       "STRUM SYNC", "STRUM DIR", "VEL TILT", "CUSTOM"};
@@ -208,9 +208,10 @@ std::string modulator_setting_name(ModType type, std::size_t setting)
 // chop_rate, chop_pattern: CHOP's choices by name, "1/16" and "TRANCE" (issue #337).
 // speech_words, speech_direction: SPEECH's WORDS and DIRECTION by name, the
 // part the position lands in, "PHRASE" and "REV" (issue #423).
+// arp_rate: the ARP's Rate by name, "1 BAR" .. "1/32" (issue #437).
 enum class Fmt : std::uint8_t {
     plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp, delay_hp, delay_lp,
-    eq_cut, q, comp_hpf, vari, gate_db, chop_rate, chop_pattern, speech_words, speech_direction
+    eq_cut, q, comp_hpf, vari, gate_db, chop_rate, chop_pattern, speech_words, speech_direction, arp_rate
 };
 
 Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
@@ -324,7 +325,8 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
     case ModDomain::midi_fx: {
         using engine::MidiFxType;
         switch (static_cast<MidiFxType>(kind)) {
-        case MidiFxType::arp: return Fmt::pct; // gate, swing
+        case MidiFxType::arp: // gate, swing, velocity; the Rate by name (issue #437)
+            return a.param == engine::ArpMidiEffect::division ? Fmt::arp_rate : Fmt::pct;
         case MidiFxType::chord: return a.param == engine::ChorderMidiEffect::strum ? Fmt::ms : Fmt::tilt;
         case MidiFxType::glide: return Fmt::ms; // TIME
         case MidiFxType::offset: return a.param == engine::OffsetMidiEffect::slide ? Fmt::ms : Fmt::st; // ADR 0358
@@ -385,6 +387,7 @@ std::string format(Fmt f, float v)
     case Fmt::gate_db: std::snprintf(b, sizeof b, "%.1f DB", d); break; // -80 is a value, not -INF
     case Fmt::chop_rate: return engine::ChopEffect::rate_name(static_cast<int>(std::lround(d)));
     case Fmt::chop_pattern: return engine::ChopEffect::pattern_name(static_cast<int>(std::lround(d)));
+    case Fmt::arp_rate: return engine::ArpMidiEffect::division_name(static_cast<int>(std::lround(d)), 0);
     case Fmt::speech_words: {
         static constexpr std::array<const char*, engine::speech_words_count> words{"SYLLABLES", "PHRASE", "PHRASE LOOP"};
         return words[static_cast<std::size_t>(engine::speech_words_of_unit(v))];
@@ -654,6 +657,7 @@ std::string signed_delta(Fmt f, float d)
     case Fmt::q: std::snprintf(b, sizeof b, "%+.2f Q", dd); break;
     case Fmt::chop_rate:
     case Fmt::chop_pattern:
+    case Fmt::arp_rate:
     case Fmt::speech_words:
     case Fmt::speech_direction: std::snprintf(b, sizeof b, "%+d", static_cast<int>(std::lround(dd))); break; // not reached
     }
@@ -700,7 +704,8 @@ std::string mod_offset_unit_text(const ModAddress& address, std::uint8_t kind, s
         v0 = lofi_hz(f, v0);
         v1 = lofi_hz(f, v1);
     }
-    if (f == Fmt::chop_rate || f == Fmt::chop_pattern || f == Fmt::speech_words || f == Fmt::speech_direction) {
+    if (f == Fmt::chop_rate || f == Fmt::chop_pattern || f == Fmt::speech_words || f == Fmt::speech_direction ||
+        f == Fmt::arp_rate) {
         return format(f, v1); // a choice: the one it reaches (issue #337)
     }
     if (f == Fmt::comp_hpf && !engine::CompEffect::hpf_on(v1)) {

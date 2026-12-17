@@ -431,6 +431,65 @@ TEST_CASE("speech clips: an ARP with LATCH counts from the pass's first note", "
     CHECK(r.steps_sung(at + bar, 16) == next);
 }
 
+TEST_CASE("speech clips: an ARP at 1 BAR or 1/2 counts its steps, in 4/4 and in 3/4", "[speech][engine][clips][midi-fx]")
+{
+    // Issue #437 (ADR 0459): two-bar clips, the ARP's steps from the clip's
+    // first note on, each the next syllable, the same in the next pass. 3/4
+    // starts on beat 4 (its anchor not a multiple of 3: 1 BAR's steps on its
+    // bar lines, not on multiples of 3).
+    struct Case {
+        std::uint32_t meter;
+        int division;
+        ClipTick first; // the note's start (to the clip's end)
+        std::vector<std::size_t> beats; // where the steps of a pass fall
+    };
+    const std::vector<Case> cases{
+        {4, ArpMidiEffect::bar_division, 0, {0, 4}},
+        {4, ArpMidiEffect::half_division, 0, {0, 2, 4, 6}},
+        {3, ArpMidiEffect::bar_division, 0, {0, 3}},
+        {3, ArpMidiEffect::half_division, 0, {0, 2, 4}},
+        {3, ArpMidiEffect::bar_division, 960, {3}}, // from beat 1: the next bar line
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.meter, c.division, c.first);
+        Rig r(speech_zone16());
+        r.render(beat);
+        REQUIRE(r.engine.push_command(Command::make_set_beats_per_bar(c.meter)));
+        r.render(2 * bar);
+        REQUIRE(r.engine.beats_per_bar() == c.meter);
+        REQUIRE(r.engine.set_track_midi_fx(0, 0, MidiFxType::arp));
+        REQUIRE(r.engine.set_track_midi_fx_param(0, 0, ArpMidiEffect::division, static_cast<float>(c.division)));
+        ClipContents clip;
+        clip.beats = 2 * c.meter;
+        const auto end = static_cast<ClipTick>(960 * clip.beats);
+        clip.notes.push_back(note(c.first, end - c.first));
+        const ClipId id = r.engine.clip_store().create(clip);
+        const std::size_t at = r.start(id);
+        const std::size_t pass = clip.beats * beat;
+        r.render(2 * pass + beat);
+        for (std::size_t p = 0; p < 2; ++p) {
+            CAPTURE(p);
+            std::vector<std::size_t> frames;
+            Said sung;
+            for (const auto& s : r.started) {
+                const auto d = s.at - static_cast<std::int64_t>(at + p * pass);
+                if (d >= 0 && d < static_cast<std::int64_t>(pass)) {
+                    frames.push_back(static_cast<std::size_t>(d));
+                    sung.push_back(s.syllable);
+                }
+            }
+            std::vector<std::size_t> want_frames;
+            Said want;
+            for (std::size_t i = 0; i < c.beats.size(); ++i) {
+                want_frames.push_back(c.beats[i] * beat);
+                want.push_back(static_cast<int>(i));
+            }
+            CHECK(frames == want_frames);
+            CHECK(sung == want);
+        }
+    }
+}
+
 TEST_CASE("speech clips: two ARPs (steps not counted ahead) count on in the pass, from the first at its start",
           "[speech][engine][clips][midi-fx]")
 {

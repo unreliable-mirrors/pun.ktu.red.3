@@ -78,7 +78,7 @@ int offset_shift(const MidiFxParams& p) noexcept
 // Mode come last: the seven before them keep their panel knobs.
 constexpr std::array<MidiFxCtlSpec, 10> arp_controls{{
     {"mode", "Mode", FxCtlKind::choice, 120},
-    {"rate", "Rate", FxCtlKind::choice, 72},
+    {"rate", "Rate", FxCtlKind::tile, 72}, // issue #437: a stepped slider, 1 BAR .. 1/32
     {"source", "Rate", FxCtlKind::tile, 72},
     {"feel", "Feel", FxCtlKind::choice, 104},
     {"octaves", "Octaves", FxCtlKind::choice, 88},
@@ -96,6 +96,12 @@ static_assert(ArpMidiEffect::source_count == static_cast<int>(engine::modulator_
 std::size_t arp_source(const MidiFxParams& p) noexcept
 {
     return static_cast<std::size_t>(iparam(p, ArpMidiEffect::source, 0, ArpMidiEffect::source_count - 1));
+}
+
+// Issue #437 (ADR 0459): the Rate's step, -2 (1 BAR) .. 3 (1/32); the slider's value.
+int arp_division(const MidiFxParams& p) noexcept
+{
+    return iparam(p, ArpMidiEffect::division, ArpMidiEffect::min_division, ArpMidiEffect::max_division);
 }
 
 // The ARP's Rate and its source share a place: the one not shown.
@@ -135,8 +141,8 @@ constexpr std::array<MidiFxCtlSpec, 3> glide_controls{{
 }};
 enum GlideCtl : std::size_t { g_time, g_sync, g_hold };
 
-constexpr std::array<std::string_view, 9> value_keys{"gate", "swing",  "velocity",   "source", "strum",
-                                                     "tilt", "offset", "glide_time", "slide"};
+constexpr std::array<std::string_view, 10> value_keys{"gate", "swing",  "velocity",   "source", "strum",
+                                                     "tilt", "offset", "glide_time", "slide", "rate"};
 
 // OFFSET's SLIDE: "80 MS".
 std::string offset_slide_text(const MidiFxParams& p)
@@ -320,7 +326,7 @@ std::string midi_fx_settings(MidiFxType type, const MidiFxParams& p,
         if (midi_fx_rate_mod(type, p)) {
             s += rate_source_text(arp_source(p), modulators); // issue #306
         } else {
-            s += ArpMidiEffect::division_name(iparam(p, ArpMidiEffect::division, 0, ArpMidiEffect::division_count - 1),
+            s += ArpMidiEffect::division_name(arp_division(p),
                                               iparam(p, ArpMidiEffect::feel, 0, ArpMidiEffect::feel_count - 1));
         }
         s += dot;
@@ -842,11 +848,6 @@ std::vector<std::string> midi_fx_ctl_choices(MidiFxType type, std::size_t ctl)
                 out.emplace_back(ArpMidiEffect::mode_name(i));
             }
             break;
-        case a_rate:
-            for (int i = 0; i < ArpMidiEffect::division_count; ++i) {
-                out.emplace_back(ArpMidiEffect::division_name(i, 0));
-            }
-            break;
         case a_feel: out = {"STRAIGHT", "TRIPLET", "DOTTED"}; break;
         case a_octaves: out = {"1", "2", "3", "4"}; break;
         case a_latch: out = {"OFF", "ON"}; break;
@@ -915,6 +916,11 @@ ValueSpec midi_fx_ctl_value_spec(MidiFxType type, std::size_t ctl)
         if (ctl == a_velocity) {
             return spec(0.0f, 100.0f, 100.0f, "%");
         }
+        if (ctl == a_rate) { // issue #437: the steps, 1 BAR (left) .. 1/32
+            return ValueSpec{static_cast<float>(ArpMidiEffect::min_division),
+                             static_cast<float>(ArpMidiEffect::max_division),
+                             static_cast<float>(ArpMidiEffect::default_division), 0, Curve::linear, ""};
+        }
         if (ctl == a_source) {
             return rate_source_spec();
         }
@@ -957,7 +963,11 @@ MidiFxCtlState midi_fx_ctl_state(MidiFxType type, std::size_t ctl, const MidiFxP
         s.dim = midi_fx_rate_mod(type, p) && (ctl == a_feel || ctl == a_gate || ctl == a_swing);
         switch (ctl) {
         case a_mode: s.index = iparam(p, ArpMidiEffect::mode, 0, ArpMidiEffect::mode_count - 1); break;
-        case a_rate: s.index = iparam(p, ArpMidiEffect::division, 0, ArpMidiEffect::division_count - 1); break;
+        case a_rate: // issue #437: "1 BAR", "1/16T"
+            s.value = static_cast<float>(arp_division(p));
+            s.text = ArpMidiEffect::division_name(arp_division(p),
+                                                  iparam(p, ArpMidiEffect::feel, 0, ArpMidiEffect::feel_count - 1));
+            break;
         case a_feel: s.index = iparam(p, ArpMidiEffect::feel, 0, ArpMidiEffect::feel_count - 1); break;
         case a_octaves: s.index = iparam(p, ArpMidiEffect::octaves, 1, ArpMidiEffect::max_octaves) - 1; break;
         case a_gate: s.value = 100.0f * p.values[ArpMidiEffect::gate]; break;
@@ -1044,7 +1054,6 @@ MidiFxWrites midi_fx_set_choice(MidiFxType type, std::size_t ctl, int index)
     case MidiFxType::arp:
         switch (ctl) {
         case a_mode: return {{ArpMidiEffect::mode, f}};
-        case a_rate: return {{ArpMidiEffect::division, f}};
         case a_feel: return {{ArpMidiEffect::feel, f}};
         case a_octaves: return {{ArpMidiEffect::octaves, f + 1.0f}};
         case a_latch: return {{ArpMidiEffect::latch, f}};
@@ -1095,6 +1104,9 @@ MidiFxWrites midi_fx_set_value(MidiFxType type, std::size_t ctl, float value)
         if (ctl == a_velocity) {
             return {{ArpMidiEffect::velocity, v / 100.0f}};
         }
+        if (ctl == a_rate) {
+            return {{ArpMidiEffect::division, std::round(v)}};
+        }
         if (ctl == a_source) {
             return {{ArpMidiEffect::source, static_cast<float>(rate_source_at(v))}};
         }
@@ -1125,11 +1137,20 @@ MidiFxWrites midi_fx_set_value(MidiFxType type, std::size_t ctl, float value)
     return {};
 }
 
+std::size_t midi_fx_acting_control(MidiFxType type, std::size_t ctl, const MidiFxParams& p) noexcept
+{
+    return type == MidiFxType::arp && ctl == a_rate && midi_fx_rate_mod(type, p) ? a_source : ctl;
+}
+
 MidiFxWrites midi_fx_press_choice(MidiFxType type, std::size_t ctl, const MidiFxParams& p)
 {
     if (ctl == a_rate && midi_fx_rate_mod(type, p)) {
         const int source = next_choice(static_cast<int>(arp_source(p)), ArpMidiEffect::source_count);
         return {{ArpMidiEffect::source, static_cast<float>(source)}};
+    }
+    if (type == MidiFxType::arp && ctl == a_rate) { // issue #437: the next step faster, round to 1 BAR
+        const int next = next_choice(arp_division(p) - ArpMidiEffect::min_division, ArpMidiEffect::division_count);
+        return {{ArpMidiEffect::division, static_cast<float>(next + ArpMidiEffect::min_division)}};
     }
     const int next = next_choice(midi_fx_ctl_state(type, ctl, p).index,
                                  static_cast<int>(midi_fx_ctl_choices(type, ctl).size()));
