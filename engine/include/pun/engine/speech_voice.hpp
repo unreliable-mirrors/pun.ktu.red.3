@@ -50,6 +50,11 @@
 //                          was there, whichever part of it the note's harmonics
 //                          fall on (up to 12 dB more); and a grain adds no DC
 //
+// BLEND (issue #422, ADR 0434): the voiced part goes over from the grains to
+// next()'s plain read of the same place, at equal power (ROBOT's law); what
+// has no pitch is said as it is at every BLEND, as ROBOT's hisses. 100 % is
+// next() frame for frame. One read of the speech gives both (read_both()).
+//
 // The grains (SpeechGrains) are kept beside the voice by whoever owns the
 // reader. The cost has a bound: max_grains, each of at most 8 short reads.
 
@@ -61,6 +66,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <span>
 
 namespace pun::engine {
@@ -70,6 +76,39 @@ class SpeechGrains {
 public:
     static constexpr std::uint32_t control_frames = 16; // the pitch is worked out this often
     SpeechMovement movement; // issue #413: VIBRATO, DRIFT, SCOOP
+
+    // BLEND (issue #422, ADR 0434), as ROBOT's: from the sung voice (0) to the
+    // plain one (1), at equal power, gliding over 10 ms. Every control_frames
+    // frames from the note's start; its shares move in straight lines between.
+    // At the note's start it is at once where it is set.
+    void blend(double to, double rate) noexcept
+    {
+        constexpr double there = 0.0005;
+        if (!blend_started_ || std::abs(to - blend_) < there) {
+            blend_ = to;
+        } else {
+            blend_ += (to - blend_) * (1.0 - std::exp(-static_cast<double>(control_frames) / (glide_seconds * rate)));
+        }
+        const double angle = blend_ * std::numbers::pi * 0.5;
+        const float sung = blend_ >= 1.0 ? 0.0f : static_cast<float>(std::cos(angle));
+        const float plain = blend_ >= 1.0 ? 1.0f : static_cast<float>(std::sin(angle));
+        if (!blend_started_) {
+            blend_started_ = true;
+            sung_to_ = sung;
+            plain_to_ = plain;
+        }
+        // From where the last ramp was going, so that a settled one is exact.
+        sung_ = sung_to_;
+        plain_ = plain_to_;
+        constexpr float over = 1.0f / static_cast<float>(control_frames);
+        sung_step_ = (sung - sung_) * over;
+        plain_step_ = (plain - plain_) * over;
+        sung_to_ = sung;
+        plain_to_ = plain;
+    }
+    // Any of the plain voice heard until the next control: else the sung alone.
+    [[nodiscard]] bool blending() const noexcept { return plain_ != 0.0f || plain_step_ != 0.0f; }
+    [[nodiscard]] float sung_share() const noexcept { return sung_; } // now
 
 private:
     friend class SpeechReader;
@@ -94,6 +133,16 @@ private:
     double levelled_ = -1.0; // frames since the level was worked out; < 0: never
     float level_ = 1.0f;
     float dc_ = 0.0f; // taken off every read, at level 1
+    // BLEND: as it glides, and the shares of the voiced part, sung and plain.
+    static constexpr double glide_seconds = 0.010;
+    double blend_ = 0.0;
+    bool blend_started_ = false;
+    float sung_ = 1.0f;
+    float sung_step_ = 0.0f;
+    float sung_to_ = 1.0f;
+    float plain_ = 0.0f;
+    float plain_step_ = 0.0f;
+    float plain_to_ = 0.0f;
 };
 
 class SpeechReader {
@@ -272,7 +321,17 @@ public:
         // Sung, they follow the syllable's own fades, as the plain read does.
         const float faded = fade();
         const float sung = read_grains(g, step * pitch_->scale(), offset * pitch_->scale()) * faded;
-        return sung + read_heads<true>(r, step, offset);
+        if (!g.blending()) {
+            return sung + read_heads<true>(r, step, offset);
+        }
+        // BLEND (issue #422): what has no pitch is said as it is either way
+        // (as ROBOT's hisses); the voiced part goes over from the grains to
+        // the plain read, at the same place.
+        const Reads heads = read_both(r, step, offset);
+        const float out = sung * g.sung_ + heads.unsung + (heads.plain - heads.unsung) * g.plain_;
+        g.sung_ += g.sung_step_;
+        g.plain_ += g.plain_step_;
+        return out;
     }
     // TUNE: the lowest and the highest pitch; a note beyond is sung at it.
     static constexpr double lowest_sung_hz = 20.0;
@@ -336,6 +395,51 @@ private:
             --fade_left_;
         }
         return s;
+    }
+    // BLEND: both reads at once, from one read of the speech.
+    struct Reads {
+        float unsung = 0.0f;
+        float plain = 0.0f;
+    };
+    Reads read_both(const SincResampler& r, double step, double offset) noexcept
+    {
+        step_ = step;
+        wrap(step);
+        Reads s = value_both(r, now_, step, offset);
+        advance(now_, step);
+        if (fade_left_ > 0) {
+            const float g = old_gain();
+            const Reads o = value_both(r, old_, step, offset);
+            s.unsung = s.unsung * (1.0f - g) + o.unsung * g;
+            s.plain = s.plain * (1.0f - g) + o.plain * g;
+            advance(old_, step);
+            --fade_left_;
+        }
+        return s;
+    }
+    // As value(), both ways.
+    Reads value_both(const SincResampler& r, const Head& h, double step, double offset) const noexcept
+    {
+        const auto read = [&](double at) noexcept {
+            const float x = r.read(audio_, std::clamp(at + offset, 0.0, frames_), step);
+            return Reads{(1.0f - voiced(at)) * x, x};
+        };
+        const auto scaled = [](Reads s, float g) noexcept { return Reads{s.unsung * g, s.plain * g}; };
+        Reads s = read(h.position);
+        if (const double into = h.position - start_; into < start_fade_) {
+            s = scaled(s, static_cast<float>(into / start_fade_));
+        }
+        if (h.holds) {
+            const double into = h.position - (hold_.end - hold_.fade);
+            if (into <= 0.0) {
+                return s;
+            }
+            const auto g = static_cast<float>(into / hold_.fade);
+            const Reads o = read(h.position - hold_.length());
+            return {s.unsung * (1.0f - g) + o.unsung * g, s.plain * (1.0f - g) + o.plain * g};
+        }
+        const double left = end_ - h.position;
+        return left >= end_fade_ ? s : scaled(s, static_cast<float>(std::max(left, 0.0) / end_fade_));
     }
     [[nodiscard]] float old_gain() const noexcept
     {

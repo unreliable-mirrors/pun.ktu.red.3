@@ -5,7 +5,8 @@
 // (support/test_speech.hpp, sung_speech: a hiss, a vowel of known pitch and
 // formants, a hiss): the marks; the pitch sung, over the range; the formants,
 // the length and the hisses staying put; CORRECT; a held vowel; VARI, the
-// pitch envelope, OCT, cents and GLIDE; the blocks; the audio-thread guard.
+// pitch envelope, OCT, cents and GLIDE; the blocks; the audio-thread guard;
+// BLEND (issue #422): its ends and middle, the hold and release, live moves.
 // The real voice: speech_render_test.cpp.
 
 #include "support/realtime_stress.hpp"
@@ -449,6 +450,166 @@ TEST_CASE("speech tune: the output doesn't depend on the block size", "[speech][
     CHECK((run(37) == reference));
 }
 
+// Issue #422 (ADR 0434): BLEND in TUNE.
+namespace {
+
+SamplerZone blended(std::shared_ptr<const SpeechAudio> speech, double blend, SpeechWords words = SpeechWords::phrase)
+{
+    SamplerZone z = zone_of(std::move(speech), words);
+    z.speech_controls.blend = blend;
+    return z;
+}
+
+// The same speech with no pitch found: said as it is, never sung.
+std::shared_ptr<const SpeechAudio> unsung(const SpeechAudio& speech)
+{
+    return SpeechAudio::make(speech.audio(),
+                             std::vector<SpeechSyllable>(speech.syllables().begin(), speech.syllables().end()),
+                             SpeechAudio::Pitch::none);
+}
+
+// ROBOT's BLEND at 100 %: the same reader's plain read, the hold the pitched
+// speech's own (not the one an unpitched speech would get).
+SamplerZone robot_plain(std::shared_ptr<const SpeechAudio> speech)
+{
+    SamplerZone z = zone_of(std::move(speech), SpeechWords::syllables, 0.0, SpeechMode::robot);
+    z.speech_controls.blend = 1.0;
+    return z;
+}
+
+double most_apart(std::span<const float> a, std::span<const float> b)
+{
+    double most = 0.0;
+    for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+        most = std::max(most, static_cast<double>(std::abs(a[i] - b[i])));
+    }
+    return most;
+}
+
+} // namespace
+
+TEST_CASE("speech tune: BLEND goes from the note sung to the voice as it is said", "[speech][tune][blend]")
+{
+    // A flat voice at 118 Hz, sung at C5: the two pitches lie far apart.
+    const auto speech = sung_speech(118.0, 0.0, 0.0);
+    const double own = 118.0;
+    const double note = osc_frequency(72);
+    const Audio said = play(zone_of(unsung(*speech), SpeechWords::phrase), 72, all + 4800);
+    const auto vowel = [&](const Audio& v) { return part(v, vowel_at + 4000, vowel_end - 4000); };
+    // The voice's own harmonics that are no harmonic of the note, against the note's.
+    const auto own_to_note_db = [&](std::span<const float> v) {
+        double mine = 0.0;
+        double sung = 0.0;
+        for (int h = 1; h * own < 3000.0; ++h) {
+            const double r = h * own / note;
+            if (std::abs(r - std::round(r)) > 0.1) {
+                mine += std::pow(dft_magnitude(v, rate, h * own), 2.0);
+            }
+        }
+        for (int h = 1; h * note < 3000.0; ++h) {
+            sung += std::pow(dft_magnitude(v, rate, h * note), 2.0);
+        }
+        return 10.0 * std::log10(mine / sung);
+    };
+
+    const Audio none = play(blended(speech, 0.0), 72, all + 4800);
+    const Audio half = play(blended(speech, 0.5), 72, all + 4800);
+    const Audio whole = play(blended(speech, 1.0), 72, all + 4800);
+    // 0 %: the note alone. 100 %: the voice as it is said, frame for frame.
+    CHECK(std::abs(cents_between(pitch_near(vowel(none), note), note)) < 2.0);
+    CHECK(own_to_note_db(vowel(none)) < -20.0);
+    CHECK(most_apart(whole, said) < 1.0e-5f);
+    CHECK(pun::test::peak(said) > 0.1);
+    CHECK(own_to_note_db(vowel(whole)) > 20.0);
+    // 50 %: both, each well heard, about as loud as either end.
+    CHECK(std::abs(own_to_note_db(vowel(half))) < 10.0);
+    const double r0 = pun::test::rms(vowel(none));
+    const double r1 = pun::test::rms(vowel(whole));
+    const double rh = pun::test::rms(vowel(half));
+    CHECK(rh > std::min(r0, r1) * 0.7);
+    CHECK(rh < std::max(r0, r1) * 1.45);
+    // The hisses are said as they are at every BLEND (as ROBOT's).
+    const std::size_t hiss_to = vowel_at - 960;
+    CHECK(most_apart(part(half, 0, hiss_to), part(said, 0, hiss_to)) < 1.0e-5f);
+    CHECK(most_apart(part(none, 0, hiss_to), part(said, 0, hiss_to)) < 1.0e-5f);
+}
+
+TEST_CASE("speech tune: BLEND's plain voice holds and lets go as the sung one does", "[speech][tune][blend]")
+{
+    const auto speech = sung_speech(118.0, 1.0, -1.0);
+    const auto held = [&](const SamplerZone& z) {
+        Pool p(z);
+        p.on(60);
+        p.render(96000); // round the vowel's hold
+        p.off(60);
+        p.render(24000);
+        return std::pair{p.out, p.ended};
+    };
+    const auto [said, said_end] = held(robot_plain(speech));
+    const auto [whole, whole_end] = held(blended(speech, 1.0, SpeechWords::syllables));
+    const auto [none, none_end] = held(blended(speech, 0.0, SpeechWords::syllables));
+    CHECK(most_apart(whole, said) < 1.0e-5f);
+    CHECK(whole_end == said_end);
+    CHECK(whole_end == none_end);
+    CHECK(pun::test::peak(part(whole, 96000 + 1500, 96000 + 4000)) > 0.02); // the closing hiss
+}
+
+TEST_CASE("speech tune: BLEND moved while a note sounds is followed, without a click", "[speech][tune][blend]")
+{
+    const auto speech = sung_speech(118.0, 0.0, 0.0);
+    const Audio said = play(robot_plain(speech), 72, 96000);
+    Pool p(blended(speech, 0.0, SpeechWords::syllables));
+    p.on(72);
+    p.render(48000);
+    p.zone.speech_controls.blend = 1.0;
+    p.follow();
+    p.render(48000);
+    // There after its glide (10 ms, to within 0.05 %): the voice as it is.
+    CHECK(most_apart(part(p.out, 60000, 96000), part(said, 60000, 96000)) < 1.0e-5f);
+    CHECK(most_apart(part(p.out, 40000, 48000), part(said, 40000, 48000)) > 0.01); // sung before
+    // No step: from frame to frame it moves no more than the voice itself does.
+    const auto steepest = [](std::span<const float> v) {
+        double most = 0.0;
+        for (std::size_t i = 1; i < v.size(); ++i) {
+            most = std::max(most, static_cast<double>(std::abs(v[i] - v[i - 1])));
+        }
+        return most;
+    };
+    const double around = std::max(steepest(part(p.out, 36000, 47000)), steepest(part(p.out, 60000, 72000)));
+    CHECK(steepest(part(p.out, 47000, 52000)) < around * 1.3);
+    // And back: the sung voice alone again.
+    p.zone.speech_controls.blend = 0.0;
+    p.follow();
+    p.render(48000);
+    const auto late = part(p.out, 110000, 144000);
+    CHECK(std::abs(cents_between(pitch_near(late, osc_frequency(72)), osc_frequency(72))) < 2.0);
+}
+
+TEST_CASE("speech tune: BLEND's output doesn't depend on the block size", "[speech][tune][blend][determinism]")
+{
+    const auto speech = sung_speech(118.0, 2.0, -2.0);
+    const auto run = [&](std::uint32_t block) {
+        SamplerZone z = blended(speech, 0.4, SpeechWords::syllables);
+        z.fm.ratio = 2.0;
+        z.fm.amount = 0.6;
+        z.speech_controls.vibrato = 40.0;
+        Pool p(z);
+        p.block = block;
+        p.on(55);
+        p.render(30000);
+        p.zone.speech_controls.blend = 0.8;
+        p.follow();
+        p.render(30000);
+        p.off(55);
+        p.render(20000);
+        return p.out;
+    };
+    const Audio reference = run(512);
+    CHECK(pun::test::peak(reference) > 0.1);
+    CHECK((run(64) == reference));
+    CHECK((run(37) == reference));
+}
+
 TEST_CASE("speech tune: singing doesn't allocate or lock on the audio thread", "[speech][tune][realtime][rt-guard]")
 {
     if constexpr (audio_thread_guard_enabled) {
@@ -471,6 +632,47 @@ TEST_CASE("speech tune: singing doesn't allocate or lock on the audio thread", "
         Audio right(512);
         double loudest = 0.0;
         for (int round = 0; round < 40; ++round) {
+            const auto key = static_cast<std::uint8_t>(40 + (round / 2 * 7) % 60);
+            REQUIRE(engine.push_command(round % 2 == 0 ? Command::make_note_on(key, 0.8f) : Command::make_note_off(key)));
+            for (int i = 0; i < 12; ++i) {
+                float* outputs[2] = {left.data(), right.data()};
+                engine.render(outputs, 2, 512);
+                loudest = std::max(loudest, pun::test::peak(left));
+                Event e{};
+                while (engine.pop_event(e)) {
+                }
+            }
+        }
+        CHECK(loudest > 0.05);
+        CHECK(log.total() == 0);
+    }
+}
+
+TEST_CASE("speech tune: BLEND doesn't allocate or lock on the audio thread", "[speech][tune][blend][realtime][rt-guard]")
+{
+    if constexpr (audio_thread_guard_enabled) {
+        pun::test::ViolationLog log;
+        EngineConfig config = pun::test::manual_pitch_cache({}, 0);
+        config.sound_shaper.background = false;
+        config.key_analyzer.background = false;
+        config.violation_handler = &pun::test::ViolationLog::record;
+        config.violation_context = &log;
+        Engine engine(config);
+        engine.prepare(rate, 512);
+        const std::array vowels{pun::test::vowel_a, pun::test::vowel_i};
+        const auto speech = sung_speech(118.0, 2.0, -2.0, vowels);
+        Audio left(512);
+        Audio right(512);
+        double loudest = 0.0;
+        for (int round = 0; round < 40; ++round) {
+            if (round % 4 == 0) { // BLEND moved while notes sound
+                auto snapshot = std::make_unique<ProjectSnapshot>();
+                snapshot->zone = zone_of(speech, SpeechWords::syllables, 60.0);
+                snapshot->zone.speech_controls.blend = static_cast<double>(round % 12) / 8.0;
+                snapshot->zone.speech_controls.vibrato = 30.0;
+                snapshot->zone.fm.amount = 0.5;
+                engine.publish(0, std::move(snapshot));
+            }
             const auto key = static_cast<std::uint8_t>(40 + (round / 2 * 7) % 60);
             REQUIRE(engine.push_command(round % 2 == 0 ? Command::make_note_on(key, 0.8f) : Command::make_note_off(key)));
             for (int i = 0; i < 12; ++i) {

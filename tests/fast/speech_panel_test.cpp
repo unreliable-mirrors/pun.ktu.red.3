@@ -170,7 +170,7 @@ TEST_CASE("speech panel: what does nothing is dimmed: TUNE, ROBOT, the carrier i
     CHECK_FALSE(s[idx(ShapeCtl::speech_correct)].dim);
     CHECK(s[idx(ShapeCtl::speech_bands)].dim);
     CHECK(s[idx(ShapeCtl::speech_shift)].dim);
-    CHECK(s[idx(ShapeCtl::speech_blend)].dim);
+    CHECK_FALSE(s[idx(ShapeCtl::speech_blend)].dim); // issue #422: BLEND in every MODE
     CHECK(s[idx(ShapeCtl::speech_carrier)].dim);
     CHECK(s[idx(ShapeCtl::osc_into_a)].text == "SPEECH");
     CHECK(s[idx(ShapeCtl::osc_into_a)].active);
@@ -179,6 +179,7 @@ TEST_CASE("speech panel: what does nothing is dimmed: TUNE, ROBOT, the carrier i
     CHECK(s[idx(ShapeCtl::speech_mode)].index == 1);
     CHECK(s[idx(ShapeCtl::speech_correct)].dim);
     CHECK_FALSE(s[idx(ShapeCtl::speech_bands)].dim);
+    CHECK_FALSE(s[idx(ShapeCtl::speech_blend)].dim);
     CHECK(s[idx(ShapeCtl::speech_carrier)].text == "SAW");
     CHECK_FALSE(s[idx(ShapeCtl::a_oct)].dim);
     // With B: B sings it, its own OCT.

@@ -3380,6 +3380,7 @@ std::uint32_t VoicePool::render_tuned(Voice& v, float* left, float* right, std::
                 grains.movement.next(z.speech[v.layer], played, SpeechGrains::control_frames, sample_rate_);
             v.speech.sing(grains, note + moved, v.vari, z.correct[v.layer], sample_rate_);
             v.fm_scale = v.sample->sample_rate() / (osc_frequency(note) * v.vari * 2.0 * std::numbers::pi);
+            grains.blend(z.speech[v.layer].blend, sample_rate_); // issue #422
         }
         const float env = v.speech.done() ? 0.0f : v.envelope.next();
         if (v.speech.done() || v.envelope.idle()) { // said, or released to 0: this frame is silent
@@ -3388,8 +3389,12 @@ std::uint32_t VoicePool::render_tuned(Voice& v, float* left, float* right, std::
             return i;
         }
         const double offset = fm != nullptr ? static_cast<double>(fm[i]) * v.fm_scale : 0.0;
-        const float s = v.speech.next_tuned(sinc_, grains, v.unit_rate, offset) *
-                        (env * v.velocity * next_mix(v) * grains.movement.gain());
+        // VIBRATO's loudness wobble is the sung voice's: BLEND takes it away with it.
+        float moved = grains.movement.gain();
+        if (grains.blending()) {
+            moved = 1.0f + (moved - 1.0f) * grains.sung_share();
+        }
+        const float s = v.speech.next_tuned(sinc_, grains, v.unit_rate, offset) * (env * v.velocity * next_mix(v) * moved);
         left[i] += s;
         right[i] += s;
     }

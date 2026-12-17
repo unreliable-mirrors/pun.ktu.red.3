@@ -293,7 +293,9 @@
 // follows (GLIDE); the slide waits at that pitch until the syllable is first
 // voiced (issue #411: over an onset like "t" or "s" it would go unheard), in
 // ROBOT too, its carrier with it. FM moves the grains' reads, one period of
-// the note sung.
+// the note sung (and BLEND's plain read with them). BLEND (issue #422) brings
+// in the speech as it is said, at the same place; VIBRATO's loudness wobble
+// goes with the sung share.
 // MODE ROBOT (issue #352, vocoder.hpp): the speech in a carrier. If the note's
 // other layer sounds and isn't SPEECH, it is the carrier: rendered first, mono,
 // with no amp envelope, velocity or balance of its own (the speech's layer has

@@ -79,7 +79,8 @@
 // speech is read too). Both: cache with every voice a syllable of a
 // SPEECH sound (ADR 0374), its vowel held, instead of the sample: no cache,
 // moved reads, the hold's crossfades; TUNE with VIBRATO, DRIFT and SCOOP on
-// (issue #413). Gated.
+// (issue #413), and BLEND half too (issue #422: the plain read beside the
+// grains). Gated.
 // FM rows (issue #170; "fm"): cache with FM on every voice (ADR 0192: RATIO
 // 2, AMOUNT 2, FEEDBACK 0.3, the default FM envelope): the operator per voice
 // and the moved reads. Gated.
@@ -615,7 +616,7 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
     }
     if (row.speech) { // issue #350: instead of the sample, no cache
         s->zone.speech = samples.speech(row.tune);
-        s->zone.speech_controls.blend = 0.5; // ROBOT (issue #352)
+        s->zone.speech_controls.blend = 0.5; // ROBOT (issue #352) and TUNE (issue #422)
         s->zone.osc.oct = row.tune ? 2 : 0; // TUNE: notes 52-83, the range that is sung
         if (row.tune) { // issue #413: the pitch movement, all of it, from the start
             s->zone.speech_controls.vibrato = 35.0;
@@ -1747,7 +1748,7 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     std::printf("keys:     osc = cache with every voice a SAW oscillator instead of the sample (no cache, no "
                 "resampler; issue #168)\n");
     std::printf("keys:     speech-robot, speech-tune = cache with every voice a held syllable of a SPEECH sound instead of "
-                "the sample (no cache): MODE ROBOT with BLEND half, MODE TUNE (issues #351, #352)\n");
+                "the sample (no cache): MODE ROBOT and MODE TUNE, both with BLEND half (issues #351, #352, #422)\n");
     std::printf("keys:     fm = cache with FM on every voice: RATIO 2, AMOUNT 2, FEEDBACK 0.3, the default FM "
                 "envelope (issue #170)\n");
     std::printf("keys:     t16-fx = t16-c with 4 pass-through effects on every track's TRACK FX chain (issue #42)\n");

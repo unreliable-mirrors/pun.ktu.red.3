@@ -1404,7 +1404,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     }
 
     // SPEECH (issue #353, ADR 0374, 0384, 0388, 0391): its controls, and what
-    // does nothing dimmed: CORRECT in ROBOT; BANDS, SHIFT and BLEND in TUNE;
+    // does nothing dimmed: CORRECT in ROBOT; BANDS and SHIFT in TUNE;
     // in ROBOT with the other sound as the carrier the speech's own OCT and
     // cents and the A/B balance; the direction and the tape when no sound
     // there is uses them.
@@ -1428,9 +1428,11 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         set(ShapeCtl::speech_bands).value = static_cast<float>(sc.bands);
         set(ShapeCtl::speech_shift).value = static_cast<float>(sc.shift);
         set(ShapeCtl::speech_blend).value = static_cast<float>(sc.blend * 100.0);
-        for (const auto c : {ShapeCtl::speech_bands, ShapeCtl::speech_shift, ShapeCtl::speech_blend}) {
+        for (const auto c : {ShapeCtl::speech_bands, ShapeCtl::speech_shift}) {
             set(c).dim = !robot;
         }
+        // Issue #422 (ADR 0434): BLEND in every MODE.
+        set(ShapeCtl::speech_blend).dim = speech == nullptr;
         // Issue #413: TUNE's pitch movement (dimmed in ROBOT, which doesn't use it).
         set(ShapeCtl::speech_vibrato).value = static_cast<float>(sc.vibrato);
         set(ShapeCtl::speech_vib_rate).value = static_cast<float>(sc.vib_rate);
