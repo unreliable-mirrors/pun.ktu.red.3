@@ -367,6 +367,7 @@ if(TARGET speech)
         fast/speech_plus_languages_test.cpp # issue #398: piper-plus's other languages
         fast/speech_world_test.cpp # issue #419: WORLD analysis and resynthesis
         fast/speech_world_classic_test.cpp # issue #420: MODE WORLD with a CLASSIC voice
+        fast/speech_pack_languages_test.cpp # issue #427: eSpeak NG dictionaries from VOICES packs
         fast/speech_voice_pitch_test.cpp) # issue #407: the voices' speaking pitch
     # The allocation hook: the WORLD voice's guard test (issue #419).
     target_link_libraries(tests_speech_fast PRIVATE speech speech_render pun_world engine_alloc_hook Catch2::Catch2WithMain)
@@ -384,6 +385,14 @@ if(TARGET speech)
         target_compile_definitions(tests_speech_fast PRIVATE "PUN_TEST_PIPER_PLUS_DATA=\"${piper_plus_data_SOURCE_DIR}\"")
     endif()
     target_compile_definitions(tests_speech_fast PRIVATE PUN_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+    # The VOICES packs' eSpeak NG dictionaries (issue #427), as make_speech_data
+    # makes them for the packs: the tests speak each.
+    get_property(pack_folder GLOBAL PROPERTY PUN_SPEECH_PACK_FOLDER)
+    get_property(pack_dictionaries GLOBAL PROPERTY PUN_SPEECH_PACK_DICTIONARIES)
+    list(JOIN pack_dictionaries "," pack_dictionaries)
+    add_dependencies(tests_speech_fast speech_pack_dictionaries)
+    target_compile_definitions(tests_speech_fast PRIVATE "PUN_TEST_ESPEAK_PACKS=\"${pack_folder}\""
+        "PUN_TEST_ESPEAK_PACK_CODES=\"${pack_dictionaries}\"")
     # syllables.hpp, the split without the voice.
     target_include_directories(tests_speech_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/speech/src")
     pun_target_defaults(tests_speech_fast)

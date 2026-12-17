@@ -21,7 +21,8 @@ set(es_lib "${es}/src/libespeak-ng")
 # --- What ships -------------------------------------------------------------
 
 # Dictionaries, by eSpeak NG's code, and the voices (its lang/ files) that use
-# them. Left out: Mandarin and Cantonese (their word lists hold CC-CEDICT and
+# them (the languages VOICES packs bring are below, speech_pack_dictionaries).
+# Left out: Mandarin and Cantonese (their word lists hold CC-CEDICT and
 # JyutDict data under CC BY-SA, not the GPL), the very large lists (Faroese,
 # Luxembourgish, Persian, Interlingua), dialects of small use and invented
 # languages. Emoji names and the 23 MB extra Russian stress list are left out
@@ -102,7 +103,31 @@ target_compile_definitions(espeak_ng_files PRIVATE N_PATH_HOME=1024)
 
 add_executable(make_speech_data tools/make_speech_data.cpp)
 target_link_libraries(make_speech_data PRIVATE espeak_ng_files)
+target_include_directories(make_speech_data PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/espeak")
 pun_target_defaults(make_speech_data)
+
+# Dictionaries that come in VOICES packs instead (issue #427, ADR 0453): the
+# data folders espeak-<code> for the packs whose NEURAL voices speak them.
+# Mandarin's has CC-CEDICT's compounds (CC BY-SA); its pack carries that
+# licence. `cmake --build --preset release --target speech_pack_dictionaries`
+# writes them to <build>/speech/espeak-packs.
+set(speech_pack_dictionaries hy bn cmn fa ka gu kn kk lb ml mr ne si ta te ur uz)
+set(speech_pack_folder "${CMAKE_CURRENT_BINARY_DIR}/espeak-packs")
+set(speech_pack_stamps "")
+foreach(code IN LISTS speech_pack_dictionaries)
+    list(APPEND speech_pack_stamps "${speech_pack_folder}/espeak-${code}/stamp")
+endforeach()
+add_custom_command(
+    OUTPUT ${speech_pack_stamps}
+    COMMAND make_speech_data --folders "${es}" "${CMAKE_CURRENT_BINARY_DIR}/pack-data" "${speech_pack_folder}"
+            ${speech_pack_dictionaries}
+    DEPENDS make_speech_data
+    COMMENT "Compiling the VOICES packs' eSpeak NG dictionaries"
+    VERBATIM)
+add_custom_target(speech_pack_dictionaries DEPENDS ${speech_pack_stamps})
+# The tests speak each of them (tests/fast/speech_pack_languages_test.cpp).
+set_property(GLOBAL PROPERTY PUN_SPEECH_PACK_FOLDER "${speech_pack_folder}")
+set_property(GLOBAL PROPERTY PUN_SPEECH_PACK_DICTIONARIES "${speech_pack_dictionaries}")
 
 set(speech_data "${CMAKE_CURRENT_BINARY_DIR}/speech_data.c")
 add_custom_command(

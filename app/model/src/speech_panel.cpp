@@ -436,6 +436,9 @@ SpeechLine speech_line(const SpeechLineInput& in)
     if (in.voice_missing) {
         return {"THIS VOICE ISN'T INSTALLED: IT PLAYS THE SAVED WORDS", Kind::hint};
     }
+    if (in.language_missing) {
+        return {"THIS LANGUAGE ISN'T INSTALLED: IT PLAYS THE SAVED WORDS", Kind::hint};
+    }
     if (in.clip_text) {
         return {"THE CLIP PLAYING SINGS ITS OWN TEXT", Kind::info};
     }
@@ -586,6 +589,22 @@ std::string voice_button_text(const std::vector<PickItem>& voices, std::string_v
         return std::string(id);
     }
     return it->range.empty() ? it->name : it->name + std::string(range_gap) + it->range;
+}
+
+PickItem language_item(std::string_view id, std::string_view name, bool from_pack)
+{
+    const auto upper = [](std::string_view s) { // ASCII: an accent stays as it is
+        std::string out(s);
+        for (char& c : out) {
+            c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+        }
+        return out;
+    };
+    PickItem item{std::string(id), upper(name), upper(id), {}, {}, {}};
+    if (from_pack) {
+        item.detail += std::string(range_gap) + std::string(pack_language_mark);
+    }
+    return item;
 }
 
 void order_voices(std::vector<PickItem>& voices, std::span<const PickItem> languages)

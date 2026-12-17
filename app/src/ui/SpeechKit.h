@@ -33,6 +33,10 @@ void set_voices_folder(std::filesystem::path folder);
 // Issue #349: every voice, the NEURAL ones read again from the voices folder
 // (after a VOICES pack is installed; any thread but the audio thread).
 [[nodiscard]] std::vector<ui::PickItem> speech_voice_items();
+// Issue #427 (ADR 0453): every language, by name: the built-in ones and
+// those the installed VOICES packs bring (marked; ui::language_item), as the
+// voices were last listed. Empty without speech_render.
+[[nodiscard]] std::vector<ui::PickItem> speech_language_items();
 // ABOUT...'s VOICES (issue #401, ADR 0421): each installed NEURAL voice with
 // its licence, and from its pack its source and the credit it asks for. None
 // without speech_render or the runtime. Any thread but the audio thread.

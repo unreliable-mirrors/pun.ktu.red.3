@@ -733,6 +733,9 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
         // A set from elsewhere: its NEURAL voice isn't installed here (issue #348).
         in.voice_missing =
             !voices_.empty() && std::ranges::find(voices_, s.voice, &ui::PickItem::id) == voices_.end();
+        // Issue #427: a language a VOICES pack brought, the pack removed.
+        in.language_missing =
+            !languages_.empty() && std::ranges::find(languages_, s.language, &ui::PickItem::id) == languages_.end();
         p.syllables().show(shown_[i],
                            render != nullptr && !in.clip_text
                                ? ui::sounding_syllables(render->speech->syllables(), heads[i])

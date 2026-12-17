@@ -153,17 +153,18 @@ void find_neural_voices()
     }
 }
 
-// The LANGUAGE list's items, as speech::languages() has them (by name).
-std::vector<ui::PickItem> language_items()
+} // namespace
+
+// The LANGUAGE list's items, as speech::languages() has them (by name); a
+// VOICES pack's language marked (issue #427, ADR 0453).
+std::vector<ui::PickItem> speech_language_items()
 {
     std::vector<ui::PickItem> list;
     for (const auto& l : speech::languages()) {
-        list.push_back({l.id, upper(l.name), upper(l.id), {}});
+        list.push_back(ui::language_item(l.id, l.name, l.from_pack));
     }
     return list;
 }
-
-} // namespace
 
 std::vector<ui::PickItem> speech_voice_items()
 {
@@ -203,7 +204,7 @@ std::vector<ui::PickItem> speech_voice_items()
     }
     // Issue #406: CLASSIC, then NEURAL; by language as the LANGUAGE list
     // names it, then by name.
-    ui::order_voices(list, language_items());
+    ui::order_voices(list, speech_language_items());
     return list;
 }
 
@@ -234,8 +235,14 @@ std::vector<ui::VoiceCredit> neural_voice_credits()
 
 platform::DataFolderUse speech_data_folder_use()
 {
+    // Issue #427: and the languages the packs bring, read again (a pack's
+    // espeak-<code> added or gone). Their files are in memory: nothing to let go.
     return {[] { speech::set_japanese_dictionary(""); },
-            [] { use_japanese_dictionary(voices_folder()); }};
+            [] {
+                const auto folder = voices_folder();
+                use_japanese_dictionary(folder);
+                speech::set_neural_voice_folder(utf8_of(folder));
+            }};
 }
 
 void speech_release_voices(const std::filesystem::path& folder)
@@ -247,7 +254,7 @@ SpeechKit speech_kit()
 {
     SpeechKit kit;
     kit.voices = speech_voice_items();
-    kit.languages = language_items();
+    kit.languages = speech_language_items();
     kit.render = [](const engine::SpeechRequest& request) {
         auto r = speech::render(request);
         return ui::SpeechWork::Result{std::move(r.speech), std::move(r.error)};
@@ -258,6 +265,11 @@ SpeechKit speech_kit()
 #else
 
 std::vector<ui::PickItem> speech_voice_items()
+{
+    return {};
+}
+
+std::vector<ui::PickItem> speech_language_items()
 {
     return {};
 }

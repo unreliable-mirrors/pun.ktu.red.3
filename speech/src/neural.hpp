@@ -45,6 +45,17 @@ Result speak_classic(const Request& request, std::vector<std::vector<PiperPhonem
 // that also answers to it, the highest priority first ("en": "en-gb", as
 // eSpeak NG's own lookup gives Piper); "" when none does.
 std::string language_id(std::string_view name);
+// speech.cpp (issue #427, ADR 0453): the languages the VOICES packs in
+// `voices_folder` bring (espeak-<code>), added to eSpeak NG's; those whose
+// folder is gone dropped. Nothing is read again while the folders are as
+// before. Waits for a CLASSIC speak() under way only when something changes.
+void use_pack_languages(const std::filesystem::path& voices_folder);
+// speech.cpp: `id` is one of languages() (exactly, case ignored).
+[[nodiscard]] bool has_language(std::string_view id);
+// speech.cpp: what a voice speaking `id` without its dictionary says:
+// "NEEDS ARMENIAN DATA" (its name in English for the languages VOICES packs
+// bring, else "NEEDS <ID> DATA").
+[[nodiscard]] std::string needs_language_data(std::string_view id);
 // neural.cpp: a NEURAL voice.
 // `aligned`, if given, gets the marks that aligning the audios finds, beside
 // the result's own from the model's durations (to measure one by the other).

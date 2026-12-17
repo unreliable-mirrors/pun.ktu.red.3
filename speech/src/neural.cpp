@@ -463,8 +463,12 @@ bool is_neural_voice(const std::string& id) noexcept
 
 void set_neural_voice_folder(const std::string& folder)
 {
-    const std::lock_guard lock(folder_mutex);
-    voice_folder = from_utf8(folder);
+    const auto path = from_utf8(folder);
+    {
+        const std::lock_guard lock(folder_mutex);
+        voice_folder = path;
+    }
+    use_pack_languages(path); // issue #427: the languages its packs bring
 }
 
 bool release_neural_voices(const std::string& folder)
@@ -484,13 +488,14 @@ bool release_neural_voices(const std::string& folder)
 std::vector<Voice> neural_voices()
 {
     std::vector<Voice> list;
-    if (!neural_runtime_loaded())
-        return list;
     std::filesystem::path folder;
     {
         const std::lock_guard lock(folder_mutex);
         folder = voice_folder;
     }
+    use_pack_languages(folder); // issue #427, before the voices' languages are looked up
+    if (!neural_runtime_loaded())
+        return list;
     // A Japanese voice without the dictionary is listed, and says why it
     // can't speak (issue #396, ADR 0417); a piper-plus voice of another
     // language whose data isn't installed, the same (issue #398, ADR 0418).
@@ -506,6 +511,10 @@ std::vector<Voice> neural_voices()
         } else if (const plus::LanguageInfo* info = plus::find(v.plus_language);
                    info != nullptr && !plus::data_installed(*info, folder)) {
             v.voice.unavailable = plus::needs_data(*info);
+        } else if (v.config.phonemes == neural::Phonemes::espeak && !has_language(v.voice.language)) {
+            // Issue #427 (ADR 0453): its language's dictionary comes in its
+            // pack (espeak-<code>); not here, or not for these phoneme tables.
+            v.voice.unavailable = needs_language_data(v.voice.language);
         }
         list.push_back(std::move(v.voice));
     }

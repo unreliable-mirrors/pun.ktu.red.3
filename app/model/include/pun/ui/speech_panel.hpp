@@ -206,6 +206,9 @@ struct SpeechLineInput {
     std::size_t syllables = 0; // of the rendered text
     bool clip_text = false;    // the playing clip sings its own text
     bool voice_missing = false; // the sound's voice isn't here (a NEURAL one not installed, issue #348)
+    // The sound's language isn't here (a VOICES pack brought it, and it is
+    // removed; issue #427): it plays its saved words.
+    bool language_missing = false;
     // The Japanese dictionary is installed: CLASSIC reads kanji too (issue
     // #397), so only Latin letters ask for kana.
     bool japanese_dictionary = false;
@@ -261,6 +264,11 @@ inline constexpr const char* classic_voice_detail = "CLASSIC";
 // The VOICE button's text: the voice's name, then its range ("SILVER · HIGH");
 // the id itself when it isn't listed (item_name).
 [[nodiscard]] std::string voice_button_text(const std::vector<PickItem>& voices, std::string_view id);
+// A LANGUAGE list item (issue #427, ADR 0453): its name and id in capitals;
+// a language an installed VOICES pack brings (speech::Language::from_pack)
+// has the mark after its id: "HY · PACK".
+inline constexpr std::string_view pack_language_mark = "PACK";
+[[nodiscard]] PickItem language_item(std::string_view id, std::string_view name, bool from_pack);
 
 namespace pick_list {
 inline constexpr int key_h = 44;

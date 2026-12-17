@@ -602,6 +602,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     sound_picker_.data_folder_use = speech_data_folder_use(); // issue #396
     const auto voices_installed = [this](std::vector<ui::PickItem> voices) {
         speech_kit_.voices = std::move(voices);
+        speech_kit_.languages = speech_language_items(); // issue #427: a pack's languages, as listed
         sound_in_.shape().speech().set_speech(&speech_work_, speech_kit_.voices, speech_kit_.languages);
         sound_in_.shape().speech().repaint();
     };

@@ -8,6 +8,7 @@
 
 #include <pun/speech/japanese.hpp>
 
+#include "data_stamp.hpp"
 #include "embedded_files.h"
 #include "neural.hpp"
 #include "phoneme_events.h"
@@ -17,15 +18,26 @@
 #include <espeak-ng/speak_lib.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 
 namespace pun::speech {
 
 namespace {
+
+std::string to_utf8(const std::filesystem::path& path)
+{
+    const std::u8string s = path.u8string();
+    return std::string(s.begin(), s.end());
+}
 
 struct LanguageFile {
     Language language;
@@ -35,7 +47,43 @@ struct LanguageFile {
     std::vector<std::pair<std::string, int>> aliases;
 };
 
-// The voice files' "name" and first "language" lines.
+// A voice file's "name" and first "language" lines.
+LanguageFile parse_language(std::string_view file_name, std::string_view text)
+{
+    LanguageFile voice;
+    voice.file = file_name;
+    while (!text.empty()) {
+        const std::size_t end = std::min(text.find('\n'), text.size());
+        std::string_view line = text.substr(0, end);
+        text.remove_prefix(std::min(end + 1, text.size()));
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\r' || line.back() == '\t'))
+            line.remove_suffix(1);
+        if (line.starts_with("name ") && voice.language.name.empty())
+            voice.language.name = line.substr(5);
+        if (line.starts_with("language ")) {
+            line.remove_prefix(9);
+            const std::string_view id = line.substr(0, line.find(' '));
+            if (voice.language.id.empty()) {
+                voice.language.id = id;
+            } else {
+                std::string_view rest = line.substr(id.size());
+                while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t'))
+                    rest.remove_prefix(1);
+                int priority = 0;
+                bool digits = false;
+                for (; !rest.empty() && rest.front() >= '0' && rest.front() <= '9' && priority < 100;
+                     rest.remove_prefix(1)) {
+                    priority = priority * 10 + (rest.front() - '0');
+                    digits = true;
+                }
+                voice.aliases.emplace_back(id, digits ? priority : 5);
+            }
+        }
+    }
+    return voice;
+}
+
+// The embedded voice files.
 std::vector<LanguageFile> read_languages()
 {
     constexpr std::string_view folder = "lang/";
@@ -43,40 +91,9 @@ std::vector<LanguageFile> read_languages()
     for (std::size_t i = 0; i < pun_speech_file_count; ++i) {
         const pun_speech_file& file = pun_speech_files[i];
         const std::string_view name = file.name;
-        if (!name.starts_with(folder))
-            continue;
-        LanguageFile voice;
-        voice.file = name.substr(folder.size());
-        std::string_view text(reinterpret_cast<const char*>(file.data), file.size);
-        while (!text.empty()) {
-            const std::size_t end = std::min(text.find('\n'), text.size());
-            std::string_view line = text.substr(0, end);
-            text.remove_prefix(std::min(end + 1, text.size()));
-            while (!line.empty() && (line.back() == ' ' || line.back() == '\r' || line.back() == '\t'))
-                line.remove_suffix(1);
-            if (line.starts_with("name ") && voice.language.name.empty())
-                voice.language.name = line.substr(5);
-            if (line.starts_with("language ")) {
-                line.remove_prefix(9);
-                const std::string_view id = line.substr(0, line.find(' '));
-                if (voice.language.id.empty()) {
-                    voice.language.id = id;
-                } else {
-                    std::string_view rest = line.substr(id.size());
-                    while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t'))
-                        rest.remove_prefix(1);
-                    int priority = 0;
-                    bool digits = false;
-                    for (; !rest.empty() && rest.front() >= '0' && rest.front() <= '9' && priority < 100;
-                         rest.remove_prefix(1)) {
-                        priority = priority * 10 + (rest.front() - '0');
-                        digits = true;
-                    }
-                    voice.aliases.emplace_back(id, digits ? priority : 5);
-                }
-            }
-        }
-        found.push_back(std::move(voice));
+        if (name.starts_with(folder))
+            found.push_back(parse_language(name.substr(folder.size()),
+                                           {reinterpret_cast<const char*>(file.data), file.size}));
     }
     std::ranges::sort(found, {}, [](const LanguageFile& file) { return file.language.name; });
     return found;
@@ -87,6 +104,170 @@ const std::vector<LanguageFile>& language_files()
     static const std::vector<LanguageFile> list = read_languages();
     return list;
 }
+
+bool same_id(std::string_view a, std::string_view b)
+{
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; };
+    return std::ranges::equal(a, b, {}, lower, lower);
+}
+
+// ---------------------------------------------------------------------------
+// Languages from VOICES packs (issue #427, ADR 0453): each `espeak-<code>`
+// folder in the voices folder, its dictionary and voice file read into
+// memory and given to eSpeak NG's file access (embedded_files.c) as
+// "<code>_dict" and "lang/<code>".
+
+struct PackLanguage {
+    LanguageFile file;  // file "<code>": eSpeak NG's voice "lang/<code>"
+    std::string key;    // the folder, its files' sizes and times: unchanged, not read again
+    std::string dictionary_name; // "hy_dict"
+    std::string dictionary;
+    std::string voice_name;      // "lang/hy"
+    std::string voice;
+};
+
+std::mutex engine_mutex;
+// Changed with both engine_mutex and pack_mutex held; read with either.
+std::mutex pack_mutex;
+std::vector<PackLanguage> pack_languages;
+std::vector<pun_speech_file> pack_files; // pointing into pack_languages
+std::vector<std::string> pack_keys; // every folder's key at the last look, those ignored too
+
+std::string_view embedded(std::string_view name)
+{
+    for (std::size_t i = 0; i < pun_speech_file_count; ++i)
+        if (name == pun_speech_files[i].name)
+            return {reinterpret_cast<const char*>(pun_speech_files[i].data), pun_speech_files[i].size};
+    return {};
+}
+
+// This program's phoneme tables, as a pack's stamp names them.
+const std::string& own_stamp()
+{
+    static const std::string stamp =
+        espeak_data::stamp(embedded("phontab"), embedded("phonindex"), embedded("phondata"));
+    return stamp;
+}
+
+bool is_built_in(std::string_view id)
+{
+    return std::ranges::any_of(language_files(), [&](const LanguageFile& f) { return same_id(f.language.id, id); });
+}
+
+// A pack's language code: what eSpeak NG names its files by ("hy", "cmn").
+bool is_code(std::string_view code)
+{
+    return code.size() >= 2 && code.size() <= 12
+        && std::ranges::all_of(code, [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; });
+}
+
+std::optional<std::string> read_whole(const std::filesystem::path& file, std::uintmax_t most)
+{
+    std::error_code e;
+    const auto size = std::filesystem::file_size(file, e);
+    if (e || size > most)
+        return std::nullopt;
+    std::ifstream in(file, std::ios::binary);
+    if (!in)
+        return std::nullopt;
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    in.read(bytes.data(), static_cast<std::streamsize>(size));
+    if (!in)
+        return std::nullopt;
+    return bytes;
+}
+
+// A file's size and time, for the key; "" when it isn't there.
+std::string file_key(const std::filesystem::path& file)
+{
+    std::error_code e;
+    const auto size = std::filesystem::file_size(file, e);
+    if (e)
+        return {};
+    const auto time = std::filesystem::last_write_time(file, e);
+    if (e)
+        return {};
+    return std::to_string(size) + "@" + std::to_string(time.time_since_epoch().count());
+}
+
+constexpr std::uintmax_t most_dictionary_bytes = 32u * 1024u * 1024u;
+constexpr std::uintmax_t most_voice_bytes = 64u * 1024u;
+
+// The language in a pack's folder, without its files' bytes; nothing when the
+// folder isn't one, its stamp isn't ours or its language is built in.
+std::optional<PackLanguage> look_at(const std::filesystem::path& folder, const std::string& code)
+{
+    const std::string dictionary_name = code + std::string(espeak_data::dictionary_suffix);
+    const auto dictionary = folder / dictionary_name;
+    const auto voice = folder / (code + std::string(espeak_data::language_suffix));
+    const auto stamp = read_whole(folder / espeak_data::stamp_file, 1024);
+    if (!stamp)
+        return std::nullopt;
+    std::string_view line = *stamp;
+    line = line.substr(0, line.find('\n'));
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+        line.remove_suffix(1);
+    if (line != own_stamp())
+        return std::nullopt; // compiled against other tables
+    const std::string dictionary_key = file_key(dictionary);
+    const std::string voice_key = file_key(voice);
+    if (dictionary_key.empty() || voice_key.empty())
+        return std::nullopt;
+    PackLanguage p;
+    p.key = to_utf8(folder) + "|" + dictionary_key + "|" + voice_key;
+    p.dictionary_name = dictionary_name;
+    p.voice_name = "lang/" + code;
+    p.file.file = code;
+    return p;
+}
+
+// Reads its files; false when they don't read or say a language that is here.
+bool read_in(const std::filesystem::path& folder, const std::string& code, PackLanguage& p)
+{
+    auto dictionary = read_whole(folder / p.dictionary_name, most_dictionary_bytes);
+    auto voice = read_whole(folder / (code + std::string(espeak_data::language_suffix)), most_voice_bytes);
+    if (!dictionary || !voice || dictionary->empty())
+        return false;
+    LanguageFile parsed = parse_language(code, *voice);
+    if (!same_id(parsed.language.id, code) || is_built_in(parsed.language.id))
+        return false; // another language than its folder says
+    if (parsed.language.name.empty())
+        parsed.language.name = parsed.language.id;
+    parsed.language.from_pack = true;
+    parsed.aliases.clear(); // its own id only: "zh" stays piper-plus's Chinese
+    p.file = std::move(parsed);
+    p.dictionary = std::move(*dictionary);
+    p.voice = std::move(*voice);
+    return true;
+}
+
+// The language `id` speaks, from the built-in ones or the packs'.
+std::optional<LanguageFile> find_language(std::string_view id)
+{
+    const auto built_in = std::ranges::find_if(language_files(), [&](const LanguageFile& f) {
+        return same_id(f.language.id, id);
+    });
+    if (built_in != language_files().end())
+        return *built_in;
+    const std::lock_guard lock(pack_mutex);
+    for (const PackLanguage& p : pack_languages)
+        if (same_id(p.file.language.id, id))
+            return p.file;
+    return std::nullopt;
+}
+
+// The English names of the languages VOICES packs bring, for "NEEDS ... DATA".
+struct PackLanguageName {
+    std::string_view id;
+    std::string_view name;
+};
+constexpr PackLanguageName pack_language_names[] = {
+    {"hy", "ARMENIAN"},  {"bn", "BENGALI"},   {"cmn", "CHINESE"}, {"fa", "PERSIAN"},
+    {"ka", "GEORGIAN"},  {"gu", "GUJARATI"},  {"kn", "KANNADA"},  {"kk", "KAZAKH"},
+    {"lb", "LUXEMBOURGISH"}, {"ml", "MALAYALAM"}, {"mr", "MARATHI"}, {"ne", "NEPALI"},
+    {"si", "SINHALA"},   {"ta", "TAMIL"},     {"te", "TELUGU"},   {"ur", "URDU"},
+    {"uz", "UZBEK"},
+};
 
 // The voices besides the plain one are eSpeak NG's variants, whose files
 // CMakeLists.txt embeds (speech_variants) under the names here. Each one's
@@ -112,12 +293,6 @@ constexpr VoiceEntry voice_table[] = {
     {"classic/hush", "Hush", VoiceKind::whisper, "hush", 0.0},
 };
 
-bool same_id(std::string_view a, std::string_view b)
-{
-    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; };
-    return std::ranges::equal(a, b, {}, lower, lower);
-}
-
 struct Event {
     bool word = false;        // else a phoneme
     std::size_t value = 0;    // word: the position in characters, from 0; phoneme: the record
@@ -132,7 +307,6 @@ struct Capture {
     bool failed = false; // out of memory
 };
 
-std::mutex engine_mutex;
 Capture* capture = nullptr; // under engine_mutex
 
 int on_phoneme(const pun_phoneme* phoneme)
@@ -242,12 +416,46 @@ bool is_edge(char32_t c) // what a word's text is trimmed of
 // punctuation. Anything else has no dictionary, so it has nothing to say, and
 // its code isn't safe with every character (it reads past its buffers on some
 // it doesn't know). Control characters are commands to it.
-bool is_readable(char32_t c)
+struct Range {
+    char32_t first;
+    char32_t last;
+};
+
+// The scripts of the languages VOICES packs bring (issue #427), read only when
+// speaking that language: eSpeak NG has their dictionaries then.
+constexpr Range armenian[] = {{0x531, 0x58F}, {0xFB13, 0xFB17}};
+constexpr Range bengali[] = {{0x980, 0x9FF}, {0x200C, 0x200D}};
+constexpr Range chinese[] = {{0x3000, 0x303F}, {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xF900, 0xFAFF}, {0xFF01, 0xFF5E}};
+constexpr Range arabic[] = {{0x600, 0x6FF}, {0x750, 0x77F}, {0xFB50, 0xFDFF}, {0xFE70, 0xFEFF}, {0x200C, 0x200D}};
+constexpr Range georgian[] = {{0x10A0, 0x10FF}, {0x1C90, 0x1CBF}};
+constexpr Range gujarati[] = {{0xA80, 0xAFF}, {0x200C, 0x200D}};
+constexpr Range kannada[] = {{0xC80, 0xCFF}, {0x200C, 0x200D}};
+constexpr Range malayalam[] = {{0xD00, 0xD7F}, {0x200C, 0x200D}};
+constexpr Range devanagari[] = {{0x200C, 0x200D}}; // Devanagari itself is read always
+constexpr Range sinhala[] = {{0xD80, 0xDFF}, {0x200C, 0x200D}};
+constexpr Range tamil[] = {{0xB80, 0xBFF}, {0x200C, 0x200D}};
+constexpr Range telugu[] = {{0xC00, 0xC7F}, {0x200C, 0x200D}};
+constexpr Range uzbek[] = {{0x2BB, 0x2BC}}; // the okina of o' and g'
+
+std::span<const Range> pack_script(std::string_view language)
 {
-    struct Range {
-        char32_t first;
-        char32_t last;
+    struct Script {
+        std::string_view language;
+        std::span<const Range> ranges;
     };
+    const Script scripts[] = {
+        {"hy", armenian}, {"bn", bengali},   {"cmn", chinese},  {"fa", arabic},   {"ur", arabic},
+        {"ka", georgian}, {"gu", gujarati},  {"kn", kannada},   {"ml", malayalam}, {"mr", devanagari},
+        {"ne", devanagari}, {"si", sinhala}, {"ta", tamil},     {"te", telugu},   {"uz", uzbek},
+    };
+    for (const Script& s : scripts)
+        if (same_id(s.language, language))
+            return s.ranges;
+    return {};
+}
+
+bool is_readable(char32_t c, std::span<const Range> also)
+{
     constexpr Range ranges[] = {
         {0x20, 0x7E},     {0xA0, 0x24F},   // Latin
         {0x300, 0x36F},                    // accents
@@ -261,7 +469,8 @@ bool is_readable(char32_t c)
         {0x3001, 0x3002}, {0x3041, 0x30FF}, // kana
         {0xAC00, 0xD7A3},                  // Hangul
     };
-    return c == U'\n' || std::ranges::any_of(ranges, [&](const Range& range) { return c >= range.first && c <= range.last; });
+    const auto in = [&](const Range& range) { return c >= range.first && c <= range.last; };
+    return c == U'\n' || std::ranges::any_of(ranges, in) || std::ranges::any_of(also, in);
 }
 
 // ---------------------------------------------------------------------------
@@ -660,10 +869,9 @@ Result speak_classic(const Request& request, std::vector<std::vector<PiperPhonem
     const auto characters = decode_utf8(request.text);
     if (!characters)
         return failure(Error::invalid_text, "the text isn't valid UTF-8");
-    const auto language = std::ranges::find_if(language_files(), [&](const LanguageFile& candidate) {
-        return same_id(candidate.language.id, request.language);
-    });
-    if (language == language_files().end())
+    // A copy: a pack's language can go while this speaks (issue #427).
+    const std::optional<LanguageFile> language = find_language(request.language);
+    if (!language)
         return failure(Error::unknown_language, "no language \"" + request.language + "\"");
     const auto voice = std::ranges::find_if(voice_table, [&](const VoiceEntry& entry) { return request.voice == entry.id; });
     if (voice == std::end(voice_table))
@@ -684,9 +892,10 @@ Result speak_classic(const Request& request, std::vector<std::vector<PiperPhonem
     const std::vector<CodePoint>& said_characters = reading ? *read_characters : *characters;
 
     // One character for one character: eSpeak NG's positions count them.
+    const std::span<const Range> also = language->language.from_pack ? pack_script(language->language.id) : std::span<const Range>();
     std::string text;
     for (const CodePoint& character : said_characters) {
-        if (is_readable(character.value))
+        if (is_readable(character.value, also))
             text.append(said, character.begin, character.end - character.begin);
         else
             text += ' ';
@@ -701,6 +910,8 @@ Result speak_classic(const Request& request, std::vector<std::vector<PiperPhonem
     if (captured.failed)
         return failure(Error::engine_failed, "out of memory");
     if (engine.status() != ENS_OK) {
+        if (language->language.from_pack && engine.status() == ENS_VOICE_NOT_FOUND)
+            return failure(Error::unknown_language, "no language \"" + request.language + "\" (its pack was removed)");
         char message[256] = "";
         espeak_ng_GetStatusCodeMessage(engine.status(), message, sizeof(message));
         return failure(Error::engine_failed, std::string("eSpeak NG: ") + message);
@@ -722,6 +933,12 @@ std::vector<Language> languages()
     std::vector<Language> list;
     for (const LanguageFile& file : language_files())
         list.push_back(file.language);
+    {
+        const std::lock_guard lock(pack_mutex);
+        for (const PackLanguage& p : pack_languages)
+            list.push_back(p.file.language);
+    }
+    std::ranges::stable_sort(list, {}, &Language::name);
     return list;
 }
 
@@ -738,7 +955,106 @@ std::string language_id(std::string_view name)
                 best_priority = priority;
             }
     }
-    return best != nullptr ? best->language.id : std::string();
+    if (best != nullptr)
+        return best->language.id;
+    const std::lock_guard lock(pack_mutex);
+    for (const PackLanguage& p : pack_languages)
+        if (same_id(p.file.language.id, name))
+            return p.file.language.id;
+    return {};
+}
+
+bool has_language(std::string_view id)
+{
+    return find_language(id).has_value();
+}
+
+std::string needs_language_data(std::string_view id)
+{
+    for (const PackLanguageName& n : pack_language_names)
+        if (same_id(n.id, id))
+            return "NEEDS " + std::string(n.name) + " DATA";
+    std::string upper(id);
+    for (char& c : upper)
+        c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+    return "NEEDS " + upper + " DATA";
+}
+
+namespace {
+
+void look_for_pack_languages(const std::filesystem::path& voices_folder)
+{
+    // What is there now, without the files' bytes.
+    std::vector<std::pair<PackLanguage, std::filesystem::path>> found;
+    try {
+        std::error_code e;
+        if (!voices_folder.empty()) {
+            for (std::filesystem::directory_iterator it(voices_folder, e), end; !e && it != end; it.increment(e)) {
+                std::error_code f;
+                if (!it->is_directory(f))
+                    continue;
+                const std::string name = to_utf8(it->path().filename());
+                if (!name.starts_with(espeak_data::folder_prefix))
+                    continue;
+                const std::string code = name.substr(espeak_data::folder_prefix.size());
+                // A built-in dictionary or language stays the built-in one.
+                if (!is_code(code) || is_built_in(code) || !embedded(code + std::string(espeak_data::dictionary_suffix)).empty())
+                    continue;
+                if (auto p = look_at(it->path(), code))
+                    found.emplace_back(std::move(*p), it->path());
+            }
+        }
+    } catch (...) { // a name that doesn't convert, memory: as far as it got
+    }
+    std::ranges::sort(found, {}, [](const auto& f) { return f.first.key; });
+    {
+        const std::lock_guard lock(pack_mutex);
+        if (std::ranges::equal(found, pack_keys, {}, [](const auto& f) { return f.first.key; }))
+            return; // as before
+    }
+    // Read the folders that are new or changed; the rest are kept.
+    std::vector<std::string> keys;
+    for (const auto& f : found)
+        keys.push_back(f.first.key);
+    std::vector<PackLanguage> next;
+    for (auto& [p, folder] : found) {
+        {
+            const std::lock_guard lock(pack_mutex);
+            const auto same = std::ranges::find(pack_languages, p.key, &PackLanguage::key);
+            if (same != pack_languages.end()) {
+                next.push_back(*same);
+                continue;
+            }
+        }
+        if (!read_in(folder, p.file.file, p))
+            continue;
+        // Two folders saying one language: the first.
+        if (std::ranges::none_of(next, [&](const PackLanguage& n) { return same_id(n.file.language.id, p.file.language.id); }))
+            next.push_back(std::move(p));
+    }
+    std::vector<pun_speech_file> files;
+    files.reserve(next.size() * 2);
+    for (const PackLanguage& p : next) {
+        files.push_back({p.dictionary_name.c_str(), reinterpret_cast<const unsigned char*>(p.dictionary.data()), p.dictionary.size()});
+        files.push_back({p.voice_name.c_str(), reinterpret_cast<const unsigned char*>(p.voice.data()), p.voice.size()});
+    }
+    // eSpeak NG reads them only while it holds engine_mutex.
+    const std::scoped_lock lock(engine_mutex, pack_mutex);
+    pack_languages.swap(next); // the strings stay where they are: `files` points at them
+    pack_files.swap(files);
+    pack_keys.swap(keys);
+    pun_speech_pack_files = pack_files.data();
+    pun_speech_pack_file_count = pack_files.size();
+}
+
+} // namespace
+
+void use_pack_languages(const std::filesystem::path& voices_folder)
+{
+    try {
+        look_for_pack_languages(voices_folder);
+    } catch (...) { // memory: the languages as they were
+    }
 }
 
 std::vector<Voice> voices()

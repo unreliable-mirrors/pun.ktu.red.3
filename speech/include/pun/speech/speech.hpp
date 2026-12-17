@@ -6,7 +6,8 @@
 // Text to speech with syllable marks (issue #347, ADR 0374): the CLASSIC
 // voices, eSpeak NG, with its data compiled in, and the NEURAL voices (issue
 // #348, ADR 0412), Piper voices run by ONNX Runtime. CLASSIC reads nothing
-// from disk; NEURAL reads the runtime and the installed voices' files. Nothing
+// from disk but the dictionaries VOICES packs bring (issue #427); NEURAL
+// reads the runtime and the installed voices' files. Nothing
 // is sent anywhere, and nothing is played: the caller gets samples.
 //
 // speak() takes milliseconds to seconds, allocates and locks: call it from a
@@ -22,10 +23,25 @@ namespace pun::speech {
 struct Language {
     std::string id;   // "en-us", "pt-br": what Request::language takes
     std::string name; // "English (America)"
+    // From an installed VOICES pack's eSpeak NG dictionary (issue #427, ADR
+    // 0453), not built in: there while the pack is installed.
+    bool from_pack = false;
 };
 
-// Every language the program contains, sorted by name.
+// Every language the program contains, sorted by name: the built-in ones and
+// those the installed VOICES packs bring (set_neural_voice_folder).
 std::vector<Language> languages();
+
+// Issue #427 (ADR 0453): a VOICES pack can bring a language's eSpeak NG
+// dictionary, as the data folder `espeak-<code>` in the voices folder (made by
+// make_speech_data --folders): `<code>_dict`, `<code>_lang` (its voice file)
+// and `stamp`, the phoneme tables it was compiled against. Listing the voices
+// folder (set_neural_voice_folder, neural_voices) adds each such language,
+// CLASSIC and NEURAL voices both speak it, and drops the ones whose folder is
+// gone. A folder whose stamp isn't this program's tables, or whose language
+// is built in, is ignored. The files are read into memory: the folder can be
+// removed at any time.
+inline constexpr const char* espeak_data_folder_prefix = "espeak-";
 
 enum class VoiceKind {
     feminine,
@@ -92,6 +108,12 @@ bool load_neural_runtime(const std::string& library, std::string* error = nullpt
 // read the text through OpenJTalk, and need its dictionary
 // (set_japanese_dictionary, japanese.hpp): without it they are listed with
 // Voice::unavailable, and speaking one fails as a voice that isn't here.
+// A voice reading eSpeak NG's phonemes in a language that isn't here (no
+// pack brings its dictionary, issue #427) is listed with "NEEDS <LANGUAGE>
+// DATA" ("NEEDS ARMENIAN DATA").
+//
+// Both read the languages VOICES packs bring from the folder (above); a
+// change to them waits for a speak() under way.
 void set_neural_voice_folder(const std::string& folder);
 // The NEURAL voices found there, by name; none without the runtime. Their ids
 // are "neural/<name>" (a voice of several speakers: one per speaker,

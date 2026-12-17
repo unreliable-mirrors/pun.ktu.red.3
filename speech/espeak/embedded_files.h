@@ -36,6 +36,12 @@ struct pun_speech_file {
 };
 extern const struct pun_speech_file pun_speech_files[];
 extern const size_t pun_speech_file_count;
+// Files added at run time (issue #427, ADR 0453): the dictionaries and voice
+// files of the languages installed VOICES packs bring, read after the
+// embedded ones (embedded_files.c). speech.cpp changes them only while no
+// eSpeak NG call runs (its engine_mutex held).
+extern const struct pun_speech_file* pun_speech_pack_files;
+extern size_t pun_speech_pack_file_count;
 
 #ifdef PUN_SPEECH_EMBEDDED
 FILE* pun_espeak_fopen(const char* path, const char* mode);

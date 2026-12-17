@@ -50,23 +50,34 @@ static const char* inside_data(const char* path)
     return (*path == '/' || *path == '\\') ? path + 1 : NULL;
 }
 
-static const struct pun_speech_file* find_file(const char* path)
+const struct pun_speech_file* pun_speech_pack_files = NULL;
+size_t pun_speech_pack_file_count = 0;
+
+static const struct pun_speech_file* find_in(const char* name, const struct pun_speech_file* files, size_t count)
 {
-    const char* name = inside_data(path);
     size_t i;
-    if (name == NULL || *name == 0)
-        return NULL;
-    for (i = 0; i < pun_speech_file_count; ++i) {
+    for (i = 0; i < count; ++i) {
         const char* a = name;
-        const char* b = pun_speech_files[i].name;
+        const char* b = files[i].name;
         while (*a != 0 && *b != 0 && same_char(*a, *b)) {
             ++a;
             ++b;
         }
         if (*a == 0 && *b == 0)
-            return &pun_speech_files[i];
+            return &files[i];
     }
     return NULL;
+}
+
+// The embedded files, then the ones from VOICES packs (issue #427).
+static const struct pun_speech_file* find_file(const char* path)
+{
+    const char* name = inside_data(path);
+    const struct pun_speech_file* found;
+    if (name == NULL || *name == 0)
+        return NULL;
+    found = find_in(name, pun_speech_files, pun_speech_file_count);
+    return found != NULL ? found : find_in(name, pun_speech_pack_files, pun_speech_pack_file_count);
 }
 
 FILE* pun_espeak_fopen(const char* path, const char* mode)

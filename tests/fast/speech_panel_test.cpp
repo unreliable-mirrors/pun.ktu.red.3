@@ -435,6 +435,34 @@ TEST_CASE("speech panel: a NEURAL voice's words made, the line says voice licenc
     CHECK(speech_line(in).text == "2 SYLLABLES: ONE A NOTE");
 }
 
+TEST_CASE("speech panel: a VOICES pack's language is marked, and plays its saved words without it", "[speech]")
+{
+    // Issue #427 (ADR 0453): eSpeak NG dictionaries from VOICES packs.
+    const PickItem built_in = language_item("en-us", "English (America)", false);
+    CHECK(built_in == PickItem{"en-us", "ENGLISH (AMERICA)", "EN-US", {}, {}, {}});
+    const PickItem armenian = language_item("hy", "Armenian (East Armenia)", true);
+    CHECK(armenian.id == "hy");
+    CHECK(armenian.name == "ARMENIAN (EAST ARMENIA)");
+    CHECK(armenian.detail == "HY \xc2\xb7 PACK");
+    CHECK(pick_detail(armenian) == "HY \xc2\xb7 PACK");
+
+    using Kind = SpeechLine::Kind;
+    SpeechSettings settings;
+    settings.language = "hy";
+    SpeechLineInput in;
+    in.settings = &settings;
+    in.text = "barev";
+    in.syllables = 2;
+    in.language_missing = true;
+    CHECK(speech_line(in) == SpeechLine{"THIS LANGUAGE ISN'T INSTALLED: IT PLAYS THE SAVED WORDS", Kind::hint});
+    in.wait = SpeechWait::failed; // new words: the library's error
+    in.error = "no language \"hy\"";
+    CHECK(speech_line(in) == SpeechLine{"THIS LANGUAGE ISN'T ON THIS MACHINE: CHOOSE ANOTHER", Kind::error});
+    in.wait = SpeechWait::none;
+    in.language_missing = false;
+    CHECK(speech_line(in).text == "2 SYLLABLES: ONE A NOTE");
+}
+
 TEST_CASE("speech panel: Japanese with kanji or Latin letters asks for kana", "[speech]")
 {
     CHECK(needs_kana("ja", "\xe4\xb8\x96\xe7\x95\x8c"));                       // sekai, kanji
