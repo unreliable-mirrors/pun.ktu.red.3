@@ -735,6 +735,9 @@ void ShapeControls::apply(bool force)
             if (!(c == ShapeCtl::root_fine && pending_cents_)) {
                 knob->set_value(s.value);
             }
+            if (ui::shape_ctl_spec(c).kind == CtlKind::tile) {
+                static_cast<TileKnob*>(control)->set_note(str(s.text)); // issue #421: EARLY's CLIPS ONLY
+            }
             break;
         }
         case CtlKind::on: static_cast<OnSquare*>(control)->set_on(s.on); break;
@@ -756,6 +759,13 @@ void ShapeControls::apply(bool force)
                 repaint(to_juce(layout_.rects[i]).withHeight(kind == CtlKind::display ? layout_.rects[i].h
                                                                                        : ui::shape_ctl::label_h));
             }
+        }
+    }
+    // Issue #421: a SPEECH group's head lights and dims with its group.
+    for (std::size_t h = 0; h < ui::speech_head_count; ++h) {
+        const auto first = idx(ui::speech_head_controls(static_cast<ui::SpeechHead>(h)).front());
+        if (!layout_.heads[h].empty() && (force || !applied_ || states_[first].dim != shown_[first].dim)) {
+            repaint(to_juce(layout_.heads[h]));
         }
     }
     shown_ = states_;
@@ -1157,6 +1167,29 @@ void ShapeControls::paint(juce::Graphics& g)
     if (layout_.pages > 1) {
         text_cache::draw(g, "Page", to_juce(layout_.page_button).withHeight(ui::shape_ctl::label_h),
                          juce::Justification::centredLeft, true, theme::green);
+    }
+    // Issue #421 (ADR 0434): SPEECH's group heads, a bar and the name, dim
+    // with their group (ROBOT dims PITCH MOVEMENT and VOICE COLOUR, TUNE ROBOT).
+    for (std::size_t h = 0; h < ui::speech_head_count; ++h) {
+        const auto r = to_juce(layout_.heads[h]);
+        if (r.isEmpty()) {
+            continue;
+        }
+        const auto head = static_cast<ui::SpeechHead>(h);
+        const auto first = ui::speech_head_controls(head).front();
+        const auto ink = states_[idx(first)].dim ? theme::dim(theme::green) : theme::green;
+        g.setColour(ink);
+        g.fillRect(r.withWidth(3));
+        const auto lines = juce::StringArray::fromLines(str(ui::speech_head_text(head)));
+        constexpr int line_h = 16;
+        const auto body = r.withTrimmedLeft(6);
+        int y = body.getCentreY() - lines.size() * line_h / 2;
+        g.setFont(theme::font(11.0f));
+        for (const auto& line : lines) {
+            text_cache::draw_fitted(g, line, body.withY(y).withHeight(line_h), juce::Justification::centredLeft, 1,
+                                    0.7f, ink);
+            y += line_h;
+        }
     }
     // TIME's readouts: speed, duration, pitch change (0025, 0026); an
     // oscillator's in their place (issue #169): the wave, C3's pitch, the shift.

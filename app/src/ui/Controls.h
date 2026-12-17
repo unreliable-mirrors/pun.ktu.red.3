@@ -202,6 +202,9 @@ public:
     // MOD): "M9 STEP" in lavender on two lines, M9 over STEP.
     void set_source(bool source);
     [[nodiscard]] bool source() const noexcept { return source_; }
+    // Issue #421: a small line at the tile's foot ("CLIPS ONLY" under
+    // SPEECH's EARLY: what it moves). Empty: none.
+    void set_note(const juce::String& note);
     // The value as written on the tile.
     [[nodiscard]] juce::String shown_text() const { return value_text(); }
     void paint(juce::Graphics& g) override;
@@ -209,6 +212,7 @@ public:
 private:
     [[nodiscard]] float drag_position(const juce::MouseEvent& e) const override;
     bool source_ = false;
+    juce::String note_;
 };
 
 class SliderKnob final : public ValueControl {

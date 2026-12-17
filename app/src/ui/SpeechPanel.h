@@ -98,6 +98,19 @@ private:
     std::vector<std::unique_ptr<TapButton>> cells_;
 };
 
+// Issue #421 (ADR 0434): one held note's pitch from the sound's settings,
+// under the syllables (ui::PitchLine).
+class PitchLineView final : public juce::Component {
+public:
+    PitchLineView();
+    void show(const ui::PitchLine& line);
+    [[nodiscard]] const ui::PitchLine& line() const noexcept { return line_; }
+    void paint(juce::Graphics& g) override;
+
+private:
+    ui::PitchLine line_;
+};
+
 class SpeechPanel final : public juce::Component {
 public:
     SpeechPanel();
@@ -108,6 +121,7 @@ public:
         juce::String language;
         bool undo = false;
         ui::SpeechLine line;
+        ui::PitchLine pitch; // issue #421
     };
     void show(const View& view, double now_ms);
     void set_learn(ui::LearnSession* learn, const engine::Mapping* mapping);
@@ -117,6 +131,7 @@ public:
     [[nodiscard]] TapButton& language() noexcept { return language_; }
     [[nodiscard]] TapButton& undo() noexcept { return undo_; }
     [[nodiscard]] SyllablesView& syllables() noexcept { return syllables_; }
+    [[nodiscard]] PitchLineView& pitch_line() noexcept { return pitch_; }
     [[nodiscard]] const View& view() const noexcept { return view_; }
 
     void paint(juce::Graphics& g) override;
@@ -132,6 +147,8 @@ private:
     TapButton language_{""};
     TapButton undo_{"UNDO"};
     SyllablesView syllables_;
+    PitchLineView pitch_;
+    void place_pitch_line();
     int busy_step_ = 0;
     ui::LearnSession* learn_ = nullptr;
     const engine::Mapping* mapping_ = nullptr;

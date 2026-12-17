@@ -75,6 +75,43 @@ struct SpeechPanelLayout {
 [[nodiscard]] SpeechPanelLayout layout_speech_panel(const Rect& area, bool undo);
 
 // ---------------------------------------------------------------------------
+// The pitch line (issue #421, ADR 0434 decision 4)
+
+// One held note's pitch as the sound's settings move it, drawn under the
+// syllables: SCOOP's slide in, the voice's own intonation pulled onto the
+// note by CORRECT, VIBRATO after VIB DELAY, DRIFT; EARLY's onset consonant
+// ahead of the note on. Flat in ROBOT (the carrier sets the pitch).
+namespace pitch_line {
+inline constexpr double step_seconds = 0.010;
+inline constexpr double after_seconds = 1.5;  // drawn after the note on
+inline constexpr double before_seconds = 0.25; // and before it (EARLY's box)
+inline constexpr double range_cents = 150.0;  // the edges, +/-
+// The onset consonant as drawn (a typical one; EARLY takes a share of each
+// syllable's own, up to SpeechControls::max_early_seconds).
+inline constexpr double consonant_seconds = 0.12;
+inline constexpr int min_h = 56;  // less room: not drawn
+inline constexpr int max_h = 150;
+inline constexpr int gap = 10;    // under the syllables
+} // namespace pitch_line
+
+struct PitchLine {
+    std::vector<float> cents; // from the note on, every step_seconds, to after_seconds
+    double early = 0.0;       // EARLY, 0-1: the consonant starts this share of its length before the note
+    bool flat = false;        // ROBOT
+    friend bool operator==(const PitchLine&, const PitchLine&) = default;
+};
+// The voice's own intonation as drawn, in cents at `seconds` into the note
+// (a speaking voice's rise and fall).
+[[nodiscard]] double own_intonation(double seconds) noexcept;
+[[nodiscard]] PitchLine pitch_line_of(const engine::SpeechControls& controls, engine::SpeechMode mode);
+// Where it goes in the panel's syllables' place, under the boxes (the
+// lowest's bottom, `used_bottom`): the room left, at most max_h; empty when
+// less than min_h.
+[[nodiscard]] Rect layout_pitch_line(const Rect& syllables, int used_bottom) noexcept;
+// The consonant box's start and end, seconds from the note on.
+[[nodiscard]] std::pair<double, double> pitch_line_consonant(const PitchLine& line) noexcept;
+
+// ---------------------------------------------------------------------------
 // Publishing after a pause
 
 inline constexpr double text_pause_ms = 600.0;

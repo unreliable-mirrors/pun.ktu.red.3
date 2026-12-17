@@ -31,6 +31,89 @@ constexpr float syllable_font = 18.0f;
 } // namespace
 
 // ---------------------------------------------------------------------------
+// PitchLineView (issue #421, ADR 0434)
+
+PitchLineView::PitchLineView()
+{
+    setOpaque(true);
+    setInterceptsMouseClicks(false, false);
+}
+
+void PitchLineView::show(const ui::PitchLine& line)
+{
+    if (!(line == line_)) {
+        line_ = line;
+        repaint();
+    }
+}
+
+void PitchLineView::paint(juce::Graphics& g)
+{
+    using namespace ui::pitch_line;
+    g.fillAll(theme::background);
+    const auto r = getLocalBounds();
+    const bool flat = line_.flat;
+    const auto green = flat ? theme::dim(theme::green) : theme::green;
+    // Its frame: a line over and under; the note dashed across the middle.
+    g.setColour(theme::dim(theme::green));
+    g.fillRect(r.getX(), r.getY(), r.getWidth(), 1);
+    g.fillRect(r.getX(), r.getBottom() - 1, r.getWidth(), 1);
+    const float mid = static_cast<float>(r.getCentreY());
+    for (int x = r.getX(); x < r.getRight(); x += 12) {
+        g.fillRect(x, juce::roundToInt(mid), 6, 1);
+    }
+    const double span = before_seconds + after_seconds;
+    const auto x_of = [&](double t) {
+        return static_cast<float>(r.getX()) + static_cast<float>((t + before_seconds) / span) * static_cast<float>(r.getWidth());
+    };
+    // Clear of the labels over it and the consonant's band under it.
+    const float half = std::max(8.0f, static_cast<float>(r.getHeight()) * 0.5f - 26.0f);
+    const auto y_of = [&](float cents) {
+        return mid - std::clamp(cents / static_cast<float>(range_cents), -1.0f, 1.0f) * half;
+    };
+    // EARLY's onset consonant, in a band at the foot: ahead of the note on
+    // when EARLY is up, from it (dim) when not.
+    const auto [c0, c1] = ui::pitch_line_consonant(line_);
+    const bool early = line_.early > 0.0 && !flat;
+    const auto box_ink = early ? theme::lavender : theme::dim(theme::lavender);
+    const juce::Rectangle<float> box(x_of(c0), static_cast<float>(r.getBottom()) - 24.0f, x_of(c1) - x_of(c0), 18.0f);
+    g.setColour(box_ink);
+    g.drawRect(box, 1.5f);
+    g.setFont(theme::font(11.0f));
+    text_cache::draw_fitted(g, "CONSONANT", box.toNearestInt().reduced(3, 0), juce::Justification::centred, 1, 0.6f,
+                            box_ink);
+    // The note on: the beat.
+    const float on = x_of(0.0);
+    g.setColour(theme::lavender);
+    g.fillRect(juce::Rectangle<float>(on - 1.0f, static_cast<float>(r.getY()) + 4.0f, 2.0f,
+                                      static_cast<float>(r.getHeight()) - 8.0f));
+    // The pitch from the note on.
+    if (!line_.cents.empty()) {
+        juce::Path p;
+        for (std::size_t i = 0; i < line_.cents.size(); ++i) {
+            const float x = x_of(static_cast<double>(i) * step_seconds);
+            const float y = y_of(line_.cents[i]);
+            if (i == 0) {
+                p.startNewSubPath(x, y);
+            } else {
+                p.lineTo(x, y);
+            }
+        }
+        g.setColour(green);
+        g.strokePath(p, juce::PathStrokeType(2.5f));
+    }
+    // What it is, and what MODE makes of it.
+    g.setFont(theme::font(12.0f));
+    const auto labels = r.reduced(6, 4);
+    text_cache::draw(g, "PITCH LINE  ONE HELD NOTE", labels.withHeight(14), juce::Justification::topLeft, true,
+                     theme::dim(theme::lavender));
+    text_cache::draw(g, flat ? "ROBOT: THE CARRIER SETS THE PITCH" : "TUNE: THE VOICE IS SHIFTED ONTO THIS LINE",
+                     labels.withHeight(14), juce::Justification::topRight, true, theme::dim(theme::lavender));
+    text_cache::draw(g, "NOTE ON", labels.withTrimmedLeft(juce::roundToInt(on) - labels.getX() + 6).withTrimmedTop(16).withHeight(14),
+                     juce::Justification::topLeft, true, theme::lavender);
+}
+
+// ---------------------------------------------------------------------------
 // SyllablesView
 
 SyllablesView::SyllablesView()
@@ -258,6 +341,21 @@ SpeechPanel::SpeechPanel()
     language_.set_detail("LANGUAGE");
     undo_.set_detail("THE SOUND BEFORE");
     addAndMakeVisible(syllables_);
+    addChildComponent(pitch_); // over the syllables' place, under the boxes (issue #421)
+}
+
+void SpeechPanel::place_pitch_line()
+{
+    // Under the boxes in use (at least one row's room kept for them).
+    int used = layout_.syllables.y + ui::speech_panel::syllable_h;
+    for (const auto& b : syllables_.row().boxes) {
+        used = std::max(used, layout_.syllables.y + b.bottom());
+    }
+    const auto r = to_juce(ui::layout_pitch_line(layout_.syllables, used));
+    if (r != pitch_.getBounds()) {
+        pitch_.setBounds(r);
+    }
+    pitch_.setVisible(!r.isEmpty());
 }
 
 void SpeechPanel::set_learn(ui::LearnSession* learn, const engine::Mapping* mapping)
@@ -296,6 +394,8 @@ void SpeechPanel::show(const View& view, double now_ms)
     }
     busy_step_ = step;
     view_ = view;
+    pitch_.show(view.pitch);
+    place_pitch_line();
 }
 
 void SpeechPanel::resized()
@@ -307,6 +407,7 @@ void SpeechPanel::resized()
     undo_.setBounds(to_juce(layout_.undo));
     undo_.setVisible(!layout_.undo.empty());
     syllables_.setBounds(to_juce(layout_.syllables));
+    place_pitch_line();
 }
 
 void SpeechPanel::paint(juce::Graphics& g)
@@ -641,6 +742,9 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
         v.language = str(ui::item_name(languages_, s.language));
         v.undo = before_.has(track_, slot);
         v.line = ui::speech_line(in);
+        // Issue #421: the pitch line from this sound's settings.
+        v.pitch = ui::pitch_line_of(slot == engine::SoundSlot::b ? zone_.b.speech_controls : zone_.speech_controls,
+                                    s.mode);
         p.show(v, now_ms);
         if (languages_next_) {
             languages_next_ = false;

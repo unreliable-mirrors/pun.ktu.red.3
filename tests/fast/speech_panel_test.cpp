@@ -699,7 +699,7 @@ TEST_CASE("speech panel: a track's SPEECH in the model: made, edited, rendered o
     CHECK(reopen(zone) == 1);
 }
 
-TEST_CASE("speech panel: the pitch movement is in the model, mappable, not on the panel yet", "[speech][shape]")
+TEST_CASE("speech panel: the pitch movement is in the model, mappable, on the panel", "[speech][shape]")
 {
     // Issue #413: VIBRATO, VIB RATE, VIB DELAY, DRIFT, SCOOP; placed by issue #421.
     ShapeCtlContext c;
@@ -727,7 +727,8 @@ TEST_CASE("speech panel: the pitch movement is in the model, mappable, not on th
     CHECK(shape_action_name(ShapeCtl::speech_scoop) == "shape_speech_scoop");
     for (const auto ctl : {ShapeCtl::speech_vibrato, ShapeCtl::speech_vib_rate, ShapeCtl::speech_vib_delay,
                            ShapeCtl::speech_drift, ShapeCtl::speech_scoop}) {
-        CHECK_FALSE(shape_ctl_in_view(ctl, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
+        CHECK(shape_ctl_in_view(ctl, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
+        CHECK_FALSE(shape_ctl_in_view(ctl, EnvView::amp, shape_sound_view(sample_zone(), SoundSlot::a, {}, false)));
     }
 }
 
@@ -799,7 +800,7 @@ TEST_CASE("speech panel: DIRECTION is lit for SPEECH and toggles FWD / REV; the 
     CHECK(states_of(with_osc(SamplerZone{}, SoundSlot::a))[idx(ShapeCtl::direction)].reason == "OSC");
 }
 
-TEST_CASE("speech panel: BRIGHT and BREATH are in the model, mappable, not on the panel yet", "[speech][shape]")
+TEST_CASE("speech panel: BRIGHT and BREATH are in the model, mappable, on the panel", "[speech][shape]")
 {
     // Issue #417: VOICE COLOUR's two, 0-100 %; placed by issue #421.
     ShapeCtlContext c;
@@ -819,7 +820,7 @@ TEST_CASE("speech panel: BRIGHT and BREATH are in the model, mappable, not on th
     CHECK(shape_action_name(ShapeCtl::speech_bright) == "shape_speech_bright");
     CHECK(shape_action_name(ShapeCtl::speech_breath) == "shape_speech_breath");
     for (const auto ctl : {ShapeCtl::speech_bright, ShapeCtl::speech_breath}) {
-        CHECK_FALSE(shape_ctl_in_view(ctl, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
+        CHECK(shape_ctl_in_view(ctl, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
     }
 }
 
@@ -915,7 +916,7 @@ TEST_CASE("speech panel: WORDS and DIRECTION are modulation targets on a SPEECH 
     CHECK(b.shown[0].span.hi == 0.5f); // REV of FWD, REV, P-P
 }
 
-TEST_CASE("speech panel: EARLY is in the model, mappable, dimmed in ROBOT, not on the panel yet", "[speech][shape]")
+TEST_CASE("speech panel: EARLY is in the model, mappable, dimmed in ROBOT, on the panel", "[speech][shape]")
 {
     // Issue #416: VOICE COLOUR's EARLY, 0-100 %; placed by issue #421.
     ShapeCtlContext c;
@@ -931,5 +932,5 @@ TEST_CASE("speech panel: EARLY is in the model, mappable, dimmed in ROBOT, not o
     CHECK(shape_ctl_value_spec(ShapeCtl::speech_early).def == 0.0f);
     CHECK(shape_ctl_value_spec(ShapeCtl::speech_early).max == 100.0f);
     CHECK(shape_action_name(ShapeCtl::speech_early) == "shape_speech_early");
-    CHECK_FALSE(shape_ctl_in_view(ShapeCtl::speech_early, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
+    CHECK(shape_ctl_in_view(ShapeCtl::speech_early, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
 }

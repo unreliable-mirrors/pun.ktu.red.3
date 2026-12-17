@@ -47,6 +47,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -188,12 +189,12 @@ enum class ShapeCtl : std::uint8_t {
     // envelope switch's PITCH view, in Attack's and Decay's places.
     pitch_env,    // tile: PITCH -48..+48 semitones, whole; 0 reads OFF
     pitch_decay,  // tile: P.DECAY 1 ms..2 s, "100 MS", "1.20 S"
-    // Issue #353 (ADR 0374): a SPEECH sound's, in the places of the sample's
-    // controls, beside OCT and cents (the oscillator's tiles, per sound): MODE
-    // in PLAY's, CARRIER in TIME's mode, RATE and CORRECT in the readouts',
-    // BANDS and SHIFT in ROOT's - and +, BLEND in SET ROOT's, WORDS over the
-    // loop's square and X-Fade. The TEXT, VOICE and LANGUAGE are over the
-    // wave's place (speech_panel.hpp).
+    // Issue #353 (ADR 0374): a SPEECH sound's. Issue #421 (ADR 0434): on
+    // rows of their own (layout_shape_controls): the first SOUND, MODE,
+    // WORDS, DIRECTION, RATE, BLEND, OCT, CENTS, VARI; the second in groups,
+    // PITCH MOVEMENT (CORRECT, VIBRATO, VIB RATE, VIB DELAY, DRIFT, SCOOP),
+    // VOICE COLOUR (EARLY, BRIGHT, BREATH) and ROBOT (CARRIER, BANDS, SHIFT).
+    // The TEXT, VOICE and LANGUAGE are over the wave's place (speech_panel.hpp).
     speech_mode,    // choice TUNE / ROBOT
     speech_carrier, // display: ROBOT's sound, "A", "B" or "SAW"
     speech_rate,    // tile: 80..450 words a minute
@@ -202,19 +203,16 @@ enum class ShapeCtl : std::uint8_t {
     speech_shift,   // tile: ROBOT, -12..+12 semitones
     speech_blend,   // tile: every MODE, 0-100% (issue #422)
     speech_words,   // choice SYLLABLES / PHRASE / PHRASE LOOP (issue #409)
-    // Issue #413 (ADR 0433): TUNE's pitch movement, per sound. In the model
-    // (values, MIDI learn, mapping, the controls list) but not yet on the
-    // panel: shape_ctl_in_view() is false for them until the SPEECH panel's
-    // layout places them (issue #421).
+    // Issue #413 (ADR 0433): TUNE's pitch movement, per sound.
     speech_vibrato,   // tile: 0-100 cents
     speech_vib_rate,  // tile: 3-8 Hz
     speech_vib_delay, // tile: 0-1000 ms
     speech_drift,     // tile: 0-20 cents
     speech_scoop,     // tile: 0-300 ms
-    // Issue #417 (ADR 0433): VOICE COLOUR, per sound; the same (issue #421 places them).
+    // Issue #417 (ADR 0433): VOICE COLOUR, per sound.
     speech_bright, // tile: 0-100 %
     speech_breath, // tile: 0-100 %
-    speech_early,  // tile: 0-100 % (issue #416)
+    speech_early,  // tile: 0-100 % (issue #416); "CLIPS ONLY" under its value
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -234,7 +232,20 @@ enum class CtlKind : std::uint8_t { choice, tile, slider, on, tap, display };
 // Issue #295: channels, CHANNELS alone (64 px), before WARP: at 1280 it
 // starts the third row (the tape's controls narrower: 878 px of 878), at
 // 1920 it follows the new A (the second row 1318 px of 1420).
-enum class CtlSection : std::uint8_t { time, root, play, tempo, env, new_a, channels, warp, tape, filter, fm, ab, count };
+// Issue #421 (ADR 0434): SPEECH's rows, laid out only for a SPEECH sound (the
+// sample's flow skips them): speech the first row's own controls (with
+// SOUND, DIRECTION, OCT, CENTS and VARI from the sample's sections), then
+// the second row's three groups.
+enum class CtlSection : std::uint8_t {
+    time, root, play, tempo, env, new_a, channels, warp, tape, filter, fm, ab,
+    speech, speech_move, speech_colour, speech_robot,
+    count
+};
+[[nodiscard]] constexpr bool is_speech_section(CtlSection s) noexcept
+{
+    return s == CtlSection::speech || s == CtlSection::speech_move || s == CtlSection::speech_colour ||
+           s == CtlSection::speech_robot;
+}
 
 struct ShapeCtlSpec {
     ShapeCtl id = ShapeCtl::sound;
@@ -532,6 +543,21 @@ inline constexpr int page_w = 56;             // the page button
 // The rows every section needs at `width`, on one page.
 [[nodiscard]] int shape_control_rows(int width) noexcept;
 
+// Issue #421 (ADR 0434): the SPEECH groups' heads, a column before each
+// group's controls in the second row: its name on two lines over a bar.
+namespace speech_head {
+inline constexpr int move_w = 48;   // PITCH / MOVEMENT
+inline constexpr int colour_w = 40; // VOICE / COLOUR
+inline constexpr int robot_w = 36;  // ROBOT
+inline constexpr int group_gap = 12; // between two groups (the head marks the start)
+} // namespace speech_head
+enum class SpeechHead : std::uint8_t { move, colour, robot, count };
+inline constexpr std::size_t speech_head_count = static_cast<std::size_t>(SpeechHead::count);
+// "PITCH\nMOVEMENT", "VOICE\nCOLOUR", "ROBOT".
+[[nodiscard]] std::string_view speech_head_text(SpeechHead head) noexcept;
+// The controls a head stands before, in their order.
+[[nodiscard]] std::span<const ShapeCtl> speech_head_controls(SpeechHead head) noexcept;
+
 struct ShapeControlsLayout {
     std::array<Rect, shape_ctl_count> rects{}; // on this page; empty when not shown
     std::array<bool, shape_ctl_count> shown{};
@@ -539,12 +565,19 @@ struct ShapeControlsLayout {
     int pages = 1;
     int page = 0;      // clamped
     Rect page_button;  // empty with one page
+    // Issue #421: SPEECH's group heads on this page; empty when not shown.
+    std::array<Rect, speech_head_count> heads{};
 };
 // The controls in `area` (ShapeLayout::controls), on `page`. `env` (issue
 // #152) picks which envelope tiles are shown; the places are the same in
 // both views, so the switch never moves another control.
 // Issue #169: `sound` picks the sample's or the oscillator's controls, in
 // the same places.
+// Issue #421 (ADR 0434): a SPEECH sound has its own two rows first (the
+// first: SOUND, MODE, WORDS, DIRECTION, RATE, BLEND, OCT, CENTS, VARI; the
+// second: the PITCH MOVEMENT, VOICE COLOUR and ROBOT groups, each after its
+// head), then the envelope, the new A, the tape, the filter, FM and A/B
+// flowed into the room left at those rows' ends and on, in that order.
 [[nodiscard]] ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env = EnvView::amp,
                                                         ShapeSoundView sound = {});
 
@@ -602,11 +635,23 @@ struct OscStripLayout {
 // Cutoff, Reso, Env), FM (Ratio, Fine, Amount, Feedback), A/B (Balance,
 // B Offset). TEMPO and the new A have only buttons (no group). Issue #295:
 // CHANNELS joins LOOP (how the sound plays), after X-Fade.
-enum class ShapeGroup : std::uint8_t { pitch, loop, env, warp, tape, filter, fm, ab, count };
+// Issue #421 (ADR 0434): a SPEECH sound's rows as their own groups: SPEECH
+// (the first row: Sound, Mode, Words, Direction, Rate, Blend, Oct, Cents,
+// Vari), PITCH MOVEMENT, VOICE COLOUR and ROBOT; its PITCH and LOOP have
+// nothing left.
+enum class ShapeGroup : std::uint8_t {
+    pitch, loop, env, warp, tape, filter, fm, ab,
+    speech, speech_move, speech_colour, speech_robot,
+    count
+};
 inline constexpr std::size_t shape_group_count = static_cast<std::size_t>(ShapeGroup::count);
 [[nodiscard]] std::optional<ShapeGroup> shape_section_group(CtlSection section) noexcept;
+// A control's group in the view `sound`: its section's, except on a SPEECH
+// sound, where Sound, Direction, Oct, Cents and Vari are SPEECH's.
+[[nodiscard]] std::optional<ShapeGroup> shape_ctl_group(ShapeCtl ctl, ShapeSoundView sound) noexcept;
 // The panel's id: "shape_pitch", "shape_loop", "shape_env", "shape_warp",
-// "shape_tape", "shape_filter", "shape_fm", "shape_ab".
+// "shape_tape", "shape_filter", "shape_fm", "shape_ab"; "shape_speech",
+// "shape_speech_move", "shape_speech_colour", "shape_speech_robot".
 [[nodiscard]] std::string_view shape_group_id(ShapeGroup group) noexcept;
 // Issue #241 (ADR 0279): a control's kind on the panel knobs: a tile or a
 // slider continuous, a choice a choice of its options, an ON square a

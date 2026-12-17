@@ -510,7 +510,8 @@ const std::array<SoundKind, 10>& sound_kinds()
 
 constexpr std::array<std::string_view, env_view_count> env_names{"AMP", "FILTER", "FM", "PITCH"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(CtlSection::count)> section_names{
-    "TIME", "ROOT", "PLAY", "TEMPO", "ENVELOPES", "NEW SOUND", "CHANNELS", "WARP", "TAPE", "FILTER", "FM", "A/B"};
+    "TIME", "ROOT", "PLAY", "TEMPO", "ENVELOPES", "NEW SOUND", "CHANNELS", "WARP", "TAPE", "FILTER", "FM", "A/B",
+    "SPEECH", "PITCH MOVEMENT", "VOICE COLOUR", "ROBOT"};
 
 // Where a SHAPE control is: the sounds and envelope views it shows in.
 struct ShapePlace {
@@ -551,9 +552,7 @@ ShapePlace shape_place(ShapeCtl ctl)
         });
     };
     const auto& spec = shape_ctl_spec(ctl);
-    // Issue #413: SPEECH's not on the panel yet (issue #421) are SPEECH's still.
-    const bool unplaced_speech = sounds.empty() && spec.name.starts_with("speech_");
-    if (only({"SPEECH"}) || unplaced_speech) {
+    if (only({"SPEECH"})) {
         p.path = {"SPEECH"};
         p.zone = ShapePlace::Zone::speech;
     } else if (only({"OSC", "SPEECH"})) {

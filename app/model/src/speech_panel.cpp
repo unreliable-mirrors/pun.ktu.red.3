@@ -3,7 +3,11 @@
 
 #include <pun/ui/speech_panel.hpp>
 
+#include <pun/engine/speech_movement.hpp>
+
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <exception>
 #include <tuple>
 
@@ -26,6 +30,67 @@ std::string lower(std::string_view s)
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// The pitch line (issue #421)
+
+double own_intonation(double seconds) noexcept
+{
+    return 70.0 * std::sin(3.1 * seconds + 0.6) + 25.0 * std::sin(7.3 * seconds);
+}
+
+PitchLine pitch_line_of(const engine::SpeechControls& controls, engine::SpeechMode mode)
+{
+    using namespace pitch_line;
+    PitchLine out;
+    engine::SpeechControls c = controls;
+    engine::clamp_speech_controls(c);
+    out.early = c.early;
+    const auto n = static_cast<std::size_t>(std::lround(after_seconds / step_seconds)) + 1;
+    out.cents.assign(n, 0.0f);
+    if (mode == engine::SpeechMode::robot) {
+        out.flat = true;
+        return out;
+    }
+    // The engine's own movement (speech_movement.hpp), a fixed seed: the
+    // same line every time. SCOOP from its first note's start.
+    constexpr double rate = 1000.0;
+    const auto frames = static_cast<std::uint32_t>(std::lround(step_seconds * rate));
+    engine::SpeechMovement movement;
+    movement.start(0x5eedu, c.scoop_ms > 0.0 ? engine::SpeechMovement::first_scoop : 0.0, c);
+    for (std::size_t i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) * step_seconds;
+        // CORRECT: the own intonation pulled onto the note with its time
+        // constant; OFF (the top of its range) leaves it; 0 ms flat at once.
+        double pull = 0.0;
+        if (c.correct_ms >= engine::SpeechControls::max_correct_ms) {
+            pull = 1.0;
+        } else if (c.correct_ms > 0.0) {
+            pull = std::exp(-t * 1000.0 / c.correct_ms);
+        }
+        const double semitones =
+            movement.next(c, static_cast<std::int64_t>(i) * static_cast<std::int64_t>(frames), frames, rate);
+        out.cents[i] = static_cast<float>(own_intonation(t) * pull + semitones * 100.0);
+    }
+    return out;
+}
+
+Rect layout_pitch_line(const Rect& syllables, int used_bottom) noexcept
+{
+    using namespace pitch_line;
+    if (syllables.empty()) {
+        return {};
+    }
+    const int y = std::max(syllables.y, used_bottom + gap);
+    const int h = std::min(max_h, syllables.bottom() - y);
+    return h < min_h ? Rect{} : Rect{syllables.x, y, syllables.w, h};
+}
+
+std::pair<double, double> pitch_line_consonant(const PitchLine& line) noexcept
+{
+    const double start = -std::clamp(line.early, 0.0, 1.0) * pitch_line::consonant_seconds;
+    return {start, start + pitch_line::consonant_seconds};
+}
 
 // ---------------------------------------------------------------------------
 // The panel's layout

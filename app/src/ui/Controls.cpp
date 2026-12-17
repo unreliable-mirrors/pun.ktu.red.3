@@ -474,6 +474,14 @@ void TileKnob::set_source(bool source)
     }
 }
 
+void TileKnob::set_note(const juce::String& note)
+{
+    if (note != note_) {
+        note_ = note;
+        repaint();
+    }
+}
+
 void TileKnob::paint(juce::Graphics& g)
 {
     g.fillAll(theme::background);
@@ -527,6 +535,9 @@ void TileKnob::paint(juce::Graphics& g)
     if (unavailable()) {
         g.setFont(theme::font(11.0f));
         split_text(g, reason(), tile.reduced(3).removeFromBottom(28), fill, c, juce::Justification::centred);
+    } else if (note_.isNotEmpty() && !source_) {
+        g.setFont(theme::font(10.0f));
+        split_text(g, note_, tile.reduced(2, 2).removeFromBottom(12), fill, c, juce::Justification::centred);
     }
     draw_brackets(g, tile, true);
     draw_border(g, tile, dragged);
