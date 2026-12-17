@@ -8,15 +8,26 @@
 
 #pragma once
 
+#include <filesystem>
+#include <functional>
 #include <ostream>
 #include <string>
 #include <vector>
 
 namespace pun::tools {
 
+// Measures a voice's speaking pitch (issue #407, ADR 0433 decision 16): its
+// model in the sources and the language the recipe names for it ("" when
+// none); its Hz (speech::speaking_pitch), 0 when it can't (no runtime, a
+// whisper). The tool's speaks the voice; the tests' make one up.
+using PitchMeasure = std::function<double(const std::filesystem::path& model, const std::string& language)>;
+
 // Builds the pack `args` ask for (UTF-8, without the program's name: --pack
-// <recipe.json> | --recipes <folder>, --sources, --out, --only); its report
-// to `report`, a failure to `err`. 0 when the pack is written and checked.
-int make_voices_pack(const std::vector<std::string>& args, std::ostream& report, std::ostream& err);
+// <recipe.json> | --recipes <folder>, --sources, --out, --only, --no-pitch);
+// its report to `report`, a failure to `err`. Each voice's pitch by `measure`
+// (none given, or --no-pitch: none written). 0 when the pack is written and
+// checked.
+int make_voices_pack(const std::vector<std::string>& args, std::ostream& report, std::ostream& err,
+                     const PitchMeasure& measure = {});
 
 } // namespace pun::tools

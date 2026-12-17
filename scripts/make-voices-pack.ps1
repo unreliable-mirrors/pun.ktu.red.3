@@ -18,6 +18,7 @@
 #   .\scripts\make-voices-pack.ps1                       # VOICES STARTER
 #   .\scripts\make-voices-pack.ps1 -Pack english          # tools/voices/packs/english.json
 #   .\scripts\make-voices-pack.ps1 -Only en_US-ljspeech-medium     # some voices only
+#   .\scripts\make-voices-pack.ps1 -NoPitch             # without measuring each voice's pitch (issue #407)
 # By default the sources are ..\voice-sources and the output
 # ..\voice-build\<Pack>, beside the repo (both outside it).
 #
@@ -31,7 +32,8 @@ param(
     [string]$Sources = '',
     [string]$Out = '',
     [string[]]$Only = @(),
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [switch]$NoPitch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,6 +83,7 @@ try {
     }
     $toolArgs += @('--sources', $Sources)
     if ($Only.Count -gt 0) { $toolArgs += @('--only', ($Only -join ',')) }
+    if ($NoPitch) { $toolArgs += @('--no-pitch') }
     & $tool @toolArgs
     exit $LASTEXITCODE
 } finally {

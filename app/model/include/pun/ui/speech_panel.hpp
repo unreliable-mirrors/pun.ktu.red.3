@@ -197,8 +197,29 @@ struct PickItem {
     // Listed but can't be chosen now, and why ("NEEDS JAPANESE DICTIONARY",
     // issue #396); "": it can.
     std::string unavailable;
+    // A voice's pitch range (issue #407): "HIGH", "MID", "LOW" (pitch_range);
+    // "": none known (a whisper, a NEURAL voice whose pack didn't measure it).
+    std::string range;
     friend bool operator==(const PickItem&, const PickItem&) = default;
 };
+
+// A voice's pitch range from its speaking pitch in Hz (issue #407, ADR 0433
+// decision 16, ADR 0439; speech::Voice::pitch, a pack's `pitch`): LOW under
+// 140 Hz, HIGH from 170 Hz, MID between; "" for none (0 or less, or not a
+// number). From 45 voices measured (ADR 0439): the low voices (CLASSIC's
+// masculine ones, 100-105 Hz; Piper's alan, norman, joe, john, bryce,
+// 94-133 Hz) fall under 140, the high ones (CLASSIC's feminine ones, 173-200
+// Hz; ljspeech, amy, lessac, 174-215 Hz) from 170; between, the ones a
+// listener can't place at once (thorsten 141, ryan 146, kathleen 152,
+// kristin 164, kerstin 167 Hz): MID, about C#3 to F3.
+inline constexpr double pitch_low_below = 140.0;
+inline constexpr double pitch_high_from = 170.0;
+[[nodiscard]] std::string_view pitch_range(double hz) noexcept;
+// A cell's line under the name: its detail, then its range ("FEMININE · HIGH").
+[[nodiscard]] std::string pick_detail(const PickItem& item);
+// The VOICE button's text: the voice's name, then its range ("SILVER · HIGH");
+// the id itself when it isn't listed (item_name).
+[[nodiscard]] std::string voice_button_text(const std::vector<PickItem>& voices, std::string_view id);
 
 namespace pick_list {
 inline constexpr int key_h = 44;

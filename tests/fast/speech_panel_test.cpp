@@ -20,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <limits>
 #include <thread>
 
 using namespace pun::ui;
@@ -721,4 +722,32 @@ TEST_CASE("speech panel: the pitch movement is in the model, mappable, not on th
                            ShapeCtl::speech_drift, ShapeCtl::speech_scoop}) {
         CHECK_FALSE(shape_ctl_in_view(ctl, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
     }
+}
+
+TEST_CASE("speech panel: a voice's pitch range from its speaking pitch, in its cell and on the VOICE button",
+          "[speech]")
+{
+    // Issue #407 (ADR 0433 decision 16, ADR 0434 decision 9).
+    CHECK(pitch_range(100.4) == "LOW");     // CLASSIC, the plain voice
+    CHECK(pitch_range(139.9) == "LOW");
+    CHECK(pitch_range(pitch_low_below) == "MID");
+    CHECK(pitch_range(169.9) == "MID");
+    CHECK(pitch_range(pitch_high_from) == "HIGH");
+    CHECK(pitch_range(173.5) == "HIGH");    // CLASSIC Amber
+    CHECK(pitch_range(0.0).empty());        // the whisper; a pack that didn't measure it
+    CHECK(pitch_range(-1.0).empty());
+    CHECK(pitch_range(std::numeric_limits<double>::quiet_NaN()).empty());
+
+    const std::vector<PickItem> voices{{"classic/silver", "SILVER", "FEMININE", "", "", "HIGH"},
+                                       {"classic/hush", "HUSH", "WHISPER", "", "", ""},
+                                       {"neural/ryan", "RYAN NC", "NEURAL EN-US", "en-us", "", "LOW"}};
+    CHECK(pick_detail(voices[0]) == "FEMININE \xc2\xb7 HIGH");
+    CHECK(pick_detail(voices[1]) == "WHISPER");
+    CHECK(pick_detail(voices[2]) == "NEURAL EN-US \xc2\xb7 LOW");
+    CHECK(pick_detail({"x", "X", "", "", "", "MID"}) == "MID");
+    CHECK(pick_detail({"en-us", "ENGLISH", "EN-US"}) == "EN-US"); // a language: as before
+    CHECK(voice_button_text(voices, "classic/silver") == "SILVER \xc2\xb7 HIGH");
+    CHECK(voice_button_text(voices, "classic/hush") == "HUSH");
+    CHECK(voice_button_text(voices, "neural/ryan") == "RYAN NC \xc2\xb7 LOW");
+    CHECK(voice_button_text(voices, "neural/gone") == "neural/gone"); // not here: its id, as item_name
 }

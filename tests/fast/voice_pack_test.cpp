@@ -30,6 +30,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -193,6 +194,33 @@ TEST_CASE("voice pack: pack.json's voices round trip", "[voice_pack]")
     CHECK(VoicePack::installed_folder_name(info) == "voices");
     info.name = "My Voices 2!";
     CHECK(VoicePack::installed_folder_name(info) == "my-voices-2-");
+}
+
+TEST_CASE("voice pack: each voice's pitch round trips in pack.json; none, or one out of reason, is none", "[voice_pack]")
+{
+    // Issue #407: the builder's measure, in Hz to a tenth; the app's HIGH / MID / LOW.
+    VoicePackInfo info = info_of({"en_US-a-medium", "en_GB-b-low"});
+    info.voices[0].pitch = 212.34;
+    const std::string json = VoicePack::to_json(info);
+    CHECK(json.find("\"pitch\"") != std::string::npos);
+    CHECK(json.find("\"pitch\"", json.find("en_GB-b-low")) == std::string::npos); // not measured: not written
+    const auto r = VoicePack::from_json(json);
+    REQUIRE(r);
+    CHECK(std::abs(r.pack->voices[0].pitch - 212.3) < 1e-9);
+    CHECK(r.pack->voices[1].pitch == 0.0);
+
+    const auto pitch_of = [](const std::string& value) {
+        std::string json = VoicePack::to_json(info_of({"a"}));
+        json.insert(json.find("\"model\""), "\"pitch\": " + value + ", ");
+        const auto read = VoicePack::from_json(json);
+        REQUIRE(read); // a bad pitch is no broken pack
+        return read.pack->voices[0].pitch;
+    };
+    CHECK(pitch_of("118") == 118.0);
+    CHECK(pitch_of("5") == 0.0);
+    CHECK(pitch_of("100000") == 0.0);
+    CHECK(pitch_of("\"HIGH\"") == 0.0);
+    CHECK(pitch_of("null") == 0.0);
 }
 
 TEST_CASE("voice pack: a broken pack.json says why", "[voice_pack]")
@@ -874,5 +902,57 @@ TEST_CASE("voice pack: a voice with a non-ASCII file name built from its recipe 
     CHECK(listed[0].licence_status == "FREE");
     CHECK(listed[0].licence == "CC0-1.0");
  #endif
+}
+#endif
+
+#if PUN_TEST_VOICES_BUILDER
+// Issue #407: the builder writes each voice's pitch as its measure gives it
+// (the tool's speaks the voice; this one makes it up), with the language its
+// recipe names; one it can't measure, and every one with --no-pitch, none.
+TEST_CASE("voice pack: the builder writes each voice's measured pitch into pack.json", "[voice_pack]")
+{
+    const TempDir t;
+    const fs::path sources = t / "sources";
+    fs::create_directories(sources);
+    make_voice(sources, "en_US-low-medium");
+    make_voice(sources, "en_US-whisper-medium");
+    write_file(sources / "pack.json", R"({"name": "VOICES PITCH", "version": "1.0.0", "credits": "test", "readme": "test",
+        "voices": [{"model": "en_US-low-medium.onnx", "licence": "CC0-1.0", "base": "none", "language": "en",
+                    "source": "https://example.org/low"},
+                   {"model": "en_US-whisper-medium.onnx", "licence": "CC0-1.0", "base": "none",
+                    "source": "https://example.org/whisper"}]})");
+    std::vector<std::pair<std::string, std::string>> asked;
+    const pun::tools::PitchMeasure measure = [&](const fs::path& model, const std::string& language) {
+        asked.emplace_back(utf8(model.filename()), language);
+        return model.filename() == "en_US-low-medium.onnx" ? 118.04 : 0.0;
+    };
+    const auto build = [&](const fs::path& out, std::vector<std::string> extra) {
+        std::vector<std::string> args{"--recipes", utf8(sources), "--sources", utf8(sources), "--out", utf8(out)};
+        args.insert(args.end(), extra.begin(), extra.end());
+        std::ostringstream report;
+        std::ostringstream err;
+        const int built = pun::tools::make_voices_pack(args, report, err, measure);
+        INFO(err.str());
+        REQUIRE(built == 0);
+        const auto checked = VoicePack::check(out / "pun-voices-pitch-1.0.0.punk3pack");
+        REQUIRE(checked);
+        REQUIRE(checked.pack->voices.size() == 2);
+        return std::make_pair(*checked.pack, report.str());
+    };
+
+    const auto [measured, report] = build(t / "out", {});
+    CHECK(std::abs(measured.voices[0].pitch - 118.0) < 1e-9);
+    CHECK(measured.voices[1].pitch == 0.0);
+    CHECK(report.find("en_US-low-medium.onnx") != std::string::npos);
+    CHECK(report.find("pitch 118.0 Hz") != std::string::npos);
+    CHECK(report.find("pitch NOT MEASURED") != std::string::npos);
+    CHECK(asked == std::vector<std::pair<std::string, std::string>>{{"en_US-low-medium.onnx", "en"},
+                                                                     {"en_US-whisper-medium.onnx", ""}});
+
+    asked.clear();
+    const auto [unmeasured, plain_report] = build(t / "out-no-pitch", {"--no-pitch"});
+    CHECK(asked.empty());
+    CHECK(unmeasured.voices[0].pitch == 0.0);
+    CHECK(plain_report.find("  pitch ") == std::string::npos);
 }
 #endif

@@ -75,6 +75,12 @@ struct Analysis {
 // Analyses `frames` samples at `sample_rate`. Not for the audio thread.
 Analysis analyse(const float* audio, std::size_t frames, double sample_rate, const AnalysisOptions& options = {});
 
+// The pitch alone, as analyse() tracks it before filling the voiced spans
+// (which it ignores): F0 in Hz per frame, 0 where unvoiced. A voice's
+// speaking pitch (issue #407) is measured with it. Not for the audio thread.
+std::vector<double> track_pitch(const float* audio, std::size_t frames, double sample_rate,
+                                const AnalysisOptions& options = {});
+
 // WORLD's own offline synthesis of `analysis` with its F0 replaced by `f0`
 // (one value per analysis frame, 0 = unvoiced): `out_frames` samples. The
 // reference the Voice is measured against. Not for the audio thread.

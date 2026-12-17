@@ -20,6 +20,7 @@
 #   ./scripts/make-voices-pack.sh                         # VOICES STARTER
 #   ./scripts/make-voices-pack.sh -Pack english           # tools/voices/packs/english.json
 #   ./scripts/make-voices-pack.sh -Only en_US-ljspeech-medium     # some voices only
+#   ./scripts/make-voices-pack.sh -NoPitch                # without measuring each voice's pitch (issue #407)
 # By default the sources are ../voice-sources and the output
 # ../voice-build/<Pack>, beside the repo (both outside it).
 #
@@ -29,7 +30,7 @@
 #
 # Options (case does not matter, as in PowerShell; --recipes etc. work too):
 #   -Pack <recipe name>  -Recipes <folder>  -Sources <folder>  -Out <folder>  -Only <a,b,...>
-#   -NoBuild
+#   -NoBuild  -NoPitch
 
 set -eu
 
@@ -66,6 +67,7 @@ sources=''
 out=''
 only=''
 nobuild=0
+nopitch=0
 while [ $# -gt 0 ]; do
     opt=$(printf '%s' "$1" | sed 's/^--*//' | tr '[:upper:]' '[:lower:]')
     case $opt in
@@ -89,8 +91,9 @@ while [ $# -gt 0 ]; do
             fi
             ;;
         nobuild|no-build) nobuild=1; shift ;;
+        nopitch|no-pitch) nopitch=1; shift ;;
         h|help)
-            sed -n '5,32p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '5,33p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) fail "unknown argument: $1" ;;
@@ -140,4 +143,5 @@ else
 fi
 set -- "$@" --sources "$sources"
 [ -z "$only" ] || set -- "$@" --only "$only"
+[ "$nopitch" -eq 0 ] || set -- "$@" --no-pitch
 exec "$tool" "$@"

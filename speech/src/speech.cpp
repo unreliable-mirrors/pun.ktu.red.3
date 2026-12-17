@@ -89,22 +89,27 @@ const std::vector<LanguageFile>& language_files()
 }
 
 // The voices besides the plain one are eSpeak NG's variants, whose files
-// CMakeLists.txt embeds (speech_variants) under the names here.
+// CMakeLists.txt embeds (speech_variants) under the names here. Each one's
+// pitch (issue #407, ADR 0433 decision 16) is its speaking pitch in English
+// (voice_pitch.hpp), measured by the test "the CLASSIC voices' table is what
+// they measure" (speech_voice_pitch_test.cpp), which fails with the new
+// values when eSpeak NG's voices change; the whisper has none.
 struct VoiceEntry {
     const char* id;
     const char* name;
     VoiceKind kind;
     const char* variant; // "" for none
+    double pitch;        // Hz, as measured (issue #407); 0: none
 };
 constexpr VoiceEntry voice_table[] = {
-    {"classic/amber", "Amber", VoiceKind::feminine, "amber"},
-    {"classic/willow", "Willow", VoiceKind::feminine, "willow"},
-    {"classic/silver", "Silver", VoiceKind::feminine, "silver"},
-    {"classic/mist", "Mist", VoiceKind::feminine, "mist"},
-    {plain_voice, "Classic", VoiceKind::masculine, ""},
-    {"classic/flint", "Flint", VoiceKind::masculine, "flint"},
-    {"classic/slate", "Slate", VoiceKind::masculine, "slate"},
-    {"classic/hush", "Hush", VoiceKind::whisper, "hush"},
+    {"classic/amber", "Amber", VoiceKind::feminine, "amber", 173.5},
+    {"classic/willow", "Willow", VoiceKind::feminine, "willow", 188.0},
+    {"classic/silver", "Silver", VoiceKind::feminine, "silver", 176.3},
+    {"classic/mist", "Mist", VoiceKind::feminine, "mist", 199.8},
+    {plain_voice, "Classic", VoiceKind::masculine, "", 100.4},
+    {"classic/flint", "Flint", VoiceKind::masculine, "flint", 101.9},
+    {"classic/slate", "Slate", VoiceKind::masculine, "slate", 105.3},
+    {"classic/hush", "Hush", VoiceKind::whisper, "hush", 0.0},
 };
 
 bool same_id(std::string_view a, std::string_view b)
@@ -740,7 +745,7 @@ std::vector<Voice> voices()
 {
     std::vector<Voice> list;
     for (const VoiceEntry& entry : voice_table)
-        list.push_back({entry.id, entry.name, entry.kind});
+        list.push_back({entry.id, entry.name, entry.kind, {}, {}, {}, {}, entry.pitch});
     return list;
 }
 

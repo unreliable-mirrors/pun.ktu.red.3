@@ -51,6 +51,16 @@ struct Voice {
     // ("NEEDS JAPANESE DICTIONARY": a Japanese voice without the dictionary
     // a VOICES JAPANESE pack installs, issue #396, ADR 0417); "" when it can.
     std::string unavailable;
+    // Its speaking pitch in Hz (issue #407, ADR 0433 decision 16; see
+    // voice_pitch.hpp): CLASSIC, as measured into the table (0 for the
+    // whisper, which has none); NEURAL, 0 here: its pack measures it, and the
+    // app reads it from the pack's pack.json by `model`.
+    double pitch = 0.0;
+    // NEURAL: its model file (a full path, UTF-8), and whether it is the
+    // model's default speaker (speaker 0; a voice of one speaker is), the one
+    // a pack's builder measures. CLASSIC: "", true.
+    std::string model;
+    bool default_speaker = true;
 };
 
 // The CLASSIC voices: the feminine ones first, then the masculine ones, then

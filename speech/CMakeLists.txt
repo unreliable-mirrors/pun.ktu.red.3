@@ -274,7 +274,9 @@ add_library(speech STATIC
     # piper-plus's other languages (issue #398, ADR 0418)
     src/plus_languages.cpp
     # WORLD analysis and resynthesis (issue #419)
-    src/world.cpp)
+    src/world.cpp
+    # A voice's speaking pitch (issue #407)
+    src/voice_pitch.cpp)
 add_library(pun::speech ALIAS speech)
 target_include_directories(speech
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"

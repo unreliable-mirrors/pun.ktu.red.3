@@ -138,6 +138,7 @@ void add_model(const std::filesystem::path& model, std::vector<neural::Installed
         v.voice.language = language;
         std::tie(v.voice.licence_status, v.voice.licence) = licence;
         v.model = model;
+        v.voice.model = to_utf8(model); // issue #407: the app finds its pitch in its pack by it
         v.config_file = config_file;
         v.config = c;
         v.plus_language = plus_language;
@@ -147,6 +148,7 @@ void add_model(const std::filesystem::path& model, std::vector<neural::Installed
                 one.voice.id = std::string(neural_prefix) + id + "/" + speaker;
                 one.voice.name = shown + " " + title(speaker);
                 one.speaker = speaker_id;
+                one.voice.default_speaker = speaker_id == 0;
                 out.push_back(std::move(one));
             }
             return;

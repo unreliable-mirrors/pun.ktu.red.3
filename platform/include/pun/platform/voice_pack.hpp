@@ -138,6 +138,11 @@ struct PackVoice {
     // it, and the voice is listed in that language only. Empty: in each
     // language it speaks here.
     std::string language;
+    // Its speaking pitch in Hz (issue #407, ADR 0433 decision 16): the median
+    // F0 of a test text, measured by the builder (its default speaker for a
+    // voice of several); the app shows HIGH, MID or LOW by it. 0: not
+    // measured (an older pack; a whisper), and it shows none.
+    double pitch = 0.0;
 
     [[nodiscard]] std::string config() const { return model + ".json"; }
 

@@ -177,7 +177,7 @@ void PickListView::refresh()
         c.setVisible(item != nullptr);
         if (item != nullptr) {
             c.set_text(str(item->name));
-            c.set_detail(str(item->detail));
+            c.set_detail(str(ui::pick_detail(*item))); // issue #407: and its pitch range
             c.set_selected(item->id == list_.chosen());
             c.set_unavailable(str(item->unavailable)); // issue #396: listed, can't be chosen
         }
@@ -637,7 +637,7 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
                            render == nullptr, s.language);
         SpeechPanel::View v;
         v.name = engine::has_sound(zone_, engine::SoundSlot::b) ? (i == 0 ? "A" : "B") : "";
-        v.voice = str(ui::item_name(voices_, s.voice));
+        v.voice = str(ui::voice_button_text(voices_, s.voice)); // issue #407: and its pitch range
         v.language = str(ui::item_name(languages_, s.language));
         v.undo = before_.has(track_, slot);
         v.line = ui::speech_line(in);

@@ -492,6 +492,36 @@ std::string item_name(const std::vector<PickItem>& items, std::string_view id)
     return it == items.end() ? std::string(id) : it->name;
 }
 
+std::string_view pitch_range(double hz) noexcept
+{
+    if (!(hz > 0.0)) { // NaN too
+        return {};
+    }
+    return hz < pitch_low_below ? "LOW" : hz < pitch_high_from ? "MID" : "HIGH";
+}
+
+namespace {
+// " · " in UTF-8, as the step grid's usage line has it.
+constexpr std::string_view range_gap = " \xc2\xb7 ";
+} // namespace
+
+std::string pick_detail(const PickItem& item)
+{
+    if (item.range.empty()) {
+        return item.detail;
+    }
+    return item.detail.empty() ? item.range : item.detail + std::string(range_gap) + item.range;
+}
+
+std::string voice_button_text(const std::vector<PickItem>& voices, std::string_view id)
+{
+    const auto it = std::find_if(voices.begin(), voices.end(), [&](const PickItem& i) { return i.id == id; });
+    if (it == voices.end()) {
+        return std::string(id);
+    }
+    return it->range.empty() ? it->name : it->name + std::string(range_gap) + it->range;
+}
+
 void order_voices(std::vector<PickItem>& voices, std::span<const PickItem> languages)
 {
     const auto language_name = [&](const std::string& id) {

@@ -44,10 +44,11 @@ void set_voices_folder(std::filesystem::path folder);
 // only), "ARR" (all rights reserved; OCR-A has no copyright sign), "?"
 // (UNKNOWN). No status (a voice copied in by hand): no mark.
 // `unavailable` (Voice::unavailable): listed, not chosen ("NEEDS JAPANESE
-// DICTIONARY", issue #396).
+// DICTIONARY", issue #396). `pitch` (Hz, its pack's `pitch`; issue #407): its
+// range, HIGH, MID or LOW (ui::pitch_range); 0, none.
 [[nodiscard]] ui::PickItem neural_voice_item(const std::string& id, const std::string& name,
                                              const std::string& language, const std::string& licence_status,
-                                             const std::string& unavailable = {});
+                                             const std::string& unavailable = {}, double pitch = 0.0);
 
 // Issue #396: around a VOICES pack's install replacing its data folders, the
 // speech library lets go of the Japanese dictionary and takes it again

@@ -55,9 +55,14 @@ if(TARGET platform)
     pun_target_defaults(voices_pack_builder)
     pun_precompile_juce(voices_pack_builder)
 
-    add_executable(make_voices_pack
-        voices/make_voices_pack.cpp)
-    target_link_libraries(make_voices_pack PRIVATE voices_pack_builder)
-    pun_target_defaults(make_voices_pack)
-    pun_precompile_juce(make_voices_pack)
+    # Each voice's speaking pitch measured by speaking it (issue #407): the
+    # speech library and the runtime beside the tool.
+    if(TARGET speech)
+        add_executable(make_voices_pack
+            voices/make_voices_pack.cpp)
+        target_link_libraries(make_voices_pack PRIVATE voices_pack_builder speech)
+        pun_target_defaults(make_voices_pack)
+        pun_precompile_juce(make_voices_pack)
+        pun_copy_neural_runtime(make_voices_pack)
+    endif()
 endif()

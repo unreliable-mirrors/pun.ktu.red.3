@@ -35,7 +35,50 @@ struct Rows {
     }
 };
 
+// The pitch tracker's F0 per frame, and each frame's time.
+std::vector<double> track(const std::vector<double>& x, int fs, const AnalysisOptions& options,
+                          std::vector<double>& time_axis)
+{
+    const int n = static_cast<int>(x.size());
+    std::vector<double> f0;
+    if (options.pitch == PitchMethod::harvest) {
+        HarvestOption o;
+        InitializeHarvestOption(&o);
+        o.frame_period = options.frame_period_ms;
+        o.f0_floor = options.f0_floor;
+        o.f0_ceil = options.f0_ceil;
+        const int f0_length = GetSamplesForHarvest(fs, n, o.frame_period);
+        time_axis.resize(static_cast<std::size_t>(f0_length));
+        f0.resize(static_cast<std::size_t>(f0_length));
+        Harvest(x.data(), n, fs, &o, time_axis.data(), f0.data());
+    } else {
+        DioOption o;
+        InitializeDioOption(&o);
+        o.frame_period = options.frame_period_ms;
+        o.f0_floor = options.f0_floor;
+        o.f0_ceil = options.f0_ceil;
+        const int f0_length = GetSamplesForDIO(fs, n, o.frame_period);
+        time_axis.resize(static_cast<std::size_t>(f0_length));
+        std::vector<double> raw(static_cast<std::size_t>(f0_length));
+        Dio(x.data(), n, fs, &o, time_axis.data(), raw.data());
+        f0.resize(static_cast<std::size_t>(f0_length));
+        StoneMask(x.data(), n, fs, time_axis.data(), raw.data(), f0_length, f0.data());
+    }
+    return f0;
+}
+
 } // namespace
+
+std::vector<double> track_pitch(const float* audio, std::size_t frames, double sample_rate,
+                                const AnalysisOptions& options)
+{
+    const int fs = static_cast<int>(std::lround(sample_rate));
+    if (frames == 0 || fs <= 0) {
+        return {};
+    }
+    std::vector<double> time_axis;
+    return track(std::vector<double>(audio, audio + frames), fs, options, time_axis);
+}
 
 Analysis analyse(const float* audio, std::size_t frames, double sample_rate, const AnalysisOptions& options)
 {
@@ -49,32 +92,9 @@ Analysis analyse(const float* audio, std::size_t frames, double sample_rate, con
     }
     const std::vector<double> x(audio, audio + frames);
 
-    int f0_length = 0;
     std::vector<double> time_axis;
-    std::vector<double> f0;
-    if (options.pitch == PitchMethod::harvest) {
-        HarvestOption o;
-        InitializeHarvestOption(&o);
-        o.frame_period = options.frame_period_ms;
-        o.f0_floor = options.f0_floor;
-        o.f0_ceil = options.f0_ceil;
-        f0_length = GetSamplesForHarvest(fs, n, o.frame_period);
-        time_axis.resize(static_cast<std::size_t>(f0_length));
-        f0.resize(static_cast<std::size_t>(f0_length));
-        Harvest(x.data(), n, fs, &o, time_axis.data(), f0.data());
-    } else {
-        DioOption o;
-        InitializeDioOption(&o);
-        o.frame_period = options.frame_period_ms;
-        o.f0_floor = options.f0_floor;
-        o.f0_ceil = options.f0_ceil;
-        f0_length = GetSamplesForDIO(fs, n, o.frame_period);
-        time_axis.resize(static_cast<std::size_t>(f0_length));
-        std::vector<double> raw(static_cast<std::size_t>(f0_length));
-        Dio(x.data(), n, fs, &o, time_axis.data(), raw.data());
-        f0.resize(static_cast<std::size_t>(f0_length));
-        StoneMask(x.data(), n, fs, time_axis.data(), raw.data(), f0_length, f0.data());
-    }
+    std::vector<double> f0 = track(x, fs, options, time_axis);
+    const int f0_length = static_cast<int>(f0.size());
 
     // The vowels voiced: gaps filled between the voiced frames on each side
     // inside the span, held at its edges; the whole's median where the span

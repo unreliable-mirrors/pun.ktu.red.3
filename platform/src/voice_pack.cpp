@@ -470,6 +470,9 @@ std::string VoicePack::to_json(const VoicePackInfo& info)
         if (!v.language.empty()) {
             o->setProperty("language", str(v.language));
         }
+        if (v.pitch > 0.0) { // issue #407: Hz, to a tenth
+            o->setProperty("pitch", std::round(v.pitch * 10.0) / 10.0);
+        }
         voices.add(held);
     }
     root->setProperty("voices", voices);
@@ -546,6 +549,12 @@ VoicePackReadResult VoicePack::from_json(std::string_view json)
             v.licence_file = text("licence_file");
             v.status = text("status");
             v.language = text("language");
+            // Issue #407: its speaking pitch, Hz; one out of reason (or not a
+            // number) is left out, not an error: the voice shows no range.
+            if (item.isObject() && (item["pitch"].isDouble() || item["pitch"].isInt() || item["pitch"].isInt64())) {
+                const double hz = static_cast<double>(item["pitch"]);
+                v.pitch = hz >= 40.0 && hz <= 1000.0 ? hz : 0.0;
+            }
             if (!plain_name(v.model) || !v.model.ends_with(".onnx") || v.model.size() <= 5) {
                 return failed(pack_reason::broken_pack_json, "A VOICE WITHOUT ITS MODEL");
             }

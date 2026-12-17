@@ -80,11 +80,11 @@ std::string_view licence_mark(std::string_view licence_status) noexcept
 }
 
 ui::PickItem neural_voice_item(const std::string& id, const std::string& name, const std::string& language,
-                               const std::string& licence_status, const std::string& unavailable)
+                               const std::string& licence_status, const std::string& unavailable, double pitch)
 {
     const std::string_view mark = licence_mark(licence_status);
     return {id, upper(name) + (mark.empty() ? std::string() : " " + std::string(mark)), "NEURAL " + upper(language),
-            language, unavailable};
+            language, unavailable, std::string(ui::pitch_range(pitch))};
 }
 
 #if PUN_SPEECH_RENDER
@@ -95,6 +95,11 @@ std::string utf8_of(const std::filesystem::path& path)
 {
     const std::u8string s = path.u8string();
     return std::string(s.begin(), s.end());
+}
+
+std::filesystem::path path_of(const std::string& utf8)
+{
+    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
 }
 
 // Whether the voices folder (or a folder in it) holds a model: only then is
@@ -168,14 +173,35 @@ std::vector<ui::PickItem> speech_voice_items()
                               v.kind == speech::VoiceKind::feminine    ? "FEMININE"
                               : v.kind == speech::VoiceKind::masculine ? "MASCULINE"
                                                                        : "WHISPER",
-                              {}});
+                              {}, {}, std::string(ui::pitch_range(v.pitch))}); // issue #407: the table's
     }
     // After the CLASSIC ones; none without voices or the runtime, and the
     // list is as before. Issue #349: read again after a VOICES pack is
     // installed (the runtime loaded then if it wasn't).
     find_neural_voices();
-    for (const auto& v : speech::neural_voices()) {
-        list.push_back(neural_voice_item(v.id, v.name, v.language, v.licence_status, v.unavailable));
+    const auto neural = speech::neural_voices();
+    std::vector<std::pair<std::filesystem::path, double>> pitches; // issue #407: each model's, from its pack
+    if (!neural.empty()) {
+        for (const auto& pack : platform::installed_voice_packs(voices_folder())) {
+            for (const auto& pv : pack.info.voices) {
+                if (pv.pitch > 0.0) {
+                    pitches.emplace_back((pack.folder / path_of(pv.model)).lexically_normal(), pv.pitch);
+                }
+            }
+        }
+    }
+    for (const auto& v : neural) {
+        // Its default speaker's, as measured; the others' unknown.
+        double pitch = 0.0;
+        if (v.default_speaker) {
+            const auto model = path_of(v.model).lexically_normal();
+            for (const auto& [file, hz] : pitches) {
+                if (file == model) {
+                    pitch = hz;
+                }
+            }
+        }
+        list.push_back(neural_voice_item(v.id, v.name, v.language, v.licence_status, v.unavailable, pitch));
     }
     // Issue #406: CLASSIC, then NEURAL; by language as the LANGUAGE list
     // names it, then by name.

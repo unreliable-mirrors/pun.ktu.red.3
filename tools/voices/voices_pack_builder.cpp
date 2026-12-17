@@ -44,6 +44,12 @@
 // folder (VoicePack::write), checked as the app will (VoicePack::check), and
 // a report (build-report.txt).
 // --only takes model stems ("en_US-ljspeech-medium") or names.
+//
+// Each voice's speaking pitch (issue #407, ADR 0433 decision 16): measured by
+// the caller's PitchMeasure (the tool: the voice speaking a test text, its
+// default speaker for a voice of several; speech/voice_pitch.hpp) into
+// pack.json's `pitch` (Hz), from which the app shows HIGH, MID or LOW; one
+// that can't be measured gets none, and the report says so. --no-pitch: none.
 
 #include "voices_pack_builder.hpp"
 
@@ -128,7 +134,8 @@ std::string status_meaning(p::VoiceLicenceStatus status)
 
 namespace pun::tools {
 
-int make_voices_pack(const std::vector<std::string>& args, std::ostream& report_to, std::ostream& err)
+int make_voices_pack(const std::vector<std::string>& args, std::ostream& report_to, std::ostream& err,
+                     const PitchMeasure& measure)
 {
     const auto fail = [&err](const std::string& message) {
         err << "make_voices_pack: " << message << "\n";
@@ -138,6 +145,7 @@ int make_voices_pack(const std::vector<std::string>& args, std::ostream& report_
     fs::path sources;
     fs::path out;
     std::vector<std::string> only;
+    bool no_pitch = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& arg = args[i];
         const auto value = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
@@ -149,6 +157,8 @@ int make_voices_pack(const std::vector<std::string>& args, std::ostream& report_
             sources = from_utf8(value());
         } else if (arg == "--out") {
             out = from_utf8(value());
+        } else if (arg == "--no-pitch") {
+            no_pitch = true;
         } else if (arg == "--only") {
             only = split(value());
         } else {
@@ -246,9 +256,17 @@ int make_voices_pack(const std::vector<std::string>& args, std::ostream& report_
         }
         voice.licence_file = stem + ".licence.txt";
         extras.push_back({voice.licence_file, licence.str()});
+        // Its speaking pitch (issue #407): the app's HIGH / MID / LOW.
+        std::string pitch_note;
+        if (measure && !no_pitch) {
+            voice.pitch = measure(model, voice.language);
+            char hz[48];
+            std::snprintf(hz, sizeof hz, "%.1f Hz", voice.pitch);
+            pitch_note = voice.pitch > 0.0 ? std::string("  pitch ") + hz : std::string("  pitch NOT MEASURED");
+        }
         report << "  " << voice.model << "  " << megabytes(fs::file_size(model, ec)) << "  " << voice.licence
                << (base_voice.empty() ? "" : ", base " + base_voice + " " + base_licence)
-               << "  " << voice.status << "\n";
+               << "  " << voice.status << pitch_note << "\n";
         readme_voices << "  " << stem << "  " << voice.status << "  " << voice.licence
                       << (base_voice.empty() ? "" : " (base " + base_voice + ": " + base_licence + ")") << "\n    "
                       << meaning << "; see " << voice.licence_file << "\n";

@@ -666,3 +666,32 @@ TEST_CASE("speech panel ui: VOICE's list offers GET VOICES... (issue #394); LANG
     REQUIRE(list.isShowing());
     CHECK_FALSE(list.extra_button().isVisible());
 }
+
+TEST_CASE("speech panel ui: each voice's pitch range shows in the VOICE list and beside the chosen one's name",
+          "[ui][speech]")
+{
+    // Issue #407 (ADR 0434 decision 9): from its pack's `pitch`; none without.
+    using pun::app::neural_voice_item;
+    const auto low = neural_voice_item("neural/en_US-norman-medium", "Norman", "en-us", "FREE", "", 120.0);
+    CHECK(low.range == "LOW");
+    CHECK(neural_voice_item("neural/a", "A", "en-us", "FREE", "", 210.0).range == "HIGH");
+    const auto unmeasured = neural_voice_item("neural/b", "B", "en-us", "FREE"); // an older pack
+    CHECK(unmeasured.range.empty());
+
+    Rig rig;
+    rig.shape().speech().set_speech(
+        &rig.work, {{SpeechSettings::default_voice, "SILVER", "FEMININE", "", "", "HIGH"}, low, unmeasured},
+        Rig::languages());
+    rig.click(rig.block.part(SoundInComponent::speech));
+    rig.frame();
+    CHECK(rig.panel().view().voice == juce::String::fromUTF8("SILVER \xc2\xb7 HIGH"));
+    auto& list = rig.shape().speech().list();
+    rig.click(rig.panel().voice());
+    REQUIRE(list.isShowing());
+    CHECK(list.cell(0).detail() == juce::String::fromUTF8("FEMININE \xc2\xb7 HIGH"));
+    CHECK(list.cell(1).detail() == juce::String::fromUTF8("NEURAL EN-US \xc2\xb7 LOW"));
+    CHECK(list.cell(2).detail() == "NEURAL EN-US");
+    rig.click(list.cell(1));
+    rig.frame();
+    CHECK(rig.panel().view().voice == juce::String::fromUTF8("NORMAN \xc2\xb7 LOW"));
+}
