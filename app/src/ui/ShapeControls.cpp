@@ -93,6 +93,11 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
         case CtlKind::choice: {
             auto choice = std::make_unique<ChoiceTile>(str(spec.label), choices_of(c));
             choice->on_change = [this, c](int index) { choice_changed(c, index); };
+            if (c == ShapeCtl::speech_words || c == ShapeCtl::direction) {
+                // Issue #423 (ADR 0434): targets on a SPEECH sound; modulated,
+                // the tile writes the choice the next note takes, in lavender.
+                choice->set_mod_action(ui::shape_action_name(c));
+            }
             control = std::move(choice);
             break;
         }

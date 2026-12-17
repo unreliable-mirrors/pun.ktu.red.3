@@ -90,8 +90,13 @@ enum class SoundParam : std::uint8_t {
     // ADR 0367 (issue #333): the pitch envelope's AMOUNT and DECAY, in slot A.
     pitch_env,
     pitch_decay,
+    // ADR 0434 (issue #423): a SPEECH sound's WORDS (stepped: thirds of the
+    // range) and DIRECTION (a toggle: the upper half REV), in slot A; taken
+    // at each note on (speech_words_of_unit, speech_reverse_of_unit below).
+    speech_words,
+    speech_direction,
 };
-inline constexpr std::size_t sound_param_count = 30;
+inline constexpr std::size_t sound_param_count = 32;
 inline constexpr std::uint8_t sound_slot_a = 0;
 inline constexpr std::uint8_t sound_slot_b = 1;
 // The slot a sound parameter lives in.
@@ -283,6 +288,48 @@ inline constexpr ModParamSpec sound_vari_spec{0.25f, 4.0f, ModCurve::log};
 // 1 ms..2 s (log, in seconds).
 inline constexpr ModParamSpec sound_pitch_env_spec{-48.0f, 48.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_pitch_decay_spec{0.001f, 2.0f, ModCurve::log};
+// SPEECH's WORDS and DIRECTION (ADR 0434, issue #423): a position 0..1. The
+// setting sits in the middle of its part (WORDS: SYLLABLES 1/6, PHRASE 1/2,
+// PHRASE LOOP 5/6; DIRECTION: FWD 1/4, REV 3/4); a modulator offsets the
+// position as on a continuous target, and the note on takes the part it
+// lands in. An offset of 0 gives the setting back exactly.
+inline constexpr ModParamSpec sound_speech_words_spec{0.0f, 1.0f, ModCurve::linear};
+inline constexpr ModParamSpec sound_speech_direction_spec{0.0f, 1.0f, ModCurve::linear};
+inline constexpr int speech_words_count = 3; // SYLLABLES, PHRASE, PHRASE LOOP (SpeechWords)
+[[nodiscard]] constexpr float speech_words_unit(int words) noexcept
+{
+    const int w = words < 0 ? 0 : words >= speech_words_count ? speech_words_count - 1 : words;
+    return (2.0f * static_cast<float>(w) + 1.0f) / (2.0f * static_cast<float>(speech_words_count));
+}
+[[nodiscard]] constexpr int speech_words_of_unit(float unit) noexcept
+{
+    return unit >= 2.0f / 3.0f ? 2 : unit >= 1.0f / 3.0f ? 1 : 0; // NaN: 0
+}
+[[nodiscard]] constexpr float speech_direction_unit(bool reverse) noexcept
+{
+    return reverse ? 0.75f : 0.25f;
+}
+[[nodiscard]] constexpr bool speech_reverse_of_unit(float unit) noexcept
+{
+    return unit >= 0.5f;
+}
+// A modulated setting: the part `offset` (a sum in 0..1 space) moves it to.
+[[nodiscard]] constexpr int speech_words_moved(int words, float offset) noexcept
+{
+    if (offset == 0.0f) {
+        return words;
+    }
+    const float u = speech_words_unit(words) + offset;
+    return speech_words_of_unit(u < 0.0f ? 0.0f : u > 1.0f ? 1.0f : u);
+}
+[[nodiscard]] constexpr bool speech_reverse_moved(bool reverse, float offset) noexcept
+{
+    if (offset == 0.0f) {
+        return reverse;
+    }
+    const float u = speech_direction_unit(reverse) + offset;
+    return speech_reverse_of_unit(u < 0.0f ? 0.0f : u > 1.0f ? 1.0f : u);
+}
 // A sound parameter's spec.
 [[nodiscard]] const ModParamSpec& sound_param_spec(SoundParam param) noexcept;
 

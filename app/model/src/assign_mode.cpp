@@ -62,6 +62,10 @@ std::optional<SoundParam> sound_param_of(ShapeCtl ctl) noexcept
     // Issue #334 (ADR 0367): the pitch envelope.
     case ShapeCtl::pitch_env: return SoundParam::pitch_env;
     case ShapeCtl::pitch_decay: return SoundParam::pitch_decay;
+    // Issue #423 (ADR 0434): a SPEECH sound's WORDS and DIRECTION (mod_target_of
+    // checks the sound).
+    case ShapeCtl::speech_words: return SoundParam::speech_words;
+    case ShapeCtl::direction: return SoundParam::speech_direction;
     default: break;
     }
     return std::nullopt;
@@ -194,7 +198,14 @@ std::optional<ModAddress> mod_target_of(const ViewModel& model, std::string_view
     if (action.starts_with("shape_")) {
         if (const auto a = parse_shape_action(action); a && a->ctl && a->handle == Handle::none) {
             if (const auto p = sound_param_of(*a->ctl)) {
-                target = engine::sound_address(selected, *p);
+                // Issue #423: WORDS and DIRECTION are targets on a SPEECH sound only.
+                const auto& shape = model.shape();
+                const bool speech = shape.has_zone && shape.track == selected &&
+                                    (engine::speech_of(shape.zone, engine::SoundSlot::a) != nullptr ||
+                                     engine::speech_of(shape.zone, engine::SoundSlot::b) != nullptr);
+                if (speech || (*p != SoundParam::speech_words && *p != SoundParam::speech_direction)) {
+                    target = engine::sound_address(selected, *p);
+                }
             }
         }
     } else if (action.starts_with("trackfx_")) {

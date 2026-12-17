@@ -76,6 +76,7 @@
 //       | fm_ratio | fm_fine | fm_amount | fm_feedback | fm_attack | fm_decay
 //       | fm_sustain | fm_release | fm_vel (ADR 0192: FM)
 //       | vari (ADR 0340) | pitch_env | pitch_decay (ADR 0367: the pitch envelope)
+//       | speech_words | speech_direction (ADR 0434: a SPEECH sound's, stepped)
 //     "channel/<track>/level" | pan
 //     "track_fx/<track>/<slot>/p<n>" (n 1..8) | "track_fx/<track>/<slot>/mix"
 //     "midi_fx/<track>/<slot>/p<n>" (n 1..9)

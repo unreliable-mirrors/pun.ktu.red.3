@@ -81,7 +81,8 @@ constexpr std::array<std::string_view, engine::sound_param_count> sound_names{
     // FM (ADR 0192; SHAPE's shape_fm_ratio... tiles, issue #171)
     "FM RATIO", "FM FINE", "FM AMOUNT", "FM FDBK", "FM ATTACK", "FM DECAY", "FM SUSTAIN", "FM RELEASE", "FM VEL",
     "VARI", // ADR 0340
-    "PITCH", "P.DECAY"}; // the pitch envelope (ADR 0367)
+    "PITCH", "P.DECAY", // the pitch envelope (ADR 0367)
+    "WORDS", "DIRECTION"}; // SPEECH (ADR 0434)
 constexpr std::array<std::string_view, engine::channel_param_count> channel_names{"LEVEL", "PAN"};
 constexpr std::array<std::string_view, engine::comp_param_count> comp_names{"THRESH", "RATIO",  "ATTACK",
                                                                             "RELEASE", "MAKEUP", "KNEE"};
@@ -205,9 +206,11 @@ std::string modulator_setting_name(ModType type, std::size_t setting)
 // comp_hpf: a slot COMP's KEY HPF in Hz, "OFF" at its bottom (issue #257).
 // vari: "1.00X", as its SHAPE tile (issue #297).
 // chop_rate, chop_pattern: CHOP's choices by name, "1/16" and "TRANCE" (issue #337).
+// speech_words, speech_direction: SPEECH's WORDS and DIRECTION by name, the
+// part the position lands in, "PHRASE" and "REV" (issue #423).
 enum class Fmt : std::uint8_t {
     plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp, delay_hp, delay_lp,
-    eq_cut, q, comp_hpf, vari, gate_db, chop_rate, chop_pattern
+    eq_cut, q, comp_hpf, vari, gate_db, chop_rate, chop_pattern, speech_words, speech_direction
 };
 
 Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
@@ -235,6 +238,8 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
         case engine::SoundParam::b_offset:
         case engine::SoundParam::pitch_env: return Fmt::st; // issue #333
         case engine::SoundParam::vari: return Fmt::vari;
+        case engine::SoundParam::speech_words: return Fmt::speech_words; // issue #423
+        case engine::SoundParam::speech_direction: return Fmt::speech_direction;
         case engine::SoundParam::a_oct:
         case engine::SoundParam::b_oct: return Fmt::oct;
         case engine::SoundParam::a_cents:
@@ -380,6 +385,11 @@ std::string format(Fmt f, float v)
     case Fmt::gate_db: std::snprintf(b, sizeof b, "%.1f DB", d); break; // -80 is a value, not -INF
     case Fmt::chop_rate: return engine::ChopEffect::rate_name(static_cast<int>(std::lround(d)));
     case Fmt::chop_pattern: return engine::ChopEffect::pattern_name(static_cast<int>(std::lround(d)));
+    case Fmt::speech_words: {
+        static constexpr std::array<const char*, engine::speech_words_count> words{"SYLLABLES", "PHRASE", "PHRASE LOOP"};
+        return words[static_cast<std::size_t>(engine::speech_words_of_unit(v))];
+    }
+    case Fmt::speech_direction: return engine::speech_reverse_of_unit(v) ? "REV" : "FWD";
     case Fmt::hz:
         if (v >= 10000.0f) {
             std::snprintf(b, sizeof b, "%.1fK HZ", d / 1000.0);
@@ -643,7 +653,9 @@ std::string signed_delta(Fmt f, float d)
     case Fmt::plain: std::snprintf(b, sizeof b, m >= 10.0f ? "%+.0f" : "%+.2f", dd); break;
     case Fmt::q: std::snprintf(b, sizeof b, "%+.2f Q", dd); break;
     case Fmt::chop_rate:
-    case Fmt::chop_pattern: std::snprintf(b, sizeof b, "%+d", static_cast<int>(std::lround(dd))); break; // not reached
+    case Fmt::chop_pattern:
+    case Fmt::speech_words:
+    case Fmt::speech_direction: std::snprintf(b, sizeof b, "%+d", static_cast<int>(std::lround(dd))); break; // not reached
     }
     return b;
 }
@@ -688,7 +700,7 @@ std::string mod_offset_unit_text(const ModAddress& address, std::uint8_t kind, s
         v0 = lofi_hz(f, v0);
         v1 = lofi_hz(f, v1);
     }
-    if (f == Fmt::chop_rate || f == Fmt::chop_pattern) {
+    if (f == Fmt::chop_rate || f == Fmt::chop_pattern || f == Fmt::speech_words || f == Fmt::speech_direction) {
         return format(f, v1); // a choice: the one it reaches (issue #337)
     }
     if (f == Fmt::comp_hpf && !engine::CompEffect::hpf_on(v1)) {

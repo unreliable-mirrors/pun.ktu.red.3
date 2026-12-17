@@ -474,6 +474,23 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
         case SoundParam::vari: value = sound_mod_[t].vari; break; // issue #296: the track's
         case SoundParam::pitch_env: value = static_cast<float>(zone.pitch_env.semitones); break; // issue #333
         case SoundParam::pitch_decay: value = static_cast<float>(zone.pitch_env.decay_seconds); break;
+        // Issue #423 (ADR 0434): a SPEECH sound's alone; on any other sound
+        // they are not a parameter (the assignment stays and does nothing).
+        case SoundParam::speech_words: {
+            const SpeechSound* s = speech_of(zone, SoundSlot::a);
+            s = s != nullptr ? s : speech_of(zone, SoundSlot::b);
+            if (s == nullptr) {
+                return false;
+            }
+            value = speech_words_unit(static_cast<int>(s->settings().words));
+            break;
+        }
+        case SoundParam::speech_direction:
+            if (speech_of(zone, SoundSlot::a) == nullptr && speech_of(zone, SoundSlot::b) == nullptr) {
+                return false;
+            }
+            value = speech_direction_unit(zone.direction == PlayDirection::reverse);
+            break;
         }
         spec = &sound_param_spec(p);
         break;
@@ -845,6 +862,13 @@ void Engine::sound_mod_update() noexcept
             pitch_env.semitones = value(SoundParam::pitch_env, pitch_env.semitones);
             pitch_env.decay_seconds = value(SoundParam::pitch_decay, pitch_env.decay_seconds);
             f.pitch_env = moved ? pitch_env_targets(pitch_env, sample_rate_) : st.pitch_env;
+            // Issue #423: WORDS and DIRECTION, as sums; a note on quantises them.
+            const auto sum = [&](SoundParam p) noexcept {
+                const float* o = off[static_cast<std::size_t>(p)];
+                return o != nullptr ? o[k] : 0.0f;
+            };
+            f.speech_words = sum(SoundParam::speech_words);
+            f.speech_direction = sum(SoundParam::speech_direction);
         }
         st.done = std::max(st.done, upto);
         if (st.done > 0) {

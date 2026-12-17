@@ -1846,12 +1846,14 @@ constexpr std::array<const char*, engine::sound_param_count> sound_param_keys{
     "fm_ratio",       "fm_fine",      "fm_amount",      "fm_feedback",    "fm_attack",
     "fm_decay",       "fm_sustain",   "fm_release",     "fm_vel",
     "vari", // issue #296
-    "pitch_env",      "pitch_decay"}; // issue #333 (ADR 0367)
+    "pitch_env",      "pitch_decay", // issue #333 (ADR 0367)
+    "speech_words",   "speech_direction"}; // issue #423 (ADR 0434)
 constexpr std::array<const char*, engine::channel_param_count> channel_param_keys{"level", "pan"};
 constexpr std::array<const char*, engine::mod_domain_count> mod_domain_names{
     "sound", "midi_fx", "track_fx", "channel", "track_comp", "master", "modulator"};
 static_assert(static_cast<int>(engine::SoundParam::vari) == 27 &&
-              static_cast<int>(engine::SoundParam::pitch_decay) == 29 && static_cast<int>(engine::ChannelParam::pan) == 1 &&
+              static_cast<int>(engine::SoundParam::pitch_decay) == 29 &&
+              static_cast<int>(engine::SoundParam::speech_direction) == 31 && static_cast<int>(engine::ChannelParam::pan) == 1 &&
               static_cast<int>(engine::ModDomain::modulator) == 6);
 
 template <std::size_t N>

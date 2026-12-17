@@ -195,6 +195,7 @@ pun_add_test_suite(tests_fast fast
     fast/speech_robot_test.cpp
     fast/speech_phrase_loop_test.cpp
     fast/speech_direction_test.cpp
+    fast/speech_mod_test.cpp
     fast/speech_engine_test.cpp
     fast/snapshot_exchange_test.cpp
     fast/sound_shape_test.cpp

@@ -384,6 +384,11 @@ struct ZoneModFrame {
     FmTargets fm; // issue #170
     double vari_octaves = 0.0; // issue #296: VARI's target, log2 (-2..+2)
     PitchEnvTargets pitch_env; // issue #333
+    // Issue #423 (ADR 0434): the sums on a SPEECH sound's WORDS and
+    // DIRECTION (0..1 space), applied to each sound's own setting at a note
+    // on (speech_words_moved, speech_reverse_moved); 0: the setting.
+    float speech_words = 0.0f;
+    float speech_direction = 0.0f;
 };
 
 // Where a note's sound comes from (see the top of this file).
@@ -463,6 +468,10 @@ struct VoiceInfo {
     int syllable = -1;
     bool vowel_held = false;
     bool speech_leaving = false;
+    // Issue #423: the WORDS and DIRECTION the note took at its note on
+    // (modulated or not): PHRASE LOOP, and REV.
+    bool speech_loops = false;
+    bool speech_reversed = false;
     // MODE ROBOT (issue #352): the layer is the other's carrier, not heard itself.
     bool carrier = false;
 };
@@ -1664,6 +1673,7 @@ private:
     double fm_coeff_ = 1.0; // the AMOUNT and FEEDBACK glide per frame (~5 ms)
     SpeechNote words_; // the note being started (issue #350)
     bool speech_reverse_ = false; // and its zone's DIRECTION REV (issue #408)
+    float speech_words_sum_ = 0.0f; // and the modulation on WORDS (issue #423)
     // Issue #417: BRIGHT's peak and BREATH's filters, for sample_rate_.
     BrightEq bright_eq_ = BrightEq::at(48000.0, SpeechGrains::control_frames);
     BreathFilters breath_filters_ = BreathFilters::at(48000.0);

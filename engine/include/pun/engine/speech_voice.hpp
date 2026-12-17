@@ -349,6 +349,7 @@ public:
         return reversed_ ? frames_ - 1.0 - now_.position : now_.position;
     }
     [[nodiscard]] bool reversed() const noexcept { return reversed_; }
+    [[nodiscard]] bool loops() const noexcept { return loops_; } // PHRASE LOOP (issue #423: for the voice's info)
     // GLIDE (issue #411): frames of the speech from its start to where it is
     // first voiced, where a slide is heard: TUNE's pitch, or without one the
     // syllable's vowel. 0: voiced at once, or nowhere.

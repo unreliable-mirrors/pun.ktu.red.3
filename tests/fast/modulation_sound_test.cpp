@@ -189,7 +189,7 @@ std::size_t first_at(const AudioBuffer& b, float level)
 
 } // namespace
 
-TEST_CASE("modulation sound: the registry has the sound's thirty targets, the zone's (FM, VARI and the pitch envelope too) at A, B offset and B's oscillator at B",
+TEST_CASE("modulation sound: the registry has the sound's thirty-two targets, the zone's (FM, VARI, the pitch envelope, SPEECH's WORDS and DIRECTION too) at A, B offset and B's oscillator at B",
           "[modulation][sound]")
 {
     const ModParamIndex index(16);
@@ -219,7 +219,9 @@ TEST_CASE("modulation sound: the registry has the sound's thirty targets, the zo
     CHECK(index.valid(ModAddress{ModDomain::sound, 0, 0, 29})); // and DECAY
     CHECK(sound_address(0, SoundParam::pitch_env).slot == pun::engine::sound_slot_a);
     CHECK(sound_address(0, SoundParam::pitch_decay).slot == pun::engine::sound_slot_a);
-    CHECK_FALSE(index.valid(ModAddress{ModDomain::sound, 0, 0, 30}));
+    CHECK(index.valid(ModAddress{ModDomain::sound, 0, 0, 30})); // SPEECH's WORDS (ADR 0434, issue #423)
+    CHECK(index.valid(ModAddress{ModDomain::sound, 0, 0, 31})); // and DIRECTION
+    CHECK_FALSE(index.valid(ModAddress{ModDomain::sound, 0, 0, 32}));
     CHECK(sound_address(0, SoundParam::b_cents).slot == pun::engine::sound_slot_b); // ADR 0191
     CHECK(sound_address(0, SoundParam::filter_vel).slot == pun::engine::sound_slot_a);
     CHECK(mod_from_unit(sound_param_spec(SoundParam::filter_decay), 0.5f) == Approx(std::sqrt(0.001 * 30.0)).epsilon(1e-5));

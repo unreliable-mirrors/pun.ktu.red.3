@@ -156,7 +156,24 @@ ModBrackets mod_brackets_of(const ViewModel::ModulatorsView& view, const engine:
     // Issue #301: a synced length moves along its list, entry by entry.
     float entries = 0.0f; // the last one's index; 0: not a length
     std::optional<int> length;
-    const auto snapped = [&entries](float t) { return entries > 0.0f ? std::round(t * entries) / entries : t; };
+    // Issue #423 (ADR 0434): SPEECH's WORDS (thirds) and DIRECTION (halves)
+    // land on the part the position is in, shown on the choice tile by its
+    // index (WORDS 0..2; DIRECTION's tile has FWD, REV, P-P: 0..1 of 0..2).
+    int (*part)(float) = nullptr;
+    const bool speech_target = address.domain == engine::ModDomain::sound &&
+                               (address.param == static_cast<std::uint8_t>(engine::SoundParam::speech_words) ||
+                                address.param == static_cast<std::uint8_t>(engine::SoundParam::speech_direction));
+    if (speech_target) {
+        part = address.param == static_cast<std::uint8_t>(engine::SoundParam::speech_words)
+                   ? +[](float u) { return engine::speech_words_of_unit(u); }
+                   : +[](float u) { return engine::speech_reverse_of_unit(u) ? 1 : 0; };
+    }
+    const auto snapped = [&entries, part](float t) {
+        if (part != nullptr) {
+            return static_cast<float>(part(t)) / entries;
+        }
+        return entries > 0.0f ? std::round(t * entries) / entries : t;
+    };
     for (const auto& r : view.readouts) {
         if (!r.active || !(r.resolved == address) || r.modulator >= engine::modulator_count) {
             continue;
@@ -176,6 +193,10 @@ ModBrackets mod_brackets_of(const ViewModel::ModulatorsView& view, const engine:
                 // Issue #338: CHOP's RATE and PATTERN are choices, rounded as the engine rounds them.
                 entries = engine::mod_display_value(address, r.kind, 1.0f);
                 length = static_cast<int>(std::lround(t * entries));
+                t = static_cast<float>(*length) / entries;
+            } else if (part != nullptr) {
+                entries = std::max(1.0f, spec.max - spec.min); // the tile's last choice
+                length = part(t);
                 t = static_cast<float>(*length) / entries;
             }
             value = mod_control_normal(address, r.kind, spec, *map, t);

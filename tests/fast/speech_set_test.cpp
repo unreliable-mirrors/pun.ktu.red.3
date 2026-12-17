@@ -16,8 +16,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -353,4 +355,26 @@ TEST_CASE("speech set: BRIGHT and BREATH round-trip; a set saved without them ha
     REQUIRE(before.state);
     CHECK(before.state->tracks[0].a.speech_controls.bright == 0.0);
     CHECK(before.state->tracks[0].a.speech_controls.breath == 0.0);
+}
+
+TEST_CASE("speech set: modulation on WORDS and DIRECTION round-trips by name", "[speech][set][modulation]")
+{
+    // Issue #423 (ADR 0434): "sound/<track>/speech_words" and "speech_direction".
+    SetState m;
+    m.modulators.slots[0] = default_modulator_settings(ModType::lfo);
+    m.modulators.slots[1] = default_modulator_settings(ModType::macro);
+    for (const auto& [mod, p] : {std::pair{0, SoundParam::speech_words}, std::pair{1, SoundParam::speech_direction}}) {
+        ModAssignment a;
+        a.modulator = static_cast<std::uint8_t>(mod);
+        a.target = sound_address(2, p);
+        a.from = -0.5f;
+        a.to = 0.5f;
+        m.modulators.assignments.push_back(a);
+    }
+    const std::string text = SetFile::to_json(m);
+    CHECK(text.find("\"sound/3/speech_words\"") != std::string::npos);
+    CHECK(text.find("\"sound/3/speech_direction\"") != std::string::npos);
+    const auto back = SetFile::from_json(text);
+    REQUIRE(back.state.has_value());
+    CHECK(back.state->modulators.assignments == m.modulators.assignments);
 }

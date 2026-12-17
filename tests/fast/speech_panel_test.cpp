@@ -9,7 +9,10 @@
 #include "support/test_speech.hpp"
 
 #include <pun/engine/engine.hpp>
+#include <pun/ui/assign_mode.hpp>
 #include <pun/ui/controls.hpp>
+#include <pun/ui/mod_brackets.hpp>
+#include <pun/ui/mod_targets.hpp>
 #include <pun/ui/shape.hpp>
 #include <pun/ui/shape_controls.hpp>
 #include <pun/ui/sound_in.hpp>
@@ -22,7 +25,9 @@
 #include <chrono>
 #include <future>
 #include <limits>
+#include <optional>
 #include <thread>
+#include <utility>
 
 using namespace pun::ui;
 using pun::engine::SamplerZone;
@@ -816,4 +821,96 @@ TEST_CASE("speech panel: BRIGHT and BREATH are in the model, mappable, not on th
     for (const auto ctl : {ShapeCtl::speech_bright, ShapeCtl::speech_breath}) {
         CHECK_FALSE(shape_ctl_in_view(ctl, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
     }
+}
+
+TEST_CASE("speech panel: WORDS and DIRECTION are modulation targets on a SPEECH sound, learnable as a press",
+          "[speech][shape][modulation]")
+{
+    namespace e = pun::engine;
+    // Issue #423 (ADR 0434): learned, a press steps WORDS (SYLLABLES, PHRASE,
+    // PHRASE LOOP) and toggles DIRECTION (the press after REV is P-P, which a
+    // SPEECH sound reads as FWD).
+    for (const auto& [ctl, name] : {std::pair{ShapeCtl::speech_words, "shape_speech_words"},
+                                   std::pair{ShapeCtl::direction, "shape_direction"}}) {
+        INFO(name);
+        CHECK(shape_action_name(ctl) == name);
+        const auto a = parse_shape_action(name);
+        REQUIRE(a.has_value());
+        CHECK(a->ctl == ctl);
+        CHECK(shape_ctl_spec(ctl).kind == CtlKind::choice);
+    }
+    ShapeCtlContext c;
+    const auto z = speech_zone(SpeechMode::tune, false);
+    auto w = z;
+    for (const auto want : {SpeechWords::phrase, SpeechWords::phrase_loop, SpeechWords::syllables}) {
+        const int next = next_choice(static_cast<int>(w.speech->settings().words), 3);
+        w = set_shape_choice(w, ShapeCtl::speech_words, next, c);
+        CHECK(w.speech->settings().words == want);
+    }
+    auto d = z;
+    for (const auto want : {e::PlayDirection::reverse, e::PlayDirection::forward, e::PlayDirection::reverse}) {
+        d = set_shape_choice(d, ShapeCtl::direction, next_choice(static_cast<int>(d.direction), 3), c);
+        CHECK(d.direction == want);
+    }
+
+    // Targets on the selected track's SPEECH sound; on a sample sound not.
+    e::Engine engine;
+    engine.prepare(48000.0, 256);
+    ViewModel model(engine, [&](const e::Command& cmd) { return engine.push_command(cmd); });
+    model.update(0.0);
+    CHECK_FALSE(mod_target_of(model, "shape_speech_words").has_value());
+    CHECK_FALSE(mod_target_of(model, "shape_direction").has_value());
+    REQUIRE(model.make_speech(0));
+    model.update(0.0);
+    CHECK(mod_target_of(model, "shape_speech_words") == e::sound_address(0, e::SoundParam::speech_words));
+    CHECK(mod_target_of(model, "shape_direction") == e::sound_address(0, e::SoundParam::speech_direction));
+    CHECK(mod_target_of(model, "shape_speech_mode") == std::nullopt);
+
+    // Names and values: the part the position lands in.
+    const auto words = e::sound_address(0, e::SoundParam::speech_words);
+    const auto direction = e::sound_address(0, e::SoundParam::speech_direction);
+    CHECK(mod_target_name(words, 0) == "T01 WORDS");
+    CHECK(mod_target_name(direction, 0) == "T01 DIRECTION");
+    CHECK(mod_target_value_text(words, 0, 1.0f / 6.0f) == "SYLLABLES");
+    CHECK(mod_target_value_text(words, 0, 0.5f) == "PHRASE");
+    CHECK(mod_target_value_text(words, 0, 0.9f) == "PHRASE LOOP");
+    CHECK(mod_target_value_text(direction, 0, 0.25f) == "FWD");
+    CHECK(mod_target_value_text(direction, 0, 0.75f) == "REV");
+    CHECK(mod_range_unit_text(words, 0, 1.0f / 6.0f, {0.0f, 0.3f}) == "0 .. PHRASE");
+    CHECK(mod_range_unit_text(words, 0, 1.0f / 6.0f, {-0.2f, 0.6f}) == "SYLLABLES .. PHRASE LOOP");
+    CHECK(mod_range_unit_text(direction, 0, 0.25f, {-0.5f, 0.5f}) == "FWD .. REV");
+
+    // The tile, modulated, writes the choice the next note takes (`length`,
+    // the tile's index); its brackets stand on the parts reached.
+    ValueSpec tile;
+    tile.min = 0.0f;
+    tile.max = 2.0f;
+    tile.decimals = 0;
+    ViewModel::ModulatorsView view;
+    view.sounding[0] = true;
+    e::ModAssignmentReadout r;
+    r.target = r.resolved = words;
+    r.active = true;
+    r.base = 1.0f / 6.0f;
+    r.lo = 1.0f / 6.0f;
+    r.hi = 0.9f;
+    r.value = 0.55f;
+    view.readouts.push_back(r);
+    auto b = mod_brackets_of(view, words, tile);
+    REQUIRE(b.length.has_value());
+    CHECK(*b.length == 1); // PHRASE
+    REQUIRE(b.shown.size() == 1);
+    CHECK(b.shown[0].span.lo == 0.0f);
+    CHECK(b.shown[0].span.hi == 1.0f);
+    r.target = r.resolved = direction;
+    r.base = 0.25f;
+    r.lo = 0.25f;
+    r.hi = 0.75f;
+    r.value = 0.6f;
+    view.readouts = {r};
+    b = mod_brackets_of(view, direction, tile);
+    REQUIRE(b.length.has_value());
+    CHECK(*b.length == 1); // REV
+    CHECK(b.shown[0].span.lo == 0.0f);
+    CHECK(b.shown[0].span.hi == 0.5f); // REV of FWD, REV, P-P
 }

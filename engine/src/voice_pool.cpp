@@ -4,6 +4,7 @@
 #include <pun/engine/voice_pool.hpp>
 
 #include <pun/engine/clock.hpp>
+#include <pun/engine/mod_params.hpp>
 #include <pun/engine/pitch_cache.hpp>
 
 #include <algorithm>
@@ -236,8 +237,9 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
     }
     if (sound.speech != nullptr) { // issue #350
         const SpeechAudio* speech = sound.speech->find(words_.text);
-        if (speech != nullptr &&
-            p.speech.start(*speech, sound.speech->settings().words, words_.syllable, sample_rate_, speech_reverse_)) {
+        const auto words = static_cast<SpeechWords>(
+            speech_words_moved(static_cast<int>(sound.speech->settings().words), speech_words_sum_)); // issue #423
+        if (speech != nullptr && p.speech.start(*speech, words, words_.syllable, sample_rate_, speech_reverse_)) {
             p.source = KeySource::speech;
             p.owner = owner;
             p.sample = &speech->sample();
@@ -403,9 +405,17 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
 {
     words_ = words;
     speech_reverse_ = zone.direction == PlayDirection::reverse; // issue #408: SPEECH FWD / REV; P-P reads FWD
+    speech_words_sum_ = 0.0f;
     last_b_source_ = KeySource::none;
     if (note > 127 || zi >= zone_count_) {
         return KeySource::none;
+    }
+    // Issue #423 (ADR 0434): WORDS and DIRECTION under modulation, as last
+    // worked out (as the B offset), taken now; a sounding note keeps its own.
+    if (const Zone& zw = zones_[zi]; zw.mod != nullptr && zw.mod_count > 0) {
+        const ZoneModFrame& f = zw.mod[zw.mod_count - 1];
+        speech_reverse_ = speech_reverse_moved(speech_reverse_, f.speech_direction);
+        speech_words_sum_ = f.speech_words;
     }
     if (!(velocity > 0.0f)) {
         note_off(zi, note, now);
@@ -2429,6 +2439,8 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
         info.syllable = v.speech.syllable();
         info.vowel_held = v.speech.holding();
         info.speech_leaving = v.speech.leaving();
+        info.speech_loops = v.speech.loops(); // issue #423
+        info.speech_reversed = v.speech.reversed();
     }
     info.carrier = v.carrier; // issue #352
     info.keymap_zone = v.keymap_zone; // issue #196
