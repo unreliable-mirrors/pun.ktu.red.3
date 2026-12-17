@@ -265,4 +265,93 @@ std::optional<std::vector<CodePoint>> decode_utf8(std::string_view text)
     return out;
 }
 
+std::vector<Quotation> quotations(std::string_view text)
+{
+    std::vector<Quotation> out;
+    const auto characters = decode_utf8(text);
+    if (!characters)
+        return out;
+    const auto latin = [](char32_t c) { return c == U'"' || c == U'“' || c == U'”'; };
+    char32_t closer = 0; // inside a quotation: what closes it
+    Quotation open;
+    const auto add = [&](std::size_t end) {
+        open.end = end;
+        if (open.end > open.begin)
+            out.push_back(open);
+        closer = 0;
+    };
+    for (const CodePoint& c : *characters) {
+        if (closer == 0) {
+            if (latin(c.value))
+                closer = U'"';
+            else if (c.value == U'「')
+                closer = U'」';
+            else if (c.value == U'『')
+                closer = U'』';
+            else
+                continue;
+            open = {c.begin, c.end, c.end};
+        } else if (closer == U'"' ? latin(c.value) : c.value == closer) {
+            add(c.begin);
+        }
+    }
+    if (closer != 0)
+        add(text.size()); // unclosed: to the end
+    return out;
+}
+
+void join_quotations(std::string_view text, Speech& speech)
+{
+    const std::vector<Quotation> quoted = quotations(text);
+    if (quoted.empty())
+        return;
+    std::vector<Syllable> joined;
+    joined.reserve(speech.syllables.size());
+    std::size_t q = 0;
+    for (std::size_t s = 0; s < speech.syllables.size();) {
+        const auto begin_of = [&](std::size_t i) { return speech.words[speech.syllables[i].word].begin; };
+        while (q < quoted.size() && quoted[q].end <= begin_of(s))
+            ++q;
+        const auto inside = [&](std::size_t i) {
+            return q < quoted.size() && begin_of(i) >= quoted[q].open && begin_of(i) < quoted[q].end;
+        };
+        if (!inside(s)) {
+            joined.push_back(std::move(speech.syllables[s++]));
+            continue;
+        }
+        std::size_t last = s;
+        while (last + 1 < speech.syllables.size() && inside(last + 1))
+            ++last;
+        Syllable one = std::move(speech.syllables[s]);
+        for (std::size_t i = s + 1; i <= last; ++i) {
+            const Syllable& y = speech.syllables[i];
+            one.phonemes += y.phonemes;
+            one.end = y.end;
+            one.vowel_start = y.vowel_start;
+            one.vowel_end = y.vowel_end;
+            one.stressed = one.stressed || y.stressed;
+        }
+        // The words as typed, from the first word inside to the last's end.
+        const std::size_t from = std::max(begin_of(s), quoted[q].begin);
+        const std::size_t to = std::min(std::max(speech.words[speech.syllables[last].word].end, from), quoted[q].end);
+        std::string words;
+        bool space = false;
+        for (const char c : text.substr(from, to - from)) {
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                space = !words.empty();
+                continue;
+            }
+            if (space)
+                words += ' ';
+            space = false;
+            words += c;
+        }
+        if (!words.empty())
+            one.text = std::move(words);
+        joined.push_back(std::move(one));
+        s = last + 1;
+    }
+    speech.syllables = std::move(joined);
+}
+
 } // namespace pun::speech

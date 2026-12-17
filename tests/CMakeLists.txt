@@ -351,6 +351,7 @@ if(TARGET speech)
     add_executable(tests_speech_fast
         fast/speech_test.cpp
         fast/speech_syllables_test.cpp
+        fast/speech_quotes_test.cpp # issue #412: quoted words are one note
         fast/speech_hold_test.cpp # issue #364
         fast/speech_render_test.cpp # issue #350: with the engine
         fast/speech_neural_test.cpp # issue #348: NEURAL voices

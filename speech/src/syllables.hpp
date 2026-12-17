@@ -6,6 +6,8 @@
 // The two halves of syllable marks (issue #347), without eSpeak NG: where a
 // word's phonemes divide, and where its spelling does.
 
+#include <pun/speech/speech.hpp>
+
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -43,5 +45,23 @@ struct CodePoint {
     std::size_t end = 0;
 };
 std::optional<std::vector<CodePoint>> decode_utf8(std::string_view text);
+
+// Quoted words are one note (issue #412, ADR 0433): a quotation in a text.
+// Its marks: "...", the curly ones (any of " “ ” closes any), Japanese 「...」
+// and 『...』. Inside one, the other marks are text (one level, no nesting);
+// single quotes are no marks (apostrophes: "don't"). Unclosed: to the text's end.
+struct Quotation {
+    std::size_t open = 0;  // the opening mark's first byte
+    std::size_t begin = 0; // the words inside, [begin, end), bytes
+    std::size_t end = 0;
+};
+// In order, each with something inside; none when the text isn't UTF-8.
+std::vector<Quotation> quotations(std::string_view text);
+
+// Each quotation's syllables in `speech` (`text`'s) joined into one: one note
+// says them all. Its text the quotation's words as typed (spaces run
+// together), its vowel the last one's (a held note holds the last vowel).
+// A syllable is inside when its word begins at the opening mark or after.
+void join_quotations(std::string_view text, Speech& speech);
 
 } // namespace pun::speech

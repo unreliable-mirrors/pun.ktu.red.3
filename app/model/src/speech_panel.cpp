@@ -134,6 +134,31 @@ bool closes_with_n(unsigned next) noexcept // k g, t d n, m, r; 0: the word's en
            (next >= 0x307e && next <= 0x3082) || (next >= 0x3089 && next <= 0x308d);
 }
 
+// A label longer than speech_panel::label_width cut to its start and "…"
+// (a quotation sung on one note, issue #412): a CJK character counts two.
+void shorten_label(std::string& label)
+{
+    int width = 0;
+    std::size_t keep = 0; // the bytes that fit with the "…"
+    for (std::size_t i = 0; i < label.size();) {
+        const auto lead = static_cast<unsigned char>(label[i]);
+        const std::size_t size = lead < 0x80 ? 1 : lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+        const bool wide = lead >= 0xe3; // U+3000 and up: kana, kanji, Hangul, full-width forms
+        width += wide ? 2 : 1;
+        if (width <= speech_panel::label_width - 1) {
+            keep = std::min(i + size, label.size());
+        }
+        i += size;
+    }
+    if (width > speech_panel::label_width) {
+        label.resize(keep);
+        while (!label.empty() && label.back() == ' ') {
+            label.pop_back();
+        }
+        label += "\xe2\x80\xa6";
+    }
+}
+
 } // namespace
 
 std::vector<std::string> split_kana(std::string_view word, std::size_t count)
@@ -230,6 +255,7 @@ std::vector<std::string> syllable_labels(std::span<const engine::SpeechSyllable>
         if (label.empty()) {
             label = "-";
         }
+        shorten_label(label);
     }
     return out;
 }

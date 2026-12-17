@@ -341,3 +341,46 @@ TEST_CASE("clip text: the text stays with its clip: edits, copies, LINKED, undo;
     frame();
     CHECK(asks("stopped") == 0);
 }
+
+TEST_CASE("clip text: a quotation is one syllable: one box, its label shortened, counted once", "[speech]")
+{
+    // Labels: a long one shortened to its start and "…", a CJK character two wide.
+    std::vector<pun::engine::SpeechSyllable> s(4);
+    const Strings given{"car", "me to the silver water", "now", "\xE3\x81\x9D\xE3\x82\x89\xE3\x81\xAB\xE3\x81\xBB\xE3\x81\x97"
+                                                                   "\xE3\x81\x8C\xE3\x81\x8B"}; // そらにほしがか
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        s[i].text = given[i];
+        s[i].word = static_cast<std::uint32_t>(i);
+    }
+    CHECK(syllable_labels(s, "en-us") ==
+          Strings{"car", "me to the s\xE2\x80\xA6", "now", "\xE3\x81\x9D\xE3\x82\x89\xE3\x81\xAB\xE3\x81\xBB\xE3\x81\x97\xE2\x80\xA6"});
+    s[1].text = "twelve chars";
+    CHECK(syllable_labels(s, "en-us")[1] == "twelve chars"); // fits
+    s[1].text = "thirteen char";
+    CHECK(syllable_labels(s, "en-us")[1] == "thirteen ch\xE2\x80\xA6");
+
+    const auto kit = pun::app::speech_kit();
+    if (kit.render == nullptr) {
+        SKIP("built without speech_render");
+    }
+    const auto plain = kit.render({pun::engine::SpeechSettings::default_voice, "en-us", 175, "carry me home now"});
+    const auto r = kit.render({pun::engine::SpeechSettings::default_voice, "en-us", 175, R"(carry "me home" now)"});
+    REQUIRE(plain.speech != nullptr);
+    REQUIRE(r.speech != nullptr);
+    CHECK(syllable_labels(r.speech->syllables(), "en-us") == Strings{"car", "ry", "me home", "now"});
+    CHECK(r.speech->syllables().size() + 1 == plain.speech->syllables().size());
+    // The line counts it once: 4 syllables on 4 notes, one each.
+    auto settings = pun::test::speech_settings("");
+    SpeechLineInput in;
+    in.settings = &settings;
+    in.text = R"(carry "me home" now)";
+    in.syllables = r.speech->syllables().size();
+    CHECK(clip_text_line(in, {4, false}, false).line.text == "4 SYLLABLES, 4 NOTES: ONE EACH");
+
+    // Japanese: 「そらに」 ほしが, the quotation one box.
+    const auto ja = kit.render({pun::engine::SpeechSettings::default_voice, "ja", 150,
+                                "\xE3\x80\x8C\xE3\x81\x9D\xE3\x82\x89\xE3\x81\xAB\xE3\x80\x8D \xE3\x81\xBB\xE3\x81\x97\xE3\x81\x8C"});
+    REQUIRE(ja.speech != nullptr);
+    CHECK(syllable_labels(ja.speech->syllables(), "ja") ==
+          Strings{"\xE3\x81\x9D\xE3\x82\x89\xE3\x81\xAB", "\xE3\x81\xBB", "\xE3\x81\x97", "\xE3\x81\x8C"});
+}

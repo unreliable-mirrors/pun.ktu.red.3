@@ -58,6 +58,9 @@ inline constexpr int undo_w = 72;
 inline constexpr int syllable_h = 40;
 inline constexpr int word_gap = 10; // between two words' boxes; a word's own touch
 inline constexpr int syllable_min_w = 28;
+// A box's label at most this wide, in characters (a CJK one counts two);
+// longer, its start and "…" (a quoted text sung on one note, issue #412).
+inline constexpr int label_width = 12;
 } // namespace speech_panel
 
 struct SpeechPanelLayout {
@@ -121,7 +124,8 @@ struct SyllableRow {
                                            std::span<const std::uint32_t> words, std::size_t show);
 // What the boxes say, one per syllable (issue #354): its letters, "-" where
 // the spelling has none. Japanese in kana is cut
-// anew, by split_kana(): the renderer's cut there is a guess.
+// anew, by split_kana(): the renderer's cut there is a guess. A label wider
+// than speech_panel::label_width is shortened (a quotation's words).
 [[nodiscard]] std::vector<std::string> syllable_labels(std::span<const engine::SpeechSyllable> syllables,
                                                        std::string_view language);
 // A word in kana cut into `count` syllables as they are said (ADR 0392):

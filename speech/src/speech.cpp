@@ -229,7 +229,8 @@ bool is_edge(char32_t c) // what a word's text is trimmed of
     if (c < 0x80)
         return !((c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z') || (c >= U'0' && c <= U'9'));
     return (c >= 0x80 && c <= 0xBF && c != 0xAA && c != 0xB5 && c != 0xBA) || (c >= 0x2000 && c <= 0x206F)
-        || (c >= 0x3000 && c <= 0x3002) || (c >= 0xFF01 && c <= 0xFF0F);
+        || (c >= 0x3000 && c <= 0x3002) || (c >= 0x300C && c <= 0x300F) // 「」『』 (issue #412)
+        || (c >= 0xFF01 && c <= 0xFF0F);
 }
 
 // What eSpeak NG is given: the scripts of the languages here, digits and
@@ -746,9 +747,11 @@ std::vector<Voice> voices()
 Result speak(const Request& request) noexcept
 {
     try {
-        if (is_neural_voice(request.voice))
-            return speak_neural(request);
-        return speak_classic(request, nullptr);
+        Result result = is_neural_voice(request.voice) ? speak_neural(request) : speak_classic(request, nullptr);
+        // Quoted words are one note (issue #412, ADR 0433), whichever voice.
+        if (result.ok())
+            join_quotations(request.text, result.speech);
+        return result;
     } catch (...) { // only memory can fail here; the message is too short to need any
         Result result;
         result.error = Error::engine_failed;
