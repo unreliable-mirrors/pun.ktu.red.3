@@ -264,7 +264,7 @@ struct PackLanguageName {
 constexpr PackLanguageName pack_language_names[] = {
     {"hy", "ARMENIAN"},  {"bn", "BENGALI"},   {"cmn", "CHINESE"}, {"fa", "PERSIAN"},
     {"ka", "GEORGIAN"},  {"gu", "GUJARATI"},  {"kn", "KANNADA"},  {"kk", "KAZAKH"},
-    {"lb", "LUXEMBOURGISH"}, {"ml", "MALAYALAM"}, {"mr", "MARATHI"}, {"ne", "NEPALI"},
+    {"ku", "KURDISH"},   {"lb", "LUXEMBOURGISH"}, {"ml", "MALAYALAM"}, {"mr", "MARATHI"}, {"ne", "NEPALI"},
     {"si", "SINHALA"},   {"ta", "TAMIL"},     {"te", "TELUGU"},   {"ur", "URDU"},
     {"uz", "UZBEK"},
 };

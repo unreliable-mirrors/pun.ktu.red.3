@@ -93,6 +93,7 @@ constexpr Sample samples[] = {
     {"gu", "મને ગાવાનું ગમે છે"},
     {"kn", "ನನಗೆ ಹಾಡುವುದು ಇಷ್ಟ"},
     {"kk", "Сәлеметсіз бе, мен ән айтқанды жақсы көремін"},
+    {"ku", "Silav, ez ji stranan hez dikim"},
     {"lb", "Moien, ech sangen gären"},
     {"ml", "എനിക്ക് പാടാൻ ഇഷ്ടമാണ്"},
     {"mr", "मला गाणे गायला आवडते"},
@@ -167,7 +168,7 @@ TEST_CASE("speech packs: CLASSIC speaks each language the packs bring", "[speech
 {
     const TempDir tmp;
     const auto codes = pack_codes();
-    REQUIRE(codes.size() == 17);
+    REQUIRE(codes.size() == 18);
     for (const std::string& code : codes)
         install(code, tmp.dir);
     speech::set_neural_voice_folder(utf8(tmp.dir));
@@ -252,7 +253,7 @@ TEST_CASE("speech packs: the built-in languages are as they were", "[speech][pac
     speech::set_neural_voice_folder(utf8(tmp.dir));
 
     auto after = speech::languages();
-    CHECK(after.size() == before.size() + 17);
+    CHECK(after.size() == before.size() + 18);
     std::erase_if(after, [](const speech::Language& l) { return l.from_pack; });
     REQUIRE(after.size() == before.size());
     for (std::size_t i = 0; i < before.size(); ++i) {

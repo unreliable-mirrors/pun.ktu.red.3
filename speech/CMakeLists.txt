@@ -111,7 +111,7 @@ pun_target_defaults(make_speech_data)
 # Mandarin's has CC-CEDICT's compounds (CC BY-SA); its pack carries that
 # licence. `cmake --build --preset release --target speech_pack_dictionaries`
 # writes them to <build>/speech/espeak-packs.
-set(speech_pack_dictionaries hy bn cmn fa ka gu kn kk lb ml mr ne si ta te ur uz)
+set(speech_pack_dictionaries hy bn cmn fa ka gu kn kk ku lb ml mr ne si ta te ur uz)
 set(speech_pack_folder "${CMAKE_CURRENT_BINARY_DIR}/espeak-packs")
 set(speech_pack_stamps "")
 foreach(code IN LISTS speech_pack_dictionaries)
