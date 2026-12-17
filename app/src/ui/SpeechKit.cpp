@@ -169,11 +169,9 @@ std::vector<ui::PickItem> speech_voice_items()
 {
     std::vector<ui::PickItem> list;
     for (const auto& v : speech::voices()) {
-        list.push_back({v.id, upper(v.name),
-                              v.kind == speech::VoiceKind::feminine    ? "FEMININE"
-                              : v.kind == speech::VoiceKind::masculine ? "MASCULINE"
-                                                                       : "WHISPER",
-                              {}, {}, std::string(ui::pitch_range(v.pitch))}); // issue #407: the table's
+        // Issue #425 (ADR 0449): the kind, not the gender: "CLASSIC · HIGH".
+        list.push_back({v.id, upper(v.name), ui::classic_voice_detail, {}, {},
+                        std::string(ui::pitch_range(v.pitch))}); // issue #407: the table's
     }
     // After the CLASSIC ones; none without voices or the runtime, and the
     // list is as before. Issue #349: read again after a VOICES pack is

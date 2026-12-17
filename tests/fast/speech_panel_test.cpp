@@ -496,14 +496,14 @@ TEST_CASE("speech panel: the VOICE list is by kind, then language, then name; gr
                                           {"ja", "JAPANESE", "JA"}};
     std::vector<PickItem> voices{
         {"neural/ja-tsukuyomi", "TSUKUYOMI CHAN", "NEURAL JA", "ja", ""},
-        {"whisper", "WHISPER", "WHISPER", "", ""},
+        {"whisper", "WHISPER", "CLASSIC", "", ""},
         {"neural/tsukuyomi-en", "TSUKUYOMI CHAN (EN)", "NEURAL EN-US", "en-us", "NEEDS ENGLISH DATA"},
         {"neural/lessac", "LESSAC", "NEURAL EN-US", "en-us", ""},
         {"neural/zh-voice", "A VOICE (ZH)", "NEURAL ZH", "zh", ""},
         {"neural/ljspeech", "LJSPEECH", "NEURAL EN-GB", "en-gb", ""},
-        {"silver", "SILVER", "FEMININE", "", ""},
+        {"silver", "SILVER", "CLASSIC", "", ""},
         {"neural/es-davefx", "DAVEFX", "NEURAL ES", "es", ""},
-        {"adam", "ADAM", "MASCULINE", "", ""},
+        {"adam", "ADAM", "CLASSIC", "", ""},
         {"neural/amy", "AMY", "NEURAL EN-US", "en-us", ""},
     };
     pun::ui::order_voices(voices, languages);
@@ -746,11 +746,11 @@ TEST_CASE("speech panel: a voice's pitch range from its speaking pitch, in its c
     CHECK(pitch_range(-1.0).empty());
     CHECK(pitch_range(std::numeric_limits<double>::quiet_NaN()).empty());
 
-    const std::vector<PickItem> voices{{"classic/silver", "SILVER", "FEMININE", "", "", "HIGH"},
-                                       {"classic/hush", "HUSH", "WHISPER", "", "", ""},
+    const std::vector<PickItem> voices{{"classic/silver", "SILVER", "CLASSIC", "", "", "HIGH"},
+                                       {"classic/hush", "HUSH", "CLASSIC", "", "", ""},
                                        {"neural/ryan", "RYAN NC", "NEURAL EN-US", "en-us", "", "LOW"}};
-    CHECK(pick_detail(voices[0]) == "FEMININE \xc2\xb7 HIGH");
-    CHECK(pick_detail(voices[1]) == "WHISPER");
+    CHECK(pick_detail(voices[0]) == "CLASSIC \xc2\xb7 HIGH");
+    CHECK(pick_detail(voices[1]) == "CLASSIC");
     CHECK(pick_detail(voices[2]) == "NEURAL EN-US \xc2\xb7 LOW");
     CHECK(pick_detail({"x", "X", "", "", "", "MID"}) == "MID");
     CHECK(pick_detail({"en-us", "ENGLISH", "EN-US"}) == "EN-US"); // a language: as before

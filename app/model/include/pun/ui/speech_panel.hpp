@@ -229,7 +229,7 @@ inline constexpr std::string_view neural_licence_note = "VOICE LICENCES VARY: RE
 struct PickItem {
     std::string id;
     std::string name;
-    std::string detail; // under the name: "FEMININE", "EN-US"
+    std::string detail; // under the name: "CLASSIC", "NEURAL EN-US", "EN-US"
     std::string language; // a voice that speaks only this one (NEURAL, issue #348); "": any
     // Listed but can't be chosen now, and why ("NEEDS JAPANESE DICTIONARY",
     // issue #396); "": it can.
@@ -252,7 +252,10 @@ struct PickItem {
 inline constexpr double pitch_low_below = 140.0;
 inline constexpr double pitch_high_from = 170.0;
 [[nodiscard]] std::string_view pitch_range(double hz) noexcept;
-// A cell's line under the name: its detail, then its range ("FEMININE · HIGH").
+// A CLASSIC voice's detail (issue #425, ADR 0449 decision 3): its kind, never
+// its gender; the cell reads "CLASSIC · HIGH", or "CLASSIC" with no range.
+inline constexpr const char* classic_voice_detail = "CLASSIC";
+// A cell's line under the name: its detail, then its range ("CLASSIC · HIGH").
 [[nodiscard]] std::string pick_detail(const PickItem& item);
 // The VOICE button's text: the voice's name, then its range ("SILVER · HIGH");
 // the id itself when it isn't listed (item_name).

@@ -26,6 +26,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <set>
 #include <string>
@@ -97,7 +98,7 @@ struct Rig {
         REQUIRE(manager.add_source("keyboard") != nullptr);
         auto& speech = shape().speech();
         speech.return_focus = [this] { host.grabKeyboardFocus(); };
-        speech.set_speech(&work, {{SpeechSettings::default_voice, "SILVER", "FEMININE"}, {"classic/slate", "SLATE", "MASCULINE"}},
+        speech.set_speech(&work, {{SpeechSettings::default_voice, "SILVER", "CLASSIC"}, {"classic/slate", "SLATE", "CLASSIC"}},
                           languages());
         host.grabKeyboardFocus();
         REQUIRE(host.hasKeyboardFocus(false));
@@ -540,6 +541,23 @@ TEST_CASE("speech panel ui: the speech library's voices and languages, and words
         CHECK((!a.language.empty() || !b.language.empty() || a.name <= b.name));
         CHECK((a.language.empty() || !b.language.empty())); // no CLASSIC after a NEURAL one
     }
+    // Issue #425 (ADR 0449 decision 3): a CLASSIC voice is tagged CLASSIC and
+    // its pitch range, never its gender; the VOICE button stays name · range.
+    for (const auto& v : kit.voices) {
+        INFO(v.id);
+        if (v.language.empty()) {
+            CHECK(v.detail == "CLASSIC");
+            CHECK(pun::ui::pick_detail(v) == (v.range.empty() ? "CLASSIC" : "CLASSIC \xc2\xb7 " + v.range));
+        }
+        for (const char* gender : {"FEMININE", "MASCULINE", "FEMALE", "MALE", "WHISPER"}) {
+            CHECK(pun::ui::pick_detail(v).find(gender) == std::string::npos);
+        }
+    }
+    const auto silver = std::find_if(kit.voices.begin(), kit.voices.end(),
+                                     [](const auto& v) { return v.id == SpeechSettings::default_voice; });
+    REQUIRE(silver != kit.voices.end());
+    CHECK(pun::ui::pick_detail(*silver) == "CLASSIC \xc2\xb7 HIGH");
+    CHECK(pun::ui::voice_button_text(kit.voices, SpeechSettings::default_voice) == "SILVER \xc2\xb7 HIGH");
     auto r = kit.render({SpeechSettings::default_voice, "en-us", 175, "hello world"});
     INFO(r.error);
     REQUIRE(r.speech != nullptr);
@@ -569,7 +587,7 @@ TEST_CASE("speech panel ui: a NEURAL voice's licence status marks its name; one 
     CHECK(nc.detail == "NEURAL EN-US");
 
     Rig rig;
-    rig.shape().speech().set_speech(&rig.work, {{SpeechSettings::default_voice, "SILVER", "FEMININE", ""}, nc},
+    rig.shape().speech().set_speech(&rig.work, {{SpeechSettings::default_voice, "SILVER", "CLASSIC", ""}, nc},
                                     Rig::languages());
     rig.click(rig.block.part(SoundInComponent::speech));
     auto& list = rig.shape().speech().list();
@@ -593,7 +611,7 @@ TEST_CASE("speech panel ui: a Japanese voice without the dictionary is listed, g
     CHECK(neural_voice_item("neural/a", "A", "en-us", "FREE").unavailable.empty());
 
     Rig rig;
-    rig.shape().speech().set_speech(&rig.work, {{SpeechSettings::default_voice, "SILVER", "FEMININE", ""}, captain},
+    rig.shape().speech().set_speech(&rig.work, {{SpeechSettings::default_voice, "SILVER", "CLASSIC", ""}, captain},
                                     Rig::languages());
     rig.click(rig.block.part(SoundInComponent::speech));
     auto& list = rig.shape().speech().list();
@@ -611,7 +629,7 @@ TEST_CASE("speech panel ui: a NEURAL voice sets its own language; one not instal
     // Issue #348: the kit lists installed NEURAL voices after the CLASSIC ones.
     Rig rig;
     rig.shape().speech().set_speech(&rig.work,
-                                    {{SpeechSettings::default_voice, "SILVER", "FEMININE", ""},
+                                    {{SpeechSettings::default_voice, "SILVER", "CLASSIC", ""},
                                      {"neural/ja_JP-test-medium", "TEST", "NEURAL JA", "ja"}},
                                     Rig::languages());
     rig.click(rig.block.part(SoundInComponent::speech));
@@ -680,7 +698,7 @@ TEST_CASE("speech panel ui: each voice's pitch range shows in the VOICE list and
 
     Rig rig;
     rig.shape().speech().set_speech(
-        &rig.work, {{SpeechSettings::default_voice, "SILVER", "FEMININE", "", "", "HIGH"}, low, unmeasured},
+        &rig.work, {{SpeechSettings::default_voice, "SILVER", "CLASSIC", "", "", "HIGH"}, low, unmeasured},
         Rig::languages());
     rig.click(rig.block.part(SoundInComponent::speech));
     rig.frame();
@@ -688,7 +706,7 @@ TEST_CASE("speech panel ui: each voice's pitch range shows in the VOICE list and
     auto& list = rig.shape().speech().list();
     rig.click(rig.panel().voice());
     REQUIRE(list.isShowing());
-    CHECK(list.cell(0).detail() == juce::String::fromUTF8("FEMININE \xc2\xb7 HIGH"));
+    CHECK(list.cell(0).detail() == juce::String::fromUTF8("CLASSIC \xc2\xb7 HIGH"));
     CHECK(list.cell(1).detail() == juce::String::fromUTF8("NEURAL EN-US \xc2\xb7 LOW"));
     CHECK(list.cell(2).detail() == "NEURAL EN-US");
     rig.click(list.cell(1));
