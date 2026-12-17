@@ -108,7 +108,8 @@ void VoicePool::WorldVoices::One::make_until(double need) noexcept
             base = first;
         }
         const auto c = static_cast<std::size_t>(made / n);
-        gains[c % ring] = reader.gain();
+        // The fades, and the held vowel's steady level (issue #433).
+        gains[c % ring] = reader.gain() * reader.steady_gain(hz_to, static_cast<double>(n));
         double from = reader.frame();
         const bool wrapped = reader.advance(static_cast<double>(n));
         const double to = reader.frame();

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <limits>
 #include <utility>
 
@@ -130,12 +131,61 @@ std::shared_ptr<const SpeechWorld> SpeechWorld::analyse(const SpeechAudio& speec
         v.steady_to = at(steady_hi, 0.5);
     }
     w->data_ = world::prepare(a);
+
+    // Issue #433: each frame's aperiodic power as the voice makes it: per
+    // pulse, a period of unit noise through the aperiodic spectrum, so
+    // 2 / n of its power summed over the bins, whatever the pitch.
+    const world::VoiceData& d = *w->data_;
+    const auto bins = static_cast<std::size_t>(d.bins());
+    w->noise_power_.resize(d.frames());
+    for (std::size_t f = 0; f < d.frames(); ++f) {
+        double e = 0.0;
+        for (std::size_t k = 0; k < bins; ++k) {
+            e += static_cast<double>(std::norm(d.aperiodic[f * bins + k]));
+        }
+        w->noise_power_[f] = static_cast<float>(2.0 * e / static_cast<double>(d.fft_size));
+    }
     return w;
+}
+
+double SpeechWorld::power(double frame, double hz) const noexcept
+{
+    if (data_ == nullptr || data_->frames() == 0 || !(hz > 0.0)) {
+        return 0.0;
+    }
+    // As world::Voice reads it: the frames either side, mixed.
+    const world::VoiceData& d = *data_;
+    const auto frames = static_cast<std::int64_t>(d.frames());
+    const auto lo = std::clamp<std::int64_t>(static_cast<std::int64_t>(std::floor(frame)), 0, frames - 1);
+    const std::int64_t hi = std::min(lo + 1, frames - 1);
+    const double w = std::clamp(frame - static_cast<double>(lo), 0.0, 1.0);
+    const auto a = static_cast<std::size_t>(lo);
+    const auto b = static_cast<std::size_t>(hi);
+    const double noise = static_cast<double>(noise_power_[a]) +
+                         (static_cast<double>(noise_power_[b]) - static_cast<double>(noise_power_[a])) * w;
+    const auto nearest = static_cast<std::size_t>(std::clamp<std::int64_t>(std::llround(frame), 0, frames - 1));
+    if (d.voiced[nearest] == 0 || hz < d.sample_rate / d.fft_size + 1.0) {
+        return noise;
+    }
+    // The periodic part: a pulse a period, sqrt(period) loud, so its
+    // harmonics' power over the period.
+    const auto bins = static_cast<std::size_t>(d.bins());
+    const std::complex<float>* p0 = d.periodic.data() + a * bins;
+    const std::complex<float>* p1 = d.periodic.data() + b * bins;
+    const double step = hz * d.fft_size / d.sample_rate; // bins a harmonic
+    const auto wf = static_cast<float>(w);
+    double periodic = 0.0;
+    for (double at = step; at < static_cast<double>(bins) - 0.5; at += step) {
+        const auto k = static_cast<std::size_t>(std::lround(at));
+        periodic += static_cast<double>(std::norm(p0[k] + wf * (p1[k] - p0[k])));
+    }
+    return 2.0 * periodic * hz / d.sample_rate + noise;
 }
 
 std::size_t SpeechWorld::bytes() const noexcept
 {
-    return sizeof(SpeechWorld) + (data_ != nullptr ? data_->bytes() : 0) + semitones_.size() * sizeof(float) +
+    return sizeof(SpeechWorld) + (data_ != nullptr ? data_->bytes() : 0) +
+           (semitones_.size() + noise_power_.size()) * sizeof(float) +
            middles_.size() * sizeof(double) + vowels_.size() * sizeof(Vowel);
 }
 
@@ -168,6 +218,7 @@ bool WorldReader::start(const SpeechAudio& forward, const SpeechWorld& world, Sp
             ua_ = std::clamp(reverse ? read(v.to) : read(v.from), 0.0, to_ - from_);
             ub_ = std::clamp(reverse ? read(v.from) : read(v.to), ua_, to_ - from_);
             arrived_ = std::clamp(reverse ? read(v.steady_from) : read(v.steady_to), ua_, ub_);
+            rise_ = std::clamp(reverse ? read(v.steady_to) : read(v.steady_from), ua_, arrived_); // issue #433
             stretch_ = ub_ > ua_;
         }
         start_fade_ = std::min(rate_ * start_seconds, (to_ - from_) / 4.0);
@@ -263,6 +314,41 @@ bool WorldReader::advance(double frames) noexcept
         }
     }
     return wrapped;
+}
+
+double WorldReader::level_db(double u, double hz) const noexcept
+{
+    return 10.0 * std::log10(std::max(world_->power((reversed_ ? to_ - u : from_ + u) / hop_, hz), 1e-30));
+}
+
+float WorldReader::steady_gain(double hz, double frames) noexcept
+{
+    // Issue #433: the target, from the vowel's start: the spoken level at the
+    // speech's own pace until the vowel has risen to its steady part, then
+    // the level where it has arrived; the onset and the key up as said.
+    double want = 0.0;
+    const bool held = stretch_ && !leaving_ && u_ >= ua_ && hz > 0.0;
+    if (held) {
+        if (!(target_hz_ > 0.0) || std::abs(std::log2(hz / target_hz_)) > 1.0 / 12.0) {
+            // Where it has arrived: its steady part's mean power at this pitch
+            // (again when the pitch has moved a semitone).
+            constexpr int most = 32;
+            const int n = std::clamp(static_cast<int>((arrived_ - rise_) / hop_) + 1, 1, most);
+            double sum = 0.0;
+            for (int i = 0; i < n; ++i) {
+                const double u = n > 1 ? rise_ + (arrived_ - rise_) * i / (n - 1) : arrived_;
+                sum += world_->power((reversed_ ? to_ - u : from_ + u) / hop_, hz);
+            }
+            target_db_ = 10.0 * std::log10(std::max(sum / n, 1e-30));
+            target_hz_ = hz;
+        }
+        const double there = target_db_;
+        const double target = spoken_ < rise_ ? std::min(level_db(spoken_, hz), there) : there;
+        want = std::clamp(target - level_db(u_, hz), -steady_most_db, steady_most_db);
+    }
+    const double seconds = held || !leaving_ ? steady_seconds : unsteady_seconds;
+    steady_db_ += (want - steady_db_) * (1.0 - std::exp(-frames / (rate_ * seconds)));
+    return static_cast<float>(std::pow(10.0, steady_db_ / 20.0));
 }
 
 float WorldReader::gain() const noexcept

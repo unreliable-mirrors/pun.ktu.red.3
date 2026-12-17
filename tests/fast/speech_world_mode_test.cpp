@@ -4,7 +4,8 @@
 // SPEECH, MODE WORLD (issue #420, ADR 0433 decision 17, ADR 0436), with
 // synthetic voices (support/test_speech.hpp): a held note on the note's pitch,
 // its vowel stretched over the note; a vowel said without voice sung voiced
-// (issue #432); CORRECT OFF follows the voice's own
+// (issue #432); a held vowel's level steady (issue #433); CORRECT OFF
+// follows the voice's own
 // intonation; the pitch movement; REV; PHRASE LOOP; the key up; the voice
 // limit; the analysis made off the audio thread and published by the engine,
 // TUNE until then; the audio-thread guard. With a CLASSIC voice:
@@ -214,6 +215,40 @@ TEST_CASE("speech world: a vowel said without voice sings at the note's pitch, v
     const auto w = std::span<const float>(whispered).subspan(static_cast<std::size_t>(0.5 * rate), 4800);
     const double hz = osc_frequency(key);
     CHECK(pun::test::dft_magnitude(w, rate, 10.0 * hz) > 2.0 * pun::test::dft_magnitude(w, rate, 6.0 * hz));
+}
+
+TEST_CASE("speech world: a held vowel's level stays steady once it has arrived", "[speech][world][steady]")
+{
+    // Issue #433 (ADR 0454): a vowel that swells (from -10 dB to its loudest
+    // over 40 % of it) and fades (to -5 dB), held 2 s: its level, from the
+    // vowel's rise on, stays within 3 dB, instead of following the spoken
+    // envelope stretched over the note.
+    const auto plain = pun::test::sung_speech(150.0);
+    std::vector<float> audio(plain->sample().channel(0), plain->sample().channel(0) + plain->sample().frames());
+    const auto from = static_cast<double>(pun::test::sung_vowel_from);
+    const auto length = static_cast<double>(pun::test::sung_vowel_to) - from;
+    for (std::int64_t i = pun::test::sung_vowel_from; i < pun::test::sung_vowel_to; ++i) {
+        const double along = (static_cast<double>(i) - from) / length;
+        const double g = along < 0.4 ? 0.3 + 0.7 * along / 0.4 : 1.0 - 0.45 * (along - 0.4) / 0.6;
+        audio[static_cast<std::size_t>(i)] = static_cast<float>(audio[static_cast<std::size_t>(i)] * g);
+    }
+    std::vector<SpeechSyllable> marks(plain->syllables().begin(), plain->syllables().end());
+    const auto speech = SpeechAudio::make(Sample::make_mono(plain->sample().sample_rate(), audio), marks);
+    Pool p(zone_of(world_sound(speech)));
+    REQUIRE(p.on(key) == KeySource::speech);
+    REQUIRE(p.pool.info(0).speech_world);
+    p.render(static_cast<std::size_t>(2.1 * rate));
+    std::vector<double> levels;
+    for (double t = 0.2; t + 0.05 <= 2.05; t += 0.05) {
+        levels.push_back(20.0 * std::log10(rms_at(p.out, t, t + 0.05)));
+    }
+    std::vector<double> sorted = levels;
+    std::ranges::sort(sorted);
+    const double middle = sorted[sorted.size() / 2];
+    const auto [low, high] = std::ranges::minmax(levels);
+    INFO("level " << low - middle << " to " << high - middle << " dB around the middle");
+    CHECK(low > middle - 3.0);
+    CHECK(high < middle + 3.0);
 }
 
 TEST_CASE("speech world: CORRECT OFF follows the voice's own intonation; 0 ms is flat on the note", "[speech][world]")

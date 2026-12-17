@@ -27,7 +27,16 @@
 //              then the closing consonants at their own speed; before the
 //              vowel, or with nothing after it, the note's release ends it,
 //              as TUNE's.
-//   PHRASE     the whole speech once, at its own speed.
+//              Issue #433: over the stretched vowel the level holds where
+//              the vowel has arrived instead of following its spoken envelope
+//              stretched: steady_gain() brings the voice's level at the place
+//              (as sung, at the note's pitch: SpeechWorld::power()) to a
+//              target, the spoken level at the speech's own pace until the
+//              vowel has risen to its steady part (the onset keeps its
+//              shape), then the level where it has arrived; within
+//              steady_most_db, smoothed over steady_seconds. The key up takes
+//              it back to the spoken level.
+//   PHRASE    the whole speech once, at its own speed.
 //   PHRASE LOOP  again from its start for as long as the note lasts: its end
 //              fades out over 5 ms, its start in over 5 ms, nothing between.
 //   REV        the same analysis read backwards (a speech's spectral
@@ -94,6 +103,10 @@ public:
                                     : static_cast<double>(a) + (static_cast<double>(b) - static_cast<double>(a)) * u;
         return true;
     }
+    // Issue #433: the power of the voice at analysis frame `frame`
+    // (fractional) sung at `hz`: its periodic part at the harmonics of `hz`,
+    // and its aperiodic part, as world::Voice makes them. Audio thread.
+    [[nodiscard]] double power(double frame, double hz) const noexcept;
     // The middle of the voice's own pitch in a syllable's vowel; -1: of it all.
     [[nodiscard]] double middle(std::int32_t syllable) const noexcept
     {
@@ -118,6 +131,7 @@ private:
 
     std::shared_ptr<const world::VoiceData> data_;
     std::vector<float> semitones_; // per analysis frame; NaN: unvoiced
+    std::vector<float> noise_power_; // per analysis frame: its aperiodic part's (issue #433)
     std::vector<double> middles_;  // per syllable
     double middle_ = 60.0;
     std::vector<Vowel> vowels_; // per syllable
@@ -163,6 +177,13 @@ public:
     [[nodiscard]] double place() const noexcept { return reversed_ ? to_ - u_ : from_ + u_; }
     // The fades now.
     [[nodiscard]] float gain() const noexcept;
+    // Issue #433: the held vowel's steady level now, a gain on the voice sung
+    // at `hz`; once per `frames` frames of the speech (it smooths). Audio
+    // thread.
+    static constexpr double steady_most_db = 24.0;
+    static constexpr double steady_seconds = 0.020;
+    static constexpr double unsteady_seconds = 0.005; // the key up: back to the spoken level
+    [[nodiscard]] float steady_gain(double hz, double frames) noexcept;
     // The voice's own pitch, from its middle, in semitones; false: unvoiced
     // there. As TUNE's: through a vowel stretched over the note, read at the
     // speech's own pace to where the vowel has arrived, and held there
@@ -190,6 +211,9 @@ public:
     [[nodiscard]] const SpeechWorld& world() const noexcept { return *world_; }
 
 private:
+    // Issue #433: the voice's level at `u` (in the way it is read) sung at `hz`, dB.
+    [[nodiscard]] double level_db(double u, double hz) const noexcept;
+
     const SpeechWorld* world_ = nullptr;
     std::span<const SpeechSyllable> syllables_;
     double rate_ = 1.0;
@@ -205,6 +229,10 @@ private:
     double ub_ = 0.0;
     double stop_ = 0.0;
     double arrived_ = 0.0;
+    double rise_ = 0.0;      // issue #433: where the vowel has risen to its steady part
+    double steady_db_ = 0.0; // the level's move now, smoothed
+    double target_db_ = 0.0; // the level where it has arrived, sung at target_hz_
+    double target_hz_ = 0.0; // 0: not yet
     double pace_ = 1.0;
     double jump_pace_ = 1.0;
     double start_fade_ = 0.0; // 0: none (PHRASE)
