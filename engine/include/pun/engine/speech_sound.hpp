@@ -127,6 +127,12 @@ struct SpeechControls {
     // before; a set saved without them reads 0). ROBOT doesn't use them.
     double bright = 0.0;
     double breath = 0.0;
+    // EARLY (issue #416, ADR 0433 decision 6): a clip note's syllable starts
+    // this much (0-1) of its onset consonant's spoken length (at most
+    // max_early_seconds) before the note, so the vowel lands on it. 0: at the
+    // note (the sound of before; a set saved without it reads 0). TUNE only.
+    static constexpr double max_early_seconds = 0.200;
+    double early = 0.0;
 
     friend bool operator==(const SpeechControls&, const SpeechControls&) = default;
 };

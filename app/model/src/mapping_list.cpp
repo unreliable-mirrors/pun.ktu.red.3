@@ -159,6 +159,7 @@ constexpr Word parts[] = {
     {"correct", "CORRECT"}, {"bands", "BANDS"}, {"blend", "BLEND"}, {"words", "WORDS"}, {"text", "TEXT"},
     {"vibrato", "VIBRATO"}, {"vib", "VIB"}, {"drift", "DRIFT"}, {"scoop", "SCOOP"}, // issue #413
     {"bright", "BRIGHT"}, {"breath", "BREATH"}, // issue #417
+    {"early", "EARLY"}, // issue #416
     {"move", "MOVE"}, // issue #230: TRACK FX MOVE LEFT / RIGHT / UNDO
     {"duplicate", "DUPLICATE"}, // issue #233: TRACK DUPLICATE
     {"copy", "COPY"}, {"paste", "PASTE"}, // issue #231: TRACK FX COPY / PASTE

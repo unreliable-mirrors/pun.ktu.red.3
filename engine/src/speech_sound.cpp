@@ -64,6 +64,7 @@ void clamp_speech_controls(SpeechControls& c) noexcept
     c.scoop_ms = in(c.scoop_ms, 0.0, SpeechControls::max_scoop_ms, 0.0);
     c.bright = in(c.bright, 0.0, 1.0, 0.0); // issue #417
     c.breath = in(c.breath, 0.0, 1.0, 0.0);
+    c.early = in(c.early, 0.0, 1.0, 0.0); // issue #416
 }
 
 SpeechRequest speech_request(const SpeechSettings& s, std::string text)

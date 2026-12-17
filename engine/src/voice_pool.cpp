@@ -660,6 +660,46 @@ void VoicePool::breathe_before(std::size_t zi, const SamplerZone& zone, const Sp
     zones_[zi].breath.start(at, static_cast<std::uint32_t>(std::lround(length)), level, breath_seed(zi, at));
 }
 
+double VoicePool::speech_lead(std::size_t zi, const SamplerZone& zone, const SpeechNote& words) const noexcept
+{
+    if (zi >= zone_count_ || has_keymap(zone)) {
+        return 0.0;
+    }
+    // WORDS and DIRECTION as note_on would take them now (issue #423).
+    bool reverse = zone.direction == PlayDirection::reverse;
+    float words_sum = 0.0f;
+    if (const Zone& zw = zones_[zi]; zw.mod != nullptr && zw.mod_count > 0) {
+        const ZoneModFrame& f = zw.mod[zw.mod_count - 1];
+        reverse = speech_reverse_moved(reverse, f.speech_direction);
+        words_sum = f.speech_words;
+    }
+    double lead = 0.0;
+    for (const SoundSlot slot : {SoundSlot::a, SoundSlot::b}) {
+        if (!has_sound(zone, slot)) {
+            continue;
+        }
+        const SpeechSound* sound = speech_of(zone, slot);
+        if (sound == nullptr || sound->settings().mode != SpeechMode::tune) {
+            return 0.0; // it would start early too
+        }
+        const SpeechControls& c = slot == SoundSlot::a ? zone.speech_controls : zone.b.speech_controls;
+        const SpeechAudio* speech = sound->find(words.text);
+        if (!(c.early > 0.0) || speech == nullptr) {
+            continue;
+        }
+        SpeechReader reader;
+        const auto said =
+            static_cast<SpeechWords>(speech_words_moved(static_cast<int>(sound->settings().words), words_sum));
+        if (!reader.start(*speech, said, words.syllable, sample_rate_, reverse)) {
+            continue;
+        }
+        const double onset = std::min(reader.unvoiced_lead() * sample_rate_ / speech->sample().sample_rate(),
+                                      SpeechControls::max_early_seconds * sample_rate_);
+        lead = std::max(lead, std::min(c.early, 1.0) * onset);
+    }
+    return lead;
+}
+
 std::size_t VoicePool::take_slot() noexcept
 {
     // A free slot, one whose filter is not ringing out first (issue #24).

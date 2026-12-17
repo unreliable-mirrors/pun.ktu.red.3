@@ -2110,7 +2110,12 @@ private:
     // Issue #417: BREATH ahead of clip note `j` on `track`, `ticks` song ticks
     // of `tick_frames` frames from `now` (VoicePool::breathe_before).
     void breathe_ahead(std::uint32_t track, const Clip& clip, std::size_t j, std::int64_t ticks, double tick_frames,
-                       std::int64_t now) noexcept;
+                       std::int64_t now, std::int64_t lead_ticks = 0) noexcept;
+    // Issue #416 (EARLY): how many song ticks of `tick_frames` frames before
+    // clip note `j` on `track` its voice starts (VoicePool::speech_lead); 0
+    // while the track has MIDI FX running.
+    [[nodiscard]] std::int64_t early_ticks(std::uint32_t track, const Clip& clip, std::size_t j,
+                                           double tick_frames) const noexcept;
     // GLIDE (ADR 0205): `note` legato from `from` (its voice kept, its pitch
     // slid over `glide_frames`); a plain note_on when no voice can be taken.
     void legato_on(std::uint32_t track, std::uint8_t from, std::uint8_t note, float velocity,
@@ -2171,6 +2176,12 @@ private:
         SceneId pending_cell = no_scene; // the pending launch is a scene cell's (issue #75): `scene` once it starts
         // Issue #417: the song tick of the last next note BREATH was weighed for.
         std::int64_t breath_tick = std::numeric_limits<std::int64_t>::min();
+        // Issue #416 (EARLY): the song tick of the next note weighed, and the
+        // tick its notes start at (early_tick == early_on: at the note), and
+        // whether they have.
+        std::int64_t early_on = std::numeric_limits<std::int64_t>::min();
+        std::int64_t early_tick = std::numeric_limits<std::int64_t>::min();
+        bool early_fired = false;
     };
     // A track's current clip for other threads (issue #35): a seqlock the
     // audio thread writes (odd seq: being written).

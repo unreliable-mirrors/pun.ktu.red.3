@@ -378,3 +378,28 @@ TEST_CASE("speech set: modulation on WORDS and DIRECTION round-trips by name", "
     REQUIRE(back.state.has_value());
     CHECK(back.state->modulators.assignments == m.modulators.assignments);
 }
+
+TEST_CASE("speech set: EARLY round-trips; a set saved without it has none", "[speech][set]")
+{
+    // Issue #416 (ADR 0433 decision 6).
+    SetState s = speech_set();
+    SpeechControls& c = s.tracks[0].a.speech_controls;
+    c.early = 0.45;
+    const std::string json = SetFile::to_json(s);
+    const auto read = SetFile::from_json(json);
+    REQUIRE(read.state);
+    CHECK(read.state->tracks[0].a.speech_controls == c);
+    CHECK(read.state->tracks[1].b.speech_controls == s.tracks[1].b.speech_controls);
+
+    std::string old = json;
+    const std::string key("\"early\"");
+    int removed = 0;
+    for (auto at = old.find(key); at != std::string::npos; at = old.find(key)) {
+        old.replace(at, key.size(), "\"unknown\"");
+        ++removed;
+    }
+    CHECK(removed == 2);
+    const auto before = SetFile::from_json(old);
+    REQUIRE(before.state);
+    CHECK(before.state->tracks[0].a.speech_controls.early == 0.0);
+}

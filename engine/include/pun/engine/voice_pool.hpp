@@ -577,6 +577,16 @@ public:
     // shorter than shortest_seconds. Replaces one of the zone not finished.
     void breathe_before(std::size_t z, const SamplerZone& zone, const SpeechNote& words, float velocity,
                         std::int64_t note_at, double rest_frames, std::int64_t now) noexcept;
+    // EARLY (issue #416, ADR 0433 decision 6): how many frames before a note
+    // known in advance (a clip's, `words` its words) its voice should start,
+    // so that the syllable's onset consonant comes before the note and its
+    // first voiced point on it: EARLY x the onset (SpeechReader::
+    // unvoiced_lead, as note_on would start it now: WORDS, DIRECTION, their
+    // modulation in zone `z`), the onset
+    // at most SpeechControls::max_early_seconds; the larger of A's and B's.
+    // 0 unless every sound the zone plays is SPEECH in TUNE (another sound,
+    // ROBOT or a keymap would be started early with it). Audio thread.
+    [[nodiscard]] double speech_lead(std::size_t z, const SamplerZone& zone, const SpeechNote& words) const noexcept;
     // Audio thread: zone `z`'s breath not begun at `now` doesn't come.
     void cancel_breath(std::size_t z, std::int64_t now) noexcept
     {

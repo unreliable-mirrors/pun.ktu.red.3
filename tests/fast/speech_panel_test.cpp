@@ -914,3 +914,22 @@ TEST_CASE("speech panel: WORDS and DIRECTION are modulation targets on a SPEECH 
     CHECK(b.shown[0].span.lo == 0.0f);
     CHECK(b.shown[0].span.hi == 0.5f); // REV of FWD, REV, P-P
 }
+
+TEST_CASE("speech panel: EARLY is in the model, mappable, dimmed in ROBOT, not on the panel yet", "[speech][shape]")
+{
+    // Issue #416: VOICE COLOUR's EARLY, 0-100 %; placed by issue #421.
+    ShapeCtlContext c;
+    const auto z = speech_zone(SpeechMode::tune, false);
+    CHECK(set_shape_value(z, ShapeCtl::speech_early, 60.0f, c).speech_controls.early == 0.6);
+    CHECK(set_shape_value(z, ShapeCtl::speech_early, 150.0f, c).speech_controls.early == 1.0);
+    CHECK(set_shape_value(z, ShapeCtl::speech_early, -5.0f, c).speech_controls.early == 0.0);
+    CHECK(set_shape_value(SamplerZone{}, ShapeCtl::speech_early, 50.0f, c).speech_controls.early == 0.0);
+    const auto s = states_of(set_shape_value(z, ShapeCtl::speech_early, 40.0f, c));
+    CHECK(s[idx(ShapeCtl::speech_early)].value == 40.0f);
+    CHECK_FALSE(s[idx(ShapeCtl::speech_early)].dim);
+    CHECK(states_of(speech_zone(SpeechMode::robot, false))[idx(ShapeCtl::speech_early)].dim);
+    CHECK(shape_ctl_value_spec(ShapeCtl::speech_early).def == 0.0f);
+    CHECK(shape_ctl_value_spec(ShapeCtl::speech_early).max == 100.0f);
+    CHECK(shape_action_name(ShapeCtl::speech_early) == "shape_speech_early");
+    CHECK_FALSE(shape_ctl_in_view(ShapeCtl::speech_early, EnvView::amp, shape_sound_view(z, SoundSlot::a, {}, false)));
+}

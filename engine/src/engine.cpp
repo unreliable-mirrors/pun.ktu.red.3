@@ -2583,10 +2583,12 @@ void Engine::note_on(std::uint32_t track, std::uint8_t note, float velocity, std
 }
 
 void Engine::breathe_ahead(std::uint32_t track, const Clip& clip, std::size_t j, std::int64_t ticks, double tick_frames,
-                           std::int64_t now) noexcept
+                           std::int64_t now, std::int64_t lead_ticks) noexcept
 {
     const Instrument& in = *instruments_[track];
-    const double rest = static_cast<double>(clip.rest_before(j)) * tick_frames;
+    // Issue #416: a note started early (EARLY) breathes before its consonant.
+    ticks -= lead_ticks;
+    const double rest = static_cast<double>(static_cast<std::int64_t>(clip.rest_before(j)) - lead_ticks) * tick_frames;
     if (in.snapshot == nullptr || rest < SpeechBreath::rest_seconds * sample_rate_ - 0.5) {
         return;
     }
@@ -2598,6 +2600,17 @@ void Engine::breathe_ahead(std::uint32_t track, const Clip& clip, std::size_t j,
     pool_.breathe_before(track, zone, SpeechNote{clip.text_id(), clip.note_syllable(j)},
                          static_cast<float>(n.velocity) / 127.0f,
                          now + std::llround(static_cast<double>(ticks) * tick_frames), rest, now);
+}
+
+std::int64_t Engine::early_ticks(std::uint32_t track, const Clip& clip, std::size_t j,
+                                 double tick_frames) const noexcept
+{
+    const Instrument& in = *instruments_[track];
+    if (in.snapshot == nullptr || midi_fx_[track]->running() != 0 || !(tick_frames > 0.0)) {
+        return 0; // MIDI FX decide when a note sounds: at the note, as before
+    }
+    const double lead = pool_.speech_lead(track, in.snapshot->zone, SpeechNote{clip.text_id(), clip.note_syllable(j)});
+    return lead > 0.0 ? std::llround(lead / tick_frames) : 0;
 }
 
 void Engine::legato_on(std::uint32_t track, std::uint8_t from, std::uint8_t note, float velocity,
@@ -3622,6 +3635,9 @@ void Engine::stop_player(std::size_t track, ClipPlayer& p, ClipId clip, std::int
     p.step = -1;
     pool_.cancel_breath(track, now); // issue #417: one drawn ahead of a note that won't come
     p.breath_tick = std::numeric_limits<std::int64_t>::min();
+    p.early_on = std::numeric_limits<std::int64_t>::min(); // issue #416: weighed again
+    p.early_tick = std::numeric_limits<std::int64_t>::min();
+    p.early_fired = false;
 }
 
 namespace {
@@ -3869,11 +3885,18 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
             for (std::size_t j = clip->first_note_at_or_after(static_cast<ClipTick>(c));
                  j < notes.size() && static_cast<std::int64_t>(notes[j].start) <= last; ++j) {
                 const ClipNote& n = notes[j];
+                bool early = false; // issue #416: already started ahead of its tick (EARLY)
                 for (std::uint32_t i = 0; i < p.sounding_count; ++i) {
                     if (p.sounding[i].pitch == n.pitch) { // never left hanging under a new one
-                        clip_note_off(t, p, i, now);
+                        early = p.sounding[i].loop_base == base && p.sounding[i].start == n.start;
+                        if (!early) {
+                            clip_note_off(t, p, i, now);
+                        }
                         break;
                     }
+                }
+                if (early) {
+                    continue;
                 }
                 track_words_[t].words = {clip->text_id(), clip->note_syllable(j)}; // issue #350
                 track_words_[t].from_live = false;                                 // issue #410
@@ -3910,11 +3933,62 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
             const std::int64_t next_on = j < notes.size() ? base_now + static_cast<std::int64_t>(notes[j].start)
                                                           : base_now + len + notes.front().start;
             next_event = std::min(next_event, next_on);
+            const std::size_t jn = j < notes.size() ? j : 0;
+            const double tick_frames = 60.0 * sample_rate_ / std::max(g.tempo_bpm, 1.0) / static_cast<double>(tpb);
+            // Issue #416 (EARLY): the next note's lead, weighed once. Never
+            // before this frame (a launch inside it: what is left), nor before
+            // halfway from a note still sounding's start, nor over a note of
+            // the same pitch still sounding (its end is kept); another pitch
+            // sounds on under it, as its own voice.
+            if (p.early_on != next_on) {
+                p.early_on = next_on;
+                p.early_fired = false;
+                std::int64_t lead_from = std::max(
+                    tick_now, next_on - early_ticks(static_cast<std::uint32_t>(t), *clip, jn, tick_frames));
+                for (std::uint32_t i = 0; i < p.sounding_count && lead_from < next_on; ++i) {
+                    const ClipVoice& v = p.sounding[i];
+                    lead_from = std::max(lead_from, (v.loop_base + static_cast<std::int64_t>(v.start) + next_on + 1) / 2);
+                    for (std::size_t k = jn; k < notes.size() && notes[k].start == notes[jn].start; ++k) {
+                        if (notes[k].pitch == v.pitch) {
+                            lead_from = std::max(lead_from, v.end);
+                        }
+                    }
+                }
+                p.early_tick = std::min(lead_from, next_on);
+            }
             // Issue #417: BREATH ahead of the next note, once the rest before it has begun.
             if (p.sounding_count == 0 && p.breath_tick != next_on) {
                 p.breath_tick = next_on;
-                breathe_ahead(static_cast<std::uint32_t>(t), *clip, j < notes.size() ? j : 0, next_on - tick_now,
-                              60.0 * sample_rate_ / std::max(g.tempo_bpm, 1.0) / static_cast<double>(tpb), now);
+                breathe_ahead(static_cast<std::uint32_t>(t), *clip, jn, next_on - tick_now, tick_frames, now,
+                              next_on - p.early_tick);
+            }
+            // (Not while a launch or a stop waits: it may land first.)
+            if (!p.early_fired && p.early_tick < next_on && !p.pending) {
+                if (p.early_tick <= tick_now) {
+                    // Its notes now, as the loop above would at next_on.
+                    p.early_fired = true;
+                    const std::int64_t base_on = next_on - static_cast<std::int64_t>(notes[jn].start);
+                    for (std::size_t k = jn; k < notes.size() && notes[k].start == notes[jn].start; ++k) {
+                        const ClipNote& n = notes[k];
+                        for (std::uint32_t i = 0; i < p.sounding_count; ++i) {
+                            if (p.sounding[i].pitch == n.pitch) { // never left hanging under a new one
+                                clip_note_off(t, p, i, now);
+                                break;
+                            }
+                        }
+                        track_words_[t].words = {clip->text_id(), clip->note_syllable(k)};
+                        track_words_[t].from_live = false;
+                        track_note(static_cast<std::uint32_t>(t), n.pitch, static_cast<float>(n.velocity) / 127.0f,
+                                   true, now);
+                        p.sounding[p.sounding_count++] =
+                            ClipVoice{base_on + static_cast<std::int64_t>(n.end()), base_on, n.start, n.pitch,
+                                      n.velocity};
+                        post(Event::make_clip_note(ClipNoteEvent{p.clip, track, n.pitch, n.velocity, true}, now));
+                        next_event = std::min(next_event, base_on + static_cast<std::int64_t>(n.end()));
+                    }
+                } else {
+                    next_event = std::min(next_event, p.early_tick);
+                }
             }
         }
     }
