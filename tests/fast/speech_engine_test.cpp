@@ -264,8 +264,8 @@ TEST_CASE("speech clips: a chord sings one syllable; an ARP's steps the next one
         CHECK(r.said(start + static_cast<std::size_t>(b) * beat) == b);
     }
 
-    // An ARP over one long note per beat (issue #410): the beat's first step
-    // says the note's syllable, each later step the next.
+    // An ARP over one long note per beat (issue #424, ADR 0449): every step
+    // the next syllable, on through the notes (16 steps over 4 syllables).
     Rig a(speech_zone());
     REQUIRE(a.engine.set_track_midi_fx(0, 0, MidiFxType::arp));
     ClipContents longs;
@@ -276,12 +276,12 @@ TEST_CASE("speech clips: a chord sings one syllable; an ARP's steps the next one
     start = a.start(a.engine.clip_store().create(longs));
     a.render(bar);
     for (int b = 0; b < 4; ++b) {
-        for (int step = 1; step < 4; ++step) {
+        for (int step = 0; step < 4; ++step) {
             CAPTURE(b, step);
             const std::size_t at = start + static_cast<std::size_t>(b) * beat + static_cast<std::size_t>(step) * beat / 4;
             const auto v = part(a.out, at + 2400, at + 5400);
             CHECK(pun::test::peak(v) > 0.05);
-            CHECK(pun::test::peak_frequency(v, rate, 100.0, 1500.0) == Approx(syllable_hz((b + step) % 4)).margin(15.0));
+            CHECK(pun::test::peak_frequency(v, rate, 100.0, 1500.0) == Approx(syllable_hz((4 * b + step) % 4)).margin(15.0));
         }
     }
 }
@@ -308,21 +308,20 @@ ClipContents beat_notes()
     return c;
 }
 
-// The 16 steps of beat_notes() through an ARP at 1/16: beat b's step k says b + k.
+// The 16 steps of beat_notes() through an ARP at 1/16 (issue #424, ADR
+// 0449): on through the bar, 0 to 15.
 Said arp_bar()
 {
     Said s;
-    for (int b = 0; b < 4; ++b) {
-        for (int k = 0; k < 4; ++k) {
-            s.push_back(b + k);
-        }
+    for (int i = 0; i < 16; ++i) {
+        s.push_back(i);
     }
     return s;
 }
 
 } // namespace
 
-TEST_CASE("speech clips: an ARP's steps move through the syllables, the same each pass, launch and join",
+TEST_CASE("speech clips: an ARP's steps count on through the syllables, the same each pass, launch and join",
           "[speech][engine][clips][midi-fx]")
 {
     // The ARP alone, and with an effect after it that passes the step on.
@@ -345,7 +344,8 @@ TEST_CASE("speech clips: an ARP's steps move through the syllables, the same eac
         CHECK(r.steps_sung(again, 16) == arp_bar());
     }
 
-    // Joined part-way (in beat 2): from the next note on, what it always says.
+    // Joined part-way (in beat 2): from the next note on, what the pass
+    // sings there (its steps 12 to 15), then the whole pass.
     Rig j(speech_zone16());
     REQUIRE(j.engine.set_track_midi_fx(0, 0, MidiFxType::arp));
     const ClipId id = j.engine.clip_store().create(beat_notes());
@@ -354,8 +354,93 @@ TEST_CASE("speech clips: an ARP's steps move through the syllables, the same eac
     j.render(2 * beat + 600);
     REQUIRE(j.engine.play_clip(0, id));
     j.render(bar + 2 * beat);
-    CHECK(j.steps_sung(at + 3 * beat, 4) == Said{3, 4, 5, 6});
+    CHECK(j.steps_sung(at + 3 * beat, 4) == Said{12, 13, 14, 15});
     CHECK(j.steps_sung(at + bar, 16) == arp_bar());
+
+    // Launched at once half a step off the grid: the clip's tick 0 falls
+    // between the ARP's steps; they count from the clip's own start, 16 a
+    // pass, and the next pass from the first again.
+    Rig k(speech_zone16());
+    REQUIRE(k.engine.set_track_midi_fx(0, 0, MidiFxType::arp));
+    const ClipId kid = k.engine.clip_store().create(beat_notes());
+    const std::size_t played = k.play_now();
+    k.render_to(played + beat + 3000);
+    REQUIRE(k.engine.launch_clip(0, kid, LaunchQuantize::immediate));
+    k.render(2 * bar);
+    Said sung;
+    for (const auto& s : k.started) {
+        sung.push_back(s.syllable);
+    }
+    REQUIRE(sung.size() >= 20);
+    sung.resize(20);
+    CHECK(sung == Said{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3});
+}
+
+TEST_CASE("speech clips: an ARP over notes with rests counts only the steps it plays", "[speech][engine][clips][midi-fx]")
+{
+    // Half-beat notes, one a beat: 2 steps each, on through the text.
+    Rig r(speech_zone16());
+    REQUIRE(r.engine.set_track_midi_fx(0, 0, MidiFxType::arp));
+    ClipContents c;
+    c.beats = 4;
+    for (int b = 0; b < 4; ++b) {
+        c.notes.push_back(note(static_cast<ClipTick>(960 * b), 480));
+    }
+    const ClipId id = r.engine.clip_store().create(c);
+    const std::size_t at = r.start(id);
+    r.render(2 * bar + beat);
+    const Said pass{0, 1, -1, -1, 2, 3, -1, -1, 4, 5, -1, -1, 6, 7, -1, -1};
+    CHECK(r.steps_sung(at, 16) == pass);
+    CHECK(r.steps_sung(at + bar, 16) == pass);
+
+    // Overlapping notes (a long one under short ones) count each step once.
+    Rig o(speech_zone16());
+    REQUIRE(o.engine.set_track_midi_fx(0, 0, MidiFxType::arp));
+    ClipContents over;
+    over.beats = 4;
+    over.notes.push_back(note(0, 1920, 60));
+    over.notes.push_back(note(480, 240, 64));
+    over.notes.push_back(note(2880, 960, 67));
+    const std::size_t oat = o.start(o.engine.clip_store().create(over));
+    o.render(bar + beat);
+    CHECK(o.steps_sung(oat, 16) == Said{0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1, 8, 9, 10, 11});
+}
+
+TEST_CASE("speech clips: an ARP with LATCH counts from the pass's first note", "[speech][engine][clips][midi-fx]")
+{
+    Rig r(speech_zone16());
+    REQUIRE(r.engine.set_track_midi_fx(0, 0, MidiFxType::arp));
+    REQUIRE(r.engine.set_track_midi_fx_param(0, 0, ArpMidiEffect::latch, 1.0f));
+    ClipContents c;
+    c.beats = 4;
+    c.notes.push_back(note(960, 480)); // beat 1, half a beat
+    const ClipId id = r.engine.clip_store().create(c);
+    const std::size_t at = r.start(id);
+    r.render(2 * bar + beat);
+    Said first(16, -1);
+    for (int i = 4; i < 16; ++i) {
+        first[static_cast<std::size_t>(i)] = i - 4;
+    }
+    CHECK(r.steps_sung(at, 16) == first);
+    // The next pass: the latch plays on in beat 0, from the pass's start;
+    // from the note on, the same as the first pass.
+    Said next = first;
+    for (int i = 0; i < 4; ++i) {
+        next[static_cast<std::size_t>(i)] = i;
+    }
+    CHECK(r.steps_sung(at + bar, 16) == next);
+}
+
+TEST_CASE("speech clips: two ARPs (steps not counted ahead) count on in the pass, from the first at its start",
+          "[speech][engine][clips][midi-fx]")
+{
+    Rig r(speech_zone16());
+    REQUIRE(r.engine.set_track_midi_fx(0, 0, MidiFxType::arp));
+    REQUIRE(r.engine.set_track_midi_fx(0, 1, MidiFxType::arp));
+    const std::size_t at = r.start(r.engine.clip_store().create(beat_notes()));
+    r.render(2 * bar + beat);
+    CHECK(r.steps_sung(at, 16) == arp_bar());
+    CHECK(r.steps_sung(at + bar, 16) == arp_bar());
 }
 
 TEST_CASE("speech clips: a CHORD's notes share; ARP then CHORD: each step's chord shares the step's syllable; "
@@ -673,6 +758,11 @@ TEST_CASE("speech: playing, adding speech and PANIC don't allocate or lock on th
         engine.publish(1, snapshot(speech_zone(SpeechWords::phrase)));
         REQUIRE(engine.set_track_midi_fx(0, 0, MidiFxType::arp)); // issue #410: its steps' syllables
         REQUIRE(engine.set_track_midi_fx(0, 1, MidiFxType::chord));
+        // Issue #424: a clip's steps counted from its position (track 0) and
+        // counted on (track 1: two ARPs, with LATCH).
+        REQUIRE(engine.set_track_midi_fx(1, 0, MidiFxType::arp));
+        REQUIRE(engine.set_track_midi_fx(1, 1, MidiFxType::arp));
+        REQUIRE(engine.set_track_midi_fx_param(1, 0, ArpMidiEffect::latch, 1.0f));
         const ClipId a = engine.clip_store().create(eighths(8, 4));
         const ClipId b = engine.clip_store().create(eighths(7, 4, "late"));
         REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));

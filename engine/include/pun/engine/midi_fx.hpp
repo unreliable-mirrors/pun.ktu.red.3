@@ -352,6 +352,22 @@ public:
     [[nodiscard]] std::size_t notes_held() const noexcept { return set_count_; }
     [[nodiscard]] bool paused() const noexcept { return paused_; }
 
+    // Where its steps fall (issue #424, ADR 0449: a SPEECH clip counts them
+    // from its position). Step s at grid beat s x step, odd steps `swing`
+    // beats later; `last` the grid beat of the step played last. `sync`
+    // false (rate MOD): the steps aren't on the grid.
+    struct Grid {
+        double step = 0.25;
+        double swing = 0.0;
+        double last = 0.0;
+        bool latch = false;
+        bool sync = true;
+    };
+    [[nodiscard]] Grid grid() const noexcept
+    {
+        return Grid{step_len_, (2.0 * static_cast<double>(swing_) - 1.0) * step_len_, last_beat_, latch_, !mod_};
+    }
+
 private:
     struct Entry {
         std::uint8_t pitch = 0;
@@ -414,6 +430,7 @@ private:
     std::uint64_t seed_ = default_seed;
     std::uint64_t rng_ = default_seed;
     std::uint32_t step_number_ = 0; // the last step's MidiNote::step (kept through reset())
+    double last_beat_ = 0.0;        // the last step's grid beat (issue #424)
 };
 
 // The chorder (issue #56, ADR 0059, as built in ADR 0097). Each key in
@@ -865,6 +882,10 @@ public:
     // own moment). Until the next modulate(), sync() or set_arp_velocity().
     [[nodiscard]] std::uint32_t arp_slots() const noexcept { return arp_slots_; }
     void set_arp_velocity(std::size_t slot, float sum) noexcept;
+    // Issue #424 (ADR 0449): the grid of the running chain's ARP when it has
+    // exactly one (the steps that reach the instrument are its). False: none,
+    // or more than one.
+    bool arp_grid(ArpMidiEffect::Grid& out) const noexcept;
     // Audio thread (issue #119, the readouts): the type in `slot` of the
     // structure taken up last and the base of its parameter `param`. False
     // for an empty slot.

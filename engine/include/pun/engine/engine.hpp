@@ -749,9 +749,12 @@ public:
     // from the first again after PLAY, a launch on the track, PANIC or another
     // text, in the TEXT of the clip playing on the track. MIDI FX notes say
     // what the last note that went in does, except an ARP's steps (issue
-    // #410, ADR 0433): the first step after a note went in says that note's
-    // syllable, each later step the next (live: the live count goes on with
-    // them); the notes of one step (a CHORD after the ARP) share it.
+    // #410, ADR 0433): over a clip, each step the next syllable, counted from
+    // the pass's start (the steps the clip's notes make before it, so every
+    // pass, launch and join says the same there; issue #424, ADR 0449); live,
+    // the first step after a note went in says that note's syllable, each
+    // later step the next (the live count goes on with them); the notes of
+    // one step (a CHORD after the ARP) share it.
     [[nodiscard]] std::vector<SpeechRequest> missing_speech() const;
     std::size_t add_speech(const SpeechRequest& request, const std::shared_ptr<const SpeechAudio>& speech);
 
@@ -2169,6 +2172,9 @@ private:
         LaunchQuantize pending_quantize = LaunchQuantize::bar;
         ClipId pending_clip = no_clip;
         double origin_beat = 0.0;   // grid beat of the clip's tick 0 (issue #35), set when it joins
+        // Issue #424: the grid's beat less the song's (whole beats: the
+        // transport starts on a grid bar line), set when it joins.
+        double grid_offset = 0.0;
         // A repoint (issue #39) waiting for its clip to reach the snapshot.
         ClipId repoint_from = no_clip;
         ClipId repoint_to = no_clip;
@@ -2650,6 +2656,11 @@ private:
         bool from_live = false;
         bool fresh = false;
         std::uint32_t step = 0;
+        // Issue #424: a clip's steps counted on (a chain whose steps can't be
+        // counted ahead): the pass (song tick of its clip tick 0) and the
+        // count in it.
+        std::int64_t pass = std::numeric_limits<std::int64_t>::min();
+        std::uint32_t pass_steps = 0;
     };
     std::vector<TrackWords> track_words_;
     // Live notes this close after a chord's first one sing with it.
@@ -2659,6 +2670,9 @@ private:
     void restart_live_words() noexcept;
     // An ARP's step `step` (MidiNote::step, nonzero) reaches the instrument.
     void step_words(std::size_t track, std::uint32_t step) noexcept;
+    // Issue #424 (ADR 0449): the syllable of an ARP's step over the track's
+    // clip, from the clip's position. False: no clip playing.
+    bool clip_step_words(std::size_t track) noexcept;
     // Control side, with shape_mutex_: the zone just given takes the renders
     // its SPEECH sounds lack from those it replaces and the other tracks'.
     void share_speech_locked(Instrument& in, const std::shared_ptr<const SpeechSound> (&old)[2]);

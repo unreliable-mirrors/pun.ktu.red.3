@@ -384,6 +384,7 @@ void ArpMidiEffect::play_step(std::int64_t frame, const MidiFxTime& time, MidiNo
         stop(out);
         return;
     }
+    last_beat_ = step_beat(step_); // issue #424
     play_next(out);
     if (gate_ < 1.0f) {
         std::int64_t wake = 0;
@@ -1815,6 +1816,24 @@ void MidiFxChain::set_arp_velocity(std::size_t slot, float sum) noexcept
             static_cast<ArpMidiEffect&>(*run_[i]->effect).set_velocity(std::clamp(v, 0.0f, 1.0f));
         }
     }
+}
+
+bool MidiFxChain::arp_grid(ArpMidiEffect::Grid& out) const noexcept
+{
+    const ArpMidiEffect* arp = nullptr;
+    for (std::size_t i = 0; i < count_; ++i) {
+        if (run_[i]->type == MidiFxType::arp) {
+            if (arp != nullptr) {
+                return false; // two: the second steps through the first's steps
+            }
+            arp = static_cast<const ArpMidiEffect*>(run_[i]->effect.get());
+        }
+    }
+    if (arp == nullptr) {
+        return false;
+    }
+    out = arp->grid();
+    return true;
 }
 
 void MidiFxChain::modulate(const float* sums) noexcept

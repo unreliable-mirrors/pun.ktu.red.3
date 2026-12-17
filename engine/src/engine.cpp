@@ -3850,6 +3850,10 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
             p.version = clip->version();
             // Where its tick 0 falls on the grid (issue #35): this frame is song tick ~tick_first.
             p.origin_beat = g.beat_position - static_cast<double>(tick_first - p.origin) / static_cast<double>(tpb);
+            // Issue #424: song beat tick_first / tpb is this frame (to a tick).
+            p.grid_offset =
+                static_cast<double>(std::llround(g.beat_position - static_cast<double>(tick_first) / static_cast<double>(tpb)));
+            track_words_[t].pass = std::numeric_limits<std::int64_t>::min();
             publish_track_clip(t);
         }
 

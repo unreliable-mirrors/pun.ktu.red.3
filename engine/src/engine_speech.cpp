@@ -7,7 +7,11 @@
 #include <pun/engine/engine.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -255,17 +259,109 @@ void Engine::live_words(std::size_t track, std::int64_t now) noexcept
     w.from_live = true;
 }
 
+namespace {
+
+// The steps of an ARP on `g` at grid beats below `y`, from a fixed origin
+// (differences count the steps in a span). Step s sits at s x step, an odd
+// one `swing` later; a step a hair from `y` counts as at it (not below).
+double steps_below(double y, const ArpMidiEffect::Grid& g) noexcept
+{
+    constexpr double eps = 1e-4; // beats: a tenth of a tick
+    const double two = 2.0 * g.step;
+    return std::ceil((y - eps) / two) + std::ceil((y - eps - g.step - g.swing) / two);
+}
+
+} // namespace
+
+bool Engine::clip_step_words(std::size_t track) noexcept
+{
+    // Issue #424 (ADR 0449): in a clip, each step sings the next syllable,
+    // counted from the pass's start: the steps the ARP makes before this one
+    // over the clip's notes (while one is held; with LATCH, from the pass's
+    // first note on), so every pass, launch and join sings the same there.
+    const ClipPlayer& p = players_[track];
+    const Clip* clip = p.started && clips_now_ != nullptr ? clips_now_->find(p.clip) : nullptr;
+    if (clip == nullptr || clip->length_ticks() == 0) {
+        return false;
+    }
+    TrackWords& w = track_words_[track];
+    w.words.text = clip->text_id();
+    const auto len = static_cast<std::int64_t>(clip->length_ticks());
+    constexpr auto tpb = static_cast<double>(ticks_per_beat);
+    ArpMidiEffect::Grid g;
+    if (!midi_fx_[track]->arp_grid(g) || !g.sync || !(g.step > 0.0)) {
+        // Not on the grid (rate MOD) or two ARPs: the steps can't be counted
+        // ahead; they count on in the pass, from 0 at its start.
+        const std::int64_t tick = p.next_tick - 1 - p.origin;
+        const std::int64_t pass = tick - ((tick % len) + len) % len;
+        if (pass != w.pass) {
+            w.pass = pass;
+            w.pass_steps = 0;
+        } else {
+            ++w.pass_steps;
+        }
+        w.words.syllable = w.pass_steps;
+        return true;
+    }
+    // The step's place: clip ticks from the clip's tick 0 of its pass.
+    const double at = (g.last - p.grid_offset) * tpb - static_cast<double>(p.origin);
+    const double pass = std::floor((at + 0.01) / static_cast<double>(len)) * static_cast<double>(len);
+    const double x = at - pass;
+    const auto beat_of = [&](double tick) { return (pass + tick + static_cast<double>(p.origin)) / tpb + p.grid_offset; };
+    const auto steps = [&](double from, double to) {
+        return to > from ? steps_below(beat_of(to), g) - steps_below(beat_of(from), g) : 0.0;
+    };
+    const std::span<const ClipNote> notes = clip->notes(); // by start
+    double n = 0.0;
+    if (g.latch) {
+        // From the pass's first note on (before it, the latch playing on from
+        // the last pass: from the pass's start).
+        const double first = notes.empty() ? 0.0 : static_cast<double>(notes.front().start);
+        n = x + 0.01 < first ? steps(0.0, x) : steps(first, x);
+    } else {
+        // The spans a note is held in, joined where they overlap; a note
+        // running past the clip's end holds on into the next pass's start.
+        double tail = 0.0;
+        for (const ClipNote& c : notes) {
+            tail = std::max(tail, static_cast<double>(c.end()) - static_cast<double>(len));
+        }
+        double from = 0.0;
+        double to = tail;
+        for (const ClipNote& c : notes) {
+            const auto a = static_cast<double>(c.start);
+            if (a >= x) {
+                break;
+            }
+            const auto e = static_cast<double>(c.end());
+            if (a <= to) {
+                to = std::max(to, e);
+            } else {
+                n += steps(from, std::min(to, x));
+                from = a;
+                to = e;
+            }
+        }
+        n += steps(from, std::min(to, x));
+    }
+    w.words.syllable = static_cast<std::uint32_t>(std::llround(std::max(0.0, n)));
+    return true;
+}
+
 void Engine::step_words(std::size_t track, std::uint32_t step) noexcept
 {
-    // Issue #410 (ADR 0433): each step of an ARP sings the next syllable. The
-    // first step after a note went in sings that note's (a clip's note by its
-    // place, so every pass and launch sings the same); the notes of one step
-    // share it (a CHORD after the ARP).
+    // Issue #410 (ADR 0433): each step of an ARP sings the next syllable. A
+    // clip's: counted from its position (issue #424, ADR 0449). Live: the
+    // first step after a note went in sings that note's syllable, each later
+    // one the next; the notes of one step share it (a CHORD after the ARP).
     TrackWords& w = track_words_[track];
     if (step == w.step) {
         return;
     }
     w.step = step;
+    if (!w.from_live && clip_step_words(track)) {
+        w.fresh = false;
+        return;
+    }
     if (w.fresh) {
         w.fresh = false;
         return;
