@@ -792,7 +792,7 @@ std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
         }
         return out;
     }
-    case ShapeCtl::speech_mode: return {"TUNE", "ROBOT"}; // issue #353
+    case ShapeCtl::speech_mode: return {"TUNE", "ROBOT", "WORLD"}; // issues #353, #420: a tap cycles
     case ShapeCtl::speech_words: return {"SYLLABLES", "PHRASE", "PHRASE LOOP"}; // issue #409: a tap cycles
     case ShapeCtl::osc_wave: {
         std::vector<std::string> out;
@@ -1520,7 +1520,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     }
 
     // SPEECH (issue #353, ADR 0374, 0384, 0388, 0391): its controls, and what
-    // does nothing dimmed: CORRECT in ROBOT; BANDS and SHIFT in TUNE;
+    // does nothing dimmed: CORRECT in ROBOT; BANDS and SHIFT in TUNE and WORLD (issue #420);
     // in ROBOT with the other sound as the carrier the speech's own OCT and
     // cents and the A/B balance; the direction and the tape when no sound
     // there is uses them.
@@ -1549,7 +1549,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         }
         // Issue #422 (ADR 0434): BLEND in every MODE.
         set(ShapeCtl::speech_blend).dim = speech == nullptr;
-        // Issue #413: TUNE's pitch movement (dimmed in ROBOT, which doesn't use it).
+        // Issue #413: TUNE's pitch movement, WORLD's too (dimmed in ROBOT, which doesn't use it).
         set(ShapeCtl::speech_vibrato).value = static_cast<float>(sc.vibrato);
         set(ShapeCtl::speech_vib_rate).value = static_cast<float>(sc.vib_rate);
         set(ShapeCtl::speech_vib_delay).value = static_cast<float>(sc.vib_delay_ms);

@@ -107,7 +107,9 @@ void PitchLineView::paint(juce::Graphics& g)
     const auto labels = r.reduced(6, 4);
     text_cache::draw(g, "PITCH LINE  ONE HELD NOTE", labels.withHeight(14), juce::Justification::topLeft, true,
                      theme::dim(theme::lavender));
-    text_cache::draw(g, flat ? "ROBOT: THE CARRIER SETS THE PITCH" : "TUNE: THE VOICE IS SHIFTED ONTO THIS LINE",
+    text_cache::draw(g, flat ? "ROBOT: THE CARRIER SETS THE PITCH"
+                         : line_.world ? "WORLD: THE VOICE IS MADE AGAIN ON THIS LINE" // issue #420
+                                       : "TUNE: THE VOICE IS SHIFTED ONTO THIS LINE",
                      labels.withHeight(14), juce::Justification::topRight, true, theme::dim(theme::lavender));
     text_cache::draw(g, "NOTE ON", labels.withTrimmedLeft(juce::roundToInt(on) - labels.getX() + 6).withTrimmedTop(16).withHeight(14),
                      juce::Justification::topLeft, true, theme::lavender);

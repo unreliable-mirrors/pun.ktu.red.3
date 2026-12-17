@@ -46,6 +46,7 @@ add_library(engine STATIC
     src/sample.cpp
     src/resampler.cpp
     src/voice_pool.cpp
+    src/voice_pool_world.cpp
     src/fm.cpp
     src/oscillator.cpp
     src/pitch_shifter.cpp
@@ -62,6 +63,7 @@ add_library(engine STATIC
     src/speech_sound.cpp
     src/speech_pitch.cpp
     src/speech_bands.cpp
+    src/speech_world.cpp
     src/vocoder.cpp
     src/engine_speech.cpp
     src/pitch_detect.cpp
@@ -97,6 +99,10 @@ pun_precompile_std(engine)
 # interface). Its include directories are SYSTEM, so /W4 /WX does not apply
 # to it. Its many templates need /bigobj under MSVC.
 target_link_libraries(engine PRIVATE signalsmith-stretch)
+# MODE WORLD (issue #420): WORLD's analysis and voice (world/), used only in
+# speech_world.cpp and voice_pool_world.cpp; its headers stay out of the
+# engine's interface.
+target_link_libraries(engine PRIVATE pun_world)
 if(MSVC)
     set_source_files_properties(src/pitch_shifter.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
 endif()

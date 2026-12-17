@@ -195,7 +195,7 @@ enum class ShapeCtl : std::uint8_t {
     // PITCH MOVEMENT (CORRECT, VIBRATO, VIB RATE, VIB DELAY, DRIFT, SCOOP),
     // VOICE COLOUR (EARLY, BRIGHT, BREATH) and ROBOT (CARRIER, BANDS, SHIFT).
     // The TEXT, VOICE and LANGUAGE are over the wave's place (speech_panel.hpp).
-    speech_mode,    // choice TUNE / ROBOT
+    speech_mode,    // choice TUNE / ROBOT / WORLD (issue #420)
     speech_carrier, // display: ROBOT's sound, "A", "B" or "SAW"
     speech_rate,    // tile: 80..450 words a minute
     speech_correct, // tile: TUNE, 0..1000 ms; 1000 reads OFF, at the bottom (issue #405)

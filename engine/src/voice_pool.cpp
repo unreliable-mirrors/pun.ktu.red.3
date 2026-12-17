@@ -3,6 +3,8 @@
 
 #include <pun/engine/voice_pool.hpp>
 
+#include "world_voices.hpp"
+
 #include <pun/engine/clock.hpp>
 #include <pun/engine/mod_params.hpp>
 #include <pun/engine/pitch_cache.hpp>
@@ -37,6 +39,7 @@ VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t liv
     fm_ = std::make_unique<FmVoice[]>(slots_);
     speech_grains_ = std::make_unique<SpeechGrains[]>(slots_ * 2);
     vocoders_ = std::make_unique<Vocoder[]>(slots_ * 2);
+    world_ = std::make_unique<WorldVoices>(world_voices + world_reserve); // issue #420
     for (std::vector<float>& f : fade_in_) {
         f.assign(declick_frames_, 0.0f);
     }
@@ -160,6 +163,8 @@ void VoicePool::prepare(double sample_rate)
     vari_window_ = static_cast<std::uint32_t>(
         std::clamp<long>(std::lround(sample_rate * 0.020 / vari_step), 1, static_cast<long>(Vari::max_window))); // issue #296
     steals_ = 0;
+    world_steals_ = 0; // issue #420
+    world_fallbacks_ = 0;
     fade_cuts_ = 0;
     tape_ends_ = 0;
     reset();
@@ -176,6 +181,9 @@ void VoicePool::reset() noexcept
         filter_envs_[i] = FilterEnvelope{};
         fm_[i] = FmVoice{};
     }
+    world_->reset(); // issue #420: every WORLD voice free
+    world_used_ = 0;
+    world_fading_ = 0;
     // The stack pops from the back: shifter 0 is used first.
     free_count_ = live_shifters_;
     for (std::size_t i = 0; i < live_shifters_; ++i) {
@@ -220,6 +228,7 @@ void VoicePool::free_slot(Voice& v) noexcept
         free_shifters_[free_count_++] = v.shifter;
         v.shifter = nullptr;
     }
+    free_world(v); // issue #420
 }
 
 VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const PitchSet* pitches,
@@ -245,7 +254,14 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
             p.sample = &speech->sample();
             p.channels = SoundChannels::left; // one signal
             p.shift = static_cast<double>(note) - 60.0; // the root: C3
-            p.tuned = sound.speech->settings().mode == SpeechMode::tune;
+            const SpeechMode mode = sound.speech->settings().mode;
+            p.tuned = sings(mode);
+            // Issue #420: WORLD where the analysis has landed (else TUNE).
+            if (const SpeechWorld* w = mode == SpeechMode::world ? sound.speech->find_world(words_.text) : nullptr;
+                w != nullptr && w->usable() &&
+                p.world_reader.start(*speech, *w, words, words_.syllable, speech_reverse_)) {
+                p.world = w;
+            }
             // Issue #411: in output frames (the speech is read at its own speed).
             p.voiced_lead = static_cast<std::uint32_t>(
                 std::lround(p.speech.unvoiced_lead() * sample_rate_ / speech->sample().sample_rate()));
@@ -599,7 +615,7 @@ float VoicePool::breath_level(const SamplerZone& zone, const SpeechNote& words, 
     for (const SoundSlot slot : {SoundSlot::a, SoundSlot::b}) {
         const SpeechSound* sound = speech_of(zone, slot);
         const SpeechControls& c = slot == SoundSlot::a ? zone.speech_controls : zone.b.speech_controls;
-        if (sound == nullptr || sound->settings().mode != SpeechMode::tune || !(c.breath > 0.0)) {
+        if (sound == nullptr || !sings(sound->settings().mode) || !(c.breath > 0.0)) {
             continue;
         }
         const SpeechAudio* speech = sound->find(words.text);
@@ -623,7 +639,7 @@ bool VoicePool::rested(std::size_t zi, std::int64_t now) const noexcept
         for (const Voice* layers : {slots_array_.get(), b_array_.get()}) {
             const Voice& v = layers[i];
             if (v.zone == zi && !v.envelope.idle() && v.envelope.held() && !v.carrier && !v.one_shot &&
-                !(v.source == KeySource::speech && v.speech.leaving())) {
+                !(v.source == KeySource::speech && speech_leaving(v))) {
                 return false;
             }
         }
@@ -679,7 +695,7 @@ double VoicePool::speech_lead(std::size_t zi, const SamplerZone& zone, const Spe
             continue;
         }
         const SpeechSound* sound = speech_of(zone, slot);
-        if (sound == nullptr || sound->settings().mode != SpeechMode::tune) {
+        if (sound == nullptr || !sings(sound->settings().mode)) {
             return 0.0; // it would start early too
         }
         const SpeechControls& c = slot == SoundSlot::a ? zone.speech_controls : zone.b.speech_controls;
@@ -736,6 +752,7 @@ std::size_t VoicePool::take_slot() noexcept
                     }
                 }
                 victim.shifter = nullptr;
+                victim.world = no_world; // its WORLD voice goes with it (issue #420)
                 fading.live_pending = false; // GLIDE: it fades out as it is (the victim's free_slot counts it)
                 fading.tape_fade = 0; // it fades out anyway
                 fading.path = nullptr;
@@ -1014,6 +1031,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         // Issue #350: the speech at the note's speed. No loop, RESUME path
         // or tape; the rest as a sample's. Its direction (issue #408) was
         // taken in pick(): the reader reads the reversed speech.
+        free_world(v); // issue #420: never left behind
         v = Voice{};
         v.layer = layer;
         v.zone = static_cast<std::uint8_t>(zi);
@@ -1050,6 +1068,31 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
             if (note_frames_ > 0.0) {
                 const double close_at = v.speech.end_with(note_frames_, v.unit_rate, sample_rate_);
                 v.close_at = close_at >= 0.0 ? static_cast<std::int64_t>(std::llround(close_at)) : -1;
+            }
+            if (p.world != nullptr) { // issue #420: a WORLD voice, if one is left (else TUNE)
+                v.world = take_world();
+            }
+            if (v.world != no_world) {
+                WorldVoices::One& w = *world_->voices[v.world];
+                w.reader = p.world_reader;
+                w.voice.start(&p.world->data(), osc_seed(zi, layer, key, now));
+                w.base = 0;
+                w.made = 0;
+                w.read = WorldVoices::One::chunk; // the voice's lead: on time
+                w.end = -1;
+                w.hz = 0.0;
+                w.hz_to = 0.0;
+                w.own = 0.0;
+                w.corrected = 0.0;
+                w.fading = false;
+                v.position = w.reader.place();
+                // Issue #415 in WORLD: the closing consonants end with the
+                // note, timed by the WORLD reader (its vowel's sounding part);
+                // the plain reader (BLEND) closes with it.
+                if (note_frames_ > 0.0) {
+                    const double close_at = w.reader.end_with(note_frames_ / sample_rate_) * sample_rate_;
+                    v.close_at = close_at >= 0.0 ? static_cast<std::int64_t>(std::llround(close_at)) : -1;
+                }
             }
         } else { // issue #352: its vocoder, and the saw
             vocoder_of(v) = Vocoder{};
@@ -1320,7 +1363,7 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
                 continue;
             }
             if (v.note == note && v.zone == zi && v.envelope.held() && !v.one_shot) { // ONE-SHOT plays on (issue #183)
-                if (v.source == KeySource::speech && v.speech.release()) {
+                if (v.source == KeySource::speech && speech_release(v)) {
                     continue; // issue #350: it says the syllable's end, then stops by itself
                 }
                 v.envelope.release();
@@ -2486,6 +2529,11 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
         info.speech_leaving = v.speech.leaving();
         info.speech_loops = v.speech.loops(); // issue #423
         info.speech_reversed = v.speech.reversed();
+        if (const WorldReader* w = world_reader(v); w != nullptr) { // issue #420: the WORLD place
+            info.speech_world = true;
+            info.vowel_held = w->holding();
+            info.speech_leaving = w->leaving();
+        }
     }
     info.carrier = v.carrier; // issue #352
     info.keymap_zone = v.keymap_zone; // issue #196
@@ -3500,11 +3548,14 @@ std::uint32_t VoicePool::render_source(Voice& v, float* left, float* right, std:
 
 std::uint32_t VoicePool::render_speech(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
-    const std::uint32_t e = v.tuned ? render_tuned(v, left, right, frames) : render_robot(v, left, right, frames);
+    const std::uint32_t e = v.world != no_world ? render_world(v, left, right, frames) // issue #420
+                            : v.tuned           ? render_tuned(v, left, right, frames)
+                                                : render_robot(v, left, right, frames);
     if (e != still_sounding) {
         return e;
     }
-    v.position = v.speech.shown_position();
+    const WorldReader* w = world_reader(v);
+    v.position = w != nullptr ? w->place() : v.speech.shown_position();
     if (v.glide_len > 0 && v.frames_played >= v.glide_at + static_cast<std::int64_t>(v.glide_len)) {
         v.glide_len = 0; // on its note now
     }

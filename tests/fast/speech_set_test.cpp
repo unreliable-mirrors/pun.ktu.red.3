@@ -235,6 +235,37 @@ TEST_CASE("speech set: WORDS PHRASE LOOP round-trips; old sets keep theirs; an u
     CHECK(later.state->tracks[0].a.speech.words == SpeechWords::syllables);
 }
 
+TEST_CASE("speech set: MODE WORLD round-trips; old sets keep theirs; an unknown one reads TUNE", "[speech][set][world]")
+{
+    // Issue #420: a third MODE, saved by name. Its analysis isn't saved: the
+    // renders are analysed again when the set plays.
+    SetState s = speech_set();
+    s.tracks[0].a.speech.mode = SpeechMode::world;
+    const std::string json = SetFile::to_json(s);
+    CHECK(json.find("\"mode\": \"world\"") != std::string::npos);
+    const auto read = SetFile::from_json(json);
+    REQUIRE(read.state);
+    CHECK(read.state->tracks[0].a.speech.mode == SpeechMode::world);
+    CHECK(read.state->tracks[1].b.speech.mode == SpeechMode::robot);
+
+    // A set from before it: its TUNE and ROBOT as they were.
+    const std::string old = SetFile::to_json(speech_set());
+    CHECK(old.find("\"world\"") == std::string::npos);
+    const auto before = SetFile::from_json(old);
+    REQUIRE(before.state);
+    CHECK(before.state->tracks[0].a.speech.mode == SpeechMode::tune);
+    CHECK(before.state->tracks[1].b.speech.mode == SpeechMode::robot);
+
+    // A MODE this build doesn't know (a newer set's): TUNE.
+    std::string unknown = json;
+    const auto at = unknown.find("\"mode\": \"world\"");
+    REQUIRE(at != std::string::npos);
+    unknown.replace(at, 15, "\"mode\": \"choir\"");
+    const auto later = SetFile::from_json(unknown);
+    REQUIRE(later.state);
+    CHECK(later.state->tracks[0].a.speech.mode == SpeechMode::tune);
+}
+
 TEST_CASE("speech set: every sound keeps its voice; one without a voice in the file is the plain one", "[speech][set]")
 {
     SetState s = speech_set();

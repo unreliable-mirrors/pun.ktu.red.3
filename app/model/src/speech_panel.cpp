@@ -46,6 +46,7 @@ PitchLine pitch_line_of(const engine::SpeechControls& controls, engine::SpeechMo
     engine::SpeechControls c = controls;
     engine::clamp_speech_controls(c);
     out.early = c.early;
+    out.world = mode == engine::SpeechMode::world; // issue #420
     const auto n = static_cast<std::size_t>(std::lround(after_seconds / step_seconds)) + 1;
     out.cents.assign(n, 0.0f);
     if (mode == engine::SpeechMode::robot) {

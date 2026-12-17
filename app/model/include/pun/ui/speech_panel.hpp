@@ -98,6 +98,7 @@ struct PitchLine {
     std::vector<float> cents; // from the note on, every step_seconds, to after_seconds
     double early = 0.0;       // EARLY, 0-1: the consonant starts this share of its length before the note
     bool flat = false;        // ROBOT
+    bool world = false;       // WORLD (issue #420): the line as TUNE's, made again by WORLD
     friend bool operator==(const PitchLine&, const PitchLine&) = default;
 };
 // The voice's own intonation as drawn, in cents at `seconds` into the note

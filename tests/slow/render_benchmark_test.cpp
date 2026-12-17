@@ -80,7 +80,9 @@
 // SPEECH sound (ADR 0374), its vowel held, instead of the sample: no cache,
 // moved reads, the hold's crossfades; TUNE with VIBRATO, DRIFT and SCOOP on
 // (issue #413), and BLEND half too (issue #422: the plain read beside the
-// grains), BRIGHT and BREATH at half (issue #417). Gated.
+// grains), BRIGHT and BREATH at half (issue #417). Gated. "speech-world"
+// (issue #420, ADR 0436): as speech-tune in MODE WORLD, with 32 voices (its
+// voice limit: 64 WORLD voices cannot pass the gate). Gated.
 // FM rows (issue #170; "fm"): cache with FM on every voice (ADR 0192: RATIO
 // 2, AMOUNT 2, FEEDBACK 0.3, the default FM envelope): the operator per voice
 // and the moved reads. Gated.
@@ -163,6 +165,7 @@
 #include <pun/engine/event.hpp>
 #include <pun/engine/input_mapping.hpp>
 #include <pun/engine/pitch_cache.hpp>
+#include <pun/engine/speech_world.hpp>
 #include <pun/engine/pitch_shifter.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/resampler.hpp>
@@ -290,6 +293,7 @@ struct Row {
     bool osc = false;         // issue #168: every voice a SAW oscillator, no sample ("osc")
     bool speech = false;      // issue #350: every voice a held syllable of a SPEECH sound ("speech")
     bool tune = false;        // issue #351: with speech: MODE TUNE, else ROBOT
+    bool world = false;       // issue #420: with tune: MODE WORLD (32 voices, its limit)
     bool fm = false;          // issue #170: cache with FM on every voice ("fm")
     bool glide = false;       // issue #179: c+8 with the live voices GLIDE's, on tracks 1-8 ("glide")
     bool stretch = false;     // issue #188: cache on a BARS sound with KEEP PITCH, its stretched copy playing ("stretch")
@@ -300,7 +304,11 @@ struct Row {
     std::uint32_t block = 128;
     double rate = 48000.0;
 
-    [[nodiscard]] bool gate_setting() const noexcept { return voices == 64 && block == 128 && rate == 48000.0; }
+    // MODE WORLD (issue #420): its voice limit, 32, is its gate setting.
+    [[nodiscard]] bool gate_setting() const noexcept
+    {
+        return voices == (world ? 32U : 64U) && block == 128 && rate == 48000.0;
+    }
     // Gated: 64 root or cached voices, and 64 cached + the default live pool.
     [[nodiscard]] bool gated() const noexcept
     {
@@ -328,7 +336,7 @@ struct Row {
             return "fm";
         }
         if (speech) {
-            return tune ? "speech-tune" : "speech-robot";
+            return world ? "speech-world" : tune ? "speech-tune" : "speech-robot";
         }
         if (osc) {
             return "osc";
@@ -466,7 +474,7 @@ struct Samples {
 
     // Four syllables of 0.5 s, mostly vowel, at the speech library's rate (issue
     // #350); a voice of 110 Hz, as the library's.
-    [[nodiscard]] std::shared_ptr<const pun::engine::SpeechSound> speech(bool tune) const
+    [[nodiscard]] std::shared_ptr<const pun::engine::SpeechSound> speech(bool tune, bool world = false) const
     {
         constexpr double rate = 22050.0;
         constexpr std::int64_t syllable = 11025;
@@ -477,9 +485,11 @@ struct Samples {
         pun::engine::SpeechSettings settings;
         settings.on = true;
         settings.text = "speech";
-        settings.mode = tune ? pun::engine::SpeechMode::tune : pun::engine::SpeechMode::robot;
+        settings.mode = world ? pun::engine::SpeechMode::world : tune ? pun::engine::SpeechMode::tune : pun::engine::SpeechMode::robot;
+        const auto audio = pun::engine::SpeechAudio::make(pun::test::sine_sample(110.0, rate, 2.0, 0.02), marks);
+        // Issue #420: WORLD with its analysis, as the engine makes it.
         return pun::engine::SpeechSound::make(
-            settings, {{settings.text, pun::engine::SpeechAudio::make(pun::test::sine_sample(110.0, rate, 2.0, 0.02), marks)}});
+            settings, {{settings.text, audio, world ? pun::engine::SpeechWorld::analyse(*audio) : nullptr}});
     }
 };
 
@@ -615,7 +625,7 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
         s->zone.osc.wave = pun::engine::OscWave::saw;
     }
     if (row.speech) { // issue #350: instead of the sample, no cache
-        s->zone.speech = samples.speech(row.tune);
+        s->zone.speech = samples.speech(row.tune, row.world);
         s->zone.speech_controls.blend = 0.5; // ROBOT (issue #352) and TUNE (issue #422)
         s->zone.osc.oct = row.tune ? 2 : 0; // TUNE: notes 52-83, the range that is sung
         if (row.tune) { // issue #413: the pitch movement, all of it, from the start
@@ -660,7 +670,7 @@ struct Engines {
     std::unique_ptr<Engine> tracks[2][2];
     // Oscillators (issue #168): one engine per layout, nothing to cache.
     std::unique_ptr<Engine> osc[2];
-    std::unique_ptr<Engine> speech[2][2]; // issue #350: the same; ROBOT, TUNE (issue #351)
+    std::unique_ptr<Engine> speech[3][2]; // issue #350: the same; ROBOT, TUNE (issue #351), WORLD (issue #420)
     // GLIDE (issue #179): as `pool`, with GLIDE on tracks 1-8.
     std::unique_ptr<Engine> glide[2];
     // KEEP PITCH (issue #188): the stretched copy rendered first, then cached.
@@ -720,7 +730,7 @@ struct Engines {
             return *slot;
         }
         if (row.osc || row.speech) {
-            auto& slot = row.speech ? speech[row.tune ? 1 : 0][s] : osc[s];
+            auto& slot = row.speech ? speech[row.world ? 2 : row.tune ? 1 : 0][s] : osc[s];
             if (!slot) {
                 EngineConfig config = pun::test::manual_pitch_cache({}, 0);
                 config.command_capacity = 4096;
@@ -1465,6 +1475,12 @@ std::vector<Row> benchmark_rows()
                 rows.back().speech = true;
                 rows.back().tune = tune;
             }
+            // MODE WORLD (issue #420, ADR 0436): 32 held syllables (its voice
+            // limit; 64 can't pass the gate), as TUNE's row. Gated.
+            add(Kind::sustained, Keys::cached, 32, 128, 48000.0);
+            rows.back().speech = true;
+            rows.back().tune = true;
+            rows.back().world = true;
             // FM (issue #170): cache with FM on every voice, every layout. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().fm = true;
@@ -1750,7 +1766,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     std::printf("keys:     osc = cache with every voice a SAW oscillator instead of the sample (no cache, no "
                 "resampler; issue #168)\n");
     std::printf("keys:     speech-robot, speech-tune = cache with every voice a held syllable of a SPEECH sound instead of "
-                "the sample (no cache): MODE ROBOT and MODE TUNE, both with BLEND half (issues #351, #352, #422)\n");
+                "the sample (no cache): MODE ROBOT and MODE TUNE, both with BLEND half (issues #351, #352, #422); "
+                "speech-world: as speech-tune in MODE WORLD, 32 voices, its limit (issue #420)\n");
     std::printf("keys:     fm = cache with FM on every voice: RATIO 2, AMOUNT 2, FEEDBACK 0.3, the default FM "
                 "envelope (issue #170)\n");
     std::printf("keys:     t16-fx = t16-c with 4 pass-through effects on every track's TRACK FX chain (issue #42)\n");
@@ -1841,7 +1858,7 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     }
 
     bool gate_ok = true;
-    std::printf("\ngate (ADR 0003: worst < 50%% of the block duration, 64 voices, 128 / 48 kHz):\n");
+    std::printf("\ngate (ADR 0003: worst < 50%% of the block duration, 64 voices (speech-world: 32), 128 / 48 kHz):\n");
     for (const Result& r : results) {
         if (!r.row.gate_setting()) {
             continue;

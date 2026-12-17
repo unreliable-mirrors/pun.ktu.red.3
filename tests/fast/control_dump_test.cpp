@@ -282,7 +282,7 @@ TEST_CASE("control dump: ranges, defaults and readouts are the models'", "[ui][c
     CHECK(find("SHAPE/ENVELOPES/FILTER", "Attack") != nullptr);
     const auto* speech_mode = find("SPEECH", "Mode");
     REQUIRE(speech_mode != nullptr);
-    CHECK(speech_mode->choices == std::vector<std::string>{"TUNE", "ROBOT"});
+    CHECK(speech_mode->choices == std::vector<std::string>{"TUNE", "ROBOT", "WORLD"}); // issue #420
     const auto* bars = find_when("SHAPE/TIME", "Bars", "Time", "BARS");
     CHECK(bars != nullptr); // TIME's value is named for its mode
 }

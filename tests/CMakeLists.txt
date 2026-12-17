@@ -198,6 +198,7 @@ pun_add_test_suite(tests_fast fast
     fast/speech_direction_test.cpp
     fast/speech_mod_test.cpp
     fast/speech_engine_test.cpp
+    fast/speech_world_mode_test.cpp # issue #420: MODE WORLD
     fast/snapshot_exchange_test.cpp
     fast/sound_shape_test.cpp
     fast/spsc_queue_test.cpp
@@ -365,9 +366,10 @@ if(TARGET speech)
         fast/speech_japanese_classic_test.cpp # issue #397: CLASSIC reads kanji through it
         fast/speech_plus_languages_test.cpp # issue #398: piper-plus's other languages
         fast/speech_world_test.cpp # issue #419: WORLD analysis and resynthesis
+        fast/speech_world_classic_test.cpp # issue #420: MODE WORLD with a CLASSIC voice
         fast/speech_voice_pitch_test.cpp) # issue #407: the voices' speaking pitch
     # The allocation hook: the WORLD voice's guard test (issue #419).
-    target_link_libraries(tests_speech_fast PRIVATE speech speech_render engine_alloc_hook Catch2::Catch2WithMain)
+    target_link_libraries(tests_speech_fast PRIVATE speech speech_render pun_world engine_alloc_hook Catch2::Catch2WithMain)
     # The ONNX Runtime this build ships, loaded by its path in the download.
     if(PUN_NEURAL_RUNTIME)
         target_compile_definitions(tests_speech_fast PRIVATE "PUN_TEST_NEURAL_RUNTIME=\"${PUN_NEURAL_RUNTIME}\"")

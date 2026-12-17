@@ -9,7 +9,7 @@
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/speech/speech.hpp>
-#include <pun/speech/world.hpp>
+#include <pun/world/world.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -19,7 +19,7 @@
 #include <memory>
 #include <vector>
 
-namespace w = pun::speech::world;
+namespace w = pun::world;
 
 namespace {
 

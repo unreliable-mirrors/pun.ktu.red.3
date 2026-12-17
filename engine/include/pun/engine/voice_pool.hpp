@@ -355,6 +355,7 @@
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/speech_voice.hpp>
+#include <pun/engine/speech_world.hpp>
 #include <pun/engine/vocoder.hpp>
 #include <pun/engine/voice_filter.hpp>
 
@@ -472,6 +473,8 @@ struct VoiceInfo {
     // (modulated or not): PHRASE LOOP, and REV.
     bool speech_loops = false;
     bool speech_reversed = false;
+    // MODE WORLD (issue #420): the layer is sung by a WORLD voice.
+    bool speech_world = false;
     // MODE ROBOT (issue #352): the layer is the other's carrier, not heard itself.
     bool carrier = false;
 };
@@ -864,6 +867,21 @@ public:
     // One layer of a slot (issue #17).
     [[nodiscard]] VoiceInfo info(std::size_t slot, SoundSlot layer) const noexcept;
 
+    // MODE WORLD (issue #420, ADR 0436): at most world_voices WORLD voices
+    // sound at once in the pool (every zone's). A WORLD note past them takes
+    // the place of the oldest: that one fades out over declick_frames() on a
+    // WORLD voice of world_reserve kept for it, while the new note starts on
+    // time. With the reserve busy too (more steals than that within the
+    // fade), the new note sings as TUNE.
+    static constexpr std::size_t world_voices = 32;
+    static constexpr std::size_t world_reserve = 8;
+    // WORLD voices sounding now (not those fading out for a newer note).
+    [[nodiscard]] std::size_t world_sounding() const noexcept { return world_used_ - world_fading_; }
+    // Since prepare(): WORLD voices that faded out for a newer note, and WORLD
+    // notes sung as TUNE with no WORLD voice left.
+    [[nodiscard]] std::uint64_t world_steals() const noexcept { return world_steals_; }
+    [[nodiscard]] std::uint64_t world_fallbacks() const noexcept { return world_fallbacks_; }
+
     // Notes that stole a voice since prepare().
     [[nodiscard]] std::uint64_t steals() const noexcept { return steals_; }
     // Fading voices cut because every fade slot was busy, since prepare().
@@ -959,6 +977,9 @@ private:
         const Sample* sound = nullptr;
     };
 
+    // MODE WORLD (issue #420): the pool's WORLD voices (voice_pool_world.cpp).
+    struct WorldVoices;
+    static constexpr std::uint8_t no_world = 255;
     struct Voice {
         AmpEnvelope envelope;
         const Sample* sample = nullptr;
@@ -1091,6 +1112,8 @@ private:
         // Issue #415: at this many frames played, the closing consonants
         // (SpeechReader::close()); < 0: none due.
         std::int64_t close_at = -1;
+        // MODE WORLD (issue #420): its WORLD voice in world_ (no_world: none).
+        std::uint8_t world = no_world;
         // MODE ROBOT (issue #352), its Vocoder in vocoders_: the other layer is
         // its carrier (also once that has ended), and the balance doesn't apply.
         bool carried = false;
@@ -1363,6 +1386,17 @@ private:
     std::uint32_t render_speech(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     std::uint32_t render_tuned(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     std::uint32_t render_robot(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // MODE WORLD (issue #420, voice_pool_world.cpp).
+    std::uint32_t render_world(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // A WORLD voice for a note starting now (no_world: none left), the oldest
+    // sounding one fading out for it past world_voices; and one given back.
+    [[nodiscard]] std::uint8_t take_world() noexcept;
+    void free_world(Voice& v) noexcept;
+    // The speech's reader of a layer: a WORLD voice's place, or its SpeechReader.
+    [[nodiscard]] bool speech_leaving(const Voice& v) const noexcept;
+    // The key up (SpeechReader::release(); a WORLD voice's place too).
+    bool speech_release(Voice& v) noexcept;
+    [[nodiscard]] const WorldReader* world_reader(const Voice& v) const noexcept;
     // render_pair with one layer the other's carrier (ROBOT, issue #352).
     bool render_carried(Voice& speech, Voice& carrier, float* left, float* right, std::uint32_t frames,
                         bool& tape_counted, std::uint32_t& ended) noexcept;
@@ -1525,6 +1559,10 @@ private:
         SoundChannels channels = SoundChannels::stereo; // issue #294: the sound's CHANNELS
         SpeechReader speech; // issue #350 (source speech), at its start
         bool tuned = false;  // issue #351: MODE TUNE
+        // MODE WORLD (issue #420): its place in the speech's analysis (tuned
+        // too: it sings as TUNE if no WORLD voice is left).
+        const SpeechWorld* world = nullptr;
+        WorldReader world_reader;
         bool carried = false; // issue #352, as Voice's
         bool unbalanced = false;
         bool carrier = false;
@@ -1705,6 +1743,13 @@ private:
     double song_tempo_ = 0.0; // issue #339 (0: not said)
     std::unique_ptr<SpeechGrains[]> speech_grains_; // issue #351: per slot, A and B
     std::unique_ptr<Vocoder[]> vocoders_;           // issue #352: the same
+    // MODE WORLD (issue #420): world_voices + world_reserve WORLD voices
+    // (voice_pool_world.cpp), and which are free.
+    std::unique_ptr<WorldVoices> world_;
+    std::size_t world_used_ = 0;   // taken
+    std::size_t world_fading_ = 0; // of them, fading out for a newer note
+    std::uint64_t world_steals_ = 0;
+    std::uint64_t world_fallbacks_ = 0;
     VocoderBank bank_;
     // The carrier of the layer being rendered, from its frames_played carrier_from_ on.
     static constexpr std::uint32_t carrier_chunk = 64;

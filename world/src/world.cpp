@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-#include <pun/speech/world.hpp>
+#include <pun/world/world.hpp>
 
 #include "world/cheaptrick.h"
 #include "world/common.h"
@@ -16,7 +16,7 @@
 #include <cmath>
 #include <numbers>
 
-namespace pun::speech::world {
+namespace pun::world {
 
 namespace {
 
@@ -455,4 +455,4 @@ std::uint64_t Voice::pulses() const noexcept
     return state_->pulses;
 }
 
-} // namespace pun::speech::world
+} // namespace pun::world

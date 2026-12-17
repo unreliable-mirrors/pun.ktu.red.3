@@ -32,7 +32,7 @@
 #include <utility>
 #include <vector>
 
-namespace pun::speech::world {
+namespace pun::world {
 
 enum class PitchMethod : std::uint8_t {
     dio,     // DIO + StoneMask: fast
@@ -137,4 +137,4 @@ private:
     std::unique_ptr<State> state_;
 };
 
-} // namespace pun::speech::world
+} // namespace pun::world

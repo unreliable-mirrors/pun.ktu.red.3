@@ -126,6 +126,14 @@ public:
     // Any of the plain voice heard until the next control: else the sung alone.
     [[nodiscard]] bool blending() const noexcept { return plain_ != 0.0f || plain_step_ != 0.0f; }
     [[nodiscard]] float sung_share() const noexcept { return sung_; } // now
+    // MODE WORLD (issue #420), which mixes the two itself: the plain share
+    // now, and on to the next frame's.
+    [[nodiscard]] float plain_share() const noexcept { return plain_; }
+    void next_blend() noexcept
+    {
+        sung_ += sung_step_;
+        plain_ += plain_step_;
+    }
 
 private:
     friend class SpeechReader;

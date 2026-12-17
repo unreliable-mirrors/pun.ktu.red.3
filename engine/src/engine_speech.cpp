@@ -5,6 +5,7 @@
 // handed to the sounds, and the words of live notes. See engine.hpp.
 
 #include <pun/engine/engine.hpp>
+#include <pun/engine/speech_world.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -178,6 +179,91 @@ std::size_t Engine::add_speech(const SpeechRequest& request, const std::shared_p
         }
     }
     return taken;
+}
+
+bool Engine::analyse_world_next()
+{
+    // Issue #420: the first WORLD sound's render without its analysis.
+    std::shared_ptr<const SpeechAudio> speech;
+    {
+        std::lock_guard lock(shape_mutex_);
+        if (closing_.load()) {
+            return false;
+        }
+        for (const auto& in : instruments_) {
+            for (const std::shared_ptr<const SpeechSound>& s : {in->given.zone.speech, in->given.zone.b.speech}) {
+                if (s == nullptr || s->settings().mode != SpeechMode::world) {
+                    continue;
+                }
+                for (const SpeechRender& r : s->renders()) {
+                    if (r.world == nullptr) {
+                        speech = r.speech;
+                        break;
+                    }
+                }
+                if (speech != nullptr) {
+                    break;
+                }
+            }
+            if (speech != nullptr) {
+                break;
+            }
+        }
+    }
+    if (speech == nullptr) {
+        return false;
+    }
+    std::shared_ptr<const SpeechWorld> made;
+    try {
+        made = SpeechWorld::analyse(*speech);
+    } catch (...) {
+        made = nullptr; // out of memory: tried again later
+    }
+    if (made == nullptr) {
+        return true;
+    }
+    std::lock_guard lock(shape_mutex_);
+    if (closing_.load()) {
+        return false;
+    }
+    for (const auto& p : instruments_) {
+        Instrument& in = *p;
+        bool changed = false;
+        for (std::shared_ptr<const SpeechSound>* sound : {&in.given.zone.speech, &in.given.zone.b.speech}) {
+            if (*sound == nullptr || (*sound)->settings().mode != SpeechMode::world) {
+                continue;
+            }
+            Renders renders((*sound)->renders().begin(), (*sound)->renders().end());
+            bool took = false;
+            for (SpeechRender& r : renders) {
+                if (r.speech == speech && r.world == nullptr) {
+                    r.world = made;
+                    took = true;
+                }
+            }
+            if (took) {
+                *sound = SpeechSound::make((*sound)->settings(), std::move(renders));
+                changed = true;
+            }
+        }
+        if (changed) {
+            in.given_serial.fetch_add(1, std::memory_order_release); // the UI copies the zone again
+            (void)publish_current_locked(in);
+        }
+    }
+    return true;
+}
+
+std::size_t Engine::world_waiting() const
+{
+    std::lock_guard lock(shape_mutex_);
+    std::size_t n = 0;
+    for (const auto& in : instruments_) {
+        for (const std::shared_ptr<const SpeechSound>& s : {in->given.zone.speech, in->given.zone.b.speech}) {
+            n += s != nullptr ? s->unanalysed() : 0;
+        }
+    }
+    return n;
 }
 
 void Engine::share_speech_locked(Instrument& in, const std::shared_ptr<const SpeechSound> (&old)[2])

@@ -7,14 +7,16 @@
 // the falling light") sung through WORLD by a CLASSIC and a NEURAL voice,
 // beside TUNE as it is today, with their F0 steadiness.
 //
-//   world_eval <out dir> <voices pack> <onnxruntime library> [classic|neural|all] [quality]
+//   world_eval <out dir> <voices pack> <onnxruntime library> [classic|neural|all] [quality|mode]
 //
 // Writes world-<voice>.wav (WORLD: Harvest, 5 ms frames, the vowels voiced;
 // flat pitch, the vowel's sounding part stretched over the note),
 // world-<voice>-moving.wav (with a scoop, vibrato and drift), -dio / -10ms /
 // -unfilled.wav (DIO; 10 ms frames; the vowels not voiced), tune-<voice>-A.wav
 // (the engine's export, TUNE at its defaults) and report.txt. "quality"
-// leaves the costs out. Release build only: the times are measured on this
+// leaves the costs out; "mode" (issue #420) writes only the engine's export in
+// MODE WORLD (world-mode-<voice>.wav, the voice kind's movement defaults;
+// -still: none) beside TUNE's (tune-<voice>.wav). Release build only: the times are measured on this
 // machine, the fastest of several runs.
 
 #include <pun/engine/export_render.hpp>
@@ -25,7 +27,8 @@
 #include <pun/platform/voice_pack.hpp>
 #include <pun/speech/render_set.hpp>
 #include <pun/speech/speech.hpp>
-#include <pun/speech/world.hpp>
+#include <pun/ui/shape_controls.hpp>
+#include <pun/world/world.hpp>
 
 #include "world/codec.h"
 #include "world/synthesisrealtime.h"
@@ -44,7 +47,7 @@
 #include <vector>
 
 namespace fs = std::filesystem;
-namespace w = pun::speech::world;
+namespace w = pun::world;
 using namespace pun::engine;
 
 namespace {
@@ -712,7 +715,8 @@ int main(int argc, char** argv)
         }
     }
     const std::string only = argc > 4 && std::string(argv[4]) != "all" ? argv[4] : "";
-    const bool quality_only = argc > 5 && std::string(argv[5]) == "quality";
+    const bool mode_only = argc > 5 && std::string(argv[5]) == "mode"; // issue #420: MODE WORLD in the engine
+    const bool quality_only = mode_only || (argc > 5 && std::string(argv[5]) == "quality");
     report = std::fopen((out / "report.txt").string().c_str(), "w");
 
     struct Want {
@@ -787,11 +791,18 @@ int main(int argc, char** argv)
 
         // --- The line.
         std::vector<std::pair<std::string, Sung>> renders;
-        {
+        // The engine's export of the set, in `mode`; `kind`: with the voice
+        // kind's movement defaults (ADR 0447), else the set's (TUNE's own).
+        const auto exported = [&](SpeechMode mode, bool kind) {
+            SetState s = set;
+            s.tracks[0].a.speech.mode = mode;
+            if (kind) {
+                s.tracks[0].a.speech_controls = pun::ui::speech_kind_controls(pun::ui::speech_voice_kind(want.id));
+            }
             ExportSettings es;
             es.range = ExportRange::scene_bars(1);
             ExportSinkBuffer sink;
-            ExportRender ex(set, es);
+            ExportRender ex(s, es);
             if (ex.run(sink).status != ExportStatus::done) {
                 say("export failed\n");
             }
@@ -806,31 +817,42 @@ int main(int argc, char** argv)
                 const double onset = static_cast<double>(y.vowel_start - y.start) / r;
                 a.spans.push_back({note_t(i), note_t(i) + onset, note_t(i) + note_len(i), note_t(i) + note_len(i)});
             }
-            renders.emplace_back("tune-" + want.tag + "-A", std::move(a));
-        }
-        // The vowels sung voiced (the F0 filled in where the tracker found none).
-        std::vector<std::pair<std::size_t, std::size_t>> vowels;
-        for (const auto& y : speech->syllables()) {
-            vowels.emplace_back(static_cast<std::size_t>(y.vowel_start), static_cast<std::size_t>(y.vowel_end));
-        }
-        const auto data = [&](w::PitchMethod method, double period, bool fill) {
-            w::AnalysisOptions o;
-            o.pitch = method;
-            o.frame_period_ms = period;
-            if (fill) {
-                o.voiced_spans = vowels;
-            }
-            return w::prepare(w::analyse(whole.data(), whole.size(), r, o));
+            return a;
         };
-        const auto dh = data(w::PitchMethod::harvest, 5.0, true);
-        renders.emplace_back("world-" + want.tag, sing_world(*speech, *dh, want.transpose, false));
-        renders.emplace_back("world-" + want.tag + "-moving", sing_world(*speech, *dh, want.transpose, true));
-        renders.emplace_back("world-" + want.tag + "-dio",
-                             sing_world(*speech, *data(w::PitchMethod::dio, 5.0, true), want.transpose, false));
-        renders.emplace_back("world-" + want.tag + "-10ms",
-                             sing_world(*speech, *data(w::PitchMethod::harvest, 10.0, true), want.transpose, false));
-        renders.emplace_back("world-" + want.tag + "-unfilled",
-                             sing_world(*speech, *data(w::PitchMethod::harvest, 5.0, false), want.transpose, false));
+        if (mode_only) {
+            // Issue #420: MODE WORLD as the app plays it, beside TUNE, both
+            // with the kind's defaults; and WORLD with the movement off.
+            renders.emplace_back("tune-" + want.tag, exported(SpeechMode::tune, true));
+            renders.emplace_back("world-mode-" + want.tag, exported(SpeechMode::world, true));
+            renders.emplace_back("world-mode-" + want.tag + "-still", exported(SpeechMode::world, false));
+        } else {
+            renders.emplace_back("tune-" + want.tag + "-A", exported(SpeechMode::tune, false));
+        }
+        if (!mode_only) {
+            // The vowels sung voiced (the F0 filled in where the tracker found none).
+            std::vector<std::pair<std::size_t, std::size_t>> vowels;
+            for (const auto& y : speech->syllables()) {
+                vowels.emplace_back(static_cast<std::size_t>(y.vowel_start), static_cast<std::size_t>(y.vowel_end));
+            }
+            const auto data = [&](w::PitchMethod method, double period, bool fill) {
+                w::AnalysisOptions o;
+                o.pitch = method;
+                o.frame_period_ms = period;
+                if (fill) {
+                    o.voiced_spans = vowels;
+                }
+                return w::prepare(w::analyse(whole.data(), whole.size(), r, o));
+            };
+            const auto dh = data(w::PitchMethod::harvest, 5.0, true);
+            renders.emplace_back("world-" + want.tag, sing_world(*speech, *dh, want.transpose, false));
+            renders.emplace_back("world-" + want.tag + "-moving", sing_world(*speech, *dh, want.transpose, true));
+            renders.emplace_back("world-" + want.tag + "-dio",
+                                 sing_world(*speech, *data(w::PitchMethod::dio, 5.0, true), want.transpose, false));
+            renders.emplace_back("world-" + want.tag + "-10ms",
+                                 sing_world(*speech, *data(w::PitchMethod::harvest, 10.0, true), want.transpose, false));
+            renders.emplace_back("world-" + want.tag + "-unfilled",
+                                 sing_world(*speech, *data(w::PitchMethod::harvest, 5.0, false), want.transpose, false));
+        }
 
         // One level for the voice: WORLD's renders matched to TUNE's loudness,
         // then the loudest file at -1 dBFS.

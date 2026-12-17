@@ -39,7 +39,7 @@ endif()
 # the sing-lab line through WORLD and TUNE; see tools/world_eval/world_eval.cpp.
 if(TARGET platform AND TARGET speech_render)
     add_executable(world_eval world_eval/world_eval.cpp)
-    target_link_libraries(world_eval PRIVATE platform speech speech_render world_vocoder)
+    target_link_libraries(world_eval PRIVATE platform speech speech_render pun_world world_vocoder ui_model)
     pun_target_defaults(world_eval)
     target_compile_definitions(world_eval PRIVATE _CRT_SECURE_NO_WARNINGS)
     pun_precompile_juce(world_eval)

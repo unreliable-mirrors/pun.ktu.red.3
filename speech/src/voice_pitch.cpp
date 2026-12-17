@@ -4,7 +4,7 @@
 #include <pun/speech/voice_pitch.hpp>
 
 #include <pun/speech/speech.hpp>
-#include <pun/speech/world.hpp>
+#include <pun/world/world.hpp>
 
 #include <algorithm>
 #include <iterator>

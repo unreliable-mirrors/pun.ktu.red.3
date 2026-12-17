@@ -62,11 +62,11 @@ u::RunningInfo running()
 TEST_CASE("about view: one credits table, each line with its authors and licence", "[ui][about]")
 {
     const auto table = u::credits();
-    REQUIRE(table.size() == 22);
+    REQUIRE(table.size() == 23);
     CHECK(table.front().name == "JUCE 8.0.15");
     CHECK(table[7].name == "OCR A font");
     CHECK(table[17].name == "Japanese dictionary (VOICES JAPANESE)");
-    CHECK(table.back().name == "Pinyin tables (VOICES CHINESE)");
+    CHECK(table.back().name == "WORLD vocoder 1.0.1");
     for (const auto& c : table) {
         CHECK_FALSE(c.name.empty());
         CHECK_FALSE(c.authors.empty());
@@ -84,7 +84,7 @@ TEST_CASE("about view: the notices' index is made from the table, in the file's 
     // A long licence wraps under itself at 79 columns.
     CHECK(index[6] == "  7. Other libraries inside JUCE ........... GLEW (BSD), Mesa (MIT), Khronos");
     CHECK(index[7] == "                                             (MIT), HarfBuzz (Old MIT),");
-    CHECK(index.back() == " 22. Pinyin tables (VOICES CHINESE) ........ MIT");
+    CHECK(index.back() == " 23. WORLD vocoder 1.0.1 ................... Modified BSD");
     for (const auto& l : index) {
         CHECK(l.size() <= 79);
     }

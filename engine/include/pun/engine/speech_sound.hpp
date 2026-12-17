@@ -49,7 +49,20 @@ enum class SpeechWords : std::uint8_t {
 enum class SpeechMode : std::uint8_t {
     tune,  // issue #351: the voice pitched to the note, at its own speed, its formants kept
     robot, // issue #352: a vocoder: the words in the track's other sound, or in a saw at the note (vocoder.hpp)
+    // Issue #420 (ADR 0433, 0436): the words made again by WORLD at the note,
+    // the vowel stretched over it (speech_world.hpp). Until a render's
+    // analysis has landed (SpeechRender::world), or past the WORLD voice
+    // limit, a note sings as TUNE.
+    world,
 };
+// TUNE's singing controls (CORRECT, the pitch movement, the voice colour,
+// EARLY, BREATH) apply: TUNE and WORLD.
+[[nodiscard]] constexpr bool sings(SpeechMode m) noexcept
+{
+    return m != SpeechMode::robot;
+}
+
+class SpeechWorld; // speech_world.hpp
 
 // What a SPEECH sound is set to. Two sounds with the same voice, language and
 // rate need the same renders.
@@ -347,6 +360,11 @@ private:
 struct SpeechRender {
     std::string text;
     std::shared_ptr<const SpeechAudio> speech;
+    // MODE WORLD (issue #420): the speech's WORLD analysis, made off the audio
+    // thread once the sound is WORLD (Engine::analyse_world_next()); nullptr
+    // until then, and in a sound that isn't WORLD (SpeechSound drops it). Not
+    // saved: a set's renders are analysed again when it opens. Not compared.
+    std::shared_ptr<const SpeechWorld> world;
 
     friend bool operator==(const SpeechRender& a, const SpeechRender& b) noexcept
     {
@@ -371,6 +389,10 @@ public:
     // Audio thread: the speech of a text by its id (0: the default text);
     // nullptr: not rendered yet, or nothing to say.
     [[nodiscard]] const SpeechAudio* find(std::uint64_t text_id) const noexcept;
+    // Audio thread (issue #420): its WORLD analysis, as find(); nullptr: none yet.
+    [[nodiscard]] const SpeechWorld* find_world(std::uint64_t text_id) const noexcept;
+    // WORLD: how many of its renders have no analysis yet.
+    [[nodiscard]] std::size_t unanalysed() const noexcept;
 
 private:
     SpeechSound(SpeechSettings settings, std::vector<SpeechRender> renders);
@@ -378,11 +400,13 @@ private:
     struct Entry {
         std::uint64_t id = 0;
         const SpeechAudio* speech = nullptr;
+        const SpeechWorld* world = nullptr;
     };
+    [[nodiscard]] const Entry* entry(std::uint64_t text_id) const noexcept;
     SpeechSettings settings_;
     std::vector<SpeechRender> renders_;
     std::vector<Entry> index_; // by id
-    const SpeechAudio* default_ = nullptr;
+    Entry default_;
 };
 
 // What a note says (VoicePool::note_on): the clip's TEXT (its id; 0: the

@@ -30,7 +30,7 @@ void clamp_speech(SpeechSettings& s)
     if (s.words != SpeechWords::syllables && s.words != SpeechWords::phrase && s.words != SpeechWords::phrase_loop) {
         s.words = d.words;
     }
-    if (s.mode != SpeechMode::tune && s.mode != SpeechMode::robot) {
+    if (s.mode != SpeechMode::tune && s.mode != SpeechMode::robot && s.mode != SpeechMode::world) {
         s.mode = d.mode;
     }
     cut_text(s.voice, SpeechSettings::max_name_bytes);
@@ -472,12 +472,15 @@ SpeechSound::SpeechSound(SpeechSettings settings, std::vector<SpeechRender> rend
                                [](const SpeechRender& a, const SpeechRender& b) { return a.text == b.text; }),
                    renders_.end());
     index_.reserve(renders_.size());
-    for (const SpeechRender& r : renders_) {
-        index_.push_back({speech_text_id(r.text), r.speech.get()});
+    for (SpeechRender& r : renders_) {
+        if (settings_.mode != SpeechMode::world) {
+            r.world = nullptr; // issue #420: only a WORLD sound keeps the analysis
+        }
+        index_.push_back({speech_text_id(r.text), r.speech.get(), r.world.get()});
     }
     std::sort(index_.begin(), index_.end(), [](const Entry& a, const Entry& b) { return a.id < b.id; });
     if (const SpeechRender* r = render_of(settings_.text); r != nullptr) {
-        default_ = r->speech.get();
+        default_ = {0, r->speech.get(), r->world.get()};
     }
 }
 
@@ -508,14 +511,35 @@ const SpeechRender* SpeechSound::render_of(std::string_view text) const noexcept
     return it != renders_.end() && it->text == text ? &*it : nullptr;
 }
 
-const SpeechAudio* SpeechSound::find(std::uint64_t text_id) const noexcept
+const SpeechSound::Entry* SpeechSound::entry(std::uint64_t text_id) const noexcept
 {
     if (text_id == 0) {
-        return default_;
+        return &default_;
     }
     const auto it = std::lower_bound(index_.begin(), index_.end(), text_id,
                                      [](const Entry& e, std::uint64_t id) { return e.id < id; });
-    return it != index_.end() && it->id == text_id ? it->speech : nullptr;
+    return it != index_.end() && it->id == text_id ? &*it : nullptr;
+}
+
+const SpeechAudio* SpeechSound::find(std::uint64_t text_id) const noexcept
+{
+    const Entry* e = entry(text_id);
+    return e != nullptr ? e->speech : nullptr;
+}
+
+const SpeechWorld* SpeechSound::find_world(std::uint64_t text_id) const noexcept
+{
+    const Entry* e = entry(text_id);
+    return e != nullptr ? e->world : nullptr;
+}
+
+std::size_t SpeechSound::unanalysed() const noexcept
+{
+    if (settings_.mode != SpeechMode::world) {
+        return 0;
+    }
+    return static_cast<std::size_t>(
+        std::count_if(renders_.begin(), renders_.end(), [](const SpeechRender& r) { return r.world == nullptr; }));
 }
 
 } // namespace pun::engine

@@ -757,6 +757,15 @@ public:
     // one step (a CHORD after the ARP) share it.
     [[nodiscard]] std::vector<SpeechRequest> missing_speech() const;
     std::size_t add_speech(const SpeechRequest& request, const std::shared_ptr<const SpeechAudio>& speech);
+    // MODE WORLD (issue #420, speech_world.hpp): a WORLD sound's renders are
+    // analysed off the audio thread, one at a time, on the sound workers
+    // (with SoundShaperSettings::background; else render_shape_next() goes
+    // on to it, as EXPORT's PREPARING does), and the analysis is published
+    // to every WORLD sound with that speech. Until it lands, notes sing as
+    // TUNE. Not the audio thread. False if none was waiting.
+    bool analyse_world_next();
+    // Control thread: renders of WORLD sounds not analysed yet.
+    [[nodiscard]] std::size_t world_waiting() const;
 
     // PANIC (issue #53, ADR 0066; command.hpp): a panic command, as soon as
     // possible. False if the queue is full. Never stops the transport.

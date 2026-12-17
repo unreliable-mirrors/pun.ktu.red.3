@@ -151,6 +151,7 @@ Engine::Engine(const EngineConfig& config)
     }
     if (config.sound_shaper.background) { // issue #339: after the stretchers of what plays
         stretch_workers_->add([this] { return render_tempo_copy_next(); });
+        sound_workers_->add([this] { return analyse_world_next(); }); // issue #420
     }
     housekeeping_ = std::make_unique<HousekeepingThread>(
         [this] {
@@ -1459,7 +1460,7 @@ bool Engine::render_stretch_next()
             return true;
         }
     }
-    return render_tempo_copy_next(); // issue #339
+    return render_tempo_copy_next() || analyse_world_next(); // issues #339, #420
 }
 
 bool Engine::render_stretch_next(std::size_t track, SoundSlot sound)

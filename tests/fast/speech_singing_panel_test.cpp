@@ -260,6 +260,46 @@ TEST_CASE("speech singing panel: ROBOT dims PITCH MOVEMENT and VOICE COLOUR, TUN
     }
 }
 
+TEST_CASE("speech singing panel: MODE cycles TUNE, ROBOT, WORLD; WORLD dims ROBOT and lights the singing groups",
+          "[speech][shape][world]")
+{
+    // Issue #420: a third MODE, after ROBOT; a tap goes on to the next.
+    CHECK(shape_ctl_choices(ShapeCtl::speech_mode) == std::vector<std::string>{"TUNE", "ROBOT", "WORLD"});
+    for (const bool b : {false, true}) {
+        CAPTURE(b);
+        SamplerZone z = speech_zone(SpeechMode::tune, b);
+        for (const SpeechMode m : {SpeechMode::robot, SpeechMode::world, SpeechMode::tune}) {
+            const int next = (states_of(z)[idx(ShapeCtl::speech_mode)].index + 1) % 3;
+            z = set_shape_choice(z, ShapeCtl::speech_mode, next, ShapeCtlContext{});
+            REQUIRE(z.speech != nullptr);
+            CHECK(z.speech->settings().mode == m);
+            CHECK(states_of(z)[idx(ShapeCtl::speech_mode)].index == static_cast<int>(m));
+        }
+        const auto world = states_of(speech_zone(SpeechMode::world, b));
+        for (const auto* group : {&move, &colour}) {
+            for (const auto c : *group) {
+                INFO(shape_ctl_spec(c).name);
+                CHECK_FALSE(world[idx(c)].dim);
+            }
+        }
+        for (const auto c : robot) {
+            INFO(shape_ctl_spec(c).name);
+            CHECK(world[idx(c)].dim);
+        }
+        CHECK_FALSE(world[idx(ShapeCtl::speech_blend)].dim);
+        CHECK_FALSE(world[idx(ShapeCtl::a_oct)].dim);
+    }
+    // The pitch line as TUNE's, said to be WORLD's.
+    SpeechControls c;
+    c.vibrato = 40.0;
+    const PitchLine tune = pitch_line_of(c, SpeechMode::tune);
+    const PitchLine world = pitch_line_of(c, SpeechMode::world);
+    CHECK(world.cents == tune.cents);
+    CHECK_FALSE(world.flat);
+    CHECK(world.world);
+    CHECK_FALSE(tune.world);
+}
+
 TEST_CASE("speech singing panel: SPEECH's groups for the panel knobs; their areas apart", "[speech][shape][panel_knobs]")
 {
     const auto z = speech_zone(SpeechMode::tune, true);

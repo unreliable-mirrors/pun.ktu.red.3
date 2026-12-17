@@ -61,6 +61,7 @@ include(PunDependencies)
 include(PunEngineIsolation)
 include(PunPrecompiledHeaders)
 
+add_subdirectory(world) # issue #420: WORLD, which the engine uses for MODE WORLD
 add_subdirectory(engine)
 
 if(PUN_BUILD_APP)

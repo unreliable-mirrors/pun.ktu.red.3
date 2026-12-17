@@ -14,7 +14,7 @@ namespace {
 
 // THIRD-PARTY-NOTICES' sections, in order. A library added there is added
 // here (licence_panel_ui_test compares the file's index with this table).
-constexpr std::array<Credit, 22> credit_table{{
+constexpr std::array<Credit, 23> credit_table{{
     {"JUCE 8.0.15", "Raw Material Software Limited", "AGPLv3 (as used here)"},
     {"ASIO SDK (Steinberg)", "Steinberg Media Technologies GmbH", "GPLv3 (as used here)"},
     {"Signalsmith Stretch 1.4.0", "Geraint Luff / Signalsmith Audio Ltd.", "MIT"},
@@ -45,6 +45,8 @@ constexpr std::array<Credit, 22> credit_table{{
     {"UTF8-CPP", "Nemanja Trifunovic", "Boost Software License 1.0"},
     {"English dictionary (VOICES ENGLISH)", "Carnegie Mellon University", "BSD-style (CMU)"},
     {"Pinyin tables (VOICES CHINESE)", "mozillazg and the pypinyin authors", "MIT"},
+    // SPEECH's MODE WORLD (issue #420, ADR 0436): the vocoder, compiled in.
+    {"WORLD vocoder 1.0.1", "Masanori Morise", "Modified BSD"},
 }};
 
 // The index's columns: the licence from column 46, lines up to 79.

@@ -430,8 +430,8 @@ juce::DynamicObject* object() { return new juce::DynamicObject(); }
 
 constexpr std::array<const char*, 3> speech_words{"syllables", "phrase", "phrase_loop"}; // issue #409
 static_assert(static_cast<int>(engine::SpeechWords::phrase) == 1 && static_cast<int>(engine::SpeechWords::phrase_loop) == 2);
-constexpr std::array<const char*, 2> speech_modes{"tune", "robot"}; // issue #351
-static_assert(static_cast<int>(engine::SpeechMode::robot) == 1);
+constexpr std::array<const char*, 3> speech_modes{"tune", "robot", "world"}; // issues #351, #420
+static_assert(static_cast<int>(engine::SpeechMode::robot) == 1 && static_cast<int>(engine::SpeechMode::world) == 2);
 
 juce::var speech_to_json(const engine::SetSound& s, const std::vector<NamedSample>& names)
 {
@@ -489,7 +489,8 @@ void speech_from_json(const juce::var& o, engine::SetSound& sound)
     engine::SpeechSettings& s = sound.speech;
     s.on = true;
     s.words = enum_or(o, "words", speech_words, s.words);
-    s.mode = enum_or(o, "mode", speech_modes, s.mode); // issue #351
+    // An unknown MODE (a newer version's) reads TUNE (issue #420).
+    s.mode = enum_or(o, "mode", speech_modes, engine::SpeechMode::tune); // issue #351
     // Issue #405 (ADR 0433): a set saved before CORRECT was stored had it at
     // 0 ms, at once; it keeps that (a new sound starts at 40).
     sound.speech_controls.correct_ms = number_or(o, "correct_ms", 0.0);
