@@ -37,9 +37,10 @@ inline constexpr int close_w = 88;
 inline constexpr int cancel_w = 120;
 inline constexpr int page_w = 56;
 inline constexpr int state_w = 160; // GET / INSTALLED / UPDATE / the progress, left of the bin
-// Issue #428 (ADR 0453): the bin, right of it: the two-step delete, two
-// targets wide (cancel and confirm when armed; ui::min_target_px each).
-inline constexpr int bin_w = 88;
+// Issue #428 (ADR 0453): the bin, right of it: the two-step delete, twice
+// the row's height wide (the bin and REMOVE, framed whole, at rest; armed, cancel and confirm, each a
+// square of the row's height: never narrower than tall, ADR 0453).
+inline constexpr int bin_w = 2 * row_h;
 } // namespace get_voices
 
 struct GetVoicesLayout {

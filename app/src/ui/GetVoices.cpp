@@ -527,6 +527,7 @@ void GetVoicesPanel::resized()
         const std::size_t i = bins_.size();
         auto b = std::make_unique<DeleteButton>();
         b->set_colour(theme::lavender); // what goes: not the green of GET
+        b->set_word("REMOVE");          // framed whole: wide at rest, never narrow
         b->setWantsKeyboardFocus(false);
         b->setMouseClickGrabsKeyboardFocus(false);
         b->on_arm = [this, i] { return ask_remove(page_ * layout_.rows.size() + i); };

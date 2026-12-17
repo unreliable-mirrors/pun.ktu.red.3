@@ -177,7 +177,8 @@ TEST_CASE("get voices: REMOVE is the bin, right of the key; the line's texts", "
 
     // A row's parts: the name, the key, the bin at the right, side by side;
     // the bin two targets wide (cancel and confirm when armed).
-    CHECK(gv::bin_w == 2 * u::min_target_px);
+    CHECK(gv::bin_w == 2 * gv::row_h); // two squares when armed
+    CHECK(gv::row_h >= u::min_target_px);
     for (const int w : {640, 960, 1600}) {
         const u::Rect r{8, 100, w, gv::row_h};
         const auto p = u::layout_get_voices_row(r);
