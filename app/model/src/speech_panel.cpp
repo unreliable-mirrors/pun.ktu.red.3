@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <tuple>
 
 namespace pun::ui {
 
@@ -461,6 +462,42 @@ std::string item_name(const std::vector<PickItem>& items, std::string_view id)
 {
     const auto it = std::find_if(items.begin(), items.end(), [&](const PickItem& i) { return i.id == id; });
     return it == items.end() ? std::string(id) : it->name;
+}
+
+void order_voices(std::vector<PickItem>& voices, std::span<const PickItem> languages)
+{
+    const auto language_name = [&](const std::string& id) {
+        const std::string want = lower(id);
+        for (const PickItem& l : languages) {
+            if (lower(l.id) == want) {
+                return l.name;
+            }
+        }
+        std::string up(id);
+        for (char& c : up) {
+            c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+        }
+        return up;
+    };
+    struct Keyed {
+        bool neural;
+        std::string language;
+        PickItem item;
+    };
+    std::vector<Keyed> keyed;
+    keyed.reserve(voices.size());
+    for (PickItem& v : voices) {
+        const bool neural = !v.language.empty();
+        keyed.push_back({neural, neural ? language_name(v.language) : std::string(), std::move(v)});
+    }
+    std::ranges::stable_sort(keyed, [](const Keyed& a, const Keyed& b) {
+        return std::tie(a.neural, a.language, a.item.name, a.item.id)
+               < std::tie(b.neural, b.language, b.item.name, b.item.id);
+    });
+    voices.clear();
+    for (Keyed& k : keyed) {
+        voices.push_back(std::move(k.item));
+    }
 }
 
 // ---------------------------------------------------------------------------

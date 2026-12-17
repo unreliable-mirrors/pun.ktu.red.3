@@ -526,6 +526,13 @@ TEST_CASE("speech panel ui: the speech library's voices and languages, and words
     CHECK(kit.languages.size() >= 40);
     CHECK(pun::ui::item_name(kit.voices, SpeechSettings::default_voice) == "SILVER");
     CHECK(pun::ui::item_name(kit.languages, "en-us") == "ENGLISH (AMERICA)");
+    // Issue #406: the CLASSIC voices first, by name.
+    for (std::size_t i = 1; i < kit.voices.size(); ++i) {
+        const auto& a = kit.voices[i - 1];
+        const auto& b = kit.voices[i];
+        CHECK((!a.language.empty() || !b.language.empty() || a.name <= b.name));
+        CHECK((a.language.empty() || !b.language.empty())); // no CLASSIC after a NEURAL one
+    }
     auto r = kit.render({SpeechSettings::default_voice, "en-us", 175, "hello world"});
     INFO(r.error);
     REQUIRE(r.speech != nullptr);

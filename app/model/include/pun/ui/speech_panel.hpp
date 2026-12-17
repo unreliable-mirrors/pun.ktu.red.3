@@ -242,6 +242,12 @@ private:
 [[nodiscard]] const PickItem* next_item(const std::vector<PickItem>& items, std::string_view id) noexcept;
 // Its name; the id itself when it isn't there.
 [[nodiscard]] std::string item_name(const std::vector<PickItem>& items, std::string_view id);
+// The VOICE list's order (issue #406, ADR 0433 decision 15): by kind, the
+// CLASSIC voices (no `language`: they speak any) first, then the NEURAL ones;
+// then by language, by the name the LANGUAGE list shows it by (`languages`,
+// its items; "ENGLISH (AMERICA)"), a language not in it by its id in capitals;
+// then by name, then id. A greyed voice (`unavailable`) keeps its place.
+void order_voices(std::vector<PickItem>& voices, std::span<const PickItem> languages);
 
 // ---------------------------------------------------------------------------
 // The sound before SPEECH

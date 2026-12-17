@@ -148,6 +148,16 @@ void find_neural_voices()
     }
 }
 
+// The LANGUAGE list's items, as speech::languages() has them (by name).
+std::vector<ui::PickItem> language_items()
+{
+    std::vector<ui::PickItem> list;
+    for (const auto& l : speech::languages()) {
+        list.push_back({l.id, upper(l.name), upper(l.id), {}});
+    }
+    return list;
+}
+
 } // namespace
 
 std::vector<ui::PickItem> speech_voice_items()
@@ -167,6 +177,9 @@ std::vector<ui::PickItem> speech_voice_items()
     for (const auto& v : speech::neural_voices()) {
         list.push_back(neural_voice_item(v.id, v.name, v.language, v.licence_status, v.unavailable));
     }
+    // Issue #406: CLASSIC, then NEURAL; by language as the LANGUAGE list
+    // names it, then by name.
+    ui::order_voices(list, language_items());
     return list;
 }
 
@@ -205,9 +218,7 @@ SpeechKit speech_kit()
 {
     SpeechKit kit;
     kit.voices = speech_voice_items();
-    for (const auto& l : speech::languages()) {
-        kit.languages.push_back({l.id, upper(l.name), upper(l.id), {}});
-    }
+    kit.languages = language_items();
     kit.render = [](const engine::SpeechRequest& request) {
         auto r = speech::render(request);
         return ui::SpeechWork::Result{std::move(r.speech), std::move(r.error)};

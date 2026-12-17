@@ -475,6 +475,56 @@ TEST_CASE("speech panel: with the Japanese dictionary, CLASSIC's kanji don't ask
     CHECK(speech_line(in).text == std::string(pun::ui::kana_hint));
 }
 
+TEST_CASE("speech panel: the VOICE list is by kind, then language, then name; greyed ones keep their place",
+          "[speech]")
+{
+    // Issue #406 (ADR 0433 decision 15). The languages as the LANGUAGE list
+    // names them; "zh" isn't one of them, so it goes by its id, "ZH".
+    const std::vector<PickItem> languages{{"en-gb", "ENGLISH (GREAT BRITAIN)", "EN-GB"},
+                                          {"en-us", "ENGLISH (AMERICA)", "EN-US"},
+                                          {"es", "SPANISH (SPAIN)", "ES"},
+                                          {"ja", "JAPANESE", "JA"}};
+    std::vector<PickItem> voices{
+        {"neural/ja-tsukuyomi", "TSUKUYOMI CHAN", "NEURAL JA", "ja", ""},
+        {"whisper", "WHISPER", "WHISPER", "", ""},
+        {"neural/tsukuyomi-en", "TSUKUYOMI CHAN (EN)", "NEURAL EN-US", "en-us", "NEEDS ENGLISH DATA"},
+        {"neural/lessac", "LESSAC", "NEURAL EN-US", "en-us", ""},
+        {"neural/zh-voice", "A VOICE (ZH)", "NEURAL ZH", "zh", ""},
+        {"neural/ljspeech", "LJSPEECH", "NEURAL EN-GB", "en-gb", ""},
+        {"silver", "SILVER", "FEMININE", "", ""},
+        {"neural/es-davefx", "DAVEFX", "NEURAL ES", "es", ""},
+        {"adam", "ADAM", "MASCULINE", "", ""},
+        {"neural/amy", "AMY", "NEURAL EN-US", "en-us", ""},
+    };
+    pun::ui::order_voices(voices, languages);
+    std::vector<std::string> ids;
+    for (const auto& v : voices) {
+        ids.push_back(v.id);
+    }
+    CHECK(ids == std::vector<std::string>{"adam", "silver", "whisper",                 // CLASSIC, by name
+                                          "neural/amy", "neural/lessac",               // ENGLISH (AMERICA)
+                                          "neural/tsukuyomi-en",                       //   greyed, in its place
+                                          "neural/ljspeech",                           // ENGLISH (GREAT BRITAIN)
+                                          "neural/ja-tsukuyomi",                       // JAPANESE
+                                          "neural/es-davefx",                          // SPANISH (SPAIN)
+                                          "neural/zh-voice"});                         // ZH
+    // The greyed one is still greyed; nothing else changed.
+    CHECK(voices[5].unavailable == "NEEDS ENGLISH DATA");
+    CHECK(voices[5].name == "TSUKUYOMI CHAN (EN)");
+    // Again: the same.
+    auto again = voices;
+    pun::ui::order_voices(again, languages);
+    CHECK(again == voices);
+    // No languages to name them by: by their ids, EN-GB before EN-US.
+    pun::ui::order_voices(again, {});
+    CHECK(again[3].id == "neural/ljspeech");
+    CHECK(again[4].id == "neural/amy");
+    CHECK(again[7].id == "neural/es-davefx");
+    std::vector<PickItem> none;
+    pun::ui::order_voices(none, languages);
+    CHECK(none.empty());
+}
+
 TEST_CASE("speech panel: a list opens at the chosen one, is searched and paged; next goes round", "[speech]")
 {
     std::vector<PickItem> items;
