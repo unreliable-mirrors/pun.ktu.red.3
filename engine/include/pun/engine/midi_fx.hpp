@@ -858,6 +858,11 @@ public:
     // NaN refused.
     bool set_param(std::size_t slot, std::size_t index, float value);
     void set_bypass(bool on) noexcept;
+    // Audio thread (issue #446, PRINT FX): the effects in `slots` (a bit
+    // each) of the structure taken up last switch OFF, as set_on(slot,
+    // false) would, and the chain takes it up at once (as sync() at
+    // time.now). The control side sees them OFF.
+    void switch_off(std::uint32_t slots, const MidiFxTime& time, MidiNoteSink& sink) noexcept;
     [[nodiscard]] bool bypassed() const noexcept { return bypass_.load(std::memory_order_relaxed); }
     [[nodiscard]] MidiFxChainStatus status() const;
     [[nodiscard]] std::shared_ptr<MidiFxUnit> unit(std::size_t slot) const;

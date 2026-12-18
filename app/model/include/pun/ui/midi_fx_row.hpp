@@ -136,6 +136,7 @@ inline constexpr int gap = 6;
 inline constexpr int chain_w = 104;  // CHAIN ON / BYPASS
 inline constexpr int add_w = 96;     // + ADD
 inline constexpr int on_w = 44;      // the ON square's target
+inline constexpr int print_w = 128;  // PRINT (issue #446): after + ADD; armed, its cross and check 64 px squares
 } // namespace midi_fx_row
 
 struct MidiFxRowLayout {
@@ -144,9 +145,16 @@ struct MidiFxRowLayout {
     std::array<Rect, midi_fx_slots> on{};    // its ON square (44 px)
     std::array<Rect, midi_fx_slots> body{};  // the rest: tap opens, long press edits
     Rect add;                                // after the last effect; empty with 4
+    Rect print;                              // issue #446: PRINT after + ADD (+ ADD's place with 4); empty: hidden
 };
 // The row in a `width` x 72 block (block coordinates) with `count` effects.
-[[nodiscard]] MidiFxRowLayout layout_midi_fx_row(int width, std::size_t count) noexcept;
+// Issue #446: with `print`, PRINT after + ADD (in + ADD's place with 4
+// effects); left out when the row has no room for it.
+[[nodiscard]] MidiFxRowLayout layout_midi_fx_row(int width, std::size_t count, bool print = false) noexcept;
+
+// PRINT FX (issue #446, ADR 0469): PRINT shows with a clip on the track
+// (`clip`) and a printable effect (ARP, CHORD, OFFSET) ON; not under BYPASS.
+[[nodiscard]] bool midi_fx_print_shown(const engine::MidiFxChainStatus& chain, bool clip) noexcept;
 
 // Issue #234 (ADR 0270, 0273): the note box after a COPY, a PASTE or its
 // UNDO, as TRACK FX's in its 64 px row (ADR 0267): 44 px tall in the row's
@@ -399,7 +407,9 @@ struct StepSegment {
 struct MidiFxAction {
     // Issue #234 (ADR 0270): copy, paste (the last-touched slot) and undo
     // (a paste's); the selected track's, never pinned.
-    enum class Kind : std::uint8_t { bypass, add, on, open, control, copy, paste, undo };
+    // Issue #446: print (PRINT FX, two steps: a learned press arms it, the
+    // next confirms), the selected track's, never pinned.
+    enum class Kind : std::uint8_t { bypass, add, on, open, control, copy, paste, undo, print };
     Kind kind = Kind::bypass;
     std::size_t slot = 0;              // on, open, control
     std::string key;                   // control: midi_fx_controls()' key
@@ -408,7 +418,7 @@ struct MidiFxAction {
 };
 // "midifx_bypass", "midifx_add", "midifx_fx2_on", "midifx_fx2_open",
 // "midifx_fx2_gate"; pinned: "midifx_t03_fx2_latch" (engine track 3, 1-based);
-// "midifx_copy", "midifx_paste", "midifx_undo" (never pinned).
+// "midifx_copy", "midifx_paste", "midifx_undo", "midifx_print" (never pinned).
 [[nodiscard]] std::string midi_fx_action_name(const MidiFxAction& action);
 [[nodiscard]] std::optional<MidiFxAction> parse_midi_fx_action(std::string_view name);
 // A knob (Gate, Swing, Velocity, the ARP's source, Strum, Vel Tilt, Offset, Slide, Time): learned as a value
@@ -438,13 +448,19 @@ struct MidiFxDemo {
     // Issue #306: modulators in the bank (modulator, settings), their outputs
     // made up (as TrackFxDemo's).
     std::vector<std::pair<std::size_t, engine::ModulatorSettings>> modulators;
+    // Issue #446: a clip on the track (C3 E3 G3 held over a bar, launched),
+    // so PRINT shows; `print_armed`: PRINT armed (its cross and check).
+    bool clip = false;
+    bool print_armed = false;
 };
 // empty, n1, n2, n3, n4, arp, chord, armed, offset, off, bypass, latch, edit, add, replace,
 // glide (GLIDE, then an ARP: the hint); issue #234: pasteadd (n2 with + ADD
 // and an ARP on the clipboard: PASTE ARP first), pasteedit (edit with it:
 // COPY, PASTE ARP), pasted (n3, the ARP pasted over slot 2's CHORD: the note
 // beside it and UNDO), pasted4 (n4, pasted over slot 4: the note before it);
-// issue #306: arpmod (an ARP on M9, a STEP), arpmodoff (on M3, OFF: resting).
+// issue #306: arpmod (an ARP on M9, a STEP), arpmodoff (on M3, OFF: resting);
+// issue #446: print (an ARP and a clip: PRINT after + ADD), printarmed (PRINT
+// armed), print4 (n4 and a clip: PRINT in + ADD's place).
 [[nodiscard]] std::optional<MidiFxDemo> parse_midi_fx_demo(std::string_view name);
 // The arp's steps for the demo (an UP-DN C3 E3 G3 2 OCT, 1/16 at 120 BPM).
 void demo_midi_fx_steps(ViewState& state, std::size_t track, double now_ms);

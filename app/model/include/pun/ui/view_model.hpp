@@ -503,6 +503,10 @@ public:
                                          bool continues_gesture = false);
     engine::ClipEditResult undo_clip();
     engine::ClipEditResult redo_clip();
+    // PRINT FX (issue #446, ADR 0469): the shown clip through the selected
+    // track's MIDI FX into a new clip in its place (Engine::print_midi_fx);
+    // the bar follows the print. The clip bar's UNDO takes it back.
+    engine::PrintFxResult print_midi_fx();
     // + ADD LAST on the selected track; a clip it makes is launched there
     // (at the project's quantize).
     engine::AddLastResult add_last();

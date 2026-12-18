@@ -118,6 +118,7 @@ pun_add_test_suite(tests_fast fast
     fast/track_solo_test.cpp
     fast/track_fx_test.cpp
     fast/midi_fx_chord_arp_test.cpp
+    fast/print_fx_test.cpp
     fast/midi_fx_test.cpp
     fast/glide_test.cpp
     fast/glide_land_test.cpp
@@ -479,6 +480,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/midi_fx_copy_ui_test.cpp
         fast/midi_fx_row_test.cpp
         fast/midi_fx_row_ui_test.cpp
+        fast/print_fx_ui_test.cpp
         fast/mod_brackets_test.cpp
         fast/mod_brackets_ui_test.cpp
         fast/mod_lengths_ui_test.cpp

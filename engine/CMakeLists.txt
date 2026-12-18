@@ -75,6 +75,8 @@ add_library(engine STATIC
     src/clip_store.cpp
     src/clip_edit.cpp
     src/engine_clip_edit.cpp
+    src/engine_print_fx.cpp
+    src/midi_fx_print.cpp
     src/scene.cpp
     src/engine_scene.cpp
     src/chain.cpp

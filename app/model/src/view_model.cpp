@@ -1905,6 +1905,22 @@ engine::ClipEditResult ViewModel::redo_clip()
     return r;
 }
 
+engine::PrintFxResult ViewModel::print_midi_fx()
+{
+    if (clip_bar_.clip == engine::no_clip) {
+        return {};
+    }
+    const std::size_t sel = state_.selected;
+    auto r = engine_.print_midi_fx(sel, clip_bar_.clip);
+    if (r) {
+        clip_bar_.clip = r.printed;
+        midi_fx_changed(sel);
+        pending_dirty_ |= dirty_clip_bar;
+        (void)poll_clip_bar(last_ms_ < 0.0 ? 0.0 : last_ms_, true);
+    }
+    return r;
+}
+
 engine::AddLastResult ViewModel::add_last()
 {
     const std::size_t sel = state_.selected;

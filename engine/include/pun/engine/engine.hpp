@@ -377,6 +377,7 @@
 #include <pun/engine/track_channel.hpp>
 #include <pun/engine/fx_chain.hpp>
 #include <pun/engine/midi_fx.hpp>
+#include <pun/engine/midi_fx_print.hpp>
 #include <pun/engine/chain.hpp>
 #include <pun/engine/scene_history.hpp>
 #include <pun/engine/scene_store.hpp>
@@ -1784,6 +1785,17 @@ public:
                                       std::size_t track = no_track);
     ClipEditResult undo_clip(ClipId clip);
     ClipEditResult redo_clip(ClipId clip);
+    // PRINT FX (issue #446, ADR 0469). Control thread. `clip` (no_clip: the
+    // track's current clip) through the track's printable MIDI FX that are
+    // ON (midi_fx_print.hpp: offline, with the set's tempo and meter and the
+    // modulation bank), as a new clip named "<name> PRINT" that takes the
+    // clip's place on `track` only: as its clip (playing: from the clip's
+    // next loop start; else at once) and in its slot of the scene it plays
+    // from (else the playing scene), if that slot holds the clip. The
+    // printed effects switch OFF where the print lands (GLIDE stays as it
+    // is). Every other use keeps the original. One undo step on the print:
+    // undo_clip() puts the original back in both places and the effects ON.
+    PrintFxResult print_midi_fx(std::size_t track, ClipId clip = no_clip);
     // A REC pass is armed or recording into the clip.
     [[nodiscard]] bool clip_recording(ClipId clip) const;
     [[nodiscard]] const ClipHistory& clip_history() const noexcept { return clip_history_; }
@@ -2192,6 +2204,11 @@ private:
         ClipId repoint_to = no_clip;
         std::uint32_t repoint_count = 0; // commands folded into it (0: none waiting)
         std::uint32_t repoints_done = 0; // repoint commands resolved (published)
+        // PRINT FX (issue #446): a print waiting for its clip's next loop start.
+        ClipId print_from = no_clip;
+        ClipId print_to = no_clip;
+        std::uint32_t print_slots = 0;
+        bool print_waiting = false;
         // Scene launch (issue #59).
         SceneId scene = no_scene; // the scene whose launch started `clip` (no_scene: a clip launch)
         bool follows = false;     // the pending launch is the pending scene launch's: due at its point
@@ -2221,8 +2238,13 @@ private:
     // Shared clips (issue #39). Audio thread: a repoint command, and a
     // waiting repoint tried again (applied once its clip is in the snapshot;
     // resolved at once if the track no longer holds `from`).
-    void repoint_command(const RepointClipCommand& r) noexcept;
+    void repoint_command(const RepointClipCommand& r, std::int64_t now) noexcept;
     void try_repoint(std::size_t track, bool force = false) noexcept;
+    // PRINT FX (issue #446). Audio thread: the command; a waiting print
+    // landing (`swap`: the clip becomes its print, the MIDI FX switch OFF)
+    // or let go (an undo before it landed), counted as a repoint.
+    void print_command(const PrintClipCommand& c, std::int64_t now) noexcept;
+    void land_print(std::size_t track, bool swap, std::int64_t now) noexcept;
     // Plays every track's clip at block frame `pos` (after its commands);
     // returns the frame (<= end) of the next clip event, where the render
     // must split.

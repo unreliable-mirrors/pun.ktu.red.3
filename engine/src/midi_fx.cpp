@@ -1813,6 +1813,25 @@ void MidiFxChain::sync(const MidiFxTime& time, MidiNoteSink& sink) noexcept
     }
 }
 
+void MidiFxChain::switch_off(std::uint32_t slots, const MidiFxTime& time, MidiNoteSink& sink) noexcept
+{
+    sync(time, sink); // the latest structure first
+    if (snap_ == nullptr) {
+        return;
+    }
+    bool any = false;
+    for (std::size_t s = 0; s < midi_fx_slot_count; ++s) {
+        if ((slots >> s & 1u) != 0 && snap_->slots[s] != nullptr) {
+            snap_->slots[s]->on.store(false, std::memory_order_relaxed);
+            any = true;
+        }
+    }
+    if (any) {
+        changed();
+        sync(time, sink);
+    }
+}
+
 bool MidiFxChain::mod_base(std::size_t slot, std::size_t param, MidiFxType& type, float& value) const noexcept
 {
     if (snap_ == nullptr || slot >= midi_fx_slot_count || param >= midi_fx_param_count ||

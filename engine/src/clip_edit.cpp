@@ -178,6 +178,21 @@ void ClipHistory::push_copy(std::shared_ptr<const Clip> original, std::shared_pt
     }
 }
 
+void ClipHistory::push_print(std::shared_ptr<const Clip> original, std::shared_ptr<const Clip> print,
+                             std::size_t track, SceneId scene, std::uint32_t slots)
+{
+    if (original == nullptr || print == nullptr || original->id() == print->id()) {
+        return;
+    }
+    Steps& s = clips_[print->id()];
+    s.redo.clear();
+    const ClipId from = original->id();
+    s.undo.push_back({std::move(original), std::move(print), from, track, scene, true, slots});
+    while (s.undo.size() > depth_) {
+        s.undo.pop_front();
+    }
+}
+
 void ClipHistory::discard_redo(ClipId clip)
 {
     const auto it = clips_.find(clip);

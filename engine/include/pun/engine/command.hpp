@@ -41,6 +41,7 @@ enum class CommandType : std::uint8_t {
     join_track,   // DUPLICATE: a track's copy joins what the original plays, in sync (issue #232; Engine::duplicate_track)
     set_beats_per_bar, // the meter, 3/4 or 4/4, from the grid's next bar line (issue #281, ADR 0323)
     hear,              // HEAR: start or stop the HEAR player (issue #327, ADR 0362; Engine::start_hear)
+    print_clip,        // PRINT FX: a track's clip becomes its print at its loop start, MIDI FX OFF (issue #446)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -134,6 +135,18 @@ struct RecCommand {
 struct RepointClipCommand {
     std::uint32_t from;          // ClipId
     std::uint32_t to : 24;       // ClipId
+    std::uint32_t track : 8;
+};
+
+// PRINT FX (issue #446, ADR 0469): the track's clip `from` becomes `to` (its
+// print) at `from`'s next loop start while the track plays it, else at once,
+// and the MIDI FX in `slots` (a bit each) switch OFF there. Resolved as one
+// repoint of the track (counted with them). Ids above 2^24 - 1 can't be
+// sent (Engine::print_midi_fx refuses them).
+struct PrintClipCommand {
+    std::uint32_t from : 24;  // ClipId
+    std::uint32_t slots : 8;
+    std::uint32_t to : 24;    // ClipId
     std::uint32_t track : 8;
 };
 
@@ -272,6 +285,7 @@ struct Command {
         LaunchClipCommand launch_clip;
         RecCommand rec;
         RepointClipCommand repoint_clip;
+        PrintClipCommand print_clip;
         PanicCommand panic;
         LaunchSceneCommand launch_scene;
         LaunchCellCommand launch_cell;
@@ -380,6 +394,14 @@ struct Command {
     {
         Command c{CommandType::repoint_clip, 0, {}};
         c.payload.repoint_clip = RepointClipCommand{from, to & 0xFFFFFFu, track};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_print_clip(std::uint8_t track, std::uint32_t from, std::uint32_t to,
+                                                           std::uint8_t slots) noexcept
+    {
+        Command c{CommandType::print_clip, 0, {}};
+        c.payload.print_clip = PrintClipCommand{from & 0xFFFFFFu, slots, to & 0xFFFFFFu, track};
         return c;
     }
 

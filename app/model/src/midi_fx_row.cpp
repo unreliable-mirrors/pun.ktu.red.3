@@ -3,6 +3,7 @@
 
 #include <pun/ui/midi_fx_row.hpp>
 
+#include <pun/engine/midi_fx_print.hpp>
 #include <pun/ui/note_name.hpp>
 #include <pun/ui/rate_source.hpp>
 
@@ -451,7 +452,12 @@ MidiFxTileLook midi_fx_tile_look(const engine::MidiFxSlotStatus& slot, const Mid
     return t;
 }
 
-MidiFxRowLayout layout_midi_fx_row(int width, std::size_t count) noexcept
+bool midi_fx_print_shown(const engine::MidiFxChainStatus& chain, bool clip) noexcept
+{
+    return clip && engine::midi_fx_print_slots(chain) != 0;
+}
+
+MidiFxRowLayout layout_midi_fx_row(int width, std::size_t count, bool print) noexcept
 {
     using namespace midi_fx_row;
     MidiFxRowLayout l;
@@ -459,7 +465,9 @@ MidiFxRowLayout layout_midi_fx_row(int width, std::size_t count) noexcept
     const int h = frame::midi_fx_row_height - 2 * pad;
     l.chain = Rect{0, y, chain_w, h};
     const int x0 = chain_w + gap;
-    const int col = std::max(on_w + min_target_px, (width - x0 - add_w - 4 * gap) / 4);
+    // Issue #446: with 4 effects PRINT takes + ADD's column, wider.
+    const int reserve = print && count >= midi_fx_slots ? print_w : add_w;
+    const int col = std::max(on_w + min_target_px, (width - x0 - reserve - 4 * gap) / 4);
     count = std::min(count, midi_fx_slots);
     for (std::size_t i = 0; i < count; ++i) {
         const int x = x0 + static_cast<int>(i) * (col + gap);
@@ -469,6 +477,12 @@ MidiFxRowLayout layout_midi_fx_row(int width, std::size_t count) noexcept
     }
     if (count < midi_fx_slots) {
         l.add = Rect{x0 + static_cast<int>(count) * (col + gap), y, add_w, h};
+    }
+    if (print) { // issue #446: after + ADD, or in its place with 4 effects
+        const int x = l.add.empty() ? x0 + static_cast<int>(count) * (col + gap) : l.add.right() + gap;
+        if (x + print_w <= width) {
+            l.print = Rect{x, y, print_w, h};
+        }
     }
     return l;
 }
@@ -1345,6 +1359,7 @@ std::string midi_fx_action_name(const MidiFxAction& a)
     case MidiFxAction::Kind::copy: return s + "copy";
     case MidiFxAction::Kind::paste: return s + "paste";
     case MidiFxAction::Kind::undo: return s + "undo";
+    case MidiFxAction::Kind::print: return s + "print"; // issue #446
     default: break;
     }
     if (a.track) {
@@ -1375,6 +1390,10 @@ std::optional<MidiFxAction> parse_midi_fx_action(std::string_view name)
         a.kind = name == "copy"    ? MidiFxAction::Kind::copy
                  : name == "paste" ? MidiFxAction::Kind::paste
                                    : MidiFxAction::Kind::undo;
+        return a;
+    }
+    if (name == "print") { // issue #446: never pinned
+        a.kind = MidiFxAction::Kind::print;
         return a;
     }
     if (name.size() > 4 && name[0] == 't' && name[3] == '_') {
@@ -1456,6 +1475,21 @@ std::optional<MidiFxDemo> parse_midi_fx_demo(std::string_view name)
         d.open = 0;
         d.steps = true;
         d.keys = {60, 64, 67};
+    } else if (name == "print" || name == "printarmed") { // issue #446: "arp" with a clip
+        d.chain = {T::arp, T::chord};
+        d.params = {{0, {ArpMidiEffect::mode, 2.0f}}, {0, {ArpMidiEffect::octaves, 2.0f}},
+                    {0, {ArpMidiEffect::gate, 0.75f}}, {0, {ArpMidiEffect::swing, 0.58f}}};
+        d.steps = true;
+        d.keys = {60, 64, 67};
+        d.clip = true;
+        d.print_armed = name == "printarmed";
+    } else if (name == "print4") { // issue #446: n4 with a clip
+        d.chain = {T::arp, T::chord, T::offset, T::arp};
+        d.params = {{0, {ArpMidiEffect::mode, 2.0f}}, {0, {ArpMidiEffect::octaves, 2.0f}},
+                    {2, {OffsetMidiEffect::offset, 12.0f}}, {3, {ArpMidiEffect::latch, 1.0f}}};
+        d.keys = {60, 64, 67};
+        d.steps = true;
+        d.clip = true;
     } else if (name == "arpmod" || name == "arpmodoff") { // issue #306
         const bool off = name == "arpmodoff";
         d.chain = {T::arp, T::chord};

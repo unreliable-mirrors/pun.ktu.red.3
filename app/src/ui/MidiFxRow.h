@@ -34,6 +34,7 @@
 #include "Controls.h"
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/platform/clip_library.hpp>
 #include <pun/ui/fx_clipboard.hpp>
 #include <pun/ui/midi_fx_row.hpp>
 #include <pun/ui/panel_knobs.hpp>
@@ -131,6 +132,10 @@ public:
     // The detail opened or closed: the frame lays out again (it takes its
     // 160 px from SOUND).
     std::function<void()> on_detail_changed;
+    // Issue #446 (PRINT FX): what PRINT says (the frame's message slot).
+    std::function<void(const juce::String&, ui::MessageKind)> post_message;
+    // Where PRINT keeps the original (KEEP; nullptr: not kept).
+    void set_library(platform::ClipLibrary* library) noexcept { library_ = library; }
 
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping);
@@ -177,6 +182,9 @@ public:
     [[nodiscard]] const ui::MidiFxRowLayout& row_layout() const noexcept { return layout_; }
     [[nodiscard]] FxPart& part(FxPart::Kind kind, int index = 0) noexcept;
     [[nodiscard]] EditStrip& edit_strip() noexcept { return strip_; }
+    // Issue #446: PRINT (shown with a clip and a printable effect ON).
+    [[nodiscard]] DeleteButton& print_button() noexcept { return print_; }
+    [[nodiscard]] bool print_shown() const;
     [[nodiscard]] const ui::MidiFxTileLook& tile_look(std::size_t slot) const noexcept { return looks_[slot]; }
     // Debug (--demo-midi-fx): a strip or a detail open.
     void show_demo(const ui::MidiFxDemo& demo);
@@ -226,6 +234,8 @@ private:
     bool undo_paste();
     [[nodiscard]] bool undo_available() const;
     [[nodiscard]] bool box_shown() const;
+    // Issue #446: PRINT confirmed: the print, the original kept, the message.
+    void print_fx();
     void place_note();
     [[nodiscard]] engine::MidiFxType clip_type() const noexcept
     {
@@ -251,6 +261,10 @@ private:
     std::unique_ptr<FxPart> cancel_;
     EditStrip strip_;
     MidiFxDetailComponent detail_;
+    DeleteButton print_; // issue #446
+    platform::ClipLibrary* library_ = nullptr;
+    bool laid_print_ = false;
+    bool demo_arm_print_ = false; // --demo-midi-fx=printarmed
 
     // Issue #234: + ADD's PASTE, the note box and UNDO; the clipboard, the
     // last paste; the track shown (another forgets the touched slot and the

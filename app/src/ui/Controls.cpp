@@ -1044,6 +1044,14 @@ void DeleteButton::set_word(const juce::String& word)
     }
 }
 
+void DeleteButton::set_bin(bool bin)
+{
+    if (bin != bin_) {
+        bin_ = bin;
+        repaint();
+    }
+}
+
 void DeleteButton::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
 {
     if (release != ui::PressGesture::Release::tap) {
@@ -1096,8 +1104,11 @@ void DeleteButton::paint(juce::Graphics& g)
             draw_border(g, getLocalBounds(), false);
             x = 22.0f;
             g.setFont(theme::font(16.0f));
-            text_cache::draw_fitted(g, word_, getLocalBounds().withTrimmedLeft(38).withTrimmedRight(6),
+            text_cache::draw_fitted(g, word_, getLocalBounds().withTrimmedLeft(bin_ ? 38 : 6).withTrimmedRight(6),
                                     juce::Justification::centred, 1, 0.7f, c);
+            if (!bin_) {
+                return; // issue #446: the word alone
+            }
         } else {
             draw_border(g, left, false);
         }

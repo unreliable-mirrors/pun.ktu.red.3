@@ -626,6 +626,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // detail takes its 160 px from SOUND, so the frame lays out again.
     midi_fx_row_.set_learn(&top_bar_.learn());
     midi_fx_row_.on_detail_changed = [this] { apply_layout(); };
+    midi_fx_row_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     // --demo-midi-fx: a real chain on the selected track (engine state), an
     // arp's steps in the view state.
     // A demo's modulators, their outputs made up (issues #305, #306).
@@ -664,6 +665,19 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             (void)model_.set_midi_fx_param(sel, slot, p.first, p.second);
         }
         (void)model_.set_midi_fx_bypass(sel, d.bypass);
+        if (d.clip) { // issue #446: a clip on the track, so PRINT shows
+            engine::ClipContents c;
+            c.name = "RIFF";
+            c.beats = 4;
+            for (const std::uint8_t p : {std::uint8_t{60}, std::uint8_t{64}, std::uint8_t{67}}) {
+                engine::ClipNote n;
+                n.pitch = p;
+                n.start = 0;
+                n.length = 4 * engine::ticks_per_beat;
+                c.notes.push_back(n);
+            }
+            (void)model_.add_clip(std::move(c));
+        }
         (void)model_.update(now_ms());
         midi_fx_row_.set_keys(d.keys);
         midi_fx_row_.show_demo(d);
@@ -3064,6 +3078,7 @@ void FrameComponent::attach_sounds(engine::Engine& engine, platform::TakeLibrary
 void FrameComponent::attach_clips(platform::ClipLibrary* library)
 {
     clip_bar_.set_library(library);
+    midi_fx_row_.set_library(library); // issue #446: PRINT keeps the original
     scenes_.set_library(library); // the clip list's RECENT CLIPS (issue #328)
 }
 

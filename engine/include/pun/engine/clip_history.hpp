@@ -43,6 +43,11 @@ struct ClipHistoryStep {
     // Scenes (issue #58): an edit started from a scene cell copied for that
     // slot (scene `scene`, slot `track`); undoing it points the slot back.
     SceneId scene = no_scene;
+    // PRINT FX (issue #446): a copy step that printed the MIDI FX in
+    // `printed` (a bit per slot) of `track` into the copy; undoing it also
+    // switches them back ON. `print` marks the step (printed may be 0).
+    bool print = false;
+    std::uint32_t printed = 0;
 };
 
 class ClipHistory {
@@ -62,6 +67,10 @@ public:
     // (extend) folds into it and keeps it a copy step.
     void push_copy(std::shared_ptr<const Clip> original, std::shared_ptr<const Clip> copy, std::size_t track,
                    SceneId scene = no_scene);
+    // PRINT FX (issue #446): a copy step that printed the MIDI FX in `slots`
+    // (ClipHistoryStep::print).
+    void push_print(std::shared_ptr<const Clip> original, std::shared_ptr<const Clip> print, std::size_t track,
+                    SceneId scene, std::uint32_t slots);
     // Drops the clip's last redo step (an undone copy step has no redo).
     void discard_redo(ClipId clip);
 

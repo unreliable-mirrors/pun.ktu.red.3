@@ -27,6 +27,11 @@ juce::String str(std::string_view s)
     return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
 }
 
+juce::String utf8(const char* s)
+{
+    return juce::String(juce::CharPointer_UTF8(s));
+}
+
 juce::Rectangle<int> to_juce(const ui::Rect& r)
 {
     return {r.x, r.y, r.w, r.h};
@@ -151,6 +156,12 @@ MidiFxRowComponent::MidiFxRowComponent(ui::ViewModel& model)
     addChildComponent(*note_);
     undo_ = std::make_unique<FxPart>(*this, FxPart::Kind::undo);
     addChildComponent(*undo_);
+    // Issue #446 (ADR 0469): PRINT, two steps as the bin, with its word.
+    print_.set_word("PRINT");
+    print_.set_bin(false);
+    print_.set_colour(colour_);
+    print_.on_delete = [this] { print_fx(); };
+    addChildComponent(print_);
 }
 
 MidiFxRowComponent::~MidiFxRowComponent() = default;
@@ -186,7 +197,7 @@ void MidiFxRowComponent::set_colour(juce::Colour colour)
 {
     if (colour != colour_) {
         colour_ = colour;
-        for (auto* c : std::initializer_list<Control*>{&strip_.done_button(), &strip_.delete_button()}) {
+        for (auto* c : std::initializer_list<Control*>{&strip_.done_button(), &strip_.delete_button(), &print_}) {
             c->set_colour(colour);
         }
         laid_strip_ = ~std::size_t{0}; // the strip takes the colour again
@@ -226,6 +237,7 @@ void MidiFxRowComponent::show_demo(const ui::MidiFxDemo& demo)
         }
     }
     after_change();
+    demo_arm_print_ = demo.print_armed; // issue #446: armed once it shows (the next tick)
 }
 
 // ---------------------------------------------------------------------------
@@ -253,6 +265,11 @@ void MidiFxRowComponent::tick(std::uint32_t, double now_ms)
         ui_.pasted(*flash, chain().slots[*flash].type, track(), ui_.note(), now_ms); // the demo's flash held
     }
     after_change();
+    if (demo_arm_print_ && print_.isVisible()) { // issue #446: the demo's PRINT armed (held)
+        if (print_.state() != ui::TwoStepDelete::State::armed) {
+            print_.arm();
+        }
+    }
 }
 
 void MidiFxRowComponent::after_change()
@@ -276,7 +293,8 @@ void MidiFxRowComponent::after_change()
                           : ui::MidiFxTileLook{};
     }
     const bool open = detail_open();
-    if (n != laid_count_ || ui_.mode() != laid_mode_ || ui_.strip_slot() != laid_strip_ || clip_type() != laid_clip_) {
+    if (n != laid_count_ || ui_.mode() != laid_mode_ || ui_.strip_slot() != laid_strip_ || clip_type() != laid_clip_ ||
+        print_shown() != laid_print_) {
         apply_layout();
     }
     place_note(); // issue #234
@@ -310,7 +328,8 @@ void MidiFxRowComponent::apply_layout()
 {
     const auto n = count();
     const auto mode = ui_.mode();
-    layout_ = ui::layout_midi_fx_row(getWidth(), n);
+    const bool print = print_shown(); // issue #446
+    layout_ = ui::layout_midi_fx_row(getWidth(), n, print);
     // Issue #234: + ADD (not REPLACE) shows PASTE first while the clipboard holds an effect.
     const bool paste = mode == Mode::add && clipboard_.has_value();
     add_layout_ = ui::layout_midi_fx_add(getWidth(), paste);
@@ -327,6 +346,13 @@ void MidiFxRowComponent::apply_layout()
     }
     add_->setBounds(to_juce(layout_.add));
     add_->setVisible(row && !layout_.add.empty());
+    print_.setBounds(to_juce(layout_.print));
+    const bool print_visible = row && !layout_.print.empty();
+    if (!print_visible && print_.state() == ui::TwoStepDelete::State::armed) {
+        print_.reset(); // hidden (no clip, BYPASS, nothing printable, a strip open): disarmed
+    }
+    print_.setVisible(print_visible);
+    laid_print_ = print;
     for (std::size_t k = 0; k < picks_.size(); ++k) {
         picks_[k]->setBounds(to_juce(add_layout_.types[k]));
         picks_[k]->setVisible(add);
@@ -566,6 +592,15 @@ void MidiFxRowComponent::perform(const ui::MidiFxAction& action, const engine::A
     case K::undo:
         if (press) {
             (void)undo_paste();
+        }
+        break;
+    case K::print: // issue #446: a learned press arms PRINT; armed, confirms
+        if (press && print_.isVisible()) {
+            if (print_.state() == ui::TwoStepDelete::State::armed) {
+                print_.confirm();
+            } else {
+                print_.arm();
+            }
         }
         break;
     case K::control: {
@@ -826,6 +861,8 @@ void MidiFxRowComponent::mouseDown(const juce::MouseEvent& e)
         a.kind = K::bypass;
     } else if (add_->isVisible() && add_->getBounds().contains(p)) {
         a.kind = K::add;
+    } else if (print_.isVisible() && print_.getBounds().contains(p)) {
+        a.kind = K::print; // issue #446
     } else {
         bool found = false;
         for (std::size_t i = 0; i < count(); ++i) {
@@ -929,6 +966,9 @@ void MidiFxRowComponent::paintOverChildren(juce::Graphics& g)
         if (!layout_.add.empty()) {
             a.kind = ui::MidiFxAction::Kind::add;
             paint_learn(g, to_juce(layout_.add), ui::midi_fx_action_name(a));
+        }
+        if (print_.isVisible()) { // issue #446
+            paint_learn(g, print_.getBounds(), ui::midi_fx_action_name({ui::MidiFxAction::Kind::print}));
         }
     }
     for (std::size_t i = 0; i < n; ++i) {
@@ -1137,6 +1177,65 @@ bool MidiFxRowComponent::undo_paste()
     const auto restored = u->restored ? ui::midi_fx_name(u->restored->type) : std::string();
     ui_.unpasted(u->slot, ui::fx_unpasted_note(restored, u->slot, u->not_made), now_ms_);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// PRINT FX (issue #446, ADR 0469)
+
+bool MidiFxRowComponent::print_shown() const
+{
+    const auto& bar = model_.clip_bar();
+    return track() == model_.state().selected && ui::midi_fx_print_shown(chain(), bar.clip != engine::no_clip);
+}
+
+void MidiFxRowComponent::print_fx()
+{
+    const auto say = [this](const juce::String& text, bool failure) {
+        if (post_message) {
+            post_message(text, failure ? ui::MessageKind::failure : ui::MessageKind::info);
+        }
+    };
+    const auto original = model_.clip(model_.clip_bar().clip);
+    const auto before = chain();
+    const auto r = model_.print_midi_fx();
+    if (!r) {
+        using S = engine::PrintFxStatus;
+        say(r.status == S::recording ? "PRINT: THE CLIP IS RECORDING"
+            : r.status == S::nothing ? "PRINT: NO ARP, CHORD OR OFFSET ON"
+            : r.status == S::busy    ? "PRINT: BUSY, TRY AGAIN"
+                                     : "PRINT: NO CLIP",
+            true);
+        after_change();
+        return;
+    }
+    // The original goes into the clip library, so it's never lost (KEEP).
+    if (library_ != nullptr && original != nullptr) {
+        library_->keep(original->contents(),
+                       [safe = juce::Component::SafePointer<MidiFxRowComponent>(this)](const platform::ClipKeep& k) {
+                           if (k.ok) {
+                               return;
+                           }
+                           juce::MessageManager::callAsync([safe, k] {
+                               if (safe != nullptr && safe->post_message) {
+                                   safe->post_message(str(k.describe()), ui::MessageKind::failure);
+                               }
+                           });
+                       });
+    }
+    juce::String off;
+    for (std::size_t s = 0; s < ui::midi_fx_slots; ++s) {
+        if ((r.slots >> s & 1u) != 0) {
+            off << (off.isEmpty() ? "" : " ") << str(ui::midi_fx_name(before.slots[s].type));
+        }
+    }
+    const auto printed = model_.clip(r.printed);
+    const auto bars = printed != nullptr ? engine::bars_holding(printed->beats(), model_.state().transport.set_beats_per_bar) : 1u;
+    say((printed != nullptr ? str(printed->name()) : juce::String("PRINT")) + utf8(" \xc2\xb7 ") + juce::String(bars) +
+            (bars == 1 ? " BAR" : " BARS") + utf8(" \xc2\xb7 ") + off + " OFF" +
+            (r.waits ? utf8(" \xc2\xb7 FROM THE LOOP START") : juce::String()) +
+            (library_ != nullptr ? utf8(" \xc2\xb7 ORIGINAL KEPT") : juce::String()),
+        false);
+    after_change();
 }
 
 bool MidiFxRowComponent::undo_available() const

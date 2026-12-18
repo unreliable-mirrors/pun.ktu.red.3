@@ -264,7 +264,25 @@ ClipEditResult Engine::undo_clip(ClipId clip)
         const std::shared_ptr<const Clip> original = clip_store_.get(next->copied_from);
         if (original != nullptr) {
             std::optional<ClipHistoryStep> step = clip_history_.take_undo(clip);
-            if (step->scene != no_scene) {
+            if (step->print) {
+                // PRINT FX (issue #446): the original back on the track (at
+                // once, or the print waiting lets go) and in its scene slot,
+                // and the printed effects ON.
+                if (holds(current_track_clip(step->track), clip) && !repoint(step->track, clip, original->id())) {
+                    clip_history_.untake_undo(clip, std::move(*step));
+                    return result(ClipEditStatus::busy, now);
+                }
+                if (step->scene != no_scene) {
+                    (void)repoint_slot(step->scene, step->track, clip, original->id());
+                }
+                for (std::size_t s = 0; s < midi_fx_slot_count; ++s) {
+                    if ((step->printed >> s & 1u) != 0) {
+                        (void)set_track_midi_fx_on(step->track, s, true);
+                    }
+                }
+                dropping_.push_back(clip);
+                (void)drop_unused_copies();
+            } else if (step->scene != no_scene) {
                 // Copied for a scene slot (issue #58): the slot points back, and
                 // the track playing the copy from that scene with it (issue #59).
                 if (plays_from_scene(step->track, step->scene, clip) &&

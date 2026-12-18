@@ -359,7 +359,9 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     // so none is lost with the schedule below.
     for (std::size_t i = schedule_count_; i-- > 0;) {
         if (schedule_[i].command.type == CommandType::repoint_clip) {
-            repoint_command(schedule_[i].command.payload.repoint_clip);
+            repoint_command(schedule_[i].command.payload.repoint_clip, sample_time_);
+        } else if (schedule_[i].command.type == CommandType::print_clip) {
+            print_command(schedule_[i].command.payload.print_clip, sample_time_); // issue #446: likewise
         } else if (schedule_[i].command.type == CommandType::analysis_tap) {
             analysis_tap_command(schedule_[i].command.payload.analysis_tap); // issue #223: likewise
         } else if (schedule_[i].command.type == CommandType::set_tempo) {
@@ -368,6 +370,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     }
     for (std::size_t t = 0; t < players_.size(); ++t) {
         try_repoint(t, true);
+        land_print(t, true, sample_time_); // issue #446: a print waiting lands now
     }
     if (scene_playing_ != no_scene && !scene_pending_.active) { // the playing scene waits too (issue #59)
         scene_pending_.active = true;
@@ -2954,7 +2957,10 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         }
         break;
     case CommandType::repoint_clip:
-        repoint_command(command.payload.repoint_clip);
+        repoint_command(command.payload.repoint_clip, now);
+        break;
+    case CommandType::print_clip:
+        print_command(command.payload.print_clip, now); // issue #446
         break;
     case CommandType::launch_scene:
         launch_scene_command(command.payload.launch_scene, now);
@@ -3422,7 +3428,7 @@ TrackClip Engine::track_clip(std::size_t track) const noexcept
     }
 }
 
-void Engine::repoint_command(const RepointClipCommand& r) noexcept
+void Engine::repoint_command(const RepointClipCommand& r, std::int64_t now) noexcept
 {
     const std::size_t track = r.track;
     if (track >= players_.size()) {
@@ -3431,6 +3437,12 @@ void Engine::repoint_command(const RepointClipCommand& r) noexcept
     ClipPlayer& p = players_[track];
     const ClipId from = r.from;
     const ClipId to = r.to;
+    if (p.print_waiting) {
+        // Issue #446: a print waiting goes first (the repoints are counted in
+        // order): an undo of it (from the print) lets it go unlanded; any
+        // other repoint lands it now.
+        land_print(track, from != p.print_to, now);
+    }
     if (p.repoint_count > 0) {
         if (from == p.repoint_to) { // a chain (an undo right after the copy): one repoint, from the first to the last
             p.repoint_to = to;
@@ -3684,6 +3696,12 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
     // An armed transport starts on this frame if it is a bar line (in advance_clock).
     const bool rolling = s.playing || (s.armed && at_beat && g.next_beat_in_bar() == 0);
     if (!rolling) {
+        for (std::size_t t = 0; t < players_.size(); ++t) { // issue #446: stopped, a print lands at once
+            const ClipPlayer& p = players_[t];
+            if (p.print_waiting && clips_now_ != nullptr && clips_now_->find(p.print_to) != nullptr) {
+                land_print(t, true, now);
+            }
+        }
         if (chain_.active && chain_.step != no_chain_step) {
             stop_chain(now); // a clock whose transport stopped on its own (issue #145)
         }
@@ -3835,6 +3853,25 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                 }
             } else {
                 waiting = true;
+            }
+        }
+        // PRINT FX (issue #446): the print takes the clip's place at its next
+        // loop start while it plays (its tick 0 there), at once otherwise;
+        // once the print is in the snapshot.
+        if (p.print_waiting && clips_now_ != nullptr && clips_now_->find(p.print_to) != nullptr) {
+            const Clip* was = p.started && p.clip == p.print_from ? clips_now_->find(p.clip) : nullptr;
+            if (was == nullptr) {
+                land_print(t, true, now);
+            } else {
+                const auto was_len = static_cast<std::int64_t>(was->length_ticks());
+                const std::int64_t loop = p.next_tick + clip_mod(p.origin - p.next_tick, was_len);
+                if (loop <= tick_now) {
+                    p.origin_beat += static_cast<double>(loop - p.origin) / static_cast<double>(tpb);
+                    p.origin = loop;
+                    land_print(t, true, now);
+                } else {
+                    next_event = std::min(next_event, loop);
+                }
             }
         }
         if (p.clip == no_clip) {
