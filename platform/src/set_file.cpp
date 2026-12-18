@@ -848,12 +848,22 @@ juce::var track_to_json(const engine::SetTrack& t, const std::vector<NamedSample
     o->setProperty("may_play_uncached", t.may_play_uncached);
     o->setProperty("direction", enum_name(t.direction, directions)); // A's: what a build before issue #442 plays both in
     o->setProperty("b_direction", enum_name(t.b_direction, directions)); // issue #442
-    auto* tape = object();
-    tape->setProperty("on", t.tape.on);
-    tape->setProperty("length_seconds", t.tape.length_seconds);
-    tape->setProperty("rewind_seconds", t.tape.rewind_seconds);
-    tape->setProperty("mode", enum_name(t.tape.mode, tape_modes));
-    o->setProperty("tape", juce::var(tape));
+    // Issue #443: "tape" is A's (a build from before reads it as the
+    // track's), "tape_b" B's, written only when it differs from A's (a
+    // reader gives B A's without it): a set whose sounds share a tape is
+    // written as before.
+    for (const bool b : {false, true}) {
+        if (b && t.tape_b == t.tape) {
+            continue;
+        }
+        const engine::TapeLength& from = b ? t.tape_b : t.tape;
+        auto* tape = object();
+        tape->setProperty("on", from.on);
+        tape->setProperty("length_seconds", from.length_seconds);
+        tape->setProperty("rewind_seconds", from.rewind_seconds);
+        tape->setProperty("mode", enum_name(from.mode, tape_modes));
+        o->setProperty(b ? "tape_b" : "tape", juce::var(tape));
+    }
     o->setProperty("b_offset_semitones", t.b_offset_semitones);
     o->setProperty("balance", static_cast<double>(t.balance));
     return keep;
@@ -943,11 +953,21 @@ void track_from_json(const juce::var& o, std::size_t index, engine::SetTrack& t,
     // Issue #442 (ADR 0466): a set from before per-sound directions plays B
     // in the track's direction, as A.
     t.b_direction = enum_or(o, "b_direction", directions, t.direction);
-    if (const juce::var& tape = o["tape"]; tape.isObject()) {
-        t.tape.on = bool_or(tape, "on", t.tape.on);
-        t.tape.length_seconds = number_or(tape, "length_seconds", t.tape.length_seconds);
-        t.tape.rewind_seconds = number_or(tape, "rewind_seconds", t.tape.rewind_seconds);
-        t.tape.mode = enum_or(tape, "mode", tape_modes, t.tape.mode);
+    // Issue #443: "tape" is A's; a set without "tape_b" (from before the
+    // tape per sound) gives B the same tape, so it sounds as it did.
+    for (const bool b : {false, true}) {
+        engine::TapeLength& into = b ? t.tape_b : t.tape;
+        const juce::var& tape = o[b ? "tape_b" : "tape"];
+        if (b && !tape.isObject()) {
+            t.tape_b = t.tape;
+            continue;
+        }
+        if (tape.isObject()) {
+            into.on = bool_or(tape, "on", into.on);
+            into.length_seconds = number_or(tape, "length_seconds", into.length_seconds);
+            into.rewind_seconds = number_or(tape, "rewind_seconds", into.rewind_seconds);
+            into.mode = enum_or(tape, "mode", tape_modes, into.mode);
+        }
     }
     t.b_offset_semitones = static_cast<int>(
         std::clamp<std::int64_t>(int_or(o, "b_offset_semitones", t.b_offset_semitones), -1000, 1000));

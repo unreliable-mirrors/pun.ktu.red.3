@@ -278,7 +278,8 @@ TEST_CASE("A/B: A and B with different S/E and lengths both play, end and releas
     }
 }
 
-TEST_CASE("A/B: loop points are per sound; direction and tape apply to both", "[ab][engine]")
+TEST_CASE("A/B: loop points are per sound; the same direction and the same tape on both act as one",
+          "[ab][engine]")
 {
     Engine engine(pun::test::manual_pitch_cache());
     engine.prepare(rate, 128);
@@ -292,6 +293,7 @@ TEST_CASE("A/B: loop points are per sound; direction and tape apply to both", "[
     s->zone.tape.on = true;
     s->zone.tape.length_seconds = 0.4;
     s->zone.tape.rewind_seconds = 0.0;
+    s->zone.tape_b = s->zone.tape; // issue #443: a set from before gives B the track's tape
     engine.publish(std::move(s));
     OfflineRenderOptions o;
     o.script.push_back({0, Command::make_note_on(69, 1.0f)});
@@ -315,6 +317,7 @@ TEST_CASE("A/B: loop points are per sound; direction and tape apply to both", "[
     rev->zone.b.loop = pun::engine::ZoneLoop{true, 4800, 9600};
     rev->zone.tape.on = true;
     rev->zone.tape.length_seconds = 0.4;
+    rev->zone.tape_b = rev->zone.tape;
     rev->zone.direction = PlayDirection::reverse;
     rev->zone.b_direction = PlayDirection::reverse;
     engine.publish(std::move(rev));
@@ -599,6 +602,7 @@ TEST_CASE("A/B: note on/off, steals, balance, offset, loop, reverse and tape don
         moved->zone.tape.on = true;
         moved->zone.tape.length_seconds = 0.2;
         moved->zone.tape.rewind_seconds = 0.5;
+        moved->zone.tape_b = moved->zone.tape; // issue #443
         engine.publish(std::move(moved));
         (void)pun::test::render_offline(engine, 12000, options());
         auto rev = ab_snapshot(0.5f, -24, 1.0, 0.5);

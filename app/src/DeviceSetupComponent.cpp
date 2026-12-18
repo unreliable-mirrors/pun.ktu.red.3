@@ -2548,10 +2548,10 @@ void DeviceSetupComponent::apply_tape()
     tape.mode = tape_mode_.getButtonText() == "RESUME" ? engine::TapeMode::resume : engine::TapeMode::restart;
     tape_length_.setText(juce::String(tape.length_seconds, 2), false);
     tape_rewind_.setText(juce::String(tape.rewind_seconds, 2), false);
-    const engine::TapeLength& old = sound_->zone.tape;
-    const bool changed = tape.on != old.on || tape.length_seconds != old.length_seconds ||
-                         tape.rewind_seconds != old.rewind_seconds || tape.mode != old.mode;
+    // Issue #443: this window sets both sounds' tapes alike.
+    const bool changed = !(tape == sound_->zone.tape) || !(tape == sound_->zone.tape_b);
     sound_->zone.tape = tape;
+    sound_->zone.tape_b = tape;
     update_tape_text();
     if (changed) {
         engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));

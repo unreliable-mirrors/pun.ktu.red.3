@@ -83,8 +83,8 @@ void VoicePool::reset_zone(Zone& z) noexcept
     z.envelope_times = AmpEnvelope::times(z.envelope_settings, sample_rate_);
     z.filter_settings = FilterSettings{};
     z.filter_targets = VoiceFilter::targets(z.filter_settings, sample_rate_);
-    for (KeyTape& k : z.keys) {
-        k = KeyTape{};
+    for (LayerTape& t : z.tapes) {
+        t.clear();
     }
     if (KeyPath* paths = z.paths.load(std::memory_order_acquire); paths != nullptr) {
         for (std::size_t i = 0; i < 128 * 2; ++i) {
@@ -93,8 +93,6 @@ void VoicePool::reset_zone(Zone& z) noexcept
             paths[i].sound = nullptr;
         }
     }
-    z.tape_length = 0.0;
-    z.rewind_per_frame = 0.0;
     z.osc_semitones[0] = z.osc_semitones[1] = 0.0;
     z.base_osc[0] = z.base_osc[1] = 0.0;
     z.correct_ms[0] = z.correct_ms[1] = 0.0; // issue #351
@@ -489,61 +487,58 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     if (!sounds(a.source) && !sounds(b.source)) {
         return a.source;
     }
-    // Slices and SPEECH ignore the tape (issues #183, #350): only the other layers need it.
-    const bool a_keys = sounds(a.source) && !a.off_tape();
-    const bool b_keys = sounds(b.source) && !b.off_tape();
-
-    // Tape length (issue #23): the key goes down with the tape it has left.
-    std::int64_t tape = -1;
+    // Tape length (issue #23), a tape per sound (issue #443): the key goes
+    // down on each sound's tape with what it has left there. Slices and
+    // SPEECH ignore the tape (issues #183, #350): a layer out of its tape
+    // doesn't sound, the others do; out of tape everywhere, nothing does.
     Zone& z = zones_[zi];
-    KeyTape& key = z.keys[note];
-    // Tape mode RESUME (issue #26): the key's tape used is where its path is.
-    // A zone without paths (reserve_zone) plays RESUME as RESTART.
-    const bool resume = zone.tape.on && zone.tape.mode == TapeMode::resume && key_path(zi, note, 0) != nullptr;
-    double tape_time = 0.0;
-    if (zone.tape.on) {
-        const double length = std::clamp(zone.tape.length_seconds, 0.0, TapeLength::max_length_seconds);
-        const double rewind = std::clamp(zone.tape.rewind_seconds, 0.0, TapeLength::max_rewind_seconds);
-        z.tape_length = std::round(length * sample_rate_);
-        z.rewind_per_frame = rewind > 0.0 ? length / rewind : 0.0;
-        const double used = tape_used(z, key, now);
+    const KeySource a_source = a.source;
+    std::int64_t tape[2] = {-1, -1};
+    double tape_time[2] = {0.0, 0.0};
+    bool resume[2] = {false, false};
+    Pick* const layer_picks[2] = {&a, &b};
+    for (std::size_t l = 0; l < 2; ++l) {
+        const TapeLength& settings = tape_of(zone, l == 0 ? SoundSlot::a : SoundSlot::b);
+        LayerTape& lt = z.tapes[l];
+        KeyTape& key = lt.keys[note];
+        if (!settings.on) {
+            lt.length = 0.0;
+            key = KeyTape{};
+            continue;
+        }
+        // Tape mode RESUME (issue #26): the key's tape used is where its path
+        // is. A zone without paths (reserve_zone) plays RESUME as RESTART.
+        resume[l] = settings.mode == TapeMode::resume && key_path(zi, note, l) != nullptr;
+        const double length = std::clamp(settings.length_seconds, 0.0, TapeLength::max_length_seconds);
+        const double rewind = std::clamp(settings.rewind_seconds, 0.0, TapeLength::max_rewind_seconds);
+        lt.length = std::round(length * sample_rate_);
+        lt.rewind_per_frame = rewind > 0.0 ? length / rewind : 0.0;
+        const double used = tape_used(lt, key, now);
         key.used = used;
         key.since = now;
         key.down = true;
-        tape = static_cast<std::int64_t>(std::floor(z.tape_length - used));
-        tape_time = used;
-        if (tape <= 0 && (a_keys || b_keys)) {
-            if (!a.off_tape() && !b.off_tape()) {
-                return a.source; // no tape left: not sounded
-            }
-            // Issue #183: the slices play; the layers on the tape don't.
-            if (a_keys) {
-                a = Pick{};
-            }
-            if (b_keys) {
-                b = Pick{};
-            }
+        tape[l] = static_cast<std::int64_t>(std::floor(lt.length - used));
+        tape_time[l] = used;
+        if (Pick& p = *layer_picks[l]; tape[l] <= 0 && sounds(p.source) && !p.off_tape()) {
+            p = Pick{}; // no tape left in this sound: the layer is not sounded
         }
-    } else {
-        z.tape_length = 0.0;
-        key = KeyTape{};
+    }
+    if (!sounds(a.source) && !sounds(b.source)) {
+        return a_source; // no tape left: not sounded
     }
     pair_up(a, b); // issue #352
-    if (resume) {
-        // The key's path is now this note's: a voice still held on it stops
-        // recording (it plays on).
-        for (std::size_t i = 0; i < slots_; ++i) {
-            for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
+    for (std::size_t l = 0; l < 2; ++l) {
+        if (resume[l]) {
+            // The key's path is now this note's: a voice still held on it
+            // stops recording (it plays on).
+            Voice* layers = l == 0 ? slots_array_.get() : b_array_.get();
+            for (std::size_t i = 0; i < slots_; ++i) {
                 if (layers[i].note == note && layers[i].zone == zi) {
                     layers[i].path = nullptr;
                 }
             }
-        }
-    } else {
-        for (std::size_t l = 0; l < 2; ++l) { // RESTART or no tape: no path
-            if (KeyPath* path = key_path(zi, note, l); path != nullptr) {
-                path->count = 0;
-            }
+        } else if (KeyPath* path = key_path(zi, note, l); path != nullptr) { // RESTART or no tape: no path
+            path->count = 0;
         }
     }
 
@@ -567,39 +562,40 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     set_speech(zi, zone); // issue #351
     set_fm(zi, zone);
     set_pitch_env(zi, zone); // issue #333
-    // RESUME: where each layer's path is at the key's tape time. The path
+    // RESUME: where each layer's path is at its key's tape time. The path
     // goes on from there whether the layer sounds or not.
     KeyPath* paths[2] = {nullptr, nullptr};
     PathSegment at[2];
     bool resumed[2] = {false, false};
-    if (resume) {
-        for (std::size_t l = 0; l < 2; ++l) {
-            KeyPath& path = *key_path(zi, note, l);
-            if (z.loop_sounds[l] == nullptr || (l == 0 ? a.off_tape() : b.off_tape())) { // a slice has no path (issue #183)
-                path.count = 0;
-                continue;
-            }
-            if (tape_time > 0.0 && path.count > 0 && path.sound == z.loop_sounds[l]) {
-                at[l] = path_at(path, tape_time);
-                truncate(path, tape_time);
-                push_segment(path, at[l]);
-                resumed[l] = true;
-            } else { // from the start: a fresh path
-                path.head = 0;
-                path.count = 0;
-                path.sound = z.loop_sounds[l];
-            }
-            paths[l] = &path;
+    for (std::size_t l = 0; l < 2; ++l) {
+        if (!resume[l]) {
+            continue;
         }
+        KeyPath& path = *key_path(zi, note, l);
+        if (z.loop_sounds[l] == nullptr || (l == 0 ? a.off_tape() : b.off_tape())) { // a slice has no path (issue #183)
+            path.count = 0;
+            continue;
+        }
+        if (tape_time[l] > 0.0 && path.count > 0 && path.sound == z.loop_sounds[l]) {
+            at[l] = path_at(path, tape_time[l]);
+            truncate(path, tape_time[l]);
+            push_segment(path, at[l]);
+            resumed[l] = true;
+        } else { // from the start: a fresh path
+            path.head = 0;
+            path.count = 0;
+            path.sound = z.loop_sounds[l];
+        }
+        paths[l] = &path;
     }
     const std::uint64_t serial = next_serial_++;
     if (sounds(a.source)) { // a slice: no tape (issue #183)
-        start_layer(slots_array_[slot], a, zone, zi, 0, note, velocity, now, a.off_tape() ? -1 : tape, paths[0],
-                    resumed[0] ? &at[0] : nullptr, tape_time);
+        start_layer(slots_array_[slot], a, zone, zi, 0, note, velocity, now, a.off_tape() ? -1 : tape[0], paths[0],
+                    resumed[0] ? &at[0] : nullptr, tape_time[0]);
     }
     if (sounds(b.source)) {
-        start_layer(b_array_[slot], b, zone, zi, 1, note, velocity, now, b.off_tape() ? -1 : tape, paths[1],
-                    resumed[1] ? &at[1] : nullptr, tape_time);
+        start_layer(b_array_[slot], b, zone, zi, 1, note, velocity, now, b.off_tape() ? -1 : tape[1], paths[1],
+                    resumed[1] ? &at[1] : nullptr, tape_time[1]);
     }
     slots_array_[slot].serial = serial;
     b_array_[slot].serial = serial;
@@ -942,11 +938,12 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
     if (count == 0) {
         return aggregate[0];
     }
-    // The tape is off in a zone with a keymap sound: no tape, no RESUME path.
+    // The tape is off in a zone with a keymap sound: no tape (either
+    // sound's), no RESUME path.
     Zone& z = zones_[zi];
-    z.tape_length = 0.0;
-    z.keys[note] = KeyTape{};
     for (std::size_t l = 0; l < 2; ++l) {
+        z.tapes[l].length = 0.0;
+        z.tapes[l].keys[note] = KeyTape{};
         if (KeyPath* path = key_path(zi, note, l); path != nullptr) {
             path->count = 0;
         }
@@ -1246,8 +1243,8 @@ void VoicePool::record(Voice& v, std::int64_t played) noexcept
     // Issue #296: the next one for VARI alone, so a moving VARI takes at
     // most half of the path's segments over the whole tape.
     v.path_vari = v.vari;
-    v.path_next = played + std::max<std::int64_t>(vari_step, static_cast<std::int64_t>(zones_[v.zone].tape_length /
-                                                                                     (KeyPath::capacity / 2)));
+    const double whole = zones_[v.zone].tapes[v.layer & 1u].length;
+    v.path_next = played + std::max<std::int64_t>(vari_step, static_cast<std::int64_t>(whole / (KeyPath::capacity / 2)));
     push_segment(*v.path, s);
 }
 
@@ -1334,35 +1331,38 @@ VoicePool::PathSegment VoicePool::path_at(const KeyPath& path, double t) const n
 
 double VoicePool::key_position(std::size_t zi, std::uint8_t note, std::int64_t now, SoundSlot layer) const noexcept
 {
-    if (note > 127 || zi >= zone_count_ || zones_[zi].tape_length <= 0.0) {
+    const auto l = static_cast<std::size_t>(layer) & 1u;
+    if (note > 127 || zi >= zone_count_ || zones_[zi].tapes[l].length <= 0.0) {
         return std::nan("");
     }
-    const KeyPath* path = key_path(zi, note, static_cast<std::size_t>(layer));
+    const KeyPath* path = key_path(zi, note, l);
     if (path == nullptr || path->count == 0) {
         return std::nan("");
     }
-    return path_at(*path, tape_used(zones_[zi], zones_[zi].keys[note], now)).position;
+    const LayerTape& t = zones_[zi].tapes[l];
+    return path_at(*path, tape_used(t, t.keys[note], now)).position;
 }
 
-double VoicePool::tape_used(const Zone& z, const KeyTape& k, std::int64_t now) const noexcept
+double VoicePool::tape_used(const LayerTape& t, const KeyTape& k, std::int64_t now) noexcept
 {
     const double elapsed = static_cast<double>(std::max<std::int64_t>(0, now - k.since));
     if (k.down) {
-        return std::min(z.tape_length, k.used + elapsed);
+        return std::min(t.length, k.used + elapsed);
     }
-    if (z.rewind_per_frame <= 0.0) {
+    if (t.rewind_per_frame <= 0.0) {
         return 0.0; // rewinds at once
     }
-    return std::clamp(k.used - elapsed * z.rewind_per_frame, 0.0, z.tape_length);
+    return std::clamp(k.used - elapsed * t.rewind_per_frame, 0.0, t.length);
 }
 
-std::int64_t VoicePool::key_tape_left(std::size_t zi, std::uint8_t note, std::int64_t now) const noexcept
+std::int64_t VoicePool::key_tape_left(std::size_t zi, std::uint8_t note, std::int64_t now, SoundSlot layer) const noexcept
 {
-    if (note > 127 || zi >= zone_count_ || zones_[zi].tape_length <= 0.0) {
+    const auto l = static_cast<std::size_t>(layer) & 1u;
+    if (note > 127 || zi >= zone_count_ || zones_[zi].tapes[l].length <= 0.0) {
         return -1;
     }
-    const Zone& z = zones_[zi];
-    return static_cast<std::int64_t>(std::floor(z.tape_length - tape_used(z, z.keys[note], now)));
+    const LayerTape& t = zones_[zi].tapes[l];
+    return static_cast<std::int64_t>(std::floor(t.length - tape_used(t, t.keys[note], now)));
 }
 
 void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) noexcept
@@ -1372,11 +1372,13 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
     }
     Zone& z = zones_[zi];
     z.last_key = now; // issue #417: BREATH's rest from here
-    KeyTape& key = z.keys[note];
-    if (key.down) { // the tape starts rewinding
-        key.used = tape_used(z, key, now);
-        key.since = now;
-        key.down = false;
+    for (LayerTape& t : z.tapes) {
+        KeyTape& key = t.keys[note];
+        if (key.down) { // the tape starts rewinding
+            key.used = tape_used(t, key, now);
+            key.since = now;
+            key.down = false;
+        }
     }
     for (std::size_t i = 0; i < voices_; ++i) {
         if (slot_idle(i)) {
@@ -1953,11 +1955,13 @@ void VoicePool::release_zones(std::size_t only, std::int64_t now, std::uint32_t 
         }
         Zone& z = zones_[zi];
         z.breath.cancel_pending(now); // issue #417: one still to come doesn't
-        for (KeyTape& key : z.keys) {
-            if (key.down) { // the tape starts rewinding
-                key.used = tape_used(z, key, now);
-                key.since = now;
-                key.down = false;
+        for (LayerTape& t : z.tapes) {
+            for (KeyTape& key : t.keys) {
+                if (key.down) { // the tape starts rewinding
+                    key.used = tape_used(t, key, now);
+                    key.since = now;
+                    key.down = false;
+                }
             }
         }
     }

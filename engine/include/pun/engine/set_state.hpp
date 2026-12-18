@@ -193,7 +193,10 @@ struct SetTrack {
     bool may_play_uncached = true;
     PlayDirection direction = PlayDirection::forward;   // sound A's
     PlayDirection b_direction = PlayDirection::forward; // sound B's (issue #442)
+    // Issue #443 (ADR 0466 item 9): the tape per sound, A's and B's (a set
+    // from before them gives B A's: the set file's "tape" is A's, "tape_b" B's).
     TapeLength tape;
+    TapeLength tape_b;
     int b_offset_semitones = 0;
     float balance = 0.5f;
 

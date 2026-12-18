@@ -160,6 +160,11 @@
 //     "b_direction": as "direction", sound B's (issue #442, ADR 0466; a set
 //            without it plays B in "direction"),
 //     "tape": { "on", "length_seconds", "rewind_seconds", "mode": "restart" | "resume" },
+//     "tape_b": { as "tape" }
+//            (issue #443, ADR 0466: "tape" is sound A's, "tape_b" B's,
+//            written only when it differs from A's; a build from before
+//            reads "tape" as the track's, so A's; a set without "tape_b"
+//            gives B a copy of "tape": an old set sounds as it did),
 //     "b_offset_semitones": 0, "balance": 0.5 }
 //   <sound> = { "audio": "0001.wav" (absent: no sound), "shaped": true,
 //     "shape": { "start", "end", "mode": "speed" | "bars" | "seconds",

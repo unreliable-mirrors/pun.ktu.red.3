@@ -1564,6 +1564,7 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
         z.tape.on = true;
         z.tape.mode = engine::TapeMode::resume;
         z.tape.rewind_seconds = 2.0;
+        z.tape_b = z.tape; // issue #443: B's the same
     }
     if (demo.filter) {
         z.filter.type = engine::FilterType::low_pass;
@@ -1738,7 +1739,8 @@ void demo_shape_state(ViewState& state, const ShapeDemo& demo, const engine::Sam
         h.b = b;
         if (demo.tape) {
             // Tape left (issue #83): each note has used some of its tape.
-            const double left = zone.tape.length_seconds * (p.count == 1 ? 0.62 : 0.24);
+            const double left = engine::tape_of(zone, b ? engine::SoundSlot::b : engine::SoundSlot::a).length_seconds *
+                                (p.count == 1 ? 0.62 : 0.24);
             h.tape_left_ms = static_cast<std::uint16_t>(left * 1000.0);
         }
     };

@@ -286,16 +286,23 @@ struct SamplerZone {
     // their loop without a glitch (VoicePool).
     ZoneLoop loop;
     // Tape length (issue #23): taken at each note on; a sounding note keeps
-    // the tape it started with.
+    // the tape it started with. Per sound (issue #443, ADR 0466 item 9):
+    // `tape` is sound A's, `tape_b` sound B's (tape_of()); each key has a
+    // tape per sound, so A's can run out (its layer stops) while B plays on.
+    // A sample or an oscillator uses its sound's tape (an oscillator always
+    // RESTART); SPEECH, a slice and a keymap ignore it. They stay with the
+    // track's slot when a new sound is loaded into it, as the zone's other
+    // settings do.
     TapeLength tape;
+    TapeLength tape_b;
 
     // A/B dual sample (issue #17). The fields above (sample, source, shape,
     // shape_readout, root_key, fine_tune_cents, loop) are sound A's; `b` is
     // sound B's. Every key plays A at the key and B at the key + b_offset
     // (ADR 0028), each pitched from its own root (ADR 0029). Each sound has
-    // its own direction (issue #442: direction, b_direction); the tape,
-    // envelope, resampler and may_play_uncached are the zone's and apply to
-    // both.
+    // its own direction (issue #442: direction, b_direction) and tape (issue
+    // #443: tape, tape_b); the envelope, resampler and may_play_uncached are
+    // the zone's and apply to both.
     SamplerSound b;
     static constexpr int max_b_offset = 24;
     int b_offset_semitones = 0; // -24..+24 (clamped); B plays at key + this
@@ -366,6 +373,16 @@ struct SamplerZone {
 [[nodiscard]] inline bool has_keymap(const SamplerZone& zone) noexcept
 {
     return keymap_of(zone, SoundSlot::a) != nullptr || keymap_of(zone, SoundSlot::b) != nullptr;
+}
+
+// The tape of the zone's sound in `slot` (issue #443).
+[[nodiscard]] inline const TapeLength& tape_of(const SamplerZone& zone, SoundSlot slot) noexcept
+{
+    return slot == SoundSlot::b ? zone.tape_b : zone.tape;
+}
+[[nodiscard]] inline TapeLength& tape_of(SamplerZone& zone, SoundSlot slot) noexcept
+{
+    return slot == SoundSlot::b ? zone.tape_b : zone.tape;
 }
 
 // The direction of the zone's sound in `slot` (issue #442).

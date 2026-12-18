@@ -543,13 +543,15 @@ struct TempoFromLoop {
                                                            std::uint32_t beats_per_bar);
 
 // Tape left per sounding note (ADR 0025): the note's name and the share of
-// the tape it has left (0-1), in the round's order.
+// the tape it has left (0-1), in the round's order. Issue #443: the layers
+// of `sound` only, `tape` its tape (engine::tape_of).
 struct TapeLeft {
     std::string note;
     float fraction = 0.0f;
     friend bool operator==(const TapeLeft&, const TapeLeft&) = default;
 };
-[[nodiscard]] std::vector<TapeLeft> tape_left(const std::vector<Playhead>& heads, const engine::TapeLength& tape);
+[[nodiscard]] std::vector<TapeLeft> tape_left(const std::vector<Playhead>& heads, const engine::TapeLength& tape,
+                                              engine::SoundSlot sound = engine::SoundSlot::a);
 
 // SHAPE's header root, of the sound the controls edit: "ROOT A3 +06 CT
 // (DETECTED)" from the engine's key; a sound without a source (the engine's

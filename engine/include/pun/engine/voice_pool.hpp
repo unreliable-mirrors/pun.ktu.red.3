@@ -75,6 +75,12 @@
 // frames, whatever it is doing, with the stolen voice's ~1 ms fade ending
 // exactly there. A key with no tape left does not sound. With the tape off a
 // note has no limit and its key's tape is whole again.
+// Per sound (issue #443, ADR 0466 item 9): each layer has its own tape, the
+// zone's sound's (SamplerZone::tape for A, tape_b for B), so each key has a
+// tape per layer, run, rewound and spent on its own: A's can run out (its
+// layer stops, as above) while B plays on; the note ends when both layers
+// have. A note on sounds unless every layer that would sound is out of tape.
+// Each layer's RESUME path follows its own tape's time and mode.
 //
 // Tape mode RESUME (issue #26, ADR 0050, 0051). The key's tape is also its
 // read position: tape time t (frames of tape used) maps to a position in
@@ -103,9 +109,8 @@
 // releases both), velocity, the envelope settings (one amp envelope per zone,
 // issue #18; each layer runs its own copy of it, started, released and
 // retimed at the same frames, so they differ only where a layer's own fade
-// cuts in: its sound's end, a stolen pair), the tape (both end at
-// the key's tape end), a direction turn (each layer to its own sound's,
-// issue #442), the note-on order and the
+// cuts in: its sound's end, a stolen pair), a direction turn (each layer to
+// its own sound's, issue #442), the note-on order and the
 // slot: stealing takes the whole pair (to one fade slot, both layers
 // fading), a slot is free when both layers are, and active_voices() counts
 // pairs. A layer whose sound ends first (a shorter sound, other S/E) frees
@@ -672,13 +677,16 @@ public:
     // silenced.
     void cut_all() noexcept;
 
-    // Frames of tape `note`'s key has at engine sample time `now` with the
-    // tape settings of the zone's last note on (issue #23); -1: the tape is off.
-    [[nodiscard]] std::int64_t key_tape_left(std::uint8_t note, std::int64_t now) const noexcept
+    // Frames of tape `note`'s key has in `layer` (its sound's tape, issue
+    // #443) at engine sample time `now` with the tape settings of the zone's
+    // last note on (issue #23); -1: the tape is off.
+    [[nodiscard]] std::int64_t key_tape_left(std::uint8_t note, std::int64_t now,
+                                             SoundSlot layer = SoundSlot::a) const noexcept
     {
-        return key_tape_left(0, note, now);
+        return key_tape_left(0, note, now, layer);
     }
-    [[nodiscard]] std::int64_t key_tape_left(std::size_t z, std::uint8_t note, std::int64_t now) const noexcept;
+    [[nodiscard]] std::int64_t key_tape_left(std::size_t z, std::uint8_t note, std::int64_t now,
+                                             SoundSlot layer = SoundSlot::a) const noexcept;
     // RESUME (issue #26): where `note`'s key's path in `layer` is at engine
     // sample time `now` (the frame a strike then would start from, in frames
     // of that layer's sound); NaN: the key has no path.
@@ -1208,6 +1216,21 @@ private:
         std::int64_t since = 0;
         bool down = false;
     };
+    // One sound's tape in a zone (issue #443): its keys' tapes and its
+    // settings as of the zone's last note on.
+    struct LayerTape {
+        KeyTape keys[128] = {};
+        double length = 0.0;           // frames; 0: the tape is off
+        double rewind_per_frame = 0.0; // tape frames rewound per frame with the key up; 0: at once
+        void clear() noexcept
+        {
+            for (KeyTape& k : keys) {
+                k = KeyTape{};
+            }
+            length = 0.0;
+            rewind_per_frame = 0.0;
+        }
+    };
     // A zone's VARI (issue #296), in octaves unless said. Piece p is the
     // engine frames [p, p + 1) x vari_step.
     struct Vari {
@@ -1293,16 +1316,15 @@ private:
         // Issue #417: BREATH, and the last key down or up (no_key: none yet).
         SpeechBreath breath;
         std::int64_t last_key = no_key;
-        KeyTape keys[128] = {};
-        double tape_length = 0.0;      // frames; 0: the tape is off (as of the zone's last note on)
-        double rewind_per_frame = 0.0; // tape frames rewound per frame with the key up; 0: at once
+        // Issue #443: a tape per sound (layer 0: A, 1: B), each with its keys.
+        LayerTape tapes[2];
         std::atomic<KeyPath*> paths{nullptr}; // RESUME (issue #26): 128 keys x 2 layers; owned
         // Keymaps (issue #196): each sound's round-robin counters, by the
         // keymap's dense group index, for the keymap they count for.
         std::uint32_t rr[2][Keymap::max_zones + 1] = {};
         const Keymap* rr_keymap[2] = {nullptr, nullptr};
     };
-    [[nodiscard]] double tape_used(const Zone& z, const KeyTape& k, std::int64_t now) const noexcept;
+    [[nodiscard]] static double tape_used(const LayerTape& t, const KeyTape& k, std::int64_t now) noexcept;
     // Issue #333: at a layer's start at engine time `now` (v.vari the zone's
     // VARI), its pitch envelope on if the zone's AMOUNT is not 0, and v.vari
     // times its ratio.

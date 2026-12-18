@@ -686,14 +686,14 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
             publish_rate();
         }
     }
-    auto tape = ui::tape_left(heads, zone.tape);
-    if (tape != tape_left_) {
-        tape_left_ = std::move(tape);
-        repaint(to_juce(layout_.rects[idx(ShapeCtl::tape_left)]));
-    }
     const bool b = engine::has_sound(zone, engine::SoundSlot::b); // issue #169: an oscillator B too
     if (!b && target_ == engine::SoundSlot::b) {
         target_ = engine::SoundSlot::a; // B went: the controls edit A
+    }
+    auto tape = ui::tape_left(heads, engine::tape_of(zone, target_), target_); // issue #443: the edited sound's
+    if (tape != tape_left_) {
+        tape_left_ = std::move(tape);
+        repaint(to_juce(layout_.rects[idx(ShapeCtl::tape_left)]));
     }
     sync_sound_view();
     states_ = ui::shape_ctl_states(zone, model_.shape().keys, context(), heads);

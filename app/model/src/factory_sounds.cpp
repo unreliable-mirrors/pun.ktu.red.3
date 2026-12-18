@@ -136,7 +136,8 @@ std::optional<FactorySound> factory_sound_of(std::string name, std::string_view 
         s->family = *f;
         s->group = std::move(group);
         s->own = false;
-        s->track.tape.on = false; // ADR 0208: tape off
+        s->track.tape.on = false; // ADR 0208: tape off (A and B, issue #443)
+        s->track.tape_b.on = false;
     }
     return s;
 }
@@ -250,6 +251,7 @@ SoundPlan plan_factory_sound(const FactorySound& sound, std::size_t track, const
     p.sound.track = sound.track;
     if (!sound.own) {
         p.sound.track.tape.on = false; // ADR 0208; a sound of your own keeps its tape (issue #194)
+        p.sound.track.tape_b.on = false; // issue #443: B's too
     }
     p.sound.channel.fx = sound.fx;
     p.sound.channel.midi_fx = sound.midi_fx;

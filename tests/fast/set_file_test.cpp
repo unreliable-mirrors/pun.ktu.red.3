@@ -428,6 +428,72 @@ TEST_CASE("a track's FM round-trips through set.json; a set without it opens wit
     CHECK(mb.state->modulators.assignments == m.modulators.assignments);
 }
 
+TEST_CASE("the tape per sound round-trips through set.json as tape (A) and tape_b; an old set's tape goes to both",
+          "[sets][file][tape]")
+{
+    // Issue #443 (ADR 0466 item 9).
+    pun::engine::SetState s;
+    s.tracks.resize(2);
+    pun::engine::SetTrack& t = s.tracks[1];
+    t.tape.on = true;
+    t.tape.length_seconds = 2.5;
+    t.tape.rewind_seconds = 0.25;
+    t.tape.mode = pun::engine::TapeMode::resume;
+    t.tape_b.on = true;
+    t.tape_b.length_seconds = 0.75;
+    t.tape_b.rewind_seconds = 3.0;
+    const std::string json = SetFile::to_json(s);
+    const auto back = SetFile::from_json(json);
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->tracks.size() == 2);
+    CHECK(back.state->tracks[1].tape == t.tape);
+    CHECK(back.state->tracks[1].tape_b == t.tape_b);
+    CHECK(back.state->tracks[0].tape == pun::engine::TapeLength{});
+    CHECK(back.state->tracks[0].tape_b == pun::engine::TapeLength{});
+    // "tape" is A's, so a build from before reads A's as the track's.
+    const juce::var root = juce::JSON::parse(juce::String::fromUTF8(json.c_str()));
+    CHECK(static_cast<double>(root["tracks"][1]["tape"]["length_seconds"]) == 2.5);
+    CHECK(root["tracks"][1]["tape"]["mode"].toString() == "resume");
+    CHECK(static_cast<double>(root["tracks"][1]["tape_b"]["length_seconds"]) == 0.75);
+    CHECK(root["tracks"][1]["tape_b"]["mode"].toString() == "restart");
+    // The same tape on both: no "tape_b", the set written as before.
+    CHECK(root["tracks"][0]["tape"].isObject());
+    CHECK(root["tracks"][0]["tape_b"].isVoid());
+    // From before the tape per sound: no "tape_b", B gets the track's tape.
+    const auto old = SetFile::from_json(
+        R"({ "format": 1, "tracks": [ { "tape": { "on": true, "length_seconds": 1.5, "rewind_seconds": 0.5,
+             "mode": "resume" } }, { } ] })");
+    REQUIRE(old.state.has_value());
+    REQUIRE(old.state->tracks.size() == 2);
+    const pun::engine::SetTrack& o = old.state->tracks[0];
+    CHECK(o.tape.on);
+    CHECK(o.tape.length_seconds == 1.5);
+    CHECK(o.tape.mode == pun::engine::TapeMode::resume);
+    CHECK(o.tape_b == o.tape);
+    CHECK(old.state->tracks[1].tape_b == pun::engine::TapeLength{});
+    // Out of range on B: clamped as A's.
+    const auto wild = SetFile::from_json(
+        R"({ "format": 1, "tracks": [ { "tape_b": { "on": true, "length_seconds": 1000, "rewind_seconds": -2 } } ] })");
+    REQUIRE(wild.state.has_value());
+    CHECK(wild.state->tracks[0].tape_b.length_seconds == pun::engine::TapeLength::max_length_seconds);
+    CHECK(wild.state->tracks[0].tape_b.rewind_seconds == 0.0);
+    CHECK_FALSE(wild.state->tracks[0].tape.on);
+}
+
+TEST_CASE("an old set's tape on an A/B track renders as the same tape on both sounds", "[sets][file][tape]")
+{
+    // Issue #443: the zone an old set opens to has B's tape equal to A's,
+    // so it plays as the one tape per key did (tape_per_sound_test).
+    const auto old = SetFile::from_json(
+        R"({ "format": 1, "tracks": [ { "tape": { "on": true, "length_seconds": 0.3, "rewind_seconds": 0.6,
+             "mode": "resume" }, "b_offset_semitones": 7 } ] })");
+    REQUIRE(old.state.has_value());
+    const pun::engine::SamplerZone z = pun::engine::zone_of(old.state->tracks[0]);
+    CHECK(z.tape.on);
+    CHECK(z.tape_b == z.tape);
+    CHECK(pun::engine::set_track_of(z).tape_b == z.tape);
+}
+
 TEST_CASE("a track's pitch envelope round-trips through set.json; a set without it opens with AMOUNT 0",
           "[sets][file][pitch-env]")
 {
@@ -640,6 +706,9 @@ SetTrack rich_track(std::shared_ptr<const Sample> a, std::shared_ptr<const Sampl
     t.tape.length_seconds = 3.25;
     t.tape.rewind_seconds = 0.75;
     t.tape.mode = pun::engine::TapeMode::resume;
+    t.tape_b.on = true; // issue #443: B's own
+    t.tape_b.length_seconds = 0.625;
+    t.tape_b.rewind_seconds = 1.875;
     t.b_offset_semitones = 12;
     t.balance = 0.8765432f;
     return t;
@@ -752,6 +821,7 @@ TEST_CASE("every field of a set's tracks round-trips through a .punset file, the
         CHECK(x.amp == y.amp);
         CHECK(x.filter == y.filter);
         CHECK(x.tape == y.tape);
+        CHECK(x.tape_b == y.tape_b);
         CHECK(x.resampler == y.resampler);
         CHECK(x.direction == y.direction);
         CHECK(x.b_direction == y.b_direction); // issue #442

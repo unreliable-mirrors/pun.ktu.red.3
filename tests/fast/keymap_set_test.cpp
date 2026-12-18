@@ -109,6 +109,7 @@ SetState old_style_set()
     s.tracks[2].a.audio = shared;
     s.tracks[2].tape.on = true;
     s.tracks[2].tape.length_seconds = 2.5;
+    s.tracks[2].tape_b = s.tracks[2].tape; // issue #443: one tape on both sounds, as a set from before opens
     s.channels.resize(1);
     s.channels[0].level_db = -3.0f;
     s.channels[0].pan = 0.5f;

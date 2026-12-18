@@ -504,12 +504,15 @@ void clamp_set_track(SetTrack& t) noexcept
             *d = PlayDirection::forward;
         }
     }
-    TapeLength& tape = t.tape;
     const TapeLength dt;
-    tape.length_seconds = finite_clamp(tape.length_seconds, 0.0, TapeLength::max_length_seconds, dt.length_seconds);
-    tape.rewind_seconds = finite_clamp(tape.rewind_seconds, 0.0, TapeLength::max_rewind_seconds, dt.rewind_seconds);
-    if (tape.mode != TapeMode::restart && tape.mode != TapeMode::resume) {
-        tape.mode = dt.mode;
+    for (TapeLength* tape : {&t.tape, &t.tape_b}) { // issue #443: A's and B's
+        tape->length_seconds =
+            finite_clamp(tape->length_seconds, 0.0, TapeLength::max_length_seconds, dt.length_seconds);
+        tape->rewind_seconds =
+            finite_clamp(tape->rewind_seconds, 0.0, TapeLength::max_rewind_seconds, dt.rewind_seconds);
+        if (tape->mode != TapeMode::restart && tape->mode != TapeMode::resume) {
+            tape->mode = dt.mode;
+        }
     }
     t.b_offset_semitones = std::clamp(t.b_offset_semitones, -SamplerZone::max_b_offset, SamplerZone::max_b_offset);
     t.balance = finite_clamp(t.balance, 0.0f, 1.0f, 0.5f);
@@ -634,6 +637,7 @@ SamplerZone zone_of(const SetTrack& t)
     z.direction = t.direction;
     z.b_direction = t.b_direction; // issue #442
     z.tape = t.tape;
+    z.tape_b = t.tape_b; // issue #443
     z.b_offset_semitones = t.b_offset_semitones;
     z.balance = t.balance;
     return z;
@@ -674,6 +678,7 @@ SetTrack set_track_of(const SamplerZone& z)
     t.direction = z.direction;
     t.b_direction = z.b_direction; // issue #442
     t.tape = z.tape;
+    t.tape_b = z.tape_b; // issue #443
     t.b_offset_semitones = z.b_offset_semitones;
     t.balance = z.balance;
     return t;

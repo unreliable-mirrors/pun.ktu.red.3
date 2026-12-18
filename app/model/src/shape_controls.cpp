@@ -1223,14 +1223,14 @@ std::optional<TempoFromLoop> tempo_from_loop(const engine::SamplerZone& zone, So
     return t;
 }
 
-std::vector<TapeLeft> tape_left(const std::vector<Playhead>& heads, const engine::TapeLength& tape)
+std::vector<TapeLeft> tape_left(const std::vector<Playhead>& heads, const engine::TapeLength& tape, SoundSlot sound)
 {
     std::vector<TapeLeft> out;
     if (!tape.on || tape.length_seconds <= 0.0) {
         return out;
     }
     for (const auto& h : heads) {
-        if (h.tape_left_ms == engine::VoicePositionEvent::no_tape) {
+        if (h.tape_left_ms == engine::VoicePositionEvent::no_tape || h.b != (sound == SoundSlot::b)) {
             continue;
         }
         const double f = static_cast<double>(h.tape_left_ms) / (tape.length_seconds * 1000.0);
@@ -1395,12 +1395,13 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         set(ShapeCtl::filter_vel).value = zone.filter.env_velocity * 100.0f;
     }
 
-    // The tape (0047, 0050, 0051).
-    const bool tape = zone.tape.on;
+    // The tape (0047, 0050, 0051): the edited sound's (issue #443).
+    const engine::TapeLength& sound_tape = engine::tape_of(zone, target);
+    const bool tape = sound_tape.on;
     set(ShapeCtl::tape_on).on = tape;
-    set(ShapeCtl::tape_length).value = static_cast<float>(zone.tape.length_seconds);
-    set(ShapeCtl::tape_rewind).value = static_cast<float>(zone.tape.rewind_seconds);
-    set(ShapeCtl::tape_mode).index = static_cast<int>(zone.tape.mode);
+    set(ShapeCtl::tape_length).value = static_cast<float>(sound_tape.length_seconds);
+    set(ShapeCtl::tape_rewind).value = static_cast<float>(sound_tape.rewind_seconds);
+    set(ShapeCtl::tape_mode).index = static_cast<int>(sound_tape.mode);
     for (const auto c : {ShapeCtl::tape_length, ShapeCtl::tape_rewind, ShapeCtl::tape_mode, ShapeCtl::tape_left}) {
         set(c).dim = !tape;
     }
@@ -1409,7 +1410,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         if (!tape) {
             t = "TAPE OFF";
         } else {
-            for (const auto& left : tape_left(heads, zone.tape)) {
+            for (const auto& left : tape_left(heads, sound_tape, target)) {
                 t += left.note + fmt(" %.0f", static_cast<double>(left.fraction) * 100.0) + "\n";
             }
             if (t.empty()) {
@@ -1616,15 +1617,15 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         }
     }
     {
-        // SPEECH plays without a tape. Its DIRECTION (issue #408, ADR 0433,
-        // 0434) is FWD / REV, lit: on a SPEECH sound a tap toggles the two
+        // SPEECH plays without a tape (the tape is per sound, issue #443: the
+        // edited one's dims). Its DIRECTION (issue #408, ADR 0433, 0434) is
+        // FWD / REV, lit: on a SPEECH sound a tap toggles the two
         // (set_shape_choice); P-P, set for a sample, plays it forward.
-        const bool speech_a = engine::speech_of(zone, SoundSlot::a) != nullptr;
-        const bool speech_b = engine::speech_of(zone, SoundSlot::b) != nullptr;
-        if (engine::speech_of(zone, target) != nullptr && engine::direction_of(zone, target) == engine::PlayDirection::ping_pong) {
+        const bool speech = engine::speech_of(zone, target) != nullptr;
+        if (speech && engine::direction_of(zone, target) == engine::PlayDirection::ping_pong) {
             set(ShapeCtl::direction).struck = "FWD IN SPEECH";
         }
-        if (speech_a && (!b || speech_b)) {
+        if (speech) {
             for (const auto c : {ShapeCtl::tape_on, ShapeCtl::tape_length, ShapeCtl::tape_rewind, ShapeCtl::tape_mode,
                                  ShapeCtl::tape_left}) {
                 set(c).dim = true;
@@ -1804,8 +1805,8 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
             z.fm.feedback = std::clamp(static_cast<double>(value) / 100.0, 0.0, 1.0);
         }
         return z;
-    case ShapeCtl::tape_length: z.tape.length_seconds = knob_seconds(ctl, value); return z;
-    case ShapeCtl::tape_rewind: z.tape.rewind_seconds = knob_seconds(ctl, value); return z;
+    case ShapeCtl::tape_length: engine::tape_of(z, target).length_seconds = knob_seconds(ctl, value); return z;
+    case ShapeCtl::tape_rewind: engine::tape_of(z, target).rewind_seconds = knob_seconds(ctl, value); return z;
     case ShapeCtl::cutoff:
         if (z.filter.key) { // issue #440: KEY's offset, in semitones
             if (std::isfinite(value)) {
@@ -1959,7 +1960,9 @@ engine::SamplerZone set_shape_choice(const engine::SamplerZone& zone, ShapeCtl c
         }
         return z;
     }
-    case ShapeCtl::tape_mode: z.tape.mode = static_cast<engine::TapeMode>(index); return z;
+    case ShapeCtl::tape_mode: // issue #443: the edited sound's
+        engine::tape_of(z, target_of(zone, context)).mode = static_cast<engine::TapeMode>(index);
+        return z;
     case ShapeCtl::filter_type: z.filter.type = static_cast<engine::FilterType>(index); return z;
     case ShapeCtl::cutoff_mode: z.filter.key = index == 1; return z; // issue #440: each mode keeps its value
     case ShapeCtl::osc_wave: { // issue #169: the sound the controls edit
@@ -2018,7 +2021,7 @@ engine::SamplerZone set_shape_on(const engine::SamplerZone& zone, ShapeCtl ctl, 
         engine::set_sound(z, target, snd);
         return z;
     }
-    case ShapeCtl::tape_on: z.tape.on = on; return z;
+    case ShapeCtl::tape_on: engine::tape_of(z, target_of(zone, context)).on = on; return z; // issue #443
     case ShapeCtl::osc_free: { // issue #169
         auto& o = osc_of(z, target_of(zone, context));
         if (o.on()) {

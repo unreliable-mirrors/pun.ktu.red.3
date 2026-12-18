@@ -334,6 +334,7 @@ TEST_CASE("RESUME with A/B: one tape per key, each layer retraces its own path",
     auto s = pun::test::sampler_snapshot(pun::test::sine_sample(220.0, rate48, 1.0, 0.5), 60,
                                          pun::test::instant_envelope());
     s->zone.tape = resume_tape(8.0, 8.0);
+    s->zone.tape_b = s->zone.tape; // issue #443: the same tape on B (a set from before)
     s->zone.loop = loop_of(12000, 12000 + 14 * 2400);
     s->zone.b.sample = pun::test::sine_sample(330.0, 44100.0, 10.0, 0.25); // read at 44.1 / 48, no loop
     s->zone.b.root_key = 60;
