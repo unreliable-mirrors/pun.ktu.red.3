@@ -1071,6 +1071,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         if (options_.demo_shape->remove_b) {
             sound_in_.shape().controls().arm_remove_b_when_ready(); // "removeb" (issue #436)
         }
+        if (options_.demo_shape->edit_b) {
+            sound_in_.shape().controls().edit_b_when_ready(); // "nob" (issue #447)
+        }
         sound_in_.shape().set_demo_view(*options_.demo_shape); // "-zoom", "-whole", "-zooming" (issue #97)
     } else if (options_.demo_tracks && !options_.demo_clip_bar && !options_.demo_sound_in) {
         // --demo-tracks alone: the selected track holds a sound too, so SHAPE

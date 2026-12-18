@@ -181,7 +181,10 @@ TEST_CASE("osc sound: SHAPE hides the sample's controls and shows the oscillator
     using pun::ui::ShapeSoundView;
     const auto osc_a = pun::ui::with_osc(SamplerZone{}, SoundSlot::a);
     CHECK(pun::ui::shape_sound_view(osc_a, SoundSlot::a) == ShapeSoundView{true, SoundSlot::a});
-    CHECK(pun::ui::shape_sound_view(osc_a, SoundSlot::b) == ShapeSoundView{true, SoundSlot::a}); // no B
+    // Issue #447: on B with no B, B's empty view (nothing of A's shown).
+    ShapeSoundView empty_b;
+    empty_b.empty_b = true;
+    CHECK(pun::ui::shape_sound_view(osc_a, SoundSlot::b) == empty_b);
     CHECK(pun::ui::shape_sound_view(sample_zone(), SoundSlot::a) == ShapeSoundView{false, SoundSlot::a});
     const auto mixed = pun::ui::with_osc(sample_zone(), SoundSlot::b);
     const auto with_b = [](ShapeSoundView v) { v.b = true; return v; }; // issue #436: the track has a B

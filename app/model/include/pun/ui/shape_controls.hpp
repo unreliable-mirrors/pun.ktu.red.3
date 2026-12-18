@@ -366,9 +366,15 @@ struct ShapeSoundView {
     bool speech = false;
     // Issue #436 (ADR 0458): the track has a B (REMOVE B laid out and shown).
     bool b = false;
+    // Issue #447 (amends ADR 0466 items 7, 8): the Sound toggle is on B and
+    // there is no B. `target` stays A (nothing of B's to edit) and the kind
+    // flags are all off: the edited lane is B's empty one, its row B's,
+    // SOURCE B's ghost.
+    bool empty_b = false;
     friend bool operator==(const ShapeSoundView&, const ShapeSoundView&) = default;
 };
-// The view of `zone` with the controls on `target` (B only when it has one).
+// The view of `zone` with the controls on `target` (B only when it has one;
+// on B without one, `empty_b`).
 // Issue #191: `warp_edit`, the WARP view wanted (on only where warp applies).
 [[nodiscard]] ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, engine::SoundSlot target,
                                               engine::SliceMode slice_mode = engine::SliceMode::transients,

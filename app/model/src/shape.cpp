@@ -1484,7 +1484,8 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.direction = engine::PlayDirection::ping_pong;
         return d;
     }
-    if (name == "a") {
+    if (name == "a" || name == "nob") {
+        d.edit_b = name == "nob"; // issue #447: the Sound toggle on B, no B
         return d;
     }
     if (name == "ab" || name == "removeb") {

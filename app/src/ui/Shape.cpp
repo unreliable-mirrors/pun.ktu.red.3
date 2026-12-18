@@ -657,7 +657,7 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
             repaint(to_juce(layout_.lanes[i].band));
         }
     }
-    const juce::String readout = layout_.readout.empty() ? juce::String() : lane_info_[target == engine::SoundSlot::b && sounds_[1].present ? 1 : 0];
+    const juce::String readout = layout_.readout.empty() ? juce::String() : lane_info_[target == engine::SoundSlot::b ? 1 : 0]; // issue #447: B's with no B too
     if (readout != readout_key_) {
         readout_key_ = readout;
         repaint(to_juce(layout_.readout));
@@ -1414,10 +1414,27 @@ void ShapeComponent::paint_lane(juce::Graphics& g, std::size_t i) const
         return;
     }
     const bool two = layout_.mode == ui::ShapeMode::lanes;
-    const bool edited = (controls_->sound_view().target == engine::SoundSlot::b) == (i == 1);
+    const auto& view = controls_->sound_view();
+    const bool edited = (view.empty_b || view.target == engine::SoundSlot::b) == (i == 1);
     const auto frame = to_juce(lane.frame);
     g.setColour(two && edited ? theme::green : theme::dim(theme::green));
     g.drawRect(frame, two && edited ? 2 : 1);
+    if (!sounds_[i].present && i == 1) {
+        // B's lane (or, issue #447, the pages' strip on B) without B: a
+        // dashed box over the wave's place.
+        const auto& s = layout_.strips[i];
+        const auto box = to_juce(s.top_tabs).getUnion(to_juce(s.bottom_tabs)).reduced(0, 6).toFloat();
+        const std::array<float, 2> dash{5.0f, 5.0f};
+        g.setColour(theme::dim(theme::green));
+        for (const auto& l : {juce::Line<float>(box.getTopLeft(), box.getTopRight()),
+                              juce::Line<float>(box.getTopRight(), box.getBottomRight()),
+                              juce::Line<float>(box.getBottomRight(), box.getBottomLeft()),
+                              juce::Line<float>(box.getBottomLeft(), box.getTopLeft())}) {
+            g.drawDashedLine(l, dash.data(), static_cast<int>(dash.size()), 1.0f);
+        }
+        text(g, "NO B: REC B, KEEP B, LOAD B OR OSC B MAKES ONE", box.toNearestInt(), theme::dim(theme::green),
+             15.0f, juce::Justification::centred);
+    }
     if (lane.band.empty()) {
         return; // the pages' strip: its readout over the L tabs
     }
@@ -1438,21 +1455,6 @@ void ShapeComponent::paint_lane(juce::Graphics& g, std::size_t i) const
         text(g, name, name_r.withTrimmedLeft(6), sounds_[i].present ? theme::green : theme::dim(theme::green), 15.0f);
     }
     text(g, lane_info_[i], to_juce(lane.info).withTrimmedLeft(6), theme::lavender, 14.0f);
-    if (!sounds_[i].present && i == 1) {
-        // B's lane without B: a dashed box over the wave's place.
-        const auto& s = layout_.strips[i];
-        const auto box = to_juce(s.top_tabs).getUnion(to_juce(s.bottom_tabs)).reduced(0, 6).toFloat();
-        const std::array<float, 2> dash{5.0f, 5.0f};
-        g.setColour(theme::dim(theme::green));
-        for (const auto& l : {juce::Line<float>(box.getTopLeft(), box.getTopRight()),
-                              juce::Line<float>(box.getTopRight(), box.getBottomRight()),
-                              juce::Line<float>(box.getBottomRight(), box.getBottomLeft()),
-                              juce::Line<float>(box.getBottomLeft(), box.getTopLeft())}) {
-            g.drawDashedLine(l, dash.data(), static_cast<int>(dash.size()), 1.0f);
-        }
-        text(g, "NO B: REC B, KEEP B, LOAD B OR OSC B MAKES ONE", box.toNearestInt(), theme::dim(theme::green),
-             15.0f, juce::Justification::centred);
-    }
 }
 
 void ShapeComponent::paint_header(juce::Graphics& g) const

@@ -342,6 +342,133 @@ TEST_CASE("shape fixed layout: 1280's three fixed pages, A-B, SOURCE and TRACK, 
     CHECK(short_l.pages == static_cast<int>(short_l.page_kinds.size()));
 }
 
+TEST_CASE("shape fixed layout: on B with no B, one lane and pages show B's empty lane, B's row, SOURCE's ghost",
+          "[ui][shape][layout]")
+{
+    // Issue #447 (amends ADR 0466 items 7, 8): the Sound toggle goes to B
+    // with no B.
+    const auto zone = pun::ui::demo_shape_zone(pun::ui::ShapeDemo{}, 48000.0); // A only
+    const auto view = pun::ui::shape_sound_view(zone, SoundSlot::b);
+    CHECK(view.empty_b);
+    CHECK_FALSE(view.b);
+    CHECK(view.target == SoundSlot::a); // nothing of B's to edit
+    CHECK_FALSE(view.osc);
+    CHECK_FALSE(view.speech);
+    CHECK_FALSE(pun::ui::shape_sound_view(zone, SoundSlot::a).empty_b);
+
+    // The toggle reads the sound chosen, not dimmed by a reason.
+    pun::ui::ShapeCtlContext ctx;
+    ctx.target = SoundSlot::b;
+    const auto on_b = pun::ui::shape_ctl_states(zone, {}, ctx);
+    CHECK(on_b[idx(ShapeCtl::sound)].index == 1);
+    CHECK(on_b[idx(ShapeCtl::sound)].reason.empty());
+    CHECK(on_b[idx(ShapeCtl::rec_into_b)].reason.empty());
+    CHECK(on_b[idx(ShapeCtl::load_into_b)].reason.empty());
+    CHECK(on_b[idx(ShapeCtl::b_offset)].reason == "NO B");
+    ctx.target = SoundSlot::a;
+    CHECK(pun::ui::shape_ctl_states(zone, {}, ctx)[idx(ShapeCtl::sound)].index == 0);
+
+    // 220's B row with no B: where B's row goes at 400.
+    const auto at220 = pun::ui::layout_shape_controls({0, 0, 1440, 652}, 0, EnvView::amp,
+                                                      pun::ui::shape_sound_view(zone, SoundSlot::a));
+    const auto no_b_ghost = [](const pun::ui::ShapeControlsLayout& l) {
+        const auto it = std::find_if(l.ghosts.begin(), l.ghosts.end(),
+                                     [](const pun::ui::ShapeGhost& g) { return g.reason == "NO B"; });
+        return it == l.ghosts.end() ? Rect{} : it->rect;
+    };
+    const auto check_b_row = [&](const pun::ui::ShapeControlsLayout& l) {
+        CHECK(l.shown[idx(ShapeCtl::sound)]);
+        for (const auto c : {ShapeCtl::rec_into_b, ShapeCtl::keep_into_b_1, ShapeCtl::keep_into_b_2,
+                             ShapeCtl::keep_into_b_4, ShapeCtl::load_into_b, ShapeCtl::osc_into_b, ShapeCtl::b_offset}) {
+            INFO(pun::ui::shape_ctl_spec(c).name);
+            CHECK(l.shown[idx(c)]);
+            CHECK(l.rects[idx(c)].w >= l.rects[idx(c)].h - pun::ui::shape_ctl::label_h); // never narrower than tall
+        }
+        CHECK_FALSE(l.shown[idx(ShapeCtl::rec_into_a)]);
+        CHECK_FALSE(l.shown[idx(ShapeCtl::remove_b)]);
+        const Rect ghost = no_b_ghost(l);
+        REQUIRE_FALSE(ghost.empty());
+        CHECK(ghost.y == l.rects[idx(ShapeCtl::rec_into_b)].y);
+        CHECK(ghost.x > l.rects[idx(ShapeCtl::b_offset)].x);
+        // B's (empty) lane or strip, not A's.
+        CHECK(l.shape.shown(1));
+        CHECK_FALSE(l.shape.shown(0));
+        CHECK_FALSE(l.shape.lanes[1].frame.empty());
+        CHECK(l.shape.lanes[0].frame.empty());
+    };
+
+    // 400: one lane, B's, its row where B's row is at 220.
+    const auto at400 = pun::ui::layout_shape_controls({0, 0, 1440, 472}, 0, EnvView::amp, view);
+    REQUIRE(at400.shape.mode == ShapeMode::lane);
+    check_b_row(at400);
+    for (const auto c : {ShapeCtl::rec_into_b, ShapeCtl::load_into_b, ShapeCtl::osc_into_b, ShapeCtl::b_offset}) {
+        INFO(pun::ui::shape_ctl_spec(c).name);
+        CHECK(at400.rects[idx(c)].x == at220.rects[idx(c)].x);
+    }
+    CHECK(no_b_ghost(at400).x == no_b_ghost(at220).x);
+    // SOURCE: B's ghost, nothing to edit; TRACK as ever.
+    for (const auto c : {ShapeCtl::play, ShapeCtl::time_mode, ShapeCtl::direction, ShapeCtl::tape_on,
+                         ShapeCtl::set_root, ShapeCtl::osc_wave, ShapeCtl::speech_mode}) {
+        INFO(pun::ui::shape_ctl_spec(c).name);
+        CHECK_FALSE(at400.shown[idx(c)]);
+    }
+    CHECK(at400.zones[0].legend.find("B") != std::string::npos);
+    CHECK(at400.zones[0].legend.find("NO B") != std::string::npos);
+    CHECK_FALSE(at400.captions.empty());
+    for (const auto& cap : at400.captions) {
+        CHECK(inside(cap.rect, at400.shape.source));
+    }
+    CHECK(at400.shown[idx(ShapeCtl::cutoff)]);
+    CHECK(at400.shown[idx(ShapeCtl::vari)]);
+    CHECK(at400.shown[idx(ShapeCtl::balance)]);
+
+    // 1280: B's strip; the A·B page B's row, SOURCE's page the ghost.
+    const Rect area{0, 0, 960, 372};
+    const auto ab = pun::ui::layout_shape_controls(area, 0, EnvView::amp, view);
+    REQUIRE(ab.shape.mode == ShapeMode::pages);
+    REQUIRE(ab.pages == 3);
+    check_b_row(ab);
+    for (const auto c : {ShapeCtl::rec_into_b, ShapeCtl::b_offset}) {
+        CHECK(inside(ab.rects[idx(c)], ab.shape.source));
+    }
+    CHECK(inside(no_b_ghost(ab), ab.shape.source));
+    const auto source = pun::ui::layout_shape_controls(area, 1, EnvView::amp, view);
+    CHECK_FALSE(source.shown[idx(ShapeCtl::play)]);
+    CHECK_FALSE(source.shown[idx(ShapeCtl::rec_into_b)]);
+    CHECK_FALSE(source.captions.empty());
+    const auto track = pun::ui::layout_shape_controls(area, 2, EnvView::amp, view);
+    CHECK(track.shown[idx(ShapeCtl::cutoff)]);
+
+    // Nothing apart overlaps (the rows, the ghosts, the captions).
+    for (const auto* l : {&at400, &ab, &source}) {
+        std::vector<Rect> rs;
+        for (std::size_t i = 0; i < l->rects.size(); ++i) {
+            if (l->shown[i] && static_cast<ShapeCtl>(i) != ShapeCtl::balance) {
+                rs.push_back(l->rects[i]);
+            }
+        }
+        for (const auto& g : l->ghosts) {
+            rs.push_back(g.rect);
+        }
+        for (const auto& c : l->captions) {
+            rs.push_back(c.rect);
+        }
+        for (std::size_t i = 0; i < rs.size(); ++i) {
+            for (std::size_t j = i + 1; j < rs.size(); ++j) {
+                CHECK_FALSE(overlap(rs[i], rs[j]));
+            }
+        }
+    }
+
+    // The knobs: no SOURCE panel on B with no B; A/B and TRACK stay.
+    for (const auto g : {pun::ui::ShapeGroup::pitch, pun::ui::ShapeGroup::loop, pun::ui::ShapeGroup::warp,
+                         pun::ui::ShapeGroup::tape, pun::ui::ShapeGroup::speech}) {
+        CHECK(pun::ui::shape_group_controls(g, EnvView::amp, view).empty());
+    }
+    CHECK_FALSE(pun::ui::shape_group_controls(pun::ui::ShapeGroup::ab, EnvView::amp, view).empty());
+    CHECK_FALSE(pun::ui::shape_group_controls(pun::ui::ShapeGroup::filter, EnvView::amp, view).empty());
+}
+
 TEST_CASE("shape fixed layout: the knob panels in the block's order, A/B, SOURCE, TRACK", "[ui][shape][panel_knobs]")
 {
     const auto ids = [](const ShapeSoundView& view) {

@@ -114,6 +114,7 @@ public:
     std::function<void()> on_remove_b;
     [[nodiscard]] DeleteButton* remove_b_button() const noexcept;
     void arm_remove_b_when_ready() noexcept { remove_b_next_ = true; } // debug: "removeb"
+    void edit_b_when_ready() noexcept { edit_b_next_ = true; } // debug: "nob" (issue #447): on B with no B
     [[nodiscard]] const ui::ShapeControlsLayout& controls_layout() const noexcept { return layout_; }
     [[nodiscard]] const ui::ShapeCtlStates& states() const noexcept { return states_; }
     [[nodiscard]] Control* control(ui::ShapeCtl ctl) const noexcept;
@@ -216,6 +217,10 @@ private:
     bool has_zone_ = false;
     std::size_t track_ = 0;
     engine::SoundSlot target_ = engine::SoundSlot::a;
+    // Issue #447: the track had a B at the last update (its going sends the
+    // toggle back to A; on B with no B it stays, B's empty lane and row shown).
+    bool had_b_ = false;
+    bool edit_b_next_ = false;
     ui::EnvView env_view_ = ui::EnvView::amp;
     // Issue #169: the sound shown is a sample or an oscillator (its
     // controls in the sample's places); a change lays the controls out again.

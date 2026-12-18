@@ -94,6 +94,7 @@
 //                        speechmaking: its words never done, oscstrip: OSC
 //                        A's strip (OSC, SPEECH) over a sample, issue #353;
 //                        removeb: ab with REMOVE B armed, issue #436;
+//                        nob: a with the Sound toggle on B (no B), issue #447;
 //                        "-vari" after a state
 //                        sets VARI to x1.50, issue #297; "-zoom", "-whole",
 //                        "-zooming" set the wave's view, then "-p<n>" shows the

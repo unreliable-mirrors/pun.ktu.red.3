@@ -412,7 +412,14 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
 ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot target, engine::SliceMode slice_mode,
                                 bool warp_edit) noexcept
 {
-    const SoundSlot t = target == SoundSlot::b && has_b(zone) ? SoundSlot::b : SoundSlot::a;
+    if (target == SoundSlot::b && !has_b(zone)) {
+        // Issue #447: on B with no B, nothing of a sound's own to show.
+        ShapeSoundView empty;
+        empty.slice_mode = slice_mode;
+        empty.empty_b = true;
+        return empty;
+    }
+    const SoundSlot t = target;
     const bool osc = osc_of(zone, t).on();
     const auto& slices = t == SoundSlot::b ? zone.b.slices : zone.slices;
     const auto& shape = t == SoundSlot::b ? zone.b.shape : zone.shape;
@@ -428,6 +435,29 @@ ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot targe
 
 bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
 {
+    // Issue #447: on B with no B, SOURCE has nothing to edit (its ghost);
+    // the rows, A/B and TRACK stay.
+    if (sound.empty_b && ctl != ShapeCtl::sound && ctl != ShapeCtl::vari) {
+        switch (shape_ctl_spec(ctl).section) {
+        case CtlSection::time:
+        case CtlSection::root:
+        case CtlSection::play:
+        case CtlSection::tempo:
+        case CtlSection::channels:
+        case CtlSection::warp:
+        case CtlSection::tape:
+        case CtlSection::speech:
+        case CtlSection::speech_move:
+        case CtlSection::speech_colour:
+        case CtlSection::speech_robot: return false;
+        case CtlSection::env:
+        case CtlSection::new_a:
+        case CtlSection::filter:
+        case CtlSection::fm:
+        case CtlSection::ab:
+        case CtlSection::count: break;
+        }
+    }
     // Issue #353: SPEECH has its own controls, the oscillator's OCT and cents,
     // and none of the sample's.
     switch (ctl) {
@@ -1304,10 +1334,9 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     const auto& key = keys[slot_index(target)];
     const auto set = [&](ShapeCtl c) -> ShapeCtlState& { return st[idx(c)]; };
 
-    set(ShapeCtl::sound).index = static_cast<int>(slot_index(target));
-    if (!b) {
-        set(ShapeCtl::sound).reason = "NO B";
-    }
+    // Issue #447 (amends ADR 0466 items 7, 8): the toggle reads the sound
+    // chosen, B with no B too (B's empty lane and row; a press toggles always).
+    set(ShapeCtl::sound).index = static_cast<int>(slot_index(context.target));
 
     // TIME (0025, 0026).
     const char* no_source = !has_a(zone) ? "NO SOUND" : (sound.shapeable ? "" : "NO SOURCE");
@@ -2068,10 +2097,13 @@ std::span<const ShapeCtl> speech_group_ctls(SpeechHead h) noexcept
 }
 
 // What the edited sound is, for SOURCE's cells.
-enum class SourceKind : std::uint8_t { sample, slices, osc, speech, keymap };
+enum class SourceKind : std::uint8_t { sample, slices, osc, speech, keymap, none }; // none: B with no B (issue #447)
 
 SourceKind source_kind(const ShapeSoundView& s) noexcept
 {
+    if (s.empty_b) {
+        return SourceKind::none;
+    }
     if (s.osc) {
         return SourceKind::osc;
     }
@@ -2092,6 +2124,7 @@ std::string_view source_kind_name(SourceKind k) noexcept
     case SourceKind::osc: return "OSC";
     case SourceKind::speech: return "SPEECH";
     case SourceKind::keymap: return "KEYMAP";
+    case SourceKind::none: return "NO B";
     }
     return {};
 }
@@ -2252,11 +2285,13 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
     if (area.empty()) {
         return l;
     }
-    const ShapeLayout sl = layout_shape(area.w, area.h, sound.b, sound.target);
+    // Issue #447: on B with no B, B's (empty) lane and row are the edited ones.
+    const std::size_t edited = (sound.target == SoundSlot::b && sound.b) || sound.empty_b ? 1 : 0;
+    const ShapeLayout sl =
+        layout_shape(area.w, area.h, sound.b || sound.empty_b, edited == 1 ? SoundSlot::b : SoundSlot::a);
     l.shape = sl;
     const bool pages_mode = sl.mode == ShapeMode::pages;
     const SourceKind kind = source_kind(sound);
-    const std::size_t edited = sound.target == SoundSlot::b && sound.b ? 1 : 0;
 
     // Pages: A·B, then SOURCE and TRACK in parts of zone_rows rows each.
     const int zr = std::max(1, sl.zone_rows);
@@ -2320,9 +2355,13 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
         l.captions.push_back({{a.x, a.y + label_h, a.w, b.bottom() - a.y - label_h}, std::move(text)});
     };
 
-    // The sound rows.
+    // The sound rows (REMOVE B's place kept for its NO B ghost).
+    Rect remove_b_place;
     const auto lay_row = [&](std::size_t slot, int right, int y, bool with_sound) {
         int x = right - (slot == 1 ? row_width(row_b) : row_width(row_a));
+        if (slot == 1) {
+            remove_b_place = {right - remove_b_w, y, remove_b_w, row_h};
+        }
         if (with_sound) {
             place(ShapeCtl::sound, {x - item_gap - sound_w, y, sound_w, row_h});
         }
@@ -2423,8 +2462,12 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
             caption(source_zone, 1, 6, 1, 2, "TIME, ROOT AND LOOP\nPER ZONE: EDIT KEYMAP");
             tape("NOT FOR KEYMAP");
             break;
+        case SourceKind::none:
+            // Issue #447: B's ghost, nothing to edit until B is made.
+            caption(source_zone, 0, 11, 0, 2, "NO B: NOTHING TO EDIT\nREC B, KEEP B, LOAD B OR OSC B MAKES ONE");
+            break;
         }
-        const std::string slot_name = sound.target == SoundSlot::b && sound.b ? "B" : "A";
+        const std::string slot_name = edited == 1 ? "B" : "A";
         l.zones[0] = {{source_zone.x - shape::zone_pad, source_zone.y - shape::grid_top - 1,
                        source_zone.w + 2 * shape::zone_pad, source_zone.h + shape::grid_top + shape::grid_bottom},
                       "SOURCE  \xc2\xb7  " + slot_name + "  \xc2\xb7  " + std::string(source_kind_name(kind))};
@@ -2458,12 +2501,10 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
             l.rects[idx(spec.id)] = {};
         }
     }
-    // REMOVE B without a B: its place, NO B.
+    // REMOVE B without a B: its place, NO B (B's row at 220; issue #447:
+    // at 400 and on 1280's A·B page too, on B with no B).
     if (!sound.b) {
-        const int right_b = sl.mode == ShapeMode::lanes ? sl.lanes[1].band.right() : 0;
-        if (right_b > 0) {
-            ghost({right_b - remove_b_w, sl.lanes[1].band.y + 2, remove_b_w, row_h}, "", "NO B");
-        }
+        ghost(remove_b_place, "", "NO B");
     }
 
     // The page tiles.

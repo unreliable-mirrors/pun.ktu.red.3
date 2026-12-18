@@ -231,7 +231,7 @@ TEST_CASE("shape controls: the test tone (no source) shows its own root, given; 
     CHECK(at(s, ShapeCtl::time_value).reason == "NO SOURCE");
     CHECK(at(s, ShapeCtl::root_down).reason == "GIVEN");
     CHECK(at(s, ShapeCtl::set_root).reason == "GIVEN");
-    CHECK(at(s, ShapeCtl::sound).reason == "NO B");
+    CHECK(at(s, ShapeCtl::sound).reason.empty()); // issue #447: the toggle goes to B with no B too
     CHECK(at(s, ShapeCtl::balance).reason == "NO B");
     CHECK(at(s, ShapeCtl::rec_into_b).reason.empty());
     CHECK(at(s, ShapeCtl::keep_into_b_4).reason.empty());

@@ -23,7 +23,9 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 using Catch::Approx;
@@ -720,4 +722,150 @@ TEST_CASE("shape ui: the AMP | FILTER switch shows and edits the filter's envelo
 
     CHECK_FALSE(controls.hasKeyboardFocus(true));
     window.removeFromDesktop();
+}
+
+TEST_CASE("shape ui: at 400 and 1280 the Sound toggle goes to B with no B; REC B records into B; back to A (issue #447)",
+          "[ui][shape][desktop]")
+{
+    using pun::ui::ShapeCtl;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    constexpr double rate = 48000.0;
+    // SHAPE's block with the bottom row at 400 (1440 x 472, one lane) and at
+    // 1280 (960 x 372, pages: the A-B page first).
+    for (const auto& [w, h] : {std::pair{1440, 472}, std::pair{960, 372}}) {
+        INFO("SHAPE " << w << " x " << h);
+        pun::engine::EngineConfig config;
+        config.sound_shaper.background = false;
+        config.key_analyzer.background = false;
+        config.take_copier_background = false;
+        pun::engine::Engine engine(config);
+        engine.prepare(rate, 512);
+        pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+        std::vector<float> v(48000);
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            v[i] = static_cast<float>(0.8 * std::sin(2.0 * 3.14159265358979 * 100.0 * static_cast<double>(i) / rate));
+        }
+        pun::engine::SamplerZone z; // A only
+        z.source = pun::engine::Sample::make_mono(rate, v);
+        z.sample = z.source;
+        REQUIRE(model.publish_zone(0, z));
+        REQUIRE(engine.set_track_source(0, pun::engine::TrackSource::mono(0)));
+        REQUIRE(engine.set_take_length(0, 1).fits);
+
+        juce::Component window;
+        pun::app::ShapeControls controls(model);
+        controls.setSize(w, h);
+        window.setSize(w, h);
+        window.addAndMakeVisible(controls);
+        pun::test::show_on_desktop(window);
+        auto* peer = window.getPeer();
+        REQUIRE(peer != nullptr);
+        std::vector<pun::engine::SoundSlot> loads;
+        controls.on_load_into = [&](pun::engine::SoundSlot into) { loads.push_back(into); };
+
+        // A frame: a 220 Hz tone on input 0, the take copier, the model, the controls.
+        double now = 0.0;
+        std::int64_t played = 0;
+        std::vector<float> in(512), l(512), r(512);
+        const auto frame = [&] {
+            for (std::size_t i = 0; i < in.size(); ++i) {
+                in[i] = 0.5f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 220.0 *
+                                                            static_cast<double>(played + static_cast<std::int64_t>(i)) / rate));
+            }
+            const float* inputs[] = {in.data()};
+            float* outputs[] = {l.data(), r.data()};
+            engine.render(inputs, 1, outputs, 2, 512);
+            played += 512;
+            (void)engine.copy_takes();
+            now += 20.0;
+            (void)model.update(now);
+            controls.update(*model.track_zone(0), true, 0, {});
+        };
+        const auto run_to = [&](double seconds) {
+            while (static_cast<double>(played) < seconds * rate) {
+                frame();
+            }
+        };
+        frame();
+        juce::int64 time = juce::Time::currentTimeMillis();
+        const auto tap = [&](ShapeCtl c) {
+            auto* control = controls.control(c);
+            REQUIRE(control != nullptr);
+            REQUIRE(control->isShowing());
+            const auto at = window.getLocalPoint(control, control->getLocalBounds().getCentre()).toFloat();
+            for (const bool down : {true, false}) {
+                time += 20;
+                pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at,
+                                      down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)
+                                           : juce::ModifierKeys(),
+                                      juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                                      time);
+            }
+            frame();
+            frame();
+        };
+        const auto state = [&](ShapeCtl c) { return controls.states()[static_cast<std::size_t>(c)]; };
+        const auto showing = [&](ShapeCtl c) {
+            const auto* control = controls.control(c);
+            return control != nullptr && control->isShowing();
+        };
+
+        // A first: A's row, the toggle reading A, not dimmed.
+        REQUIRE(showing(ShapeCtl::sound));
+        CHECK(state(ShapeCtl::sound).index == 0);
+        CHECK(state(ShapeCtl::sound).reason.empty());
+        CHECK(showing(ShapeCtl::rec_into_a));
+        CHECK_FALSE(showing(ShapeCtl::rec_into_b));
+
+        // The toggle: B with no B. B's row (REC B, KEEP B, LOAD B, OSC B),
+        // SOURCE's ghost, the toggle reading B.
+        tap(ShapeCtl::sound);
+        CHECK(controls.target() == pun::engine::SoundSlot::b);
+        CHECK(controls.sound_view().empty_b);
+        CHECK(state(ShapeCtl::sound).index == 1);
+        CHECK(state(ShapeCtl::sound).reason.empty());
+        for (const auto c : {ShapeCtl::rec_into_b, ShapeCtl::keep_into_b_1, ShapeCtl::keep_into_b_4,
+                             ShapeCtl::load_into_b, ShapeCtl::osc_into_b}) {
+            INFO(pun::ui::shape_ctl_spec(c).name);
+            CHECK(showing(c));
+        }
+        CHECK_FALSE(showing(ShapeCtl::rec_into_a));
+        CHECK_FALSE(showing(ShapeCtl::remove_b));
+        CHECK_FALSE(showing(ShapeCtl::play));
+        // Frames later it is still on B (no B doesn't send it back).
+        frame();
+        frame();
+        CHECK(controls.target() == pun::engine::SoundSlot::b);
+
+        // LOAD B: the frame is asked for RECENT SOUNDS into B.
+        tap(ShapeCtl::load_into_b);
+        REQUIRE(loads.size() == 1);
+        CHECK(loads[0] == pun::engine::SoundSlot::b);
+
+        // REC B: a take into B runs; again, past bar 1, it stops; kept at
+        // the bar line, B is the take and the toggle stays on B.
+        tap(ShapeCtl::rec_into_b);
+        CHECK(model.state().tracks[0].take_recording);
+        CHECK(model.state().tracks[0].take_rec_into == 1);
+        run_to(2.5);
+        tap(ShapeCtl::rec_into_b);
+        run_to(4.2);
+        REQUIRE(pun::engine::has_sound(*model.track_zone(0), pun::engine::SoundSlot::b));
+        CHECK(engine.track_zone(0)->sample == z.sample); // A untouched
+        CHECK(controls.target() == pun::engine::SoundSlot::b);
+        CHECK_FALSE(controls.sound_view().empty_b);
+        CHECK(controls.sound_view().b);
+        CHECK(state(ShapeCtl::sound).index == 1);
+        CHECK(showing(ShapeCtl::remove_b));
+        CHECK(showing(ShapeCtl::rec_into_b));
+
+        // Back to A.
+        tap(ShapeCtl::sound);
+        CHECK(controls.target() == pun::engine::SoundSlot::a);
+        CHECK(state(ShapeCtl::sound).index == 0);
+        CHECK(showing(ShapeCtl::rec_into_a));
+        CHECK_FALSE(showing(ShapeCtl::rec_into_b));
+        CHECK_FALSE(controls.hasKeyboardFocus(true));
+        window.removeFromDesktop();
+    }
 }

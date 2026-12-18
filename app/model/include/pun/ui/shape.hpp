@@ -683,6 +683,8 @@ struct ShapeDemo {
     bool speech_voices = false;
     // Issue #436: "removeb", "ab" with REMOVE B armed (cancel and confirm).
     bool remove_b = false;
+    // Issue #447 ("nob"): "a" (no B) with the Sound toggle on B (B's empty lane and row).
+    bool edit_b = false;
     // Issue #440 ("filterkey"): "tape" with the filter's Cutoff in KEY at +12 ST.
     bool filter_key = false;
 };

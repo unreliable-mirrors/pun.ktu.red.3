@@ -714,7 +714,8 @@ void ShapeControls::push_slice_undo(std::size_t track, engine::SoundSlot slot, s
 void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::size_t track,
                            const std::vector<ui::Playhead>& heads)
 {
-    if (track != track_) {
+    const bool other_track = track != track_;
+    if (other_track) {
         publish_rate(); // issue #353: it is the other track's
         close_osc_strip();
         remove_b_button()->reset(); // issue #436: armed for the other track's B
@@ -738,10 +739,19 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
         }
     }
     const bool b = engine::has_sound(zone, engine::SoundSlot::b); // issue #169: an oscillator B too
-    if (!b && target_ == engine::SoundSlot::b) {
+    // Issue #447: on B with no B the toggle stays on B (its empty lane and
+    // row; making a B from there switches nothing). B going, or another
+    // track without one, sends it back to A.
+    if (!b && target_ == engine::SoundSlot::b && (had_b_ || other_track || !has_zone_)) {
         target_ = engine::SoundSlot::a; // B went: the controls edit A
     }
-    auto tape = ui::tape_left(heads, engine::tape_of(zone, target_), target_); // issue #443: the edited sound's
+    had_b_ = b;
+    if (edit_b_next_ && has_zone_) {
+        edit_b_next_ = false;
+        target_ = engine::SoundSlot::b;
+    }
+    const auto edited = b ? target_ : engine::SoundSlot::a;
+    auto tape = ui::tape_left(heads, engine::tape_of(zone, edited), edited); // issue #443: the edited sound's
     if (tape != tape_left_) {
         tape_left_ = std::move(tape);
         repaint(to_juce(layout_.rects[idx(ShapeCtl::tape_left)]));
@@ -943,10 +953,7 @@ void ShapeControls::value_changed(ShapeCtl ctl, float value)
 void ShapeControls::choice_changed(ShapeCtl ctl, int index)
 {
     if (ctl == ShapeCtl::sound) {
-        if (!sound_view_.b) {
-            apply(true); // issue #444: no B, nothing to edit; back to A
-            return;
-        }
+        // Issue #447: a press toggles A / B always (on B with no B: B's empty lane and row).
         set_target(index == 1 ? engine::SoundSlot::b : engine::SoundSlot::a);
         states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
         apply(true);
