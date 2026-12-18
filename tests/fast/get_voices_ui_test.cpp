@@ -152,6 +152,12 @@ struct Rig {
     juce::ScopedJuceInitialiser_GUI juce_init;
     TempDir t;
     pun::test::HeadlessWindow window;
+    // Issue #445: a download or removal is held at its end (in list_voices,
+    // on its thread) until finish_download / finish_removal let it go, so a
+    // click's tick can't take it first: the test sees DOWNLOADING / REMOVING
+    // however fast the thread is. Declared before the panel, which waits for
+    // its jobs when destroyed.
+    std::atomic<bool> held{true};
     GetVoicesPanel panel;
     juce::ComponentPeer* peer = nullptr;
     juce::int64 time = juce::Time::currentTimeMillis();
@@ -170,10 +176,30 @@ struct Rig {
         panel.set_voices_folder(t.dir / "voices");
         panel.post_message = [this](const juce::String& text, u::MessageKind kind) { messages.emplace_back(text, kind); };
         panel.list_voices = [this] {
-            ++list_calls; // on the download's thread
+            ++list_calls; // on the download's (or the removal's) thread
+            for (int i = 0; i < 20000 && held.load(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
             return std::vector<u::PickItem>{{"neural/one", "ONE", ""}};
         };
         panel.on_voices_installed = [this](std::vector<u::PickItem> v) { listed.push_back(std::move(v)); };
+    }
+    ~Rig() { held = false; }
+    Rig(const Rig&) = delete;
+    Rig& operator=(const Rig&) = delete;
+
+    // The held job let go and taken; the next one held again.
+    void finish_download()
+    {
+        held = false;
+        panel.finish_download();
+        held = true;
+    }
+    void finish_removal()
+    {
+        held = false;
+        panel.finish_removal();
+        held = true;
     }
 
     void click(juce::Component& c) { click_at(c, c.getLocalBounds().getCentre()); }
@@ -271,7 +297,7 @@ TEST_CASE("get voices ui: the list read, STARTER first; GET downloads and instal
     CHECK_FALSE(rig.panel.get(1));
     CHECK(rig.panel.line() == juce::String(u::get_voices_busy.data()));
     (void)rig.panel.createComponentSnapshot(rig.panel.getLocalBounds());
-    rig.panel.finish_download();
+    rig.finish_download();
     CHECK_FALSE(rig.panel.downloading());
     CHECK(rig.list_calls == 1);
     REQUIRE(rig.listed.size() == 1);
@@ -290,7 +316,7 @@ TEST_CASE("get voices ui: the list read, STARTER first; GET downloads and instal
 
     // A damaged download: refused and said, nothing installed.
     rig.click(*rig.panel.row_key(2));
-    rig.panel.finish_download();
+    rig.finish_download();
     CHECK(rig.messages.back().first == "VOICES SPANISH NOT DOWNLOADED: THE DOWNLOAD IS DAMAGED \xc2\xb7 SHA-256");
     CHECK(rig.messages.back().second == u::MessageKind::failure);
     CHECK(rig.panel.line_warns());
@@ -343,7 +369,7 @@ TEST_CASE("get voices ui: CANCEL stops a download and leaves nothing; it goes on
     CHECK(rig.panel.row_key(0)->selected());
     rig.click(rig.panel.cancel_button());
     gate->store(true);
-    rig.panel.finish_download();
+    rig.finish_download();
     CHECK(rig.messages.back().first == "VOICES STARTER: DOWNLOAD CANCELLED");
     CHECK(rig.messages.back().second == u::MessageKind::info);
     CHECK_FALSE(rig.parts_left());
@@ -352,6 +378,7 @@ TEST_CASE("get voices ui: CANCEL stops a download and leaves nothing; it goes on
 
     // Closed while it downloads: it goes on, and its end is said.
     gate->store(true);
+    rig.held = false; // its end taken by a tick, as in the app
     REQUIRE(rig.panel.get(0));
     rig.panel.close();
     REQUIRE(pun::test::pump_messages_until(
@@ -406,7 +433,7 @@ TEST_CASE("get voices ui: an unreachable index says so in one line; many packs p
         // GET on the second page downloads the pack shown there.
         rig.click(*rig.panel.row_key(0));
         CHECK(rig.panel.downloading_pack() == std::optional<std::size_t>(8));
-        rig.panel.finish_download();
+        rig.finish_download();
     }
 }
 
@@ -494,7 +521,7 @@ TEST_CASE("get voices ui: REMOVE is the bin right of INSTALLED: the line asks, c
     CHECK(rig.panel.remove_bin(0) == nullptr);
     CHECK_FALSE(rig.panel.ask_remove(0));
     CHECK_FALSE(rig.panel.remove(0));
-    rig.panel.finish_download();
+    rig.finish_download();
     REQUIRE(rig.panel.rows()[0].state == u::VoicePackRowState::installed);
     REQUIRE(rig.listed.size() == 1);
     const fs::path folder = rig.t.dir / "voices" / "voices-starter";
@@ -546,7 +573,7 @@ TEST_CASE("get voices ui: REMOVE is the bin right of INSTALLED: the line asks, c
     CHECK(rig.panel.line() == juce::String(u::get_voices_wait.data()));
     CHECK(rig.panel.line_warns());
     CHECK_FALSE(rig.panel.remove(0));
-    rig.panel.finish_download();
+    rig.finish_download();
     REQUIRE(rig.listed.size() == 2);
     REQUIRE(rig.panel.rows()[1].state == u::VoicePackRowState::installed);
     CHECK_FALSE(bin->dim());
@@ -577,7 +604,7 @@ TEST_CASE("get voices ui: REMOVE is the bin right of INSTALLED: the line asks, c
     REQUIRE(rig.panel.remove_bin(1) != nullptr);
     CHECK(rig.panel.remove_bin(1)->dim());
     CHECK_FALSE(rig.panel.get(1)); // one thing at a time
-    rig.panel.finish_removal();
+    rig.finish_removal();
     CHECK_FALSE(rig.panel.removing());
     CHECK(trashed == std::vector<fs::path>{folder});
     CHECK(released == std::vector<fs::path>{folder}); // a voice of it kept in memory let go of
@@ -604,7 +631,7 @@ TEST_CASE("get voices ui: REMOVE is the bin right of INSTALLED: the line asks, c
     rig.panel.trash = [](const fs::path&) { return false; };
     REQUIRE(rig.panel.ask_remove(1));
     REQUIRE(rig.panel.remove(1));
-    rig.panel.finish_removal();
+    rig.finish_removal();
     CHECK(rig.messages.back().first == "VOICES ENGLISH REMOVED");
     CHECK_FALSE(fs::exists(rig.t.dir / "voices" / "voices-english"));
     CHECK(pf::installed_voice_packs(rig.t.dir / "voices").empty());
