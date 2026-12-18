@@ -193,8 +193,16 @@ TEST_CASE("keymap set: a set without keymaps writes set.json and its samples exa
     // envelope (ADR 0367, issue #333) each track has a "pitch_env": with it
     // taken out, the same bytes. Since + ADD LAST's length (ADR 0404, issue
     // #372) the transport ends with "add_last_bars": with it taken out, the
-    // same bytes.
+    // same bytes. Since Direction per sound (ADR 0466, issue #442) each
+    // track has a "b_direction": with it taken out, the same bytes.
     std::string json_v1 = json;
+    for (auto p = json_v1.find("\"b_direction\": "); p != std::string::npos; p = json_v1.find("\"b_direction\": ")) {
+        const auto from = json_v1.rfind('\n', p);
+        const auto to = json_v1.find(',', p);
+        REQUIRE(from != std::string::npos);
+        REQUIRE(to != std::string::npos);
+        json_v1.erase(from, to + 1 - from);
+    }
     {
         const std::string len = "\"add_last_bars\": 2";
         const auto p = json_v1.find(len);

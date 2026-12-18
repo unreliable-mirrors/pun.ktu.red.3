@@ -496,7 +496,11 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
             if (speech_of(zone, SoundSlot::a) == nullptr && speech_of(zone, SoundSlot::b) == nullptr) {
                 return false;
             }
-            value = speech_direction_unit(zone.direction == PlayDirection::reverse);
+            // Issue #442: the SPEECH sound's own (A's if both are); the
+            // modulation moves each sound's from its own at a note on.
+            value = speech_direction_unit(
+                direction_of(zone, speech_of(zone, SoundSlot::a) != nullptr ? SoundSlot::a : SoundSlot::b) ==
+                PlayDirection::reverse);
             break;
         }
         spec = &sound_param_spec(p);

@@ -815,9 +815,11 @@ TEST_CASE("speech panel: DIRECTION is lit for SPEECH and toggles FWD / REV; the 
             CHECK(fwd.direction == PlayDirection::forward);
         }
     }
-    // B SPEECH under an oscillator A: lit too (it was "OSC").
+    // B SPEECH under an oscillator A: lit when B is edited; A, the
+    // oscillator, has nothing to turn (each sound its own, issue #442).
     const auto osc_a = with_speech(with_osc(SamplerZone{}, SoundSlot::a), SoundSlot::b);
-    CHECK(states_of(osc_a)[idx(ShapeCtl::direction)].reason.empty());
+    CHECK(states_of(osc_a, SoundSlot::b)[idx(ShapeCtl::direction)].reason.empty());
+    CHECK(states_of(osc_a, SoundSlot::a)[idx(ShapeCtl::direction)].reason == "OSC");
     // P-P set for a sample, then SPEECH: it plays forward, and says so.
     auto pp = speech_zone(SpeechMode::tune, false);
     pp.direction = PlayDirection::ping_pong;

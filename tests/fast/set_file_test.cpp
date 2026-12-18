@@ -635,6 +635,7 @@ SetTrack rich_track(std::shared_ptr<const Sample> a, std::shared_ptr<const Sampl
     t.resampler = pun::engine::ResamplerKind::linear;
     t.may_play_uncached = false;
     t.direction = pun::engine::PlayDirection::ping_pong;
+    t.b_direction = pun::engine::PlayDirection::reverse; // issue #442
     t.tape.on = true;
     t.tape.length_seconds = 3.25;
     t.tape.rewind_seconds = 0.75;
@@ -753,6 +754,7 @@ TEST_CASE("every field of a set's tracks round-trips through a .punset file, the
         CHECK(x.tape == y.tape);
         CHECK(x.resampler == y.resampler);
         CHECK(x.direction == y.direction);
+        CHECK(x.b_direction == y.b_direction); // issue #442
         CHECK(x.may_play_uncached == y.may_play_uncached);
         CHECK(x.b_offset_semitones == y.b_offset_semitones);
         CHECK(x.balance == y.balance);
@@ -3171,4 +3173,51 @@ TEST_CASE("a MACRO's inputs, INV and operation round-trip through set.json, writ
     REQUIRE(old.state.has_value());
     CHECK(old.state->modulators.slots[0] == plain);
     CHECK(old.state->modulators.slots[1] == plain);
+}
+
+TEST_CASE("a set keeps each sound's direction; an old set plays B in the track's", "[sets][file][direction]")
+{
+    // Issue #442 (ADR 0466 item 9): "direction" is A's (what a build before
+    // it reads, for both sounds), "b_direction" B's.
+    using pun::engine::PlayDirection;
+    SetState s;
+    s.tracks.resize(2);
+    s.tracks[0].direction = PlayDirection::forward;
+    s.tracks[0].b_direction = PlayDirection::reverse;
+    s.tracks[1].direction = PlayDirection::ping_pong;
+    s.tracks[1].b_direction = PlayDirection::forward;
+    const std::string text = SetFile::to_json(s);
+    const auto r = SetFile::from_json(text);
+    REQUIRE(r.state.has_value());
+    REQUIRE(r.state->tracks.size() == 2);
+    CHECK(r.state->tracks[0].direction == PlayDirection::forward);
+    CHECK(r.state->tracks[0].b_direction == PlayDirection::reverse);
+    CHECK(r.state->tracks[1].direction == PlayDirection::ping_pong);
+    CHECK(r.state->tracks[1].b_direction == PlayDirection::forward);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    CHECK(json["tracks"][0]["direction"].toString() == "forward");
+    CHECK(json["tracks"][0]["b_direction"].toString() == "reverse");
+    CHECK(json["tracks"][1]["direction"].toString() == "ping_pong");
+    CHECK(json["tracks"][1]["b_direction"].toString() == "forward");
+
+    // A set from before: no "b_direction". B takes the track's direction, so
+    // it sounds the same.
+    juce::var old = juce::JSON::parse(juce::String(text));
+    for (int i = 0; i < 2; ++i) {
+        auto* o = old["tracks"][i].getDynamicObject();
+        REQUIRE(o != nullptr);
+        o->removeProperty("b_direction");
+    }
+    const auto before = SetFile::from_json(juce::JSON::toString(old).toStdString());
+    REQUIRE(before.state.has_value());
+    CHECK(before.state->tracks[0].direction == PlayDirection::forward);
+    CHECK(before.state->tracks[0].b_direction == PlayDirection::forward);
+    CHECK(before.state->tracks[1].direction == PlayDirection::ping_pong);
+    CHECK(before.state->tracks[1].b_direction == PlayDirection::ping_pong);
+    // An unknown name (a newer build's): the track's direction, as when absent.
+    auto* o = old["tracks"][0].getDynamicObject();
+    o->setProperty("b_direction", "sideways");
+    const auto odd = SetFile::from_json(juce::JSON::toString(old).toStdString());
+    REQUIRE(odd.state.has_value());
+    CHECK(odd.state->tracks[0].b_direction == PlayDirection::forward);
 }

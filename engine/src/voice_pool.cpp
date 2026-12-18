@@ -67,7 +67,7 @@ void VoicePool::reserve_zone(std::size_t zone)
 
 void VoicePool::reset_zone(Zone& z) noexcept
 {
-    z.direction = PlayDirection::forward;
+    z.directions[0] = z.directions[1] = PlayDirection::forward;
     for (std::size_t l = 0; l < 2; ++l) {
         z.loops[l] = {};
         z.loop_sounds[l] = nullptr;
@@ -436,7 +436,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
                              std::int64_t now, const SpeechNote& words) noexcept
 {
     words_ = words;
-    speech_reverse_ = zone.direction == PlayDirection::reverse; // issue #408: SPEECH FWD / REV; P-P reads FWD
+    speech_reverse_ = false;
     speech_words_sum_ = 0.0f;
     last_b_source_ = KeySource::none;
     if (note > 127 || zi >= zone_count_) {
@@ -444,10 +444,9 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     }
     // Issue #423 (ADR 0434): WORDS and DIRECTION under modulation, as last
     // worked out (as the B offset), taken now; a sounding note keeps its own.
+    // DIRECTION is each sound's own (issue #442): set before each pick().
     if (const Zone& zw = zones_[zi]; zw.mod != nullptr && zw.mod_count > 0) {
-        const ZoneModFrame& f = zw.mod[zw.mod_count - 1];
-        speech_reverse_ = speech_reverse_moved(speech_reverse_, f.speech_direction);
-        speech_words_sum_ = f.speech_words;
+        speech_words_sum_ = zw.mod[zw.mod_count - 1].speech_words;
     }
     if (!(velocity > 0.0f)) {
         note_off(zi, note, now);
@@ -466,7 +465,9 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     }
     SoundView sound_a = view_of(zone, SoundSlot::a); // issue #339: or a copy for the tempo now
     SoundView sound_b = view_of(zone, SoundSlot::b);
+    speech_reverse_ = speech_reverse_of(zi, zone, SoundSlot::a); // issue #408: SPEECH FWD / REV; P-P reads FWD
     Pick a = pick_at_tempo(zone, SoundSlot::a, sound_a, owner, pitches, note, may_play_uncached, free_count_);
+    speech_reverse_ = speech_reverse_of(zi, zone, SoundSlot::b); // issue #442: B's own
     // B at the key + its offset (ADR 0028), from its own root (ADR 0029).
     // A takes a live shifter first; B gets one if another is free.
     Pick b;
@@ -556,7 +557,8 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
 
     const std::size_t slot = take_slot();
 
-    z.direction = zone.direction; // the zone's direction, loop, balance, envelope and filter
+    z.directions[0] = zone.direction; // the sounds' directions (issue #442), the loop, balance, envelope and filter
+    z.directions[1] = zone.b_direction;
     set_loop(zi, sound_a, sound_b);
     set_balance(zi, zone);
     set_envelope(zi, zone);
@@ -692,18 +694,27 @@ void VoicePool::breathe_before(std::size_t zi, const SamplerZone& zone, const Sp
     zones_[zi].breath.start(at, static_cast<std::uint32_t>(std::lround(length)), level, breath_seed(zi, at));
 }
 
+bool VoicePool::speech_reverse_of(std::size_t zi, const SamplerZone& zone, SoundSlot slot) const noexcept
+{
+    // Issue #408: SPEECH FWD / REV, P-P reads FWD; per sound (issue #442),
+    // moved by the modulation on DIRECTION as last worked out (issue #423).
+    const bool reverse = direction_of(zone, slot) == PlayDirection::reverse;
+    if (const Zone& zw = zones_[zi]; zw.mod != nullptr && zw.mod_count > 0) {
+        return speech_reverse_moved(reverse, zw.mod[zw.mod_count - 1].speech_direction);
+    }
+    return reverse;
+}
+
 double VoicePool::speech_lead(std::size_t zi, const SamplerZone& zone, const SpeechNote& words) const noexcept
 {
     if (zi >= zone_count_ || has_keymap(zone)) {
         return 0.0;
     }
-    // WORDS and DIRECTION as note_on would take them now (issue #423).
-    bool reverse = zone.direction == PlayDirection::reverse;
+    // WORDS and DIRECTION as note_on would take them now (issue #423); the
+    // direction each sound's own (issue #442).
     float words_sum = 0.0f;
     if (const Zone& zw = zones_[zi]; zw.mod != nullptr && zw.mod_count > 0) {
-        const ZoneModFrame& f = zw.mod[zw.mod_count - 1];
-        reverse = speech_reverse_moved(reverse, f.speech_direction);
-        words_sum = f.speech_words;
+        words_sum = zw.mod[zw.mod_count - 1].speech_words;
     }
     double lead = 0.0;
     for (const SoundSlot slot : {SoundSlot::a, SoundSlot::b}) {
@@ -722,7 +733,7 @@ double VoicePool::speech_lead(std::size_t zi, const SamplerZone& zone, const Spe
         SpeechReader reader;
         const auto said =
             static_cast<SpeechWords>(speech_words_moved(static_cast<int>(sound->settings().words), words_sum));
-        if (!reader.start(*speech, said, words.syllable, sample_rate_, reverse)) {
+        if (!reader.start(*speech, said, words.syllable, sample_rate_, speech_reverse_of(zi, zone, slot))) {
             continue;
         }
         const double onset = std::min(reader.unvoiced_lead() * sample_rate_ / speech->sample().sample_rate(),
@@ -946,7 +957,8 @@ KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, boo
             choke(zi, l);
         }
     }
-    z.direction = zone.direction; // the zone's direction, loop, balance, envelope and filter
+    z.directions[0] = zone.direction; // the sounds' directions (issue #442), the loop, balance, envelope and filter
+    z.directions[1] = zone.b_direction;
     set_loop(zi, views[0], views[1]);
     set_balance(zi, zone);
     set_envelope(zi, zone);
@@ -1129,9 +1141,10 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     const LoopPoints voice_loop = p.source == KeySource::stale ? clamp_loop(loop, sample->frames()) : loop;
     // RESUME (issue #26): from where the key's path is, heading its way in
     // P-P (FWD / REV: the zone's way). Outside the sound: not started.
-    bool reverse = zone.direction == PlayDirection::reverse;
+    const PlayDirection direction = direction_of(zone, layer == 0 ? SoundSlot::a : SoundSlot::b); // issue #442: its own
+    bool reverse = direction == PlayDirection::reverse;
     if (at != nullptr) {
-        if (zone.direction == PlayDirection::ping_pong && voice_loop.on) {
+        if (direction == PlayDirection::ping_pong && voice_loop.on) {
             reverse = at->rate < 0.0;
         }
         if (!(at->position > -1.0 && at->position < static_cast<double>(sample->frames()))) {
@@ -2170,11 +2183,12 @@ void VoicePool::restart_fresh(std::size_t s, const Zone& z) noexcept
     }
 }
 
-void VoicePool::set_direction(std::size_t zi, PlayDirection direction) noexcept
+void VoicePool::set_direction(std::size_t zi, PlayDirection a, PlayDirection b) noexcept
 {
     // Voices follow when they are next rendered (render_voice), each at its
     // own next turn point.
-    zones_[zi].direction = direction;
+    zones_[zi].directions[0] = a;
+    zones_[zi].directions[1] = b;
 }
 
 void VoicePool::set_loop(std::size_t zi, const SamplerZone& zone) noexcept
@@ -2202,7 +2216,7 @@ bool VoicePool::wants_turn(const Voice& v) const noexcept
     const double rate = v.source == KeySource::live ? v.feed_rate : v.rate;
     // P-P turns at the loop's points (loop_step); P-P without the loop plays
     // forward (it is refused: direction_refusal).
-    PlayDirection direction = zones_[v.zone].direction;
+    PlayDirection direction = zones_[v.zone].directions[v.layer];
     if (direction == PlayDirection::ping_pong) {
         if (v.loop.on) {
             return false;
@@ -2222,7 +2236,7 @@ bool VoicePool::ping_pong_turn_due(const Voice& v, double position, double rate)
 
 bool VoicePool::in_seam(const Voice& v, const LoopPoints& loop, double position, double rate) const noexcept
 {
-    if (!loop.on || !(loop.crossfade > 0.0) || zones_[v.zone].direction == PlayDirection::ping_pong) {
+    if (!loop.on || !(loop.crossfade > 0.0) || zones_[v.zone].directions[v.layer] == PlayDirection::ping_pong) {
         return false;
     }
     const double step = std::fabs(rate);

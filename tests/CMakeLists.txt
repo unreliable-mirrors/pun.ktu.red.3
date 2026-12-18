@@ -104,6 +104,7 @@ pun_add_test_suite(tests_fast fast
     fast/export_render_test.cpp
     fast/clock_test.cpp
     fast/direction_test.cpp
+    fast/direction_per_sound_test.cpp # issue #442: Direction per sound
     fast/engine_render_test.cpp
     fast/filter_test.cpp
     fast/filter_envelope_test.cpp

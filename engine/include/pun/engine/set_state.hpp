@@ -191,7 +191,8 @@ struct SetTrack {
     PitchEnvSettings pitch_env; // issue #333 (ADR 0367): AMOUNT 0, off, unless the set has "pitch_env"
     ResamplerKind resampler = ResamplerKind::sinc;
     bool may_play_uncached = true;
-    PlayDirection direction = PlayDirection::forward;
+    PlayDirection direction = PlayDirection::forward;   // sound A's
+    PlayDirection b_direction = PlayDirection::forward; // sound B's (issue #442)
     TapeLength tape;
     int b_offset_semitones = 0;
     float balance = 0.5f;

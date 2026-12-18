@@ -1356,8 +1356,8 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     set(ShapeCtl::set_root).reason = given;
 
     // Direction and the loop (0042, 0046): P-P without the loop is struck.
-    set(ShapeCtl::direction).index = static_cast<int>(zone.direction);
-    if (const char* refusal = engine::direction_refusal(zone)) {
+    set(ShapeCtl::direction).index = static_cast<int>(engine::direction_of(zone, target)); // issue #442: its own
+    if (const char* refusal = engine::direction_refusal(zone, target)) {
         set(ShapeCtl::direction).struck = refusal;
     }
     set(ShapeCtl::loop_on).on = snd.loop.on;
@@ -1547,8 +1547,8 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         set(oct).reason = why;
         set(cents).reason = why;
     }
-    // The direction does nothing when every sound is an oscillator.
-    if (zone.osc.on() && (!b || zone.b.osc.on())) {
+    // The direction does nothing on an oscillator (each sound has its own, issue #442).
+    if (snd.osc.on()) {
         set(ShapeCtl::direction).reason = "OSC";
         set(ShapeCtl::direction).struck.clear();
     }
@@ -1621,7 +1621,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         // (set_shape_choice); P-P, set for a sample, plays it forward.
         const bool speech_a = engine::speech_of(zone, SoundSlot::a) != nullptr;
         const bool speech_b = engine::speech_of(zone, SoundSlot::b) != nullptr;
-        if (engine::speech_of(zone, target) != nullptr && zone.direction == engine::PlayDirection::ping_pong) {
+        if (engine::speech_of(zone, target) != nullptr && engine::direction_of(zone, target) == engine::PlayDirection::ping_pong) {
             set(ShapeCtl::direction).struck = "FWD IN SPEECH";
         }
         if (speech_a && (!b || speech_b)) {
@@ -1642,7 +1642,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
             set(ShapeCtl::play).reason = "NO SOUND";
         }
         // In SLICES P-P plays forward (no loop): not struck there.
-        if (slicing && zone.direction == engine::PlayDirection::ping_pong) {
+        if (slicing && engine::direction_of(zone, target) == engine::PlayDirection::ping_pong) {
             set(ShapeCtl::direction).struck = "FWD IN SLICES";
         }
         const std::size_t n = slicing ? sl.count : 0;
@@ -1947,14 +1947,18 @@ engine::SamplerZone set_shape_choice(const engine::SamplerZone& zone, ShapeCtl c
         engine::set_sound(z, target, snd);
         return z;
     }
-    case ShapeCtl::direction:
-        z.direction = static_cast<engine::PlayDirection>(index);
+    case ShapeCtl::direction: {
+        // Issue #442 (ADR 0466): the edited sound's own.
+        const SoundSlot target = target_of(zone, context);
+        engine::PlayDirection& d = engine::direction_of(z, target);
+        d = static_cast<engine::PlayDirection>(index);
         // Issue #408 (ADR 0434): on a SPEECH sound FWD / REV only, so that a
         // tap toggles them: P-P (the tap after REV) is FWD.
-        if (z.direction == engine::PlayDirection::ping_pong && engine::speech_of(zone, target_of(zone, context)) != nullptr) {
-            z.direction = engine::PlayDirection::forward;
+        if (d == engine::PlayDirection::ping_pong && engine::speech_of(zone, target) != nullptr) {
+            d = engine::PlayDirection::forward;
         }
         return z;
+    }
     case ShapeCtl::tape_mode: z.tape.mode = static_cast<engine::TapeMode>(index); return z;
     case ShapeCtl::filter_type: z.filter.type = static_cast<engine::FilterType>(index); return z;
     case ShapeCtl::cutoff_mode: z.filter.key = index == 1; return z; // issue #440: each mode keeps its value

@@ -309,13 +309,14 @@ TEST_CASE("A/B: loop points are per sound; direction and tape apply to both", "[
     CHECK(a.note == 69);
     CHECK(b.note == 69);
 
-    // Reverse: both layers turn.
+    // Reverse: both layers turn (each sound set REV, issue #442).
     auto rev = ab_snapshot(0.5f, 0, 1.0, 0.5);
     rev->zone.loop = pun::engine::ZoneLoop{true, 24000, 36000};
     rev->zone.b.loop = pun::engine::ZoneLoop{true, 4800, 9600};
     rev->zone.tape.on = true;
     rev->zone.tape.length_seconds = 0.4;
     rev->zone.direction = PlayDirection::reverse;
+    rev->zone.b_direction = PlayDirection::reverse;
     engine.publish(std::move(rev));
     (void)pun::test::render_offline(engine, 2400);
     CHECK(engine.voices().info(0, SoundSlot::a).rate < 0.0);
@@ -594,6 +595,7 @@ TEST_CASE("A/B: note on/off, steals, balance, offset, loop, reverse and tape don
         moved->zone.b.loop = pun::engine::ZoneLoop{true, 4800, 9600};
         moved->zone.loop = pun::engine::ZoneLoop{true, 4800, 24000};
         moved->zone.direction = PlayDirection::ping_pong;
+        moved->zone.b_direction = PlayDirection::reverse; // issue #442: each its own
         moved->zone.tape.on = true;
         moved->zone.tape.length_seconds = 0.2;
         moved->zone.tape.rewind_seconds = 0.5;
@@ -601,6 +603,7 @@ TEST_CASE("A/B: note on/off, steals, balance, offset, loop, reverse and tape don
         (void)pun::test::render_offline(engine, 12000, options());
         auto rev = ab_snapshot(0.5f, -24, 1.0, 0.5);
         rev->zone.direction = PlayDirection::reverse;
+        rev->zone.b_direction = PlayDirection::ping_pong; // B without a loop: refused, plays forward
         engine.publish(std::move(rev));
         (void)pun::test::render_offline(engine, 12000, options());
         CHECK(log.total() == 0);

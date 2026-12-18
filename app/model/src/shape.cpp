@@ -1559,6 +1559,7 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
         z.amp.release_seconds = 3.0;
     }
     z.direction = demo.direction;
+    z.b_direction = demo.direction; // issue #442: both sounds, as before
     if (demo.tape) {
         z.tape.on = true;
         z.tape.mode = engine::TapeMode::resume;

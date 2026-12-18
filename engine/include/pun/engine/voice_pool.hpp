@@ -104,7 +104,8 @@
 // issue #18; each layer runs its own copy of it, started, released and
 // retimed at the same frames, so they differ only where a layer's own fade
 // cuts in: its sound's end, a stolen pair), the tape (both end at
-// the key's tape end), direction (both turn), the note-on order and the
+// the key's tape end), a direction turn (each layer to its own sound's,
+// issue #442), the note-on order and the
 // slot: stealing takes the whole pair (to one fade slot, both layers
 // fading), a slot is free when both layers are, and active_voices() counts
 // pairs. A layer whose sound ends first (a shorter sound, other S/E) frees
@@ -696,9 +697,16 @@ public:
     // Audio thread. Sets the direction every sounding voice of the zone
     // turns to, where it is (see the top of this file), when it is next
     // rendered; a note on sets it to its zone's too. The engine calls it
-    // once per block with the zone's direction.
+    // once per block with the zone's directions. Each layer turns to its
+    // own sound's (issue #442): A to zone.direction, B to zone.b_direction;
+    // the forms with one direction set both.
     void set_direction(PlayDirection direction) noexcept { set_direction(0, direction); }
-    void set_direction(std::size_t z, PlayDirection direction) noexcept;
+    void set_direction(std::size_t z, PlayDirection direction) noexcept { set_direction(z, direction, direction); }
+    void set_direction(std::size_t z, PlayDirection a, PlayDirection b) noexcept;
+    void set_direction(std::size_t z, const SamplerZone& zone) noexcept
+    {
+        set_direction(z, zone.direction, zone.b_direction);
+    }
 
     // Audio thread. Sets the loop (zone.loop resolved onto zone.sample) that
     // the zone's voices playing zone.sample take when they are next rendered
@@ -1244,7 +1252,7 @@ private:
     static constexpr std::int64_t no_key = std::numeric_limits<std::int64_t>::min(); // issue #417
     // A zone's state (issue #29): everything set per zone, and its keys.
     struct Zone {
-        PlayDirection direction = PlayDirection::forward; // the last set_direction()
+        PlayDirection directions[2] = {PlayDirection::forward, PlayDirection::forward}; // the last set_direction(): A, B (issue #442)
         LoopPoints loops[2];                              // the last set_loop(), A and B, in frames of loop_sounds
         const Sample* loop_sounds[2] = {nullptr, nullptr};
         float mix_target[2] = {1.0f, 0.0f};               // the last set_balance(): A, B (issue #17)
@@ -1659,7 +1667,7 @@ private:
     // The loop (issue #22). P-P: v plays the loop as ping-pong.
     [[nodiscard]] bool ping_pong(const Voice& v) const noexcept
     {
-        return v.loop.on && zones_[v.zone].direction == PlayDirection::ping_pong;
+        return v.loop.on && zones_[v.zone].directions[v.layer] == PlayDirection::ping_pong;
     }
     // True if a P-P voice at `position` heading at `rate` turns now.
     [[nodiscard]] bool ping_pong_turn_due(const Voice& v, double position, double rate) const noexcept;
@@ -1747,7 +1755,9 @@ private:
     double fm_coeff_ = 1.0; // the AMOUNT and FEEDBACK glide per frame (~5 ms)
     SpeechNote words_; // the note being started (issue #350)
     double note_frames_ = 0.0; // and its length, if known (issue #415: note_length())
-    bool speech_reverse_ = false; // and its zone's DIRECTION REV (issue #408)
+    bool speech_reverse_ = false; // and the picked sound's DIRECTION REV (issue #408; per sound, issue #442)
+    // The sound's DIRECTION REV as a note on in zone `zi` takes it now.
+    [[nodiscard]] bool speech_reverse_of(std::size_t zi, const SamplerZone& zone, SoundSlot slot) const noexcept;
     float speech_words_sum_ = 0.0f; // and the modulation on WORDS (issue #423)
     // Issue #417: BRIGHT's peak and BREATH's filters, for sample_rate_.
     BrightEq bright_eq_ = BrightEq::at(48000.0, SpeechGrains::control_frames);

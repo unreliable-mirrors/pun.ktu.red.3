@@ -155,7 +155,10 @@
 //     "pitch_env": { "amount_semitones": -48..48, "decay_seconds": 0.001..2 }
 //            (ADR 0367; a set without it opens with AMOUNT 0: no pitch envelope),
 //     "resampler": "sinc" | "linear", "may_play_uncached": true,
-//     "direction": "forward" | "reverse" | "ping_pong",
+//     "direction": "forward" | "reverse" | "ping_pong" (sound A's; a build before
+//            issue #442 plays both sounds in it),
+//     "b_direction": as "direction", sound B's (issue #442, ADR 0466; a set
+//            without it plays B in "direction"),
 //     "tape": { "on", "length_seconds", "rewind_seconds", "mode": "restart" | "resume" },
 //     "b_offset_semitones": 0, "balance": 0.5 }
 //   <sound> = { "audio": "0001.wav" (absent: no sound), "shaped": true,

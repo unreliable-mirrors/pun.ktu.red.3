@@ -846,7 +846,8 @@ juce::var track_to_json(const engine::SetTrack& t, const std::vector<NamedSample
     o->setProperty("pitch_env", juce::var(pitch_env));
     o->setProperty("resampler", enum_name(t.resampler, resamplers));
     o->setProperty("may_play_uncached", t.may_play_uncached);
-    o->setProperty("direction", enum_name(t.direction, directions));
+    o->setProperty("direction", enum_name(t.direction, directions)); // A's: what a build before issue #442 plays both in
+    o->setProperty("b_direction", enum_name(t.b_direction, directions)); // issue #442
     auto* tape = object();
     tape->setProperty("on", t.tape.on);
     tape->setProperty("length_seconds", t.tape.length_seconds);
@@ -939,6 +940,9 @@ void track_from_json(const juce::var& o, std::size_t index, engine::SetTrack& t,
     t.resampler = enum_or(o, "resampler", resamplers, t.resampler);
     t.may_play_uncached = bool_or(o, "may_play_uncached", t.may_play_uncached);
     t.direction = enum_or(o, "direction", directions, t.direction);
+    // Issue #442 (ADR 0466): a set from before per-sound directions plays B
+    // in the track's direction, as A.
+    t.b_direction = enum_or(o, "b_direction", directions, t.direction);
     if (const juce::var& tape = o["tape"]; tape.isObject()) {
         t.tape.on = bool_or(tape, "on", t.tape.on);
         t.tape.length_seconds = number_or(tape, "length_seconds", t.tape.length_seconds);

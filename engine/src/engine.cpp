@@ -1686,7 +1686,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
                 !has_sound(zone, SoundSlot::b)) {
                 pool_.fade_b(in.track);
             }
-            pool_.set_direction(in.track, zone.direction); // a change turns sounding notes around (issue #16)
+            pool_.set_direction(in.track, zone);           // a change turns sounding notes around (issue #16), each sound's (#442)
             pool_.set_loop(in.track, zone);                // a moved loop moves under sounding notes (issue #22)
             pool_.set_balance(in.track, zone);             // the voices glide to a moved A/B balance (issue #17)
             pool_.set_envelope(in.track, zone);            // sounding notes follow a changed ADSR (issue #18)

@@ -499,9 +499,10 @@ void clamp_set_track(SetTrack& t) noexcept
     if (t.resampler != ResamplerKind::linear && t.resampler != ResamplerKind::sinc) {
         t.resampler = ResamplerKind::sinc;
     }
-    if (t.direction != PlayDirection::forward && t.direction != PlayDirection::reverse &&
-        t.direction != PlayDirection::ping_pong) {
-        t.direction = PlayDirection::forward;
+    for (PlayDirection* d : {&t.direction, &t.b_direction}) { // issue #442: each sound's
+        if (*d != PlayDirection::forward && *d != PlayDirection::reverse && *d != PlayDirection::ping_pong) {
+            *d = PlayDirection::forward;
+        }
     }
     TapeLength& tape = t.tape;
     const TapeLength dt;
@@ -631,6 +632,7 @@ SamplerZone zone_of(const SetTrack& t)
     z.resampler = t.resampler;
     z.may_play_uncached = t.may_play_uncached;
     z.direction = t.direction;
+    z.b_direction = t.b_direction; // issue #442
     z.tape = t.tape;
     z.b_offset_semitones = t.b_offset_semitones;
     z.balance = t.balance;
@@ -670,6 +672,7 @@ SetTrack set_track_of(const SamplerZone& z)
     t.resampler = z.resampler;
     t.may_play_uncached = z.may_play_uncached;
     t.direction = z.direction;
+    t.b_direction = z.b_direction; // issue #442
     t.tape = z.tape;
     t.b_offset_semitones = z.b_offset_semitones;
     t.balance = z.balance;

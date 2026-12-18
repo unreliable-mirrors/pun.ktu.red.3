@@ -135,7 +135,7 @@ void Engine::hear_begin_block(std::uint32_t frames) noexcept
     if (hear_zone_ < track_count_) {
         if (const ProjectSnapshot* snapshot = instruments_[hear_zone_]->snapshot; snapshot != nullptr) {
             const SamplerZone& zone = snapshot->zone;
-            hear_pool_.set_direction(0, zone.direction);
+            hear_pool_.set_direction(0, zone);
             hear_pool_.set_loop(0, zone);
             hear_pool_.set_balance(0, zone);
             hear_pool_.set_envelope(0, zone);

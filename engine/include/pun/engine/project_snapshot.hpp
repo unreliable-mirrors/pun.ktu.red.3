@@ -275,7 +275,12 @@ struct SamplerZone {
     // around where they are, with a short crossfade (VoicePool). ping_pong
     // (issue #22) alternates at the loop's points; without the loop it is
     // refused (direction_refusal) and the zone plays forward.
+    // Per sound (issue #442, ADR 0466): `direction` is sound A's, b_direction
+    // sound B's (direction_of). A sound put into a slot (loaded, recorded,
+    // an oscillator, SPEECH) plays in its slot's direction; REMOVE B keeps
+    // B's for the next B.
     PlayDirection direction = PlayDirection::forward;
+    PlayDirection b_direction = PlayDirection::forward;
     // The loop (issue #22, loop.hpp): in source frames like S and E (the
     // sample's frames without a source). Moving it while notes sound moves
     // their loop without a glitch (VoicePool).
@@ -287,9 +292,10 @@ struct SamplerZone {
     // A/B dual sample (issue #17). The fields above (sample, source, shape,
     // shape_readout, root_key, fine_tune_cents, loop) are sound A's; `b` is
     // sound B's. Every key plays A at the key and B at the key + b_offset
-    // (ADR 0028), each pitched from its own root (ADR 0029). Direction,
-    // tape, envelope, resampler and may_play_uncached are the zone's and
-    // apply to both.
+    // (ADR 0028), each pitched from its own root (ADR 0029). Each sound has
+    // its own direction (issue #442: direction, b_direction); the tape,
+    // envelope, resampler and may_play_uncached are the zone's and apply to
+    // both.
     SamplerSound b;
     static constexpr int max_b_offset = 24;
     int b_offset_semitones = 0; // -24..+24 (clamped); B plays at key + this
@@ -362,14 +368,31 @@ struct SamplerZone {
     return keymap_of(zone, SoundSlot::a) != nullptr || keymap_of(zone, SoundSlot::b) != nullptr;
 }
 
-// Why the zone's direction cannot be used as set (ADR 0025), or nullptr:
-// P-P without the loop. The engine then plays the zone forward. A keymap A
-// (issue #196) has its loops per zone: its zones without one play forward.
-[[nodiscard]] inline const char* direction_refusal(const SamplerZone& zone) noexcept
+// The direction of the zone's sound in `slot` (issue #442).
+[[nodiscard]] inline PlayDirection direction_of(const SamplerZone& zone, SoundSlot slot) noexcept
 {
-    return zone.direction == PlayDirection::ping_pong && !zone.loop.on && keymap_of(zone, SoundSlot::a) == nullptr
+    return slot == SoundSlot::a ? zone.direction : zone.b_direction;
+}
+[[nodiscard]] inline PlayDirection& direction_of(SamplerZone& zone, SoundSlot slot) noexcept
+{
+    return slot == SoundSlot::a ? zone.direction : zone.b_direction;
+}
+
+// Why the direction of the zone's sound in `slot` cannot be used as set
+// (ADR 0025), or nullptr: P-P without the sound's loop. The engine then
+// plays that sound forward. A keymap (issue #196) has its loops per zone:
+// its zones without one play forward.
+[[nodiscard]] inline const char* direction_refusal(const SamplerZone& zone, SoundSlot slot) noexcept
+{
+    const ZoneLoop& loop = slot == SoundSlot::a ? zone.loop : zone.b.loop;
+    return direction_of(zone, slot) == PlayDirection::ping_pong && !loop.on && keymap_of(zone, slot) == nullptr
                ? "P-P NEEDS LOOP"
                : nullptr;
+}
+// Sound A's.
+[[nodiscard]] inline const char* direction_refusal(const SamplerZone& zone) noexcept
+{
+    return direction_refusal(zone, SoundSlot::a);
 }
 
 // The zone's sound in `slot`, as the audio thread reads it.
