@@ -84,7 +84,9 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
 {
     setWantsKeyboardFocus(false);
     setMouseClickGrabsKeyboardFocus(false);
-    setOpaque(true);
+    // Issue #444 (ADR 0466): over the whole SHAPE block, see-through: the
+    // waves under it take the mouse wherever no control is (hitTest).
+    setOpaque(false);
     for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
         const auto c = static_cast<ShapeCtl>(i);
         const auto& spec = ui::shape_ctl_spec(c);
@@ -123,8 +125,14 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
             break;
         }
         case CtlKind::slider: {
+            // Issue #444 (ADR 0466): A/B upright in its column, a line from A (top) to B.
+            const bool upright = c == ShapeCtl::balance;
             auto slider = std::make_unique<SliderKnob>(str(spec.label), ui::shape_ctl_value_spec(c), 0.0f,
-                                                       SliderKnob::Orientation::horizontal);
+                                                       upright ? SliderKnob::Orientation::vertical
+                                                               : SliderKnob::Orientation::horizontal);
+            if (upright) {
+                slider->set_line("A", "B");
+            }
             slider->on_change = [this, c](float v) { value_changed(c, v); };
             slider->set_knob_action(ui::shape_action_name(c)); // issue #131
             control = std::move(slider);
@@ -164,6 +172,14 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
     page_.set_colour(theme::green);
     page_.on_tap = [this] { set_page(layout_.page + 1 >= layout_.pages ? 0 : layout_.page + 1); };
     addChildComponent(page_);
+    // Issue #444 (ADR 0466): 1280's three pages, a tile each.
+    for (std::size_t i = 0; i < page_tiles_.size(); ++i) {
+        auto& t = page_tiles_[i];
+        t.set_colour(theme::green);
+        t.set_text(i == 0 ? juce::String(juce::CharPointer_UTF8("A\xc2\xb7" "B")) : i == 1 ? "SOURCE" : "TRACK");
+        t.on_tap = [this, i] { set_page(static_cast<int>(i)); };
+        addChildComponent(t);
+    }
     // Issue #174: the tempo strip's buttons, over TEMPO's row while open.
     for (auto* b : {&tempo_halve_, &tempo_double_, &tempo_set_, &tempo_cancel_}) {
         b->set_colour(theme::green);
@@ -264,6 +280,15 @@ void ShapeControls::set_page(int page)
     resized();
 }
 
+void ShapeControls::show_page(ui::ShapePage kind)
+{
+    const auto& kinds = layout_.page_kinds;
+    const auto it = std::find(kinds.begin(), kinds.end(), kind);
+    if (layout_.pages > 1 && it != kinds.end()) {
+        set_page(static_cast<int>(it - kinds.begin()));
+    }
+}
+
 void ShapeControls::resized()
 {
     layout_ = ui::layout_shape_controls({0, 0, getWidth(), getHeight()}, page_wanted_, env_view_, sound_view_);
@@ -309,8 +334,34 @@ void ShapeControls::resized()
     }
     page_.setBounds(to_juce(layout_.page_button).withTrimmedTop(ui::shape_ctl::label_h));
     page_.set_text(juce::String(layout_.page + 1) + "/" + juce::String(layout_.pages) + " >");
-    page_.setVisible(layout_.pages > 1);
+    page_.setVisible(!layout_.page_button.empty());
+    for (std::size_t i = 0; i < page_tiles_.size(); ++i) {
+        page_tiles_[i].setBounds(to_juce(layout_.page_tiles[i]).withTrimmedTop(ui::shape_ctl::label_h));
+        page_tiles_[i].set_selected(static_cast<int>(i) == layout_.page);
+        page_tiles_[i].setVisible(!layout_.page_tiles[i].empty());
+    }
     repaint();
+    if (on_layout) {
+        on_layout();
+    }
+}
+
+bool ShapeControls::hitTest(int x, int y)
+{
+    const juce::Point<int> p{x, y};
+    for (auto* child : getChildren()) {
+        if (child->isVisible() && child->getBounds().contains(p)) {
+            return true;
+        }
+    }
+    if (learning()) {
+        for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
+            if (layout_.shown[i] && to_juce(layout_.rects[i]).contains(p)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 bool ShapeControls::covered(std::size_t i) const noexcept
@@ -759,8 +810,15 @@ void ShapeControls::apply(bool force)
         if (control == nullptr) {
             continue; // a display: painted here
         }
-        control->set_unavailable(str(s.reason));
-        control->set_dim(s.dim);
+        if (c == ShapeCtl::sound) {
+            // Issue #444 (ADR 0466): without a B a dim A (nothing else to
+            // edit), not crossed out.
+            control->set_unavailable({});
+            control->set_dim(s.dim || !s.reason.empty());
+        } else {
+            control->set_unavailable(str(s.reason));
+            control->set_dim(s.dim);
+        }
         switch (ui::shape_ctl_spec(c).kind) {
         case CtlKind::choice: {
             auto* choice = static_cast<ChoiceTile*>(control);
@@ -818,13 +876,6 @@ void ShapeControls::apply(bool force)
                 repaint(to_juce(layout_.rects[i]).withHeight(kind == CtlKind::display ? layout_.rects[i].h
                                                                                        : ui::shape_ctl::label_h));
             }
-        }
-    }
-    // Issue #421: a SPEECH group's head lights and dims with its group.
-    for (std::size_t h = 0; h < ui::speech_head_count; ++h) {
-        const auto first = idx(ui::speech_head_controls(static_cast<ui::SpeechHead>(h)).front());
-        if (!layout_.heads[h].empty() && (force || !applied_ || states_[first].dim != shown_[first].dim)) {
-            repaint(to_juce(layout_.heads[h]));
         }
     }
     shown_ = states_;
@@ -892,6 +943,10 @@ void ShapeControls::value_changed(ShapeCtl ctl, float value)
 void ShapeControls::choice_changed(ShapeCtl ctl, int index)
 {
     if (ctl == ShapeCtl::sound) {
+        if (!sound_view_.b) {
+            apply(true); // issue #444: no B, nothing to edit; back to A
+            return;
+        }
         set_target(index == 1 ? engine::SoundSlot::b : engine::SoundSlot::a);
         states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
         apply(true);
@@ -1172,6 +1227,9 @@ void ShapeControls::apply_learn_mode()
         }
     }
     page_.setInterceptsMouseClicks(!learn, !learn);
+    for (auto& t : page_tiles_) {
+        t.setInterceptsMouseClicks(!learn, !learn);
+    }
     for (auto* b : {&tempo_halve_, &tempo_double_, &tempo_set_, &tempo_cancel_, &osc_strip_osc_, &osc_strip_speech_,
                     &osc_strip_cancel_}) {
         b->setInterceptsMouseClicks(!learn, !learn);
@@ -1183,7 +1241,9 @@ void ShapeControls::mouseDown(const juce::MouseEvent& e)
     if (!learning()) {
         return;
     }
-    if (layout_.pages > 1 && to_juce(layout_.page_button).contains(e.getPosition())) {
+    const bool page_tile = std::any_of(layout_.page_tiles.begin(), layout_.page_tiles.end(),
+                                       [&](const ui::Rect& r) { return to_juce(r).contains(e.getPosition()); });
+    if (page_tile || (layout_.pages > 1 && to_juce(layout_.page_button).contains(e.getPosition()))) {
         learn_->select(ui::shape_page_action);
     } else if (tempo_set_.isVisible() && to_juce(tempo_layout_.set).contains(e.getPosition())) {
         learn_->select(ui::shape_tempo_set_action); // issue #174
@@ -1211,7 +1271,66 @@ void ShapeControls::mouseDown(const juce::MouseEvent& e)
 
 void ShapeControls::paint(juce::Graphics& g)
 {
-    g.fillAll(theme::background);
+    // Issue #444 (ADR 0466): see-through; the zones' frames and legends, the
+    // ghosts (another kind's place, or nothing here for this sound: dashed,
+    // the label over it, why inside) and the captions over free cells.
+    for (const auto& z : layout_.zones) {
+        if (z.frame.empty()) {
+            continue;
+        }
+        const auto r = to_juce(z.frame);
+        g.setColour(theme::dim(theme::green));
+        g.drawRect(r, 1);
+        g.setFont(theme::font(11.0f));
+        const auto legend = str(z.legend);
+        const int w = juce::roundToInt(juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), legend)) + 10;
+        const juce::Rectangle<int> box(r.getX() + 8, r.getY() - 7, w, 14);
+        g.setColour(theme::background);
+        g.fillRect(box);
+        text_cache::draw(g, legend, box, juce::Justification::centred, false, theme::green);
+    }
+    const auto dashed = [&](juce::Rectangle<int> r, juce::Colour c, float dash) {
+        const std::array<float, 2> d{dash, dash};
+        const auto f = r.toFloat().reduced(0.5f);
+        g.setColour(c);
+        for (const auto& line : {juce::Line<float>(f.getTopLeft(), f.getTopRight()),
+                                 juce::Line<float>(f.getTopRight(), f.getBottomRight()),
+                                 juce::Line<float>(f.getBottomRight(), f.getBottomLeft()),
+                                 juce::Line<float>(f.getBottomLeft(), f.getTopLeft())}) {
+            g.drawDashedLine(line, d.data(), static_cast<int>(d.size()), 1.0f);
+        }
+    };
+    for (const auto& gh : layout_.ghosts) {
+        const auto r = to_juce(gh.rect);
+        const auto body = r.withTrimmedTop(ui::shape_ctl::label_h);
+        g.setFont(theme::font(14.0f));
+        if (!gh.label.empty()) {
+            text_cache::draw_fitted(g, str(gh.label), r.withHeight(ui::shape_ctl::label_h),
+                                    juce::Justification::centredLeft, 1, 0.7f, theme::dim(theme::green));
+        }
+        dashed(body, theme::dim(theme::green), 4.0f);
+        if (!gh.reason.empty()) {
+            g.setFont(theme::font(11.0f));
+            text_cache::draw_fitted(g, str(gh.reason), body.reduced(3, 2), juce::Justification::centred, 2, 0.7f,
+                                    theme::dim(theme::green));
+        }
+    }
+    for (const auto& cap : layout_.captions) {
+        const auto r = to_juce(cap.rect);
+        if (tempo_ && ui::tempo_strip_covers(tempo_layout_, cap.rect)) {
+            continue; // the tempo strip is open there
+        }
+        dashed(r, theme::dim(theme::green), 2.0f);
+        g.setFont(theme::font(13.0f));
+        const auto lines = juce::StringArray::fromLines(str(cap.text));
+        constexpr int line_h = 18;
+        int y = r.getCentreY() - lines.size() * line_h / 2;
+        for (const auto& line : lines) {
+            text_cache::draw_fitted(g, line, r.withY(y).withHeight(line_h).reduced(6, 0), juce::Justification::centred,
+                                    1, 0.7f, theme::dim(theme::green));
+            y += line_h;
+        }
+    }
     g.setFont(theme::font(14.0f));
     // The label lines of taps and ON squares (the knobs draw their own).
     for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
@@ -1229,35 +1348,15 @@ void ShapeControls::paint(juce::Graphics& g)
         const int w = c == ShapeCtl::root_down ? 2 * r.getWidth() + ui::shape_ctl::item_gap
                       : keep                   ? 3 * r.getWidth() + 2 * ui::shape_ctl::item_gap
                                                : r.getWidth();
-        text_cache::draw(g, str(spec.label), r.withHeight(ui::shape_ctl::label_h).withWidth(w),
-                         juce::Justification::centredLeft, true, ink);
+        text_cache::draw_fitted(g, str(spec.label), r.withHeight(ui::shape_ctl::label_h).withWidth(w),
+                                juce::Justification::centredLeft, 1, 0.7f, ink);
     }
-    if (layout_.pages > 1) {
+    if (!layout_.page_button.empty()) {
         text_cache::draw(g, "Page", to_juce(layout_.page_button).withHeight(ui::shape_ctl::label_h),
                          juce::Justification::centredLeft, true, theme::green);
-    }
-    // Issue #421 (ADR 0434): SPEECH's group heads, a bar and the name, dim
-    // with their group (ROBOT dims PITCH MOVEMENT and VOICE COLOUR, TUNE ROBOT).
-    for (std::size_t h = 0; h < ui::speech_head_count; ++h) {
-        const auto r = to_juce(layout_.heads[h]);
-        if (r.isEmpty()) {
-            continue;
-        }
-        const auto head = static_cast<ui::SpeechHead>(h);
-        const auto first = ui::speech_head_controls(head).front();
-        const auto ink = states_[idx(first)].dim ? theme::dim(theme::green) : theme::green;
-        g.setColour(ink);
-        g.fillRect(r.withWidth(3));
-        const auto lines = juce::StringArray::fromLines(str(ui::speech_head_text(head)));
-        constexpr int line_h = 16;
-        const auto body = r.withTrimmedLeft(6);
-        int y = body.getCentreY() - lines.size() * line_h / 2;
-        g.setFont(theme::font(11.0f));
-        for (const auto& line : lines) {
-            text_cache::draw_fitted(g, line, body.withY(y).withHeight(line_h), juce::Justification::centredLeft, 1,
-                                    0.7f, ink);
-            y += line_h;
-        }
+    } else if (!layout_.page_tiles[0].empty()) {
+        text_cache::draw(g, "Page", to_juce(layout_.page_tiles[0]).withHeight(ui::shape_ctl::label_h),
+                         juce::Justification::centredLeft, true, theme::green);
     }
     // TIME's readouts: speed, duration, pitch change (0025, 0026); an
     // oscillator's in their place (issue #169): the wave, C3's pitch, the shift.
@@ -1392,9 +1491,13 @@ void ShapeControls::paintOverChildren(juce::Graphics& g)
         const std::string name(ui::shape_tempo_set_action);
         learn_box(g, to_juce(tempo_layout_.set), learn_tag(name), learn_->marked() == name);
     }
-    if (layout_.pages > 1) {
+    if (!layout_.page_button.empty()) {
         learn_box(g, to_juce(layout_.page_button), learn_tag(std::string(ui::shape_page_action)),
                   learn_->marked() == ui::shape_page_action);
+    } else if (!layout_.page_tiles[0].empty()) {
+        // Issue #444: the three tiles, one press stepping through them.
+        const auto r = to_juce(layout_.page_tiles[0]).getUnion(to_juce(layout_.page_tiles[2]));
+        learn_box(g, r, learn_tag(std::string(ui::shape_page_action)), learn_->marked() == ui::shape_page_action);
     }
 }
 

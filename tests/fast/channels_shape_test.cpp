@@ -172,14 +172,17 @@ TEST_CASE("channels: a mono sample, a keymap and an oscillator have none", "[ui]
     CHECK(at(pun::ui::shape_ctl_states(SamplerZone{}, {}, c), ShapeCtl::channels).reason == "NO SOUND");
 }
 
-TEST_CASE("channels: its place at 1280 and 1920, 44 px, the pages as before", "[ui][shape][channels]")
+TEST_CASE("channels: its fixed place in SOURCE at 1280 and 1920; MONO in its place", "[ui][shape][channels]")
 {
+    // Issue #444 (ADR 0466): SOURCE's second row, columns 4-5, after the
+    // loop's X-Fade and before WARP, the same on every page and size.
     ShapeSoundView sv{};
     sv.stereo = true;
     for (const bool b : {false, true}) {
-        for (const auto& [w, h] : {std::pair{960, 372}, std::pair{1440, 652}}) {
-            INFO("width " << w << " B " << b);
-            const auto area = pun::ui::layout_shape(w, h, b).controls;
+        sv.b = b;
+        for (const auto& [w, h] : {std::pair{960, 372}, std::pair{1440, 652}, std::pair{1440, 472}}) {
+            INFO("width " << w << " height " << h << " B " << b);
+            const auto area = pun::ui::Rect{0, 0, w, h};
             const auto first = pun::ui::layout_shape_controls(area, 0, EnvView::amp, sv);
             int seen = 0;
             for (int p = 0; p < first.pages; ++p) {
@@ -191,19 +194,14 @@ TEST_CASE("channels: its place at 1280 and 1920, 44 px, the pages as before", "[
                 const auto r = l.rects[idx(ShapeCtl::channels)];
                 CHECK(r.w >= pun::ui::min_target_px);
                 CHECK(r.h - pun::ui::shape_ctl::label_h >= pun::ui::min_target_px);
-                CHECK(r.x >= area.x);
-                CHECK(r.right() <= area.right());
+                CHECK(r.x == l.shape.source.x + 3 * pun::ui::shape::grid_col);
+                CHECK(r.y == l.shape.rows[1]);
                 CHECK(r.bottom() <= area.bottom());
-                if (l.pages > 1) {
-                    CHECK_FALSE(overlaps(r, l.page_button));
-                }
                 for (std::size_t j = 0; j < pun::ui::shape_ctl_count; ++j) {
                     if (j != idx(ShapeCtl::channels) && l.shown[j]) {
                         CHECK_FALSE(overlaps(r, l.rects[j]));
                     }
                 }
-                // Before WARP, in its row: the WARP strip (to WARP's right)
-                // never covers it.
                 const auto warp = l.rects[idx(ShapeCtl::warp)];
                 CHECK(warp.y == r.y);
                 CHECK(r.right() < warp.x);
@@ -211,28 +209,16 @@ TEST_CASE("channels: its place at 1280 and 1920, 44 px, the pages as before", "[
             CHECK(seen == 1);
         }
     }
-    // 1920: one page, three rows; CHANNELS after the new A's SAVE SOUND.
-    const auto big = pun::ui::layout_shape_controls(pun::ui::layout_shape(1440, 652, false).controls, 0, EnvView::amp, sv);
-    CHECK(big.pages == 1);
-    CHECK(big.rows == 3);
-    CHECK(big.rects[idx(ShapeCtl::channels)].y == big.rects[idx(ShapeCtl::save_sound)].y);
-    CHECK(big.rects[idx(ShapeCtl::channels)].x > big.rects[idx(ShapeCtl::save_sound)].right());
-    // 1280 A alone: still two pages of two rows; CHANNELS starts page 2.
-    const auto area = pun::ui::layout_shape(960, 372, false).controls;
-    const auto p1 = pun::ui::layout_shape_controls(area, 0, EnvView::amp, sv);
-    CHECK(p1.pages == 2);
-    CHECK(p1.rows == 2);
-    CHECK_FALSE(p1.shown[idx(ShapeCtl::channels)]);
-    const auto p2 = pun::ui::layout_shape_controls(area, 1, EnvView::amp, sv);
-    REQUIRE(p2.shown[idx(ShapeCtl::channels)]);
-    CHECK(p2.rects[idx(ShapeCtl::channels)].x == area.x);
-    CHECK(p2.rects[idx(ShapeCtl::channels)].y == p2.rects[idx(ShapeCtl::tape_on)].y);
-    // The third row still fits beside the page button: the filter's last tile.
-    CHECK(p2.rects[idx(ShapeCtl::filter_env)].right() <= p2.page_button.x);
-    // A mono sample: its place left empty, nothing else moves.
-    const auto m = pun::ui::layout_shape_controls(area, 1, EnvView::amp, ShapeSoundView{});
+    // A mono sample: its place a ghost (MONO), nothing else moves.
+    const auto area = pun::ui::Rect{0, 0, 1440, 652};
+    const auto st = pun::ui::layout_shape_controls(area, 0, EnvView::amp, sv);
+    const auto m = pun::ui::layout_shape_controls(area, 0, EnvView::amp, ShapeSoundView{});
     CHECK_FALSE(m.shown[idx(ShapeCtl::channels)]);
-    CHECK(m.rects[idx(ShapeCtl::tape_on)] == p2.rects[idx(ShapeCtl::tape_on)]);
+    CHECK(m.rects[idx(ShapeCtl::tape_on)] == st.rects[idx(ShapeCtl::tape_on)]);
+    CHECK(m.rects[idx(ShapeCtl::warp)] == st.rects[idx(ShapeCtl::warp)]);
+    CHECK(std::any_of(m.ghosts.begin(), m.ghosts.end(), [&](const pun::ui::ShapeGhost& g) {
+        return g.rect == st.rects[idx(ShapeCtl::channels)] && g.reason == "MONO";
+    }));
 }
 
 TEST_CASE("channels: on the LOOP panel as a choice of four; learned as a press", "[ui][shape][channels]")

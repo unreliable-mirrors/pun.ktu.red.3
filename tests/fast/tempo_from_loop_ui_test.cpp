@@ -2,7 +2,7 @@
 // Copyright (C) 2026 unreliable-mirrors
 
 // TEMPO FROM LOOP through a real window (issue #174, ADR 0200, 0202): at
-// 1280, TEMPO (row 2, under TIME) opens the strip over its row with the
+// 1280, TEMPO (on SOURCE's page, issue #444) opens the strip in SOURCE's third row with the
 // guess for the loop; x2 doubles it, SET sets the engine's tempo exactly and
 // closes the strip, the sound as it was; a learned SET press with the strip
 // closed sets the guess; CANCEL closes without a change.
@@ -93,19 +93,19 @@ TEST_CASE("tempo from loop ui: TEMPO opens the strip, x2 then SET sets the engin
         return *p;
     };
 
-    // 1280: TEMPO on page 1, under TIME.
-    REQUIRE(controls.page() == 0);
+    // 1280: TEMPO on SOURCE's page (ADR 0466), in TIME's row.
+    controls.set_page(1);
+    frame();
     REQUIRE(control(ShapeCtl::tempo).isShowing());
-    CHECK(control(ShapeCtl::envelope).isShowing());
     CHECK_FALSE(controls.tempo_open());
 
-    // TEMPO: the strip over its row (the envelope under it), the guess.
+    // TEMPO: the strip in SOURCE's third row (ADR 0466: a sample's free row), the guess.
     click(control(ShapeCtl::tempo));
     REQUIRE(controls.tempo_open());
     CHECK(controls.tempo()->loop);
     CHECK(controls.tempo()->text() == "1 BAR = 115.20 BPM");
-    CHECK_FALSE(control(ShapeCtl::envelope).isShowing());
-    CHECK_FALSE(control(ShapeCtl::tempo).isShowing());
+    CHECK(control(ShapeCtl::tempo).isShowing()); // its row stays
+    CHECK(controls.tempo_set_button().getY() > control(ShapeCtl::loop_on).getBottom());
     CHECK(control(ShapeCtl::time_mode).isShowing());
     CHECK(controls.tempo_set_button().isShowing());
     CHECK_FALSE(controls.tempo_set_button().unavailable());
@@ -127,7 +127,6 @@ TEST_CASE("tempo from loop ui: TEMPO opens the strip, x2 then SET sets the engin
     // SET: the song's tempo exactly, the strip closed, the sound unchanged.
     click(controls.tempo_set_button());
     CHECK_FALSE(controls.tempo_open());
-    CHECK(control(ShapeCtl::envelope).isShowing());
     CHECK(control(ShapeCtl::tempo).isShowing());
     CHECK(engine.tempo_bpm() == Approx(230.4).epsilon(1e-12));
     CHECK(model.state().transport.tempo_bpm == Approx(230.4).epsilon(1e-12));

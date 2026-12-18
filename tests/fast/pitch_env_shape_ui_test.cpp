@@ -133,9 +133,11 @@ TEST_CASE("pitch env shape ui: the PITCH view at 1280: knobs, the wave's handle,
         return moved;
     };
 
-    // Two pages, as before 0377; AMP -> FILTER -> FM -> PITCH: the two knobs in
-    // Attack's and Decay's places, the rest of them empty.
-    CHECK(controls.pages() == 2);
+    // TRACK's page (ADR 0466: three at 1280); AMP -> FILTER -> FM -> PITCH: the
+    // two knobs in Attack's and Decay's places, the rest of them empty.
+    CHECK(controls.pages() == 3);
+    controls.set_page(2);
+    frame();
     CHECK_FALSE(control(ShapeCtl::pitch_env).isShowing());
     const auto attack_bounds = control(ShapeCtl::attack).getBounds();
     const auto decay_bounds = control(ShapeCtl::decay).getBounds();

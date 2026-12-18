@@ -138,8 +138,8 @@ TEST_CASE("warp shape ui: BARS with KEEP PITCH, WARP, AUTO WARP, a marker dragge
         frame();
     };
 
-    // WARP: the second page, at the start of the tape's row; available.
-    REQUIRE(controls.pages() == 2);
+    // WARP: SOURCE's page (ADR 0466: A·B, SOURCE, TRACK at 1280), its second row; available.
+    REQUIRE(controls.pages() == 3);
     controls.set_page(1);
     frame();
     REQUIRE(control(ShapeCtl::warp).isShowing());
@@ -147,15 +147,14 @@ TEST_CASE("warp shape ui: BARS with KEEP PITCH, WARP, AUTO WARP, a marker dragge
     CHECK(control(ShapeCtl::tape_on).isShowing());
     CHECK_FALSE(control(ShapeCtl::warp_auto).isShowing());
 
-    // On: the strip over the tape and the filter; the wave's markers are
+    // On: the strip in SOURCE's third row (the tape stays); the wave's markers are
     // the warp ones (the loop and slices locked).
     click(control(ShapeCtl::warp));
     CHECK(controls.warp_edit());
     CHECK(shape.sounds()[0].warp_edit);
     CHECK(control(ShapeCtl::warp_auto).isShowing());
     CHECK(control(ShapeCtl::warp_undo).isShowing());
-    CHECK_FALSE(control(ShapeCtl::tape_on).isShowing());
-    CHECK_FALSE(control(ShapeCtl::cutoff).isShowing());
+    CHECK(control(ShapeCtl::tape_on).isShowing());
     CHECK(control(ShapeCtl::warp_clear).unavailable()); // NO MARKERS
     CHECK(control(ShapeCtl::warp_undo).unavailable());  // NO EDIT
 

@@ -103,14 +103,17 @@ TEST_CASE("keep pitch ui: BARS, a tap on KEEP PITCH writes the zone, STRETCHING 
     };
 
     // BARS: KEEP PITCH in TEMPO's place, unlit; tape-style readouts.
-    REQUIRE(controls.page() == 0);
+    // SOURCE's page (ADR 0466: A·B, SOURCE, TRACK at 1280).
+    controls.set_page(1);
+    frame();
+    REQUIRE(controls.page() == 1);
     REQUIRE(control(ShapeCtl::keep_pitch).isShowing());
     CHECK_FALSE(control(ShapeCtl::tempo).isShowing());
     const auto tempo_rect =
-        pun::ui::layout_shape_controls({0, 0, controls.getWidth(), controls.getHeight()}, 0).rects[static_cast<std::size_t>(
+        pun::ui::layout_shape_controls({0, 0, controls.getWidth(), controls.getHeight()}, 1).rects[static_cast<std::size_t>(
             ShapeCtl::tempo)];
     CHECK(control(ShapeCtl::keep_pitch).getX() == tempo_rect.x);
-    CHECK(controls.pages() == 2);
+    CHECK(controls.pages() == 3);
     CHECK_FALSE(controls.states()[static_cast<std::size_t>(ShapeCtl::keep_pitch)].active);
     CHECK(readout() == "SPEED 1.250 X\n3.20 S  1.60 BARS\nPITCH +3.86 ST");
 

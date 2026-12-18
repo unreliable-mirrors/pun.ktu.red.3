@@ -215,6 +215,7 @@ TEST_CASE("import sound ui: an SFZ through IMPORT..., the report, SHAPE's KEYMAP
     REQUIRE(shape.sounds()[0].is_keymap());
     CHECK(shape.controls().sound_view().keymap);
     CHECK(shape.wave_ready(0));
+    shape.controls().show_page(u::ShapePage::source); // 1280: SOURCE's page (ADR 0466)
     const auto& shown = shape.controls().controls_layout().shown;
     CHECK_FALSE(shown[static_cast<std::size_t>(u::ShapeCtl::time_mode)]);
     CHECK_FALSE(shown[static_cast<std::size_t>(u::ShapeCtl::root_down)]);

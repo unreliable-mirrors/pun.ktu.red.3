@@ -525,13 +525,16 @@ TEST_CASE("hum panel: SHAPE has no HUM TO CLIP; its TIME readouts are in their p
     pun::ui::ShapeSoundView slices;
     slices.slices = true;
     for (const auto& [w, h] : {std::pair{960, 372}, std::pair{1440, 652}}) {
-        const auto area = pun::ui::layout_shape(w, h, false).controls;
-        const auto keys = pun::ui::layout_shape_controls(area, 0);
-        const auto sl = pun::ui::layout_shape_controls(area, 0, pun::ui::EnvView::amp, slices);
+        const auto area = pun::ui::Rect{0, 0, w, h};
+        const int page = w == 960 ? 1 : 0; // issue #444: SOURCE's page at 1280
+        const auto keys = pun::ui::layout_shape_controls(area, page);
+        const auto sl = pun::ui::layout_shape_controls(area, page, pun::ui::EnvView::amp, slices);
         CHECK(keys.shown[i(ShapeCtl::time_readout)]);
         CHECK_FALSE(keys.shown[i(ShapeCtl::slice_to_clip)]);
         CHECK(sl.shown[i(ShapeCtl::slice_to_clip)]);
-        CHECK(sl.rects[i(ShapeCtl::slice_to_clip)].x == keys.rects[i(ShapeCtl::time_readout)].x);
+        // Issue #444: SLICES' TO CLIP in SOURCE's third row, its readouts kept.
+        CHECK(sl.rects[i(ShapeCtl::slice_to_clip)].y == sl.shape.rows[2]);
+        CHECK(sl.rects[i(ShapeCtl::time_readout)] == keys.rects[i(ShapeCtl::time_readout)]);
     }
     for (std::size_t c = 0; c < pun::ui::shape_ctl_count; ++c) {
         CHECK(pun::ui::shape_action_name(static_cast<ShapeCtl>(c)) != "shape_hum_to_clip");

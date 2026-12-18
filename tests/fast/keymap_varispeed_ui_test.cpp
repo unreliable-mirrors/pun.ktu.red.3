@@ -77,6 +77,9 @@ struct Rig {
         REQUIRE(peer != nullptr);
         frame();
         frame();
+        // Issue #444 (ADR 0466): EDIT KEYMAP is SOURCE's; on its page at 1280.
+        block.shape().controls().show_page(u::ShapePage::source);
+        frame();
         auto& button = block.shape().edit_keymap_button();
         tap(button, button.getLocalBounds().getCentre());
         REQUIRE(editor.is_open());

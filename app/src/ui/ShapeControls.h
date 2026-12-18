@@ -95,6 +95,8 @@ public:
     [[nodiscard]] int page() const noexcept { return layout_.page; }
     [[nodiscard]] int pages() const noexcept { return layout_.pages; }
     void set_page(int page);
+    // Issue #444 (ADR 0466): the first page of a kind (A·B, SOURCE, TRACK), where there are pages.
+    void show_page(ui::ShapePage kind);
     // Issue #353: what OSC A / OSC B offers while open, over the tile's row.
     void open_osc_strip(engine::SoundSlot slot);
     void close_osc_strip();
@@ -175,10 +177,18 @@ public:
     [[nodiscard]] double warp_sens() const noexcept { return warp_sens_; }
     [[nodiscard]] double last_warp_ms() const noexcept { return last_warp_ms_; }
 
+    // Issue #444 (ADR 0466): laid out again (the size, the edited sound, its
+    // kind, the page): SHAPE takes the block's layout (controls_layout().shape).
+    std::function<void()> on_layout;
+    [[nodiscard]] TapButton& page_tile(std::size_t i) noexcept { return page_tiles_[i]; }
+
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
+    // Only where a control (or, learning, its place) is: the waves under
+    // this see-through layer take the rest.
+    bool hitTest(int x, int y) override;
 
 private:
     [[nodiscard]] ui::ShapeCtlContext context() const;
@@ -198,6 +208,7 @@ private:
     const engine::Mapping* mapping_ = nullptr;
     std::array<std::unique_ptr<Control>, ui::shape_ctl_count> controls_{};
     TapButton page_{"1/1"};
+    std::array<TapButton, 3> page_tiles_{TapButton{""}, TapButton{""}, TapButton{""}};
     ui::ShapeControlsLayout layout_;
     int page_wanted_ = 0;
 

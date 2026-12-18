@@ -104,12 +104,12 @@ TEST_CASE("pitch env shape: PITCH and P.DECAY in the PITCH view, in the envelope
 
     // 1280 and 1920, A alone and A/B.
     for (const auto& [w, h, b, pages] :
-         {std::tuple{960, 372, false, 2}, std::tuple{960, 372, true, 4}, std::tuple{1440, 652, false, 1},
+         {std::tuple{960, 372, false, 3}, std::tuple{960, 372, true, 3}, std::tuple{1440, 652, false, 1},
           std::tuple{1440, 652, true, 1}}) {
-        const auto area = pun::ui::layout_shape(w, h, b).controls;
+        const auto area = pun::ui::Rect{0, 0, w, h};
         for (int page = 0; page < pages; ++page) {
             const auto amp = pun::ui::layout_shape_controls(area, page, EnvView::amp);
-            CHECK(amp.pages == pages); // as before 0377
+            CHECK(amp.pages == pages); // ADR 0466: 1280's three fixed pages
             for (const auto env : all_views) {
                 INFO("width " << w << " B " << b << " page " << page << " view " << pun::ui::env_view_name(env));
                 const auto l = pun::ui::layout_shape_controls(area, page, env);
@@ -127,7 +127,9 @@ TEST_CASE("pitch env shape: PITCH and P.DECAY in the PITCH view, in the envelope
                 }
                 for (const auto c : pitch_knobs) {
                     CHECK(l.shown[i(c)] == (here && env == EnvView::pitch));
-                    CHECK(l.rects[i(c)] == amp.rects[i(*pun::ui::shape_ctl_place_of(c))]);
+                    if (l.shown[i(c)]) {
+                        CHECK(l.rects[i(c)] == amp.rects[i(*pun::ui::shape_ctl_place_of(c))]);
+                    }
                 }
                 // Every control of no view is where it was in AMP.
                 for (std::size_t k = 0; k < pun::ui::shape_ctl_count; ++k) {
@@ -180,14 +182,15 @@ TEST_CASE("pitch env shape: in the PITCH view the ENV panel is PITCH K1, P.DECAY
     }
     CHECK(pun::ui::shape_knob_kind(ShapeCtl::pitch_env) == pun::ui::KnobControlKind{});
     // The panel's rects follow: the two knobs in Attack's and Decay's places.
-    const auto area = pun::ui::layout_shape(1440, 520, false).controls;
+    const auto area = pun::ui::Rect{0, 0, 1440, 520};
     const auto l = pun::ui::layout_shape_controls(area, 0, EnvView::pitch);
+    const auto amp = pun::ui::layout_shape_controls(area, 0, EnvView::amp);
     const auto panels = pun::ui::shape_knob_panels(l, l.shown, EnvView::pitch, {});
     const auto* p = pun::ui::panel_by_id(panels, "shape_env");
     REQUIRE(p != nullptr);
     REQUIRE(p->controls == std::vector<std::string>{"shape_pitch_env", "shape_pitch_decay", "shape_envelope"});
-    CHECK(p->control_rects[0] == l.rects[i(ShapeCtl::attack)]);
-    CHECK(p->control_rects[1] == l.rects[i(ShapeCtl::decay)]);
+    CHECK(p->control_rects[0] == amp.rects[i(ShapeCtl::attack)]);
+    CHECK(p->control_rects[1] == amp.rects[i(ShapeCtl::decay)]);
     CHECK(p->kind_of(2) == pun::ui::KnobControlKind::choice(4));
     CHECK(p->areas.size() == 1);
 }

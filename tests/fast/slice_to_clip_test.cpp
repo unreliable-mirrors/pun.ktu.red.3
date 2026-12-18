@@ -361,21 +361,26 @@ TEST_CASE("slice to clip: the view model's new clip is the CLIP BAR's, with the 
     CHECK(model.clip(id)->notes().size() == 8);
 }
 
-TEST_CASE("slice to clip: TO CLIP in the count's place, its state and learn name", "[ui][slices][clip]")
+TEST_CASE("slice to clip: TO CLIP in its fixed SOURCE cell, its state and learn name", "[ui][slices][clip]")
 {
     pun::ui::ShapeSoundView sv;
-    sv.slices = true;
     for (const bool b : {false, true}) {
-        const auto area = pun::ui::layout_shape(960, 372, b).controls;
-        const auto keys = pun::ui::layout_shape_controls(area, 0);
-        const auto sl = pun::ui::layout_shape_controls(area, 0, pun::ui::EnvView::amp, sv);
-        const auto readout = keys.rects[static_cast<std::size_t>(ShapeCtl::time_readout)];
-        const auto to_clip = sl.rects[static_cast<std::size_t>(ShapeCtl::slice_to_clip)];
-        CHECK(sl.shown[static_cast<std::size_t>(ShapeCtl::slice_to_clip)]);
-        CHECK_FALSE(keys.shown[static_cast<std::size_t>(ShapeCtl::slice_to_clip)]);
-        CHECK(to_clip.x == readout.x);
-        CHECK(to_clip.w == 76); // issue #297: 84 before VARI
-        CHECK(sl.pages == keys.pages);
+        sv.slices = true;
+        sv.b = b;
+        pun::ui::ShapeSoundView sample = sv;
+        sample.slices = false;
+        // ADR 0466: SLICES' third SOURCE row, columns 6-7 (page 1 at 1280).
+        for (const auto& [area, page] : {std::pair{pun::ui::Rect{0, 0, 960, 372}, 1},
+                                         std::pair{pun::ui::Rect{0, 0, 1440, 652}, 0}}) {
+            const auto keys = pun::ui::layout_shape_controls(area, page, pun::ui::EnvView::amp, sample);
+            const auto sl = pun::ui::layout_shape_controls(area, page, pun::ui::EnvView::amp, sv);
+            const auto to_clip = sl.rects[static_cast<std::size_t>(ShapeCtl::slice_to_clip)];
+            CHECK(sl.shown[static_cast<std::size_t>(ShapeCtl::slice_to_clip)]);
+            CHECK_FALSE(keys.shown[static_cast<std::size_t>(ShapeCtl::slice_to_clip)]);
+            CHECK(to_clip == pun::ui::grid_cell(sl.shape, sl.shape.source, 6, 2, 2));
+            CHECK(to_clip.w >= 76);
+            CHECK(sl.pages == keys.pages);
+        }
     }
     CHECK(pun::ui::shape_ctl_spec(ShapeCtl::slice_to_clip).kind == pun::ui::CtlKind::tap);
     CHECK(pun::ui::shape_ctl_spec(ShapeCtl::slice_to_clip).label == "Slices");

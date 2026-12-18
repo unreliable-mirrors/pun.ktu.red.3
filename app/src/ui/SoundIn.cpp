@@ -527,6 +527,7 @@ void SoundInComponent::pressed(const OwnedTile& tile)
     case speech:
         perform({ui::SoundActionKind::speech}, true);
         shape_->speech().type_next(engine::SoundSlot::a); // tapped: the keys type its words
+        shape_->controls().show_page(ui::ShapePage::source); // issue #444: its VOICE, LANGUAGE and UNDO
         break;
     case sounds: perform({ui::SoundActionKind::sounds}, true); break;
     default: perform({ui::SoundActionKind::rec}, true); break;

@@ -191,6 +191,15 @@ struct Rig {
         REQUIRE(model.publish_zone(0, pun::ui::demo_shape_zone(*pun::ui::parse_shape_demo("a"), 48000.0)));
         REQUIRE(until([&] { return engine.playing_sound(0, SoundSlot::a) != nullptr && shape().isShowing(); }));
     }
+    // The page of SHAPE a control is on (ADR 0466: 1280's fixed pages).
+    void show(ShapeCtl ctl)
+    {
+        auto& c = shape().controls();
+        for (int page = 0; page < 8 && (c.control(ctl) == nullptr || !c.control(ctl)->isShowing()); ++page) {
+            c.set_page(page);
+            frame();
+        }
+    }
     // OSC A or B (its page in SHAPE), then SPEECH in its strip.
     void choose(ShapeCtl osc)
     {
@@ -386,7 +395,9 @@ TEST_CASE("speech panel ui: VOICE and LANGUAGE from their lists, searched; a fai
 TEST_CASE("speech panel ui: A and B both SPEECH, each with its words; ROBOT's carrier; another track's text stays its own",
           "[ui][speech]")
 {
-    Rig rig;
+    // Issue #444 (ADR 0466): two lanes, so B's row shows with no B yet (one
+    // lane or the pages show the edited sound's row only).
+    Rig rig(Rig::tones, 1440, 652);
     rig.click(rig.block.part(SoundInComponent::speech));
     rig.type("ab");
     rig.key(juce::KeyPress(juce::KeyPress::returnKey));
@@ -419,8 +430,7 @@ TEST_CASE("speech panel ui: RATE goes out after a pause; MODE, WORDS and the nex
     rig.click(rig.block.part(SoundInComponent::speech));
     rig.key(juce::KeyPress(juce::KeyPress::escapeKey));
     auto& controls = rig.shape().controls();
-    controls.set_page(0);
-    rig.frame();
+    rig.show(ShapeCtl::speech_rate);
     auto* rate = controls.control(ShapeCtl::speech_rate);
     REQUIRE(rate != nullptr);
     REQUIRE(rate->isShowing());

@@ -524,6 +524,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/settings_cue_ui_test.cpp
         fast/remove_b_shape_test.cpp # issue #436: REMOVE B in SHAPE
         fast/shape_controls_test.cpp
+        fast/shape_fixed_layout_test.cpp # issue #444: the fixed layout
         fast/filter_key_shape_test.cpp # issue #440: Cutoff HZ / KEY in SHAPE
         fast/shape_panels_test.cpp
         fast/shape_panels_ui_test.cpp

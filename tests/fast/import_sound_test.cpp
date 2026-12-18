@@ -333,7 +333,7 @@ TEST_CASE("import sound: SHAPE's keymap view, the TRACKS cell and the root line"
     CHECK(u::shape_ctl_in_view(ShapeCtl::filter_attack, u::EnvView::filter, view));
     CHECK(u::shape_ctl_in_view(ShapeCtl::fm_attack, u::EnvView::fm, view));
     // Laid out: the shared ones placed and shown, the hidden ones not.
-    const auto l = u::layout_shape_controls({0, 0, 1880, 400}, 0, u::EnvView::amp, view);
+    const auto l = u::layout_shape_controls({0, 0, 1440, 652}, 0, u::EnvView::amp, view);
     CHECK(l.shown[static_cast<std::size_t>(ShapeCtl::attack)]);
     CHECK(l.shown[static_cast<std::size_t>(ShapeCtl::cutoff)]);
     CHECK_FALSE(l.shown[static_cast<std::size_t>(ShapeCtl::time_mode)]);

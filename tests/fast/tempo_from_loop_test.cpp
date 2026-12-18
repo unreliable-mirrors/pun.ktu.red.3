@@ -235,7 +235,7 @@ TEST_CASE("tempo from loop: none for an oscillator or no sound; TEMPO hidden for
     const auto view = pun::ui::shape_sound_view(osc, SoundSlot::a);
     CHECK(view.osc);
     CHECK_FALSE(pun::ui::shape_ctl_in_view(ShapeCtl::tempo, pun::ui::EnvView::amp, view));
-    const auto area = pun::ui::layout_shape(1440, 652, false).controls;
+    const auto area = pun::ui::Rect{0, 0, 1440, 652};
     const auto l = pun::ui::layout_shape_controls(area, 0, pun::ui::EnvView::amp, view);
     CHECK_FALSE(l.shown[i(ShapeCtl::tempo)]);
     CHECK(pun::ui::layout_tempo_strip(l, area).empty());
@@ -248,84 +248,58 @@ TEST_CASE("tempo from loop: none for an oscillator or no sound; TEMPO hidden for
     CHECK(pun::ui::shape_ctl_in_view(ShapeCtl::tempo, pun::ui::EnvView::amp, pun::ui::shape_sound_view(z, SoundSlot::a)));
 }
 
-TEST_CASE("tempo from loop: TEMPO at 1280 starts the second row under TIME, at 1920 ends the first; the strip",
+TEST_CASE("tempo from loop: TEMPO in SOURCE's first row; the strip in SOURCE's third, at 1280 and 1920",
           "[ui][shape][tempo]")
 {
     using namespace pun::ui::shape_ctl;
-    // 1280: page 1, row 2 at the left, before the envelope; 878 px of 878.
-    {
-        const auto area = pun::ui::layout_shape(960, 372, false).controls;
-        const auto l = pun::ui::layout_shape_controls(area, 0);
-        CHECK(l.pages == 2);
+    // Issue #444 (ADR 0466): TEMPO in its fixed cell (column 5 of SOURCE's
+    // first row, after TIME); the strip in SOURCE's third row, a sample's
+    // free row: its text over 4 cells, then ÷2, ×2, SET and CANCEL. 1280:
+    // SOURCE's page (the second); 1920: the one page.
+    for (const auto& [area, page] : {std::pair{pun::ui::Rect{0, 0, 960, 372}, 1},
+                                     std::pair{pun::ui::Rect{0, 0, 1440, 652}, 0}}) {
+        INFO("width " << area.w);
+        const auto l = pun::ui::layout_shape_controls(area, page);
+        CHECK(l.pages == (area.w == 960 ? 3 : 1));
+        CHECK(l.rows == 3);
         const auto r = [&](ShapeCtl x) { return l.rects[i(x)]; };
         REQUIRE(l.shown[i(ShapeCtl::tempo)]);
-        CHECK(r(ShapeCtl::tempo).x == area.x);
-        CHECK(r(ShapeCtl::tempo).x == r(ShapeCtl::sound).x);
-        CHECK(r(ShapeCtl::tempo).y == r(ShapeCtl::sound).y + row_h + row_gap);
-        CHECK(r(ShapeCtl::tempo).w == 46);
-        CHECK(r(ShapeCtl::envelope).y == r(ShapeCtl::tempo).y);
-        CHECK(r(ShapeCtl::envelope).x == r(ShapeCtl::tempo).right() + section_gap);
-        const int edge = area.right() - page_w - item_gap;
-        CHECK(r(ShapeCtl::sounds).x == r(ShapeCtl::osc_into_a).right() + item_gap); // issue #182: after OSC A
-        // Issue #194: SAVE SOUND after SOUNDS... ends the row (878 px of 878).
-        CHECK(r(ShapeCtl::save_sound).x == r(ShapeCtl::sounds).right() + item_gap);
-        CHECK(r(ShapeCtl::save_sound).y == r(ShapeCtl::sounds).y);
-        CHECK(r(ShapeCtl::save_sound).w == 44);
-        CHECK(r(ShapeCtl::save_sound).right() == edge);
-        CHECK(r(ShapeCtl::crossfade).right() == edge);
-
-        // The strip over the rest of the row, up to the page button.
+        const auto& src = l.shape.source;
+        CHECK(r(ShapeCtl::tempo) == pun::ui::grid_cell(l.shape, src, 4, 0));
+        CHECK(r(ShapeCtl::tempo).y == r(ShapeCtl::time_mode).y);
+        CHECK(r(ShapeCtl::tempo).x > r(ShapeCtl::time_value).right());
+        CHECK(r(ShapeCtl::tempo).w >= 44);
+        REQUIRE(l.strip_free);
+        CHECK(l.strip_row.y == l.shape.rows[2]);
         const auto s = pun::ui::layout_tempo_strip(l, area);
         REQUIRE_FALSE(s.empty());
-        CHECK(s.strip.x == r(ShapeCtl::tempo).x);
-        CHECK(s.strip.y == r(ShapeCtl::tempo).y);
-        CHECK(s.strip.right() == edge);
-        CHECK(s.strip.h == row_h);
-        CHECK(s.text.w == pun::ui::tempo_strip::text_w);
+        CHECK(s.strip == l.strip_row);
+        CHECK(s.text.x == src.x);
         CHECK(s.halve.x == s.text.right() + item_gap);
         CHECK(s.dbl.x == s.halve.right() + item_gap);
         CHECK(s.set.x == s.dbl.right() + item_gap);
         CHECK(s.cancel.x == s.set.right() + item_gap);
-        CHECK(s.cancel.right() <= edge);
+        CHECK(s.cancel.right() <= src.right());
         for (const auto& b : {s.text, s.halve, s.dbl, s.set, s.cancel}) {
             CHECK(b.h == 44);
             CHECK(b.y == s.strip.y + label_h);
             CHECK(b.w >= 44);
         }
-        // It covers the row (the envelope, REC A), not TIME's or page 2's.
-        CHECK(pun::ui::tempo_strip_covers(s, r(ShapeCtl::envelope)));
-        CHECK(pun::ui::tempo_strip_covers(s, r(ShapeCtl::rec_into_a)));
-        CHECK(pun::ui::tempo_strip_covers(s, r(ShapeCtl::tempo)));
-        CHECK_FALSE(pun::ui::tempo_strip_covers(s, r(ShapeCtl::sound)));
-        CHECK_FALSE(pun::ui::tempo_strip_covers(s, r(ShapeCtl::time_readout)));
-        // Page 2 has no TEMPO and no strip.
-        const auto p2 = pun::ui::layout_shape_controls(area, 1);
-        CHECK_FALSE(p2.shown[i(ShapeCtl::tempo)]);
-        CHECK(pun::ui::layout_tempo_strip(p2, area).empty());
-    }
-    // 1920: one page; TEMPO ends the first row, after X-Fade; the strip
-    // from TEMPO to the row's end leaves TIME's readouts in view.
-    {
-        const auto area = pun::ui::layout_shape(1440, 652, true).controls;
-        const auto l = pun::ui::layout_shape_controls(area, 0);
-        CHECK(l.pages == 1);
-        CHECK(l.rows == 3);
-        const auto r = [&](ShapeCtl x) { return l.rects[i(x)]; };
-        CHECK(r(ShapeCtl::tempo).y == r(ShapeCtl::time_readout).y);
-        CHECK(r(ShapeCtl::tempo).x == r(ShapeCtl::crossfade).right() + section_gap);
-        CHECK(r(ShapeCtl::envelope).y == r(ShapeCtl::tempo).y);
-        CHECK(r(ShapeCtl::envelope).x == r(ShapeCtl::tempo).right() + section_gap);
-        CHECK(r(ShapeCtl::filter_vel).right() <= area.right());
-        CHECK(r(ShapeCtl::rec_into_a).y > r(ShapeCtl::tempo).y);
-        const auto s = pun::ui::layout_tempo_strip(l, area);
-        REQUIRE_FALSE(s.empty());
-        CHECK(s.strip.right() == area.right());
-        CHECK(s.cancel.right() <= area.right());
-        CHECK(s.text.w == pun::ui::tempo_strip::text_w);
-        CHECK_FALSE(pun::ui::tempo_strip_covers(s, r(ShapeCtl::time_readout)));
-        CHECK_FALSE(pun::ui::tempo_strip_covers(s, r(ShapeCtl::crossfade)));
-        CHECK(pun::ui::tempo_strip_covers(s, r(ShapeCtl::envelope)));
-        CHECK_FALSE(pun::ui::tempo_strip_covers(s, r(ShapeCtl::rec_into_a)));
+        // It covers nothing shown: TEMPO, TIME and the rows stay in view.
+        for (std::size_t k = 0; k < pun::ui::shape_ctl_count; ++k) {
+            if (l.shown[k]) {
+                INFO("control " << k);
+                CHECK_FALSE(pun::ui::tempo_strip_covers(s, l.rects[k]));
+            }
+        }
+        // Another page: no TEMPO and no strip.
+        if (area.w == 960) {
+            for (const int other : {0, 2}) {
+                const auto p = pun::ui::layout_shape_controls(area, other);
+                CHECK_FALSE(p.shown[i(ShapeCtl::tempo)]);
+                CHECK(pun::ui::layout_tempo_strip(p, area).empty());
+            }
+        }
     }
 }
 

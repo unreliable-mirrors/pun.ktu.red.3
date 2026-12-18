@@ -109,14 +109,32 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
     edit_keymap_.set_colour(theme::green);
     edit_keymap_.on_tap = [this] {
         if (on_edit_keymap) {
-            on_edit_keymap(sounds_[0].is_keymap() || !sounds_[1].is_keymap() ? engine::SoundSlot::a
+            on_edit_keymap(controls_->sound_view().target == engine::SoundSlot::a ? engine::SoundSlot::a
                                                                               : engine::SoundSlot::b);
         }
     };
     addChildComponent(edit_keymap_);
     controls_->on_speech = [this](engine::SoundSlot slot) { make_speech(slot, true); }; // issue #353
     controls_->on_remove_b = [this] { speech_.forget_before(track_, engine::SoundSlot::b); }; // issue #436
+    // Issue #444 (ADR 0466): the controls lay the block out (the lanes, the
+    // strip, the zones: the edited sound and the page decide what shows).
+    controls_->on_layout = [this] { adopt_layout(); };
     addAndMakeVisible(speech_);
+}
+
+void ShapeComponent::adopt_layout()
+{
+    // The page decides where EDIT KEYMAP, VOICE, LANGUAGE and UNDO go, even
+    // when the lanes and the strip stay as they were.
+    const auto& l = controls_->controls_layout().shape;
+    const bool changed = !(l == layout_);
+    layout_ = l;
+    place_edit_keymap();
+    place_speech();
+    if (changed) {
+        update_waves();
+        repaint();
+    }
 }
 
 void ShapeComponent::make_speech(engine::SoundSlot slot, bool type)
@@ -128,6 +146,8 @@ void ShapeComponent::make_speech(engine::SoundSlot slot, bool type)
         controls_->set_target(slot);
     }
     edit_zone(speech_.choose(zone_, track_, slot));
+    // Issue #444: VOICE, LANGUAGE and UNDO are SOURCE's; on its page where there are pages.
+    controls_->show_page(ui::ShapePage::source);
     if (type) {
         speech_.type_next(slot);
     }
@@ -136,14 +156,15 @@ void ShapeComponent::make_speech(engine::SoundSlot slot, bool type)
 void ShapeComponent::place_speech()
 {
     std::array<ui::Rect, 2> areas{};
-    for (std::size_t i = 0; i < areas.size() && i < layout_.strip_count; ++i) {
+    for (std::size_t i = 0; i < areas.size(); ++i) {
         const auto& s = layout_.strips[i];
-        if (sounds_[i].is_speech()) {
+        if (sounds_[i].is_speech() && layout_.shown(i)) {
             areas[i] = {s.top_tabs.x, s.top_tabs.y, s.top_tabs.w, s.bottom_tabs.bottom() - s.top_tabs.y};
         }
     }
     speech_.setBounds(getLocalBounds());
-    speech_.place(areas);
+    const auto& cl = controls_->controls_layout();
+    speech_.place(areas, {cl.speech_voice, cl.speech_language, cl.speech_undo, controls_->sound_view().target});
 }
 
 ShapeComponent::~ShapeComponent() = default;
@@ -157,14 +178,13 @@ void ShapeComponent::paintOverChildren(juce::Graphics& g)
 
 void ShapeComponent::place_edit_keymap()
 {
-    const bool keymap = sounds_[0].is_keymap() || sounds_[1].is_keymap();
-    const auto& tabs = layout_.strips[sounds_[0].is_keymap() ? 0 : 1].top_tabs; // issue #353: A may be SPEECH, its panel there
-    if (!keymap || tabs.empty()) {
+    // Issue #444 (ADR 0466): in SOURCE's first cells, for the edited keymap.
+    const auto& r = controls_->controls_layout().edit_keymap;
+    if (r.empty()) {
         edit_keymap_.setVisible(false);
         return;
     }
-    const int w = 160;
-    edit_keymap_.setBounds(tabs.right() - w, tabs.y, w, std::min(tabs.h, 44));
+    edit_keymap_.setBounds(to_juce(r).withTrimmedTop(ui::shape_ctl::label_h));
     edit_keymap_.setInterceptsMouseClicks(!learning(), !learning());
     edit_keymap_.setVisible(true);
 }
@@ -207,15 +227,24 @@ bool ShapeComponent::snapping() const
 
 juce::Rectangle<int> ShapeComponent::strips_area() const
 {
-    const auto& first = layout_.strips[0];
-    const auto& last = layout_.strips[layout_.strip_count - 1];
-    return juce::Rectangle<int>(0, first.top_tabs.y, getWidth(), last.bottom_tabs.bottom() - first.top_tabs.y);
+    // The lanes (or the strip) with their bands.
+    juce::Rectangle<int> r;
+    for (std::size_t i = 0; i < layout_.strips.size(); ++i) {
+        const auto& s = layout_.strips[i];
+        if (!layout_.shown(i)) {
+            continue;
+        }
+        const auto lane = layout_.lanes[i].frame.empty() ? to_juce(s.top_tabs).getUnion(to_juce(s.bottom_tabs))
+                                                         : to_juce(layout_.lanes[i].frame);
+        r = r.isEmpty() ? lane : r.getUnion(lane);
+    }
+    return r.withX(0).withWidth(getWidth());
 }
 
 void ShapeComponent::resized()
 {
-    layout_ = ui::layout_shape(getWidth(), getHeight(), sounds_[1].present);
-    controls_->setBounds(to_juce(layout_.controls));
+    controls_->setBounds(getLocalBounds()); // issue #444: over the block; it lays it out (adopt_layout)
+    adopt_layout();
     place_edit_keymap();
     place_speech();
     update_waves();
@@ -255,11 +284,7 @@ void ShapeComponent::set_zone(const engine::SamplerZone& zone, bool has_zone)
         sounds_[i].warp_edit =
             controls_->warp_edit() && sounds_[i].warpable && (i == 1) == (wt == engine::SoundSlot::b);
     }
-    const auto layout = ui::layout_shape(getWidth(), getHeight(), sounds_[1].present);
-    if (!(layout == layout_)) {
-        layout_ = layout;
-        controls_->setBounds(to_juce(layout_.controls)); // B came or went
-    }
+    layout_ = controls_->controls_layout().shape; // issue #444: B came or went, the edited sound
     place_edit_keymap();
     place_speech();
     update_waves();
@@ -298,7 +323,7 @@ void ShapeComponent::update_waves()
     for (std::size_t i = 0; i < waves_.size(); ++i) {
         auto& w = waves_[i];
         const auto& s = sounds_[i];
-        if (!s.present || i >= layout_.strip_count) {
+        if (!s.present || !layout_.shown(i)) {
             w = {};
             continue;
         }
@@ -499,7 +524,7 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
         if (demo_t0_ < 0.0) {
             demo_t0_ = now_ms;
         }
-        for (std::size_t i = 0; i < layout_.strip_count; ++i) {
+        for (std::size_t i = 0; i < layout_.strips.size(); ++i) {
             if (sounds_[i].present) {
                 set_view(i, ui::demo_shape_view(*demo_, sounds_[i], now_ms - demo_t0_));
             }
@@ -595,26 +620,52 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
     // Issue #191: a warp marker held reads its beat (or why it is refused);
     // after a refused edit the reason, briefly; in the WARP view its count
     // and that the loop and slices are locked.
+    // Issue #444 (ADR 0466): each lane's band reads its own sound; what is
+    // dragged, refused or in the WARP view reads on its sound's lane (the
+    // pages' strip: the edited sound's, over its L tabs).
     const std::size_t warp_strip = sounds_[1].warp_edit ? 1 : 0;
-    juce::String readout;
+    juce::String active;
+    std::size_t active_slot = 0;
     if (warp_drag_) {
         const bool is_b = warp_drag_->slot == engine::SoundSlot::b;
-        readout = str(ui::warp_drag_text(sounds_[is_b ? 1 : 0], warp_drag_->index, warp_drag_->beat,
-                                         warp_drag_->refused, warp_drag_->off, is_b));
+        active = str(ui::warp_drag_text(sounds_[is_b ? 1 : 0], warp_drag_->index, warp_drag_->beat,
+                                        warp_drag_->refused, warp_drag_->off, is_b));
+        active_slot = is_b ? 1 : 0;
     } else if (slice_drag_) {
-        readout = str(ui::slice_drag_text(sounds_[slice_drag_->slot == engine::SoundSlot::b ? 1 : 0], slice_drag_->at,
-                                          slice_drag_->frame, slice_drag_->off,
-                                          slice_drag_->slot == engine::SoundSlot::b));
+        active_slot = slice_drag_->slot == engine::SoundSlot::b ? 1 : 0;
+        active = str(ui::slice_drag_text(sounds_[active_slot], slice_drag_->at, slice_drag_->frame, slice_drag_->off,
+                                         slice_drag_->slot == engine::SoundSlot::b));
     } else if (warp_flash_.isNotEmpty() && now_ms < warp_flash_until_) {
-        readout = warp_flash_;
+        active = warp_flash_;
+        active_slot = target == engine::SoundSlot::b ? 1 : 0;
     } else if (sounds_[warp_strip].warp_edit && drag_.handle == ui::Handle::none) {
-        readout = str(ui::warp_idle_text(sounds_[warp_strip], warp_strip == 1));
-    } else {
-        readout = str(ui::shape_readout(zone_, sounds_, drag_, snapping(), env()));
+        active = str(ui::warp_idle_text(sounds_[warp_strip], warp_strip == 1));
+        active_slot = warp_strip;
+    } else if (drag_.handle != ui::Handle::none) {
+        active = str(ui::shape_readout(zone_, sounds_, drag_, snapping(), env()));
+        active_slot = drag_.slot == engine::SoundSlot::b && sounds_[1].present ? 1 : 0;
     }
+    for (std::size_t i = 0; i < lane_info_.size(); ++i) {
+        const auto slot = i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
+        const juce::String info = active.isNotEmpty() && active_slot == i
+                                      ? active
+                                      : str(ui::shape_lane_readout(zone_, sounds_[i], slot));
+        const juce::String name = str(ui::shape_lane_name(zone_, slot));
+        if (info != lane_info_[i] || name != lane_name_[i]) {
+            lane_info_[i] = info;
+            lane_name_[i] = name;
+            repaint(to_juce(layout_.lanes[i].band));
+        }
+    }
+    const juce::String readout = layout_.readout.empty() ? juce::String() : lane_info_[target == engine::SoundSlot::b && sounds_[1].present ? 1 : 0];
     if (readout != readout_key_) {
         readout_key_ = readout;
         repaint(to_juce(layout_.readout));
+    }
+    // The edited lane's frame and name follow the Sound toggle and a lane tap.
+    if (target != painted_target_) {
+        painted_target_ = target;
+        repaint(strips_area());
     }
     // MIDI learn: the handles' tags.
     juce::String learn = learning() ? juce::String(learn_->marked()) + "|" + juce::String(mapping_ != nullptr ? static_cast<int>(mapping_->bindings.size()) : 0) : juce::String();
@@ -757,7 +808,7 @@ std::vector<ui::KnobPanel> ShapeComponent::knob_panels() const
         return {};
     }
     auto panels = controls_->knob_panels();
-    const int dx = controls_->getX();
+    const int dx = controls_->getX(); // 0: the controls cover the block (issue #444)
     const int dy = controls_->getY();
     const auto move = [&](ui::Rect& r) {
         if (!r.empty()) {
@@ -783,7 +834,7 @@ std::vector<ui::KnobPanel> ShapeComponent::knob_panels() const
         }
         p.id = ui::shape_wave_panel_id(slot);
         p.follows_track = true;
-        if (i < layout_.strip_count) {
+        if (layout_.shown(i)) {
             const auto& s = layout_.strips[i];
             ui::Rect u = s.top_tabs;
             for (const auto& r : {s.overview, s.wave, s.bottom_tabs}) {
@@ -817,11 +868,19 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
         demo_drag_ = false;
         drag_ = {};
     }
+    // Issue #444 (ADR 0466): a tap on a lane edits its sound (B's with a B).
+    if (!learning() && layout_.mode == ui::ShapeMode::lanes) {
+        for (std::size_t i = 0; i < layout_.lanes.size(); ++i) {
+            if (to_juce(layout_.lanes[i].frame).contains(e.getPosition()) && (i == 0 || sounds_[1].present)) {
+                controls_->set_target(i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a);
+            }
+        }
+    }
     const auto hit = ui::hit_handle(layout_, sounds_, zone_, env(), e.x, e.y, bounds_rect());
     if (hit.handle == ui::Handle::none && !learning()) {
         // Issue #191: a warp marker (its beat tab under the wave, or its line
         // on the wave) of the sound in the WARP view.
-        for (std::size_t i = 0; i < layout_.strip_count && i < sounds_.size(); ++i) {
+        for (std::size_t i = 0; i < sounds_.size(); ++i) {
             const int k = ui::hit_warp_marker(layout_.strips[i], sounds_[i], e.x, e.y, bounds_rect());
             if (k >= 0) {
                 WarpDrag d;
@@ -846,7 +905,7 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
         }
         // Issue #185: a slice marker (its key tab under the wave, or its line
         // on the wave) of a sound in SLICES.
-        for (std::size_t i = 0; i < layout_.strip_count && i < sounds_.size(); ++i) {
+        for (std::size_t i = 0; i < sounds_.size(); ++i) {
             const int k = ui::hit_slice_marker(layout_.strips[i], sounds_[i], e.x, e.y, bounds_rect());
             if (k > 0) {
                 SliceDrag d;
@@ -1215,14 +1274,14 @@ void ShapeComponent::set_demo_view(ui::ShapeDemo demo)
 
 std::size_t ShapeComponent::view_strip(engine::SoundSlot slot) const noexcept
 {
-    return slot == engine::SoundSlot::b && sounds_[1].present && layout_.strip_count > 1 ? 1u : 0u;
+    return slot == engine::SoundSlot::b && sounds_[1].present ? 1u : 0u;
 }
 
 int ShapeComponent::strip_at(int y) const noexcept
 {
-    for (std::size_t i = 0; i < layout_.strip_count; ++i) {
+    for (std::size_t i = 0; i < layout_.strips.size(); ++i) {
         const auto& s = layout_.strips[i];
-        if (y >= s.top_tabs.y && y < s.bottom_tabs.bottom()) {
+        if (layout_.shown(i) && y >= s.top_tabs.y && y < s.bottom_tabs.bottom()) {
             return static_cast<int>(i);
         }
     }
@@ -1323,10 +1382,77 @@ void ShapeComponent::paint(juce::Graphics& g)
     g.fillAll(theme::background);
     theme::draw_frame(g, getLocalBounds(), theme::dim(theme::green));
     paint_header(g);
-    for (std::size_t i = 0; i < layout_.strip_count; ++i) {
-        paint_strip(g, i);
+    for (std::size_t i = 0; i < layout_.lanes.size(); ++i) {
+        paint_lane(g, i);
+    }
+    for (std::size_t i = 0; i < layout_.strips.size(); ++i) {
+        if (layout_.shown(i) && (i == 0 || sounds_[i].present)) {
+            paint_strip(g, i);
+        }
     }
     text(g, readout_key_, to_juce(layout_.readout), theme::green, 15.0f);
+    // Issue #444: a keymap's zones and span, beside EDIT KEYMAP in SOURCE.
+    if (const auto& r = controls_->controls_layout().keymap_readout; !r.empty()) {
+        const auto t = to_juce(r).withTrimmedTop(ui::shape_ctl::label_h).reduced(4, 0);
+        const auto& s = sounds_[controls_->sound_view().target == engine::SoundSlot::b ? 1 : 0];
+        if (s.is_keymap()) {
+            text(g, str(ui::keymap_text(*s.keymap)), t, theme::lavender, 14.0f);
+        }
+    }
+    if (const auto& r = controls_->controls_layout().edit_keymap; !r.empty()) {
+        text(g, "Keymap", to_juce(r).withHeight(ui::shape_ctl::label_h), theme::green, 14.0f);
+    }
+}
+
+void ShapeComponent::paint_lane(juce::Graphics& g, std::size_t i) const
+{
+    // Issue #444 (ADR 0466): the lane's frame (2 px while edited, with two
+    // lanes), the band under the wave: its name (inverted while edited) and
+    // readout; a lane without its sound: what makes one.
+    const auto& lane = layout_.lanes[i];
+    if (lane.frame.empty()) {
+        return;
+    }
+    const bool two = layout_.mode == ui::ShapeMode::lanes;
+    const bool edited = (controls_->sound_view().target == engine::SoundSlot::b) == (i == 1);
+    const auto frame = to_juce(lane.frame);
+    g.setColour(two && edited ? theme::green : theme::dim(theme::green));
+    g.drawRect(frame, two && edited ? 2 : 1);
+    if (lane.band.empty()) {
+        return; // the pages' strip: its readout over the L tabs
+    }
+    const auto band = to_juce(lane.band);
+    g.setColour(theme::dim(theme::green));
+    g.fillRect(band.getX(), band.getY(), band.getWidth(), 1);
+    juce::String name = lane_name_[i];
+    if (two && edited) {
+        name << juce::String(juce::CharPointer_UTF8("  \xc2\xb7  EDITING"));
+    }
+    const auto name_r = to_juce(lane.name);
+    if (two && edited) {
+        const int w = std::min(name_r.getWidth(), text_width(name, 15.0f) + 32);
+        g.setColour(theme::green);
+        g.fillRect(name_r.withWidth(w));
+        text(g, name, name_r.withWidth(w).reduced(6, 0), theme::background, 15.0f);
+    } else {
+        text(g, name, name_r.withTrimmedLeft(6), sounds_[i].present ? theme::green : theme::dim(theme::green), 15.0f);
+    }
+    text(g, lane_info_[i], to_juce(lane.info).withTrimmedLeft(6), theme::lavender, 14.0f);
+    if (!sounds_[i].present && i == 1) {
+        // B's lane without B: a dashed box over the wave's place.
+        const auto& s = layout_.strips[i];
+        const auto box = to_juce(s.top_tabs).getUnion(to_juce(s.bottom_tabs)).reduced(0, 6).toFloat();
+        const std::array<float, 2> dash{5.0f, 5.0f};
+        g.setColour(theme::dim(theme::green));
+        for (const auto& l : {juce::Line<float>(box.getTopLeft(), box.getTopRight()),
+                              juce::Line<float>(box.getTopRight(), box.getBottomRight()),
+                              juce::Line<float>(box.getBottomRight(), box.getBottomLeft()),
+                              juce::Line<float>(box.getBottomLeft(), box.getTopLeft())}) {
+            g.drawDashedLine(l, dash.data(), static_cast<int>(dash.size()), 1.0f);
+        }
+        text(g, "NO B: REC B, KEEP B, LOAD B OR OSC B MAKES ONE", box.toNearestInt(), theme::dim(theme::green),
+             15.0f, juce::Justification::centred);
+    }
 }
 
 void ShapeComponent::paint_header(juce::Graphics& g) const
@@ -1398,10 +1524,6 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
             g.drawImage(w.image, wave.getX(), wave.getY(), wave.getWidth(), wave.getHeight(), 0, 0,
                         w.image.getWidth(), w.image.getHeight());
         }
-        juce::String name = layout_.strip_count > 1 ? (i == 0 ? "A  " : "B  ") : "";
-        name << "OSC " << str(std::string(ui::osc_wave_name(s.osc.wave)))
-             << (s.osc.wave == engine::OscWave::noise ? "  (NO CYCLE)" : "  ONE CYCLE");
-        text(g, name, to_juce(strip.bottom_tabs).withTrimmedLeft(4).withWidth(320), theme::lavender, 14.0f);
         return;
     }
     if (s.is_keymap()) {
@@ -1424,12 +1546,6 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
             const float x = static_cast<float>(wave.getX()) + (static_cast<float>(h.note - w.first_key)) * kw;
             g.fillRect(juce::Rectangle<float>(x, static_cast<float>(wave.getY()), std::max(2.0f, kw),
                                               static_cast<float>(wave.getHeight())));
-        }
-        if (layout_.strip_count > 1) { // alone, the readout line says it
-            juce::String name = i == 0 ? "A  " : "B  ";
-            name << str(ui::keymap_text(*s.keymap));
-            text(g, name, to_juce(strip.bottom_tabs).withTrimmedLeft(4).withWidth(std::max(320, wave.getWidth() / 2)),
-                 theme::lavender, 14.0f);
         }
         return;
     }
@@ -1492,17 +1608,6 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
         g.setColour(theme::green);
         g.fillRect(juce::Rectangle<float>(a, static_cast<float>(wave.getBottom() - ui::shape::loop_bar_h),
                                           std::max(1.0f, b - a), static_cast<float>(ui::shape::loop_bar_h)));
-    }
-    // A / B names, when both are there: under the wave, left, with the
-    // sound's S and E (the readout line is A's).
-    if (layout_.strip_count > 1) {
-        juce::String name = i == 0 ? "A" : "B";
-        name << "  S " << str(ui::time_text(static_cast<double>(s.start) / s.rate)) << "  E "
-             << str(ui::time_text(static_cast<double>(s.end) / s.rate));
-        if (const auto tag = ui::wave_channels_tag(s.channels); !tag.empty()) {
-            name << "  " << str(std::string(tag)); // issue #295: which channels the wave shows
-        }
-        text(g, name, to_juce(strip.bottom_tabs).withTrimmedLeft(4).withWidth(420), theme::lavender, 14.0f);
     }
     paint_slices(g, i); // issue #185: the markers and their keys, the slices playing lit
     paint_warp(g, i);   // issue #191: the warp markers and their beats, in the WARP view

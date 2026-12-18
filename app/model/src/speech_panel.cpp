@@ -96,7 +96,7 @@ std::pair<double, double> pitch_line_consonant(const PitchLine& line) noexcept
 // ---------------------------------------------------------------------------
 // The panel's layout
 
-SpeechPanelLayout layout_speech_panel(const Rect& area, bool undo)
+SpeechPanelLayout layout_speech_panel(const Rect& area, bool undo, bool keys)
 {
     using namespace speech_panel;
     SpeechPanelLayout l;
@@ -109,11 +109,13 @@ SpeechPanelLayout layout_speech_panel(const Rect& area, bool undo)
         right = r.x - gap;
         return r;
     };
-    if (undo) {
-        l.undo = key(undo_w);
+    if (keys) {
+        if (undo) {
+            l.undo = key(undo_w);
+        }
+        l.language = key(language_w);
+        l.voice = key(voice_w);
     }
-    l.language = key(language_w);
-    l.voice = key(voice_w);
     l.text = {area.x, area.y, std::max(0, right - area.x), key_h};
     l.line = {area.x, area.bottom() - line_h, area.w, line_h};
     const int y = area.y + key_h + gap;

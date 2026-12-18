@@ -98,9 +98,9 @@ TEST_CASE("filter KEY in SHAPE: the switch sits before Cutoff, square, learnable
           std::vector<ShapeCtl>{ShapeCtl::filter_type, ShapeCtl::cutoff, ShapeCtl::reso, ShapeCtl::filter_env,
                                 ShapeCtl::cutoff_mode});
 
-    for (const auto& [w, h, b, pages] : {std::tuple{960, 372, false, 2}, std::tuple{1440, 652, true, 1}}) {
+    for (const auto& [w, h, b, pages] : {std::tuple{960, 372, false, 3}, std::tuple{1440, 652, true, 1}}) {
         CAPTURE(w, b);
-        const auto area = pun::ui::layout_shape(w, h, b).controls;
+        const auto area = pun::ui::Rect{0, 0, w, h};
         const auto l0 = pun::ui::layout_shape_controls(area, 0);
         CHECK(l0.pages == pages);
         bool found = false;
@@ -113,7 +113,7 @@ TEST_CASE("filter KEY in SHAPE: the switch sits before Cutoff, square, learnable
             found = true;
             const auto sw = r(ShapeCtl::cutoff_mode);
             CHECK(sw.w >= sw.h - pun::ui::shape_ctl::label_h); // never narrower than its 44 px target is tall
-            CHECK(sw.w == 44);
+            CHECK(sw.w == pun::ui::shape::grid_col - 6); // ADR 0466: a TRACK cell
             CHECK(sw.y == r(ShapeCtl::cutoff).y);
             CHECK(sw.x == r(ShapeCtl::filter_type).right() + pun::ui::shape_ctl::item_gap);
             CHECK(r(ShapeCtl::cutoff).x == sw.right() + pun::ui::shape_ctl::item_gap);

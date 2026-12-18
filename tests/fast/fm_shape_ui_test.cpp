@@ -3,7 +3,7 @@
 
 // FM in SHAPE through a real window (issue #171, ADR 0192): at 1280 the
 // envelope switch taps on to FM (its tiles in the amp's places, dim while
-// AMOUNT is 0), the page button shows the FM row, AMOUNT drags up from OFF
+// AMOUNT is 0), TRACK's page shows the FM row, AMOUNT drags up from OFF
 // and RATIO drags to 3.5 in steps of 0.5, continuous with SHIFT; a CC on
 // RATIO lands on a step; all live in the engine.
 
@@ -107,6 +107,10 @@ TEST_CASE("fm shape ui: FM chosen, AMOUNT dragged up from OFF, RATIO set in step
 
     // AMP -> FILTER -> FM: the FM envelope's tiles in the amp's places, VEL
     // beside; dim while AMOUNT is 0. Nothing in the zone changes.
+    // 1280: TRACK's page (ADR 0466: A·B, SOURCE, TRACK).
+    CHECK(controls.pages() == 3);
+    controls.set_page(2);
+    frame();
     const auto attack_bounds = control(ShapeCtl::attack).getBounds();
     click(control(ShapeCtl::envelope));
     click(control(ShapeCtl::envelope));
@@ -118,11 +122,7 @@ TEST_CASE("fm shape ui: FM chosen, AMOUNT dragged up from OFF, RATIO set in step
     CHECK(control(ShapeCtl::fm_attack).dim());
     CHECK(zone().fm == pun::engine::FmSettings{});
 
-    // 1280: the FM row is on page 2.
-    CHECK(controls.pages() == 2);
-    CHECK_FALSE(control(ShapeCtl::fm_amount).isShowing());
-    click(controls.page_button());
-    CHECK(controls.page() == 1);
+    // The FM row: TRACK's second row, on the envelope's page.
     REQUIRE(control(ShapeCtl::fm_amount).isShowing());
     CHECK(control(ShapeCtl::fm_ratio).dim());
     CHECK_FALSE(control(ShapeCtl::fm_amount).dim());

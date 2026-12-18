@@ -95,11 +95,12 @@ TEST_CASE("fm shape: AMP | FILTER | FM, the FM envelope's tiles and VEL in the s
     }
 
     for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
-        const auto area = pun::ui::layout_shape(w, h, b).controls;
+        const auto area = pun::ui::Rect{0, 0, w, h};
         INFO("width " << w);
-        const auto amp = pun::ui::layout_shape_controls(area, 0, EnvView::amp);
-        const auto flt = pun::ui::layout_shape_controls(area, 0, EnvView::filter);
-        const auto fm = pun::ui::layout_shape_controls(area, 0, EnvView::fm);
+        const int page = w == 960 ? 2 : 0; // issue #444: TRACK's page at 1280
+        const auto amp = pun::ui::layout_shape_controls(area, page, EnvView::amp);
+        const auto flt = pun::ui::layout_shape_controls(area, page, EnvView::filter);
+        const auto fm = pun::ui::layout_shape_controls(area, page, EnvView::fm);
         CHECK(fm.pages == amp.pages);
         for (const auto& [f, a] : {std::pair{ShapeCtl::fm_attack, ShapeCtl::attack},
                                   std::pair{ShapeCtl::fm_decay, ShapeCtl::decay},
@@ -127,63 +128,33 @@ TEST_CASE("fm shape: AMP | FILTER | FM, the FM envelope's tiles and VEL in the s
     }
 }
 
-TEST_CASE("fm shape: the FM row beside A/B, at 1280 on the second page; both pages within their widths",
+TEST_CASE("fm shape: the FM row in TRACK's second row, under the envelope; the TRACK page at 1280",
           "[ui][shape][fm]")
 {
-    // 1280, A alone: two pages of two rows. Page 1: TIME, ROOT and the play
-    // row; the envelope and the new A. Page 2: the tape and the filter; FM
-    // and A/B, 878 px of 878.
-    {
-        const auto area = pun::ui::layout_shape(960, 372, false).controls;
-        const auto p1 = pun::ui::layout_shape_controls(area, 0);
-        const auto p2 = pun::ui::layout_shape_controls(area, 1);
-        CHECK(p1.pages == 2);
-        CHECK(p1.rows == 2);
-        CHECK(p2.rows == 2);
-        for (const auto r : fm_row) {
-            CHECK_FALSE(p1.shown[i(r)]);
-            CHECK(p2.shown[i(r)]);
-        }
-        const auto r = [&](ShapeCtl x) { return p2.rects[i(x)]; };
-        CHECK(p1.rects[i(ShapeCtl::direction)].y == p1.rects[i(ShapeCtl::sound)].y);
-        CHECK(p1.rects[i(ShapeCtl::rec_into_a)].y == p1.rects[i(ShapeCtl::envelope)].y);
-        CHECK(r(ShapeCtl::filter_type).y == r(ShapeCtl::tape_on).y);
-        // The FM row under the filter's, beside A/B, left to right.
-        CHECK(r(ShapeCtl::fm_ratio).y == r(ShapeCtl::filter_type).y + pun::ui::shape_ctl::row_h + pun::ui::shape_ctl::row_gap);
-        CHECK(r(ShapeCtl::fm_ratio).x == area.x);
-        for (std::size_t k = 1; k < fm_row.size(); ++k) {
-            CHECK(r(fm_row[k]).y == r(ShapeCtl::fm_ratio).y);
-            CHECK(r(fm_row[k]).x == r(fm_row[k - 1]).right() + pun::ui::shape_ctl::item_gap);
-        }
-        CHECK(r(ShapeCtl::balance).y == r(ShapeCtl::fm_ratio).y);
-        CHECK(r(ShapeCtl::balance).x == r(ShapeCtl::fm_feedback).right() + pun::ui::shape_ctl::section_gap);
-        // Both rows that were full are full again, before the page button.
-        const int edge = area.right() - pun::ui::shape_ctl::page_w - pun::ui::shape_ctl::item_gap;
-        CHECK(r(ShapeCtl::osc_into_b).right() == edge);
-        CHECK(p1.rects[i(ShapeCtl::crossfade)].right() == edge);
-        for (const auto& l : {p1, p2}) {
-            for (std::size_t k = 0; k < pun::ui::shape_ctl_count; ++k) {
-                if (l.shown[k]) {
-                    CHECK(l.rects[k].right() <= edge);
-                }
-            }
-        }
-    }
-    // 1920: one page of three rows; FM in the third, before A/B, under the
-    // filter's row.
-    {
-        const auto area = pun::ui::layout_shape(1440, 652, true).controls;
-        const auto l = pun::ui::layout_shape_controls(area, 0);
-        CHECK(l.pages == 1);
-        CHECK(l.rows == 3);
+    // Issue #444 (ADR 0466): TRACK's second row, columns 1-4: RATIO, FINE,
+    // AMOUNT, FEEDBACK, then VARI at 6; the same at 1280 (TRACK's page) and
+    // 1920 (beside SOURCE).
+    for (const auto& [w, h, page] : {std::tuple{960, 372, 2}, std::tuple{1440, 652, 0}}) {
+        INFO("width " << w);
+        const auto area = pun::ui::Rect{0, 0, w, h};
+        const auto l = pun::ui::layout_shape_controls(area, page);
         const auto r = [&](ShapeCtl x) { return l.rects[i(x)]; };
-        for (const auto x : fm_row) {
-            CHECK(l.shown[i(x)]);
-            CHECK(r(x).y == r(ShapeCtl::balance).y);
-            CHECK(r(x).x < r(ShapeCtl::balance).x);
+        const auto& track = w == 960 ? l.shape.source : l.shape.track;
+        for (std::size_t k = 0; k < fm_row.size(); ++k) {
+            CHECK(l.shown[i(fm_row[k])]);
+            CHECK(r(fm_row[k]).y == l.shape.rows[1]);
+            CHECK(r(fm_row[k]).x == track.x + static_cast<int>(k) * pun::ui::shape::grid_col);
         }
-        CHECK(r(ShapeCtl::fm_ratio).y > r(ShapeCtl::filter_type).y);
-        CHECK(r(ShapeCtl::fm_ratio).x == area.x);
+        CHECK(r(ShapeCtl::fm_ratio).y > r(ShapeCtl::envelope).y);
+        CHECK(r(ShapeCtl::vari).y == r(ShapeCtl::fm_ratio).y);
+        CHECK(r(ShapeCtl::vari).x > r(ShapeCtl::fm_feedback).right());
+    }
+    // 1280: not on the A·B or SOURCE pages.
+    for (const int page : {0, 1}) {
+        const auto l = pun::ui::layout_shape_controls({0, 0, 960, 372}, page);
+        for (const auto x : fm_row) {
+            CHECK_FALSE(l.shown[i(x)]);
+        }
     }
 }
 

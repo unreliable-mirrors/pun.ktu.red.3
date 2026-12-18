@@ -178,7 +178,8 @@ juce::Rectangle<int> Control::draw_label(juce::Graphics& g, juce::Rectangle<int>
     }
     const auto row = area.removeFromTop(label_height);
     g.setFont(theme::font(14.0f));
-    text_cache::draw(g, label_, row.withTrimmedRight(2), juce::Justification::centredLeft, true, ink());
+    // Issue #444: a long label narrower (to 70 %), not cut (SHAPE's 52 px cells: "Direction").
+    text_cache::draw_fitted(g, label_, row.withTrimmedRight(2), juce::Justification::centredLeft, 1, 0.7f, ink());
     return area;
 }
 
@@ -558,9 +559,20 @@ void SliderKnob::set_notch(std::optional<float> normal)
     repaint();
 }
 
+void SliderKnob::set_line(juce::String start, juce::String end)
+{
+    line_ = true;
+    line_start_ = std::move(start);
+    line_end_ = std::move(end);
+    repaint();
+}
+
 float SliderKnob::drag_position(const juce::MouseEvent& e) const
 {
-    return orientation_ == Orientation::horizontal ? e.position.x : -e.position.y;
+    if (orientation_ == Orientation::horizontal) {
+        return e.position.x;
+    }
+    return line_ ? e.position.y : -e.position.y; // issue #444: the line's start at the top
 }
 
 juce::Rectangle<int> SliderKnob::label_row_value() const
@@ -628,10 +640,32 @@ void SliderKnob::paint(juce::Graphics& g)
             g.setColour(c);
             g.fillRect(value_box);
         }
-        text_cache::draw_fitted(g, value_text(), value_box.reduced(2, 0), juce::Justification::centred, 1, 0.7f,
-                                dragged ? theme::background : value_ink());
+        text_cache::draw_fitted(g, line_ && unavailable() ? reason() : value_text(), value_box.reduced(2, 0),
+                                juce::Justification::centred, 1, 0.7f,
+                                dragged ? theme::background : (line_ && unavailable() ? c : value_ink()));
 
         auto bar = area.reduced(0, 3).withSizeKeepingCentre(std::min(area.getWidth(), 28), area.getHeight() - 6);
+        if (line_) {
+            // Issue #444 (ADR 0466): the start at the top, a 3 px line at the
+            // value with 4 px ticks outside the bar; no line while unavailable.
+            g.setFont(theme::font(11.0f));
+            const auto marks = theme::dim(c);
+            text_cache::draw(g, line_start_, bar.withHeight(16), juce::Justification::centred, false, marks);
+            text_cache::draw(g, line_end_, bar.withTrimmedTop(bar.getHeight() - 16), juce::Justification::centred,
+                             false, marks);
+            if (!unavailable()) {
+                const int y = juce::roundToInt(static_cast<float>(bar.getY()) + n * static_cast<float>(bar.getHeight()));
+                const int ly = std::clamp(y - 1, bar.getY(), bar.getBottom() - 3);
+                g.setColour(c);
+                g.fillRect(bar.getX(), ly, bar.getWidth(), 3);
+                g.fillRect(bar.getX() - 4, ly, 4, 3);
+                g.fillRect(bar.getRight(), ly, 4, 3);
+            }
+            draw_brackets(g, bar, true);
+            draw_border(g, bar, dragged);
+            draw_learn_tag(g, learn_right);
+            return;
+        }
         const auto y_of = [&](float v) { return juce::roundToInt(static_cast<float>(bar.getBottom()) - v * static_cast<float>(bar.getHeight())); };
         const int top_y = y_of(std::max(n, o));
         const int bottom_y = y_of(std::min(n, o));

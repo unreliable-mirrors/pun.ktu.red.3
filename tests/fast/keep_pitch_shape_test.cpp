@@ -106,9 +106,11 @@ TEST_CASE("keep pitch: shown in BARS in TEMPO's place, hidden in SPEED and S and
     for (const int w : {960, 1600}) {
         for (const bool b : {false, true}) {
             INFO("width " << w << (b ? " with B" : ""));
-            const auto area = pun::ui::layout_shape(w, 372, b).controls;
-            const auto k = pun::ui::layout_shape_controls(area, 0, EnvView::amp, keys);
-            const auto br = pun::ui::layout_shape_controls(area, 0, EnvView::amp, bars);
+            const auto area = pun::ui::Rect{0, 0, w, 372};
+            const int page = 1; // issue #444: SOURCE's page
+            const auto k = pun::ui::layout_shape_controls(area, page, EnvView::amp, keys);
+            const auto br = pun::ui::layout_shape_controls(area, page, EnvView::amp, bars);
+            CHECK(k.shown[idx(ShapeCtl::tempo)]);
             CHECK(br.pages == k.pages);
             CHECK(br.rects[idx(ShapeCtl::keep_pitch)] == k.rects[idx(ShapeCtl::tempo)]);
             CHECK(br.shown[idx(ShapeCtl::keep_pitch)] == k.shown[idx(ShapeCtl::tempo)]);
@@ -123,9 +125,9 @@ TEST_CASE("keep pitch: shown in BARS in TEMPO's place, hidden in SPEED and S and
             }
         }
     }
-    // 1280 keeps two pages (TEMPO's row is 878 px of 878).
-    const auto area = pun::ui::layout_shape(960, 372, false).controls;
-    CHECK(pun::ui::layout_shape_controls(area, 0, EnvView::amp, bars).pages == 2);
+    // 1280: the three pages (issue #444).
+    const auto area = pun::ui::Rect{0, 0, 960, 372};
+    CHECK(pun::ui::layout_shape_controls(area, 0, EnvView::amp, bars).pages == 3);
     CHECK(pun::ui::shape_ctl_spec(ShapeCtl::keep_pitch).width == pun::ui::shape_ctl_spec(ShapeCtl::tempo).width);
 }
 

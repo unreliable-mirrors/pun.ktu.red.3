@@ -82,15 +82,40 @@ bool overlaps(const pun::ui::Rect& a, const pun::ui::Rect& b)
     return a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
 }
 
-// Every control of every page: inside the area, 44 px targets, no overlap;
-// each of the envelope view's shown on exactly one page, the other view's
-// never (issue #152).
-void check_pages(const pun::ui::Rect& area, pun::ui::EnvView env = pun::ui::EnvView::amp)
+bool inside(const pun::ui::Rect& r, const pun::ui::Rect& in)
 {
-    const auto first = pun::ui::layout_shape_controls(area, 0, env);
+    return r.x >= in.x && r.y >= in.y && r.right() <= in.right() && r.bottom() <= in.bottom();
+}
+
+// The other sound's row (REC, KEEP, LOAD, OSC into it): shown only where
+// both lanes are (ADR 0466: one lane and the pages show the edited sound's).
+bool other_row(ShapeCtl c)
+{
+    switch (c) {
+    case ShapeCtl::rec_into_b:
+    case ShapeCtl::keep_into_b_1:
+    case ShapeCtl::keep_into_b_2:
+    case ShapeCtl::keep_into_b_4:
+    case ShapeCtl::load_into_b:
+    case ShapeCtl::osc_into_b:
+    case ShapeCtl::b_offset:
+    case ShapeCtl::remove_b:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Every control of every page: inside the area, 44 px targets, never
+// narrower than tall, no overlap; each of the envelope view's shown on
+// exactly one page, the other view's never (issue #152).
+void check_pages(const pun::ui::Rect& area, pun::ui::EnvView env = pun::ui::EnvView::amp,
+                 pun::ui::ShapeSoundView view = {})
+{
+    const auto first = pun::ui::layout_shape_controls(area, 0, env, view);
     std::array<int, pun::ui::shape_ctl_count> seen{};
     for (int p = 0; p < first.pages; ++p) {
-        const auto l = pun::ui::layout_shape_controls(area, p, env);
+        const auto l = pun::ui::layout_shape_controls(area, p, env, view);
         CHECK(l.page == p);
         CHECK(l.rows >= 1);
         for (std::size_t i = 0; i < pun::ui::shape_ctl_count; ++i) {
@@ -102,12 +127,20 @@ void check_pages(const pun::ui::Rect& area, pun::ui::EnvView env = pun::ui::EnvV
             INFO("control " << i << " page " << p);
             CHECK(r.h - pun::ui::shape_ctl::label_h >= pun::ui::min_target_px);
             CHECK(r.w >= pun::ui::min_target_px);
+            if (static_cast<ShapeCtl>(i) != ShapeCtl::balance) { // A/B: a vertical line beside the rows (ADR 0466)
+                CHECK(r.w >= r.h - pun::ui::shape_ctl::label_h);
+            }
             CHECK(r.x >= area.x);
             CHECK(r.y >= area.y);
             CHECK(r.bottom() <= area.bottom());
             CHECK(r.right() <= area.right());
-            if (l.pages > 1) {
+            if (!l.page_button.empty()) {
                 CHECK_FALSE(overlaps(r, l.page_button));
+            }
+            for (const auto& t : l.page_tiles) {
+                if (!t.empty()) {
+                    CHECK_FALSE(overlaps(r, t));
+                }
             }
             for (std::size_t j = i + 1; j < pun::ui::shape_ctl_count; ++j) {
                 if (l.shown[j]) {
@@ -115,14 +148,32 @@ void check_pages(const pun::ui::Rect& area, pun::ui::EnvView env = pun::ui::EnvV
                 }
             }
         }
-        if (l.pages > 1) {
+        if (!l.page_button.empty()) {
             CHECK(l.page_button.h - pun::ui::shape_ctl::label_h >= pun::ui::min_target_px);
             CHECK(l.page_button.right() <= area.right());
         }
     }
+    const bool both_rows = first.shape.mode == pun::ui::ShapeMode::lanes;
     for (std::size_t i = 0; i < pun::ui::shape_ctl_count; ++i) {
         INFO("control " << i);
-        CHECK(seen[i] == (pun::ui::shape_ctl_in_view(static_cast<ShapeCtl>(i), env) ? 1 : 0));
+        const auto c = static_cast<ShapeCtl>(i);
+        if (!both_rows && other_row(c)) {
+            CHECK(seen[i] == 0);
+            continue;
+        }
+        if (c == ShapeCtl::balance) {
+            CHECK(seen[i] == first.pages); // beside every page
+            continue;
+        }
+        if (c == ShapeCtl::sound && both_rows) {
+            CHECK(seen[i] == 0); // the lanes are the choice
+            continue;
+        }
+        if (c == ShapeCtl::remove_b || c == ShapeCtl::b_offset) {
+            CHECK(seen[i] <= 1); // with a B only
+            continue;
+        }
+        CHECK(seen[i] == (pun::ui::shape_ctl_in_view(c, env) ? 1 : 0));
     }
 }
 
@@ -132,30 +183,38 @@ TEST_CASE("shape controls: 44 px targets at 1280 and 1920, A alone and A/B; page
           "[ui][shape]")
 {
     for (const bool b : {false, true}) {
-        for (const auto& [w, h] : {std::pair{960, 372}, std::pair{1440, 652}}) {
-            const auto shape = pun::ui::layout_shape(w, h, b);
-            INFO("width " << w << " B " << b);
-            check_pages(shape.controls);
-            check_pages(shape.controls, pun::ui::EnvView::filter);
-            check_pages(shape.controls, pun::ui::EnvView::fm); // issue #171
+        for (const auto& [w, h] : {std::pair{960, 372}, std::pair{1440, 652}, std::pair{1440, 472},
+                                   std::pair{1440, 312}, std::pair{1024, 340}}) {
+            INFO("width " << w << " height " << h << " B " << b);
+            const auto area = pun::ui::Rect{0, 0, w, h};
+            pun::ui::ShapeSoundView view;
+            view.b = b;
+            check_pages(area, pun::ui::EnvView::amp, view);
+            check_pages(area, pun::ui::EnvView::filter, view);
+            check_pages(area, pun::ui::EnvView::fm, view); // issue #171
         }
     }
-    // 1920: everything on one page, three rows (two before REC A / KEEP A /
-    // LOAD A, issue #102).
-    const auto big = pun::ui::layout_shape_controls(pun::ui::layout_shape(1440, 652, true).controls, 0);
+    // 1920: both lanes, SOURCE and TRACK side by side, three rows, one page.
+    const auto big = pun::ui::layout_shape_controls(pun::ui::Rect{0, 0, 1440, 652}, 0);
+    CHECK(big.shape.mode == pun::ui::ShapeMode::lanes);
     CHECK(big.pages == 1);
     CHECK(big.rows == 3);
     CHECK(big.page_button.empty());
-    // 1280 A alone: two rows a page; with A/B one row a page (the waves at 34 px).
-    const auto a = pun::ui::layout_shape_controls(pun::ui::layout_shape(960, 372, false).controls, 0);
-    CHECK(a.rows == 2);
-    CHECK(a.pages == 2);
-    CHECK_FALSE(a.page_button.empty());
-    const auto ab = pun::ui::layout_shape_controls(pun::ui::layout_shape(960, 372, true).controls, 0);
-    CHECK(ab.rows == 1);
-    CHECK(ab.pages >= 3);
+    // 1920 with the bottom row at 400: one lane, the same zones.
+    const auto mid = pun::ui::layout_shape_controls(pun::ui::Rect{0, 0, 1440, 472}, 0);
+    CHECK(mid.shape.mode == pun::ui::ShapeMode::lane);
+    CHECK(mid.pages == 1);
+    CHECK(mid.rows == 3);
+    // 1280: three fixed pages (A·B, SOURCE, TRACK), three rows each, the tiles.
+    const auto a = pun::ui::layout_shape_controls(pun::ui::Rect{0, 0, 960, 372}, 0);
+    CHECK(a.shape.mode == pun::ui::ShapeMode::pages);
+    CHECK(a.rows == 3);
+    CHECK(a.pages == 3);
+    for (const auto& t : a.page_tiles) {
+        CHECK_FALSE(t.empty());
+    }
     // A page past the last is the last.
-    CHECK(pun::ui::layout_shape_controls(pun::ui::layout_shape(960, 372, true).controls, 99).page == ab.pages - 1);
+    CHECK(pun::ui::layout_shape_controls(pun::ui::Rect{0, 0, 960, 372}, 99).page == a.pages - 1);
 }
 
 TEST_CASE("shape controls: the test tone (no source) shows its own root, given; TIME and ROOT unavailable",
@@ -750,7 +809,7 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
     // it back to page 1, the envelope's row); 1920 shows all on one page in
     // three rows (A's first in the second, A/B in the third).
     for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
-        const auto area = pun::ui::layout_shape(w, h, b).controls;
+        const auto area = pun::ui::Rect{0, 0, w, h};
         const auto l0 = pun::ui::layout_shape_controls(area, 0);
         int page = -1;
         for (int p = 0; p < l0.pages; ++p) {
@@ -769,14 +828,21 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
         CHECK(r(ShapeCtl::keep_into_a_1).x > r(ShapeCtl::rec_into_a).x);
         CHECK(r(ShapeCtl::load_into_a).x > r(ShapeCtl::keep_into_a_4).x);
         if (w == 960) {
-            CHECK(l0.pages == 2);
+            // ADR 0466: pages; the A·B page first, the edited sound's row on it.
+            CHECK(l0.shape.mode == pun::ui::ShapeMode::pages);
+            CHECK(l0.pages == 3);
             CHECK(page == 0);
-            CHECK(r(ShapeCtl::rec_into_a).y == r(ShapeCtl::attack).y); // the second row of page 1, after the envelope
-            CHECK(r(ShapeCtl::rec_into_a).x > r(ShapeCtl::attack).x);
+            CHECK(r(ShapeCtl::rec_into_a).y == l.shape.rows[0]);
+            CHECK(r(ShapeCtl::sound).x < r(ShapeCtl::rec_into_a).x);
+            CHECK_FALSE(l.shown[static_cast<std::size_t>(ShapeCtl::rec_into_b)]);
         } else {
+            // ADR 0466: two lanes, each sound's row in its lane's band.
+            CHECK(l0.shape.mode == pun::ui::ShapeMode::lanes);
             CHECK(l0.pages == 1);
             CHECK(l0.rows == 3);
-            CHECK(r(ShapeCtl::rec_into_a).y == r(ShapeCtl::tape_on).y); // the second row, before the tape
+            CHECK(inside(r(ShapeCtl::rec_into_a), l.shape.lanes[0].band));
+            CHECK(inside(r(ShapeCtl::rec_into_b), l.shape.lanes[1].band));
+            CHECK(r(ShapeCtl::rec_into_b).x < r(ShapeCtl::rec_into_a).x); // both right-aligned: B's row is longer
             CHECK(r(ShapeCtl::rec_into_b).y > r(ShapeCtl::rec_into_a).y);
         }
     }
@@ -805,9 +871,10 @@ TEST_CASE("shape controls: the AMP | FILTER switch (issue #152): views, places, 
     // Each view shows its own envelope tiles in the same places; VEL only in
     // FILTER, beside Release; every other control stays where it was.
     for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
-        const auto area = pun::ui::layout_shape(w, h, b).controls;
-        const auto amp = pun::ui::layout_shape_controls(area, 0, EnvView::amp);
-        const auto flt = pun::ui::layout_shape_controls(area, 0, EnvView::filter);
+        const auto area = pun::ui::Rect{0, 0, w, h};
+        const int page = w == 960 ? 2 : 0; // ADR 0466: TRACK's page at 1280
+        const auto amp = pun::ui::layout_shape_controls(area, page, EnvView::amp);
+        const auto flt = pun::ui::layout_shape_controls(area, page, EnvView::filter);
         const auto i = [](ShapeCtl x) { return static_cast<std::size_t>(x); };
         INFO("width " << w);
         REQUIRE(amp.shown[i(ShapeCtl::attack)]);

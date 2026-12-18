@@ -133,17 +133,20 @@ TEST_CASE("sound picker ui: SOUNDS, tap a bass, next, UNDO; from SHAPE, DONE kee
     CHECK_FALSE(model.state().tracks[0].has_sound);
     CHECK(message.isEmpty()); // nothing was left out
 
-    // From SHAPE: OSC first, then SOUNDS... beside OSC A; a lead, DONE keeps it.
+    // From SHAPE: OSC first, then SOUNDS... in TRACK (its page at 1280, ADR 0466);
+    // a lead, DONE keeps it.
     tap_at(block.part(SoundInComponent::osc), block.part(SoundInComponent::osc).getLocalBounds().getCentre());
     frame();
     REQUIRE_FALSE(block.showing_sound_in());
+    block.shape().controls().show_page(u::ShapePage::track);
+    frame();
     auto* shape_sounds = block.shape().controls().control(u::ShapeCtl::sounds);
     REQUIRE(shape_sounds != nullptr);
     REQUIRE(shape_sounds->isShowing());
-    const auto* osc_a = block.shape().controls().control(u::ShapeCtl::osc_into_a);
-    REQUIRE(osc_a != nullptr);
-    CHECK(shape_sounds->getX() > osc_a->getRight()); // beside OSC A
-    CHECK(shape_sounds->getY() == osc_a->getY());
+    const auto* save = block.shape().controls().control(u::ShapeCtl::save_sound);
+    REQUIRE(save != nullptr);
+    CHECK(shape_sounds->getX() > save->getRight()); // after SAVE SOUND
+    CHECK(shape_sounds->getY() == save->getY());
     tap_at(*shape_sounds, shape_sounds->getLocalBounds().getCentre());
     REQUIRE(picker.is_open());
     tap_at(picker, picker.tab_bounds(u::SoundFamily::leads).getCentre());

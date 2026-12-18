@@ -125,6 +125,10 @@ public:
     };
     void show(const View& view, double now_ms);
     void set_learn(ui::LearnSession* learn, const engine::Mapping* mapping);
+    // Issue #444 (ADR 0466): VOICE, LANGUAGE and UNDO children of `host`
+    // (SpeechEditor, in SOURCE's cells), the TEXT field the panel's width.
+    void set_keys_host(juce::Component* host);
+    [[nodiscard]] bool keys_outside() const noexcept { return keys_host_ != nullptr; }
 
     [[nodiscard]] TextField& text() noexcept { return text_; }
     [[nodiscard]] TapButton& voice() noexcept { return voice_; }
@@ -149,6 +153,7 @@ private:
     SyllablesView syllables_;
     PitchLineView pitch_;
     void place_pitch_line();
+    juce::Component* keys_host_ = nullptr;
     int busy_step_ = 0;
     ui::LearnSession* learn_ = nullptr;
     const engine::Mapping* mapping_ = nullptr;
@@ -172,8 +177,16 @@ public:
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping) noexcept { mapping_ = mapping; }
 
-    // The sounds' places (empty: that one isn't SPEECH).
-    void place(const std::array<ui::Rect, 2>& areas);
+    // The sounds' places (empty: that one isn't SPEECH). Issue #444 (ADR
+    // 0466): the edited sound's VOICE, LANGUAGE and UNDO in SOURCE's cells
+    // (their label lines included; empty: not shown).
+    struct Keys {
+        ui::Rect voice;
+        ui::Rect language;
+        ui::Rect undo;
+        engine::SoundSlot slot = engine::SoundSlot::a;
+    };
+    void place(const std::array<ui::Rect, 2>& areas, const Keys& keys = {});
     // Once per frame, after SHAPE has published its own edits. `busy`: it is
     // dragging one; nothing is published meanwhile.
     void tick(const engine::SamplerZone& zone, bool has_zone, std::size_t track,
@@ -197,8 +210,13 @@ public:
     [[nodiscard]] const ui::SoundsBefore& before() const noexcept { return before_; }
 
     void resized() override;
+    void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
 
 private:
+    void show_keys();
+    Keys keys_;
+    juce::String keys_learn_;
     enum class Picking { none, voice, language };
     void open_list(Picking what, engine::SoundSlot slot);
     void close_list();

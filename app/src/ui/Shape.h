@@ -161,6 +161,7 @@ private:
     void update_waves();
     void paint_header(juce::Graphics& g) const;
     void paint_strip(juce::Graphics& g, std::size_t i) const;
+    void paint_lane(juce::Graphics& g, std::size_t i) const; // issue #444
     void paint_envelope(juce::Graphics& g, const ui::WaveStripLayout& strip) const;
     [[nodiscard]] juce::Rectangle<int> strips_area() const;
     [[nodiscard]] ui::Rect bounds_rect() const;
@@ -176,6 +177,7 @@ private:
     std::unique_ptr<ShapeControls> controls_;
     SpeechEditor speech_;
     void place_speech();
+    void adopt_layout(); // issue #444: the controls' layout of the block
     ui::LearnSession* learn_ = nullptr;
     const engine::Mapping* mapping_ = nullptr;
     juce::String learn_key_;
@@ -203,7 +205,7 @@ private:
     // CHANNELS (its new pyramid on its way).
     [[nodiscard]] bool stale_channels(std::size_t i) const noexcept
     {
-        return i < layout_.strip_count && sounds_[i].has_wave() && waves_[i].image.isValid() &&
+        return layout_.shown(i) && sounds_[i].has_wave() && waves_[i].image.isValid() &&
                waves_[i].channels != sounds_[i].channels;
     }
     double last_wave_ms_ = 0.0;
@@ -294,6 +296,8 @@ private:
     juce::Colour colour_;
     juce::String header_key_;
     juce::String readout_key_;
+    std::array<juce::String, 2> lane_name_, lane_info_; // issue #444: each lane's band
+    engine::SoundSlot painted_target_ = engine::SoundSlot::a;
     juce::String hearing_; // "HEARING ON CUE / ON MAIN" while a marker is heard (issue #106)
 };
 

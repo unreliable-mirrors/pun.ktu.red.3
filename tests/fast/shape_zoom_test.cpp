@@ -186,14 +186,14 @@ TEST_CASE("shape zoom: handles off the view are pinned to its edge and still gra
     CHECK(strip.overview.bottom() < strip.wave.y);
     CHECK(hit_overview(layout, 400, strip.overview.y + 2) == 0);
     CHECK(hit_overview(layout, 400, strip.overview.y - 6) == 0);
-    CHECK(hit_overview(layout, 400, strip.wave.y + 40) == -1);
+    CHECK(hit_overview(layout, 400, strip.wave.y + strip.wave.h / 2) == -1);
     CHECK(hit_overview(layout, 400, strip.wave.y) == -1); // never into the wave
     CHECK(overview_frame(strip.overview, frames, strip.overview.x + strip.overview.w / 2.0) == Approx(192000.0));
     CHECK(overview_frame(strip.overview, frames, -100.0) == 0.0);
-    CHECK(hit_wave(layout, 400, strip.wave.y + 40) == 0);
+    CHECK(hit_wave(layout, 400, strip.wave.y + strip.wave.h / 2) == 0);
     CHECK(hit_wave(layout, 400, strip.top_tabs.y + 10) == -1);
-    // A/B: each strip its own overview.
-    const auto ab = layout_shape(960, 372, true);
+    // A/B: each strip its own overview (both lanes at 1920, ADR 0466).
+    const auto ab = layout_shape(1440, 652, true);
     CHECK(hit_overview(ab, 400, ab.strips[1].overview.y + 1) == 1);
 }
 

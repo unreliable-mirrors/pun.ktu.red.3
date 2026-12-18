@@ -81,6 +81,8 @@ TEST_CASE("osc sound ui: OSC from SOUND IN, SAW picked, OCT dragged to +1 throug
     REQUIRE(shape.isShowing());
     auto& controls = shape.controls();
     CHECK(controls.sound_view().osc);
+    controls.show_page(pun::ui::ShapePage::source); // 1280: SOURCE's page (ADR 0466)
+    frame();
 
     // The sample's TIME and ROOT hidden, the oscillator's in their places.
     const auto shown = [&](ShapeCtl c) {

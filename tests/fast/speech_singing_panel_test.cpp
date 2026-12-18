@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// The SPEECH panel's singing controls (issue #421, ADR 0434): two rows of
-// their own, the second in groups with heads; what each MODE dims; the
+// The SPEECH panel's singing controls (issue #421, ADR 0434): fixed SOURCE cells;
+// the rows in groups (ADR 0466); what each MODE dims; the
 // groups for the panel knobs; the pitch line drawn from the settings.
 
 #include <pun/engine/speech_movement.hpp>
@@ -53,10 +53,9 @@ bool overlap(const Rect& a, const Rect& b)
     return a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
 }
 
-// The first row, left to right (A's OCT and cents: the controls edit A).
-const std::vector<ShapeCtl> row_one{ShapeCtl::sound,       ShapeCtl::speech_mode,  ShapeCtl::speech_words,
-                                    ShapeCtl::direction,   ShapeCtl::speech_rate,  ShapeCtl::speech_blend,
-                                    ShapeCtl::a_oct,       ShapeCtl::a_cents,      ShapeCtl::vari};
+// SOURCE's first row, left to right (A's OCT and cents: the controls edit A).
+const std::vector<ShapeCtl> row_one{ShapeCtl::speech_mode, ShapeCtl::speech_words, ShapeCtl::speech_rate,
+                                    ShapeCtl::speech_blend, ShapeCtl::a_oct, ShapeCtl::a_cents};
 const std::vector<ShapeCtl> move{ShapeCtl::speech_correct,   ShapeCtl::speech_vibrato, ShapeCtl::speech_vib_rate,
                                  ShapeCtl::speech_vib_delay, ShapeCtl::speech_drift,   ShapeCtl::speech_scoop};
 const std::vector<ShapeCtl> colour{ShapeCtl::speech_early, ShapeCtl::speech_bright, ShapeCtl::speech_breath};
@@ -81,10 +80,8 @@ TEST_CASE("speech singing panel: every control in its row and group, apart, 44 p
         const auto z = speech_zone(SpeechMode::tune, size.b);
         const auto view = shape_sound_view(z, SoundSlot::a);
         REQUIRE(view.speech);
-        const Rect area = layout_shape(size.w, size.h, size.b).controls;
-        REQUIRE_FALSE(area.empty());
+        const Rect area = pun::ui::Rect{0, 0, size.w, size.h};
         std::vector<int> page_of(shape_ctl_count, -1);
-        std::array<int, speech_head_count> head_page{-1, -1, -1};
         int pages = 1;
         for (int page = 0; page < pages; ++page) {
             const auto l = layout_shape_controls(area, page, EnvView::amp, view);
@@ -98,10 +95,14 @@ TEST_CASE("speech singing panel: every control in its row and group, apart, 44 p
                 INFO("control " << shape_ctl_spec(static_cast<ShapeCtl>(i)).name << " at " << r.x << "," << r.y
                                 << " " << r.w << "x" << r.h << " page " << page);
                 REQUIRE_FALSE(r.empty());
+                if (static_cast<ShapeCtl>(i) == ShapeCtl::balance) {
+                    page_of[i] = page;
+                    continue; // A/B: a vertical line beside every page (ADR 0466)
+                }
                 CHECK(page_of[i] == -1); // on one page only
                 page_of[i] = page;
                 CHECK(r.w >= 44);
-                CHECK(r.h - shape_ctl::label_h >= 44);
+                CHECK(r.w >= r.h - shape_ctl::label_h); // never narrower than tall
                 CHECK(r.x >= area.x);
                 CHECK(r.right() <= area.right());
                 CHECK(r.bottom() <= area.bottom());
@@ -113,27 +114,10 @@ TEST_CASE("speech singing panel: every control in its row and group, apart, 44 p
                 }
                 seen.push_back(r);
             }
-            for (std::size_t h = 0; h < speech_head_count; ++h) {
-                const auto& r = l.heads[h];
-                if (r.empty()) {
-                    continue;
-                }
-                head_page[h] = page;
-                for (const auto& o : seen) {
-                    CHECK_FALSE(overlap(r, o));
-                }
-            }
-            // The rows: the first's controls side by side; the groups
-            // together on the next row (the same page where two rows fit).
+            // The fixed SOURCE rows: the first row's controls side by side,
+            // each group together on its row, left to right.
             const auto y_of = [&](ShapeCtl c) { return l.rects[idx(c)].y; };
-            if (l.shown[idx(ShapeCtl::speech_mode)]) {
-                for (std::size_t k = 1; k < row_one.size(); ++k) {
-                    CHECK(y_of(row_one[k]) == y_of(row_one[0]));
-                    CHECK(l.rects[idx(row_one[k])].x > l.rects[idx(row_one[k - 1])].x);
-                }
-                CHECK(y_of(ShapeCtl::speech_mode) == area.y + shape_ctl::top);
-            }
-            for (const auto* group : {&move, &colour, &robot}) {
+            for (const auto* group : {&row_one, &move, &colour, &robot}) {
                 if (!l.shown[idx(group->front())]) {
                     continue;
                 }
@@ -142,25 +126,17 @@ TEST_CASE("speech singing panel: every control in its row and group, apart, 44 p
                     CHECK(l.rects[idx((*group)[k])].x > l.rects[idx((*group)[k - 1])].x);
                 }
             }
-            if (l.shown[idx(ShapeCtl::speech_correct)]) {
-                // The second row is one row, heads first.
+            if (l.shown[idx(ShapeCtl::speech_correct)] && l.shown[idx(ShapeCtl::direction)]) {
+                // DIRECTION first on the second row, as for a sample.
+                CHECK(y_of(ShapeCtl::direction) == y_of(ShapeCtl::speech_correct));
+                CHECK(l.rects[idx(ShapeCtl::direction)].right() <= l.rects[idx(ShapeCtl::speech_correct)].x);
                 CHECK(y_of(ShapeCtl::speech_early) == y_of(ShapeCtl::speech_correct));
-                CHECK(y_of(ShapeCtl::speech_bands) == y_of(ShapeCtl::speech_correct));
-                const std::array<ShapeCtl, 3> firsts{ShapeCtl::speech_correct, ShapeCtl::speech_early,
-                                                     ShapeCtl::speech_carrier};
-                for (std::size_t h = 0; h < speech_head_count; ++h) {
-                    const auto& head = l.heads[h];
-                    REQUIRE_FALSE(head.empty());
-                    CHECK(head.y == y_of(firsts[h]));
-                    CHECK(head.right() <= l.rects[idx(firsts[h])].x);
-                    CHECK(std::string(speech_head_text(static_cast<SpeechHead>(h))).size() > 0);
-                }
-                CHECK(l.heads[0].right() < l.heads[1].x);
-                CHECK(l.heads[1].right() < l.heads[2].x);
-                if (l.shown[idx(ShapeCtl::speech_mode)]) {
-                    CHECK(y_of(ShapeCtl::speech_correct) ==
-                          y_of(ShapeCtl::speech_mode) + shape_ctl::row_h + shape_ctl::row_gap);
-                }
+            }
+            if (l.shown[idx(ShapeCtl::speech_mode)] && l.shown[idx(ShapeCtl::speech_correct)]) {
+                CHECK(y_of(ShapeCtl::speech_correct) > y_of(ShapeCtl::speech_mode));
+            }
+            if (l.shown[idx(ShapeCtl::speech_carrier)] && l.shown[idx(ShapeCtl::speech_correct)]) {
+                CHECK(y_of(ShapeCtl::speech_carrier) > y_of(ShapeCtl::speech_correct));
             }
         }
         // Every control SPEECH has is somewhere, with the rest of SHAPE.
@@ -170,28 +146,26 @@ TEST_CASE("speech singing panel: every control in its row and group, apart, 44 p
                 CHECK(page_of[idx(c)] >= 0);
             }
         }
-        for (std::size_t h = 0; h < speech_head_count; ++h) {
-            CHECK(head_page[h] == page_of[idx(speech_head_controls(static_cast<SpeechHead>(h)).front())]);
-        }
-        for (const auto c : {ShapeCtl::envelope, ShapeCtl::attack, ShapeCtl::rec_into_a, ShapeCtl::load_into_a,
-                             ShapeCtl::sounds, ShapeCtl::save_sound, ShapeCtl::osc_into_a, ShapeCtl::tape_on,
-                             ShapeCtl::filter_type, ShapeCtl::cutoff, ShapeCtl::fm_ratio, ShapeCtl::balance,
-                             ShapeCtl::rec_into_b, ShapeCtl::osc_into_b}) {
+        for (const auto c : {ShapeCtl::direction, ShapeCtl::vari, ShapeCtl::envelope,
+                             ShapeCtl::attack, ShapeCtl::rec_into_a, ShapeCtl::load_into_a, ShapeCtl::sounds,
+                             ShapeCtl::save_sound, ShapeCtl::osc_into_a, ShapeCtl::filter_type, ShapeCtl::cutoff,
+                             ShapeCtl::fm_ratio, ShapeCtl::balance}) {
             INFO(shape_ctl_spec(c).name);
             CHECK(page_of[idx(c)] >= 0);
         }
-        // Not SPEECH's: hidden.
+        // Not SPEECH's: hidden (no tape: SPEECH ignores it).
         for (const auto c : {ShapeCtl::time_mode, ShapeCtl::time_readout, ShapeCtl::root_down, ShapeCtl::set_root,
                              ShapeCtl::loop_on, ShapeCtl::crossfade, ShapeCtl::tempo, ShapeCtl::warp,
-                             ShapeCtl::b_oct, ShapeCtl::b_cents, ShapeCtl::osc_wave}) {
+                             ShapeCtl::b_oct, ShapeCtl::b_cents, ShapeCtl::osc_wave, ShapeCtl::tape_on}) {
             INFO(shape_ctl_spec(c).name);
             CHECK(page_of[idx(c)] == -1);
         }
-        // Where two rows fit, both SPEECH rows are on the first page.
-        const int fit = (area.h - shape_ctl::top + shape_ctl::row_gap) / (shape_ctl::row_h + shape_ctl::row_gap);
-        if (fit >= 2) {
-            CHECK(page_of[idx(ShapeCtl::speech_mode)] == 0);
-            CHECK(page_of[idx(ShapeCtl::speech_shift)] == 0);
+        // The SOURCE zone is one page where all three rows fit.
+        const auto first = layout_shape_controls(area, 0, EnvView::amp, view);
+        // Sound: on the rows where one lane or the pages show them; the lanes are the choice.
+        CHECK((page_of[idx(ShapeCtl::sound)] >= 0) == (first.shape.mode != ShapeMode::lanes));
+        if (first.rows == shape::grid_rows) {
+            CHECK(page_of[idx(ShapeCtl::speech_mode)] == page_of[idx(ShapeCtl::speech_shift)]);
         }
     }
 }
@@ -200,7 +174,7 @@ TEST_CASE("speech singing panel: B's OCT and cents take A's places; the envelope
           "[speech][shape][layout]")
 {
     const auto z = with_speech(with_speech(SamplerZone{}, SoundSlot::a), SoundSlot::b);
-    const Rect area = layout_shape(1440, 652, true).controls;
+    const Rect area = pun::ui::Rect{0, 0, 1440, 652};
     const auto a = layout_shape_controls(area, 0, EnvView::amp, shape_sound_view(z, SoundSlot::a));
     const auto b = layout_shape_controls(area, 0, EnvView::amp, shape_sound_view(z, SoundSlot::b));
     CHECK(a.shown[idx(ShapeCtl::a_oct)]);
@@ -211,15 +185,16 @@ TEST_CASE("speech singing panel: B's OCT and cents take A's places; the envelope
     CHECK(b.rects[idx(ShapeCtl::b_cents)] == a.rects[idx(ShapeCtl::a_cents)]);
     for (const auto env : {EnvView::filter, EnvView::fm, EnvView::pitch}) {
         const auto l = layout_shape_controls(area, 0, env, shape_sound_view(z, SoundSlot::a));
-        CHECK(l.rects[idx(ShapeCtl::filter_attack)] == a.rects[idx(ShapeCtl::attack)]);
-        CHECK(l.rects[idx(ShapeCtl::pitch_env)] == a.rects[idx(ShapeCtl::attack)]);
+        if (env == EnvView::filter) {
+            CHECK(l.rects[idx(ShapeCtl::filter_attack)] == a.rects[idx(ShapeCtl::attack)]);
+        }
+        if (env == EnvView::pitch) {
+            CHECK(l.rects[idx(ShapeCtl::pitch_env)] == a.rects[idx(ShapeCtl::attack)]);
+        }
         CHECK(l.rects[idx(ShapeCtl::speech_correct)] == a.rects[idx(ShapeCtl::speech_correct)]);
     }
-    // A sample's layout has no SPEECH rows and no heads.
+    // A sample's layout has no SPEECH controls.
     const auto sample = layout_shape_controls(area, 0, EnvView::amp, {});
-    for (const auto& h : sample.heads) {
-        CHECK(h.empty());
-    }
     CHECK_FALSE(sample.shown[idx(ShapeCtl::speech_correct)]);
     CHECK(sample.shown[idx(ShapeCtl::time_mode)]);
 }
@@ -306,8 +281,8 @@ TEST_CASE("speech singing panel: SPEECH's groups for the panel knobs; their area
     const auto view = shape_sound_view(z, SoundSlot::a);
     using V = std::vector<ShapeCtl>;
     CHECK(shape_group_controls(ShapeGroup::speech, EnvView::amp, view) ==
-          V{ShapeCtl::sound, ShapeCtl::speech_mode, ShapeCtl::speech_words, ShapeCtl::direction, ShapeCtl::speech_rate,
-            ShapeCtl::speech_blend, ShapeCtl::a_oct, ShapeCtl::a_cents, ShapeCtl::vari});
+          V{ShapeCtl::speech_mode, ShapeCtl::speech_words, ShapeCtl::speech_rate, ShapeCtl::speech_blend,
+            ShapeCtl::a_oct, ShapeCtl::a_cents, ShapeCtl::direction}); // issue #444: Sound in A/B, VARI in FM
     CHECK(shape_group_controls(ShapeGroup::speech_move, EnvView::amp, view) == move);
     CHECK(shape_group_controls(ShapeGroup::speech_colour, EnvView::amp, view) == colour);
     CHECK(shape_group_controls(ShapeGroup::speech_robot, EnvView::amp, view) ==
@@ -319,7 +294,7 @@ TEST_CASE("speech singing panel: SPEECH's groups for the panel knobs; their area
     CHECK(shape_group_controls(ShapeGroup::speech, EnvView::amp, {}).empty());
     CHECK(shape_group_controls(ShapeGroup::speech_robot, EnvView::amp, {}).empty());
 
-    const Rect area = layout_shape(1440, 652, true).controls;
+    const Rect area = pun::ui::Rect{0, 0, 1440, 652};
     const auto l = layout_shape_controls(area, 0, EnvView::amp, view);
     const auto panels = shape_knob_panels(l, l.shown, EnvView::amp, view);
     for (const auto& p : panels) {
@@ -338,8 +313,8 @@ TEST_CASE("speech singing panel: SPEECH's groups for the panel knobs; their area
     const auto* m = panel_by_id(panels, "shape_speech_move");
     REQUIRE(m != nullptr);
     REQUIRE(m->areas.size() == 1);
-    const auto& head = l.heads[static_cast<std::size_t>(SpeechHead::move)];
-    CHECK(panel_at(panels, head.x + head.w / 2, head.y + 30)->id == "shape_speech_move"); // its head focuses it
+    const auto& correct = l.rects[idx(ShapeCtl::speech_correct)];
+    CHECK(panel_at(panels, correct.x + correct.w / 2, correct.y + 30)->id == "shape_speech_move");
 }
 
 TEST_CASE("speech singing panel: the pitch line from the settings", "[speech]")

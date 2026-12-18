@@ -106,16 +106,19 @@ TEST_CASE("save sound ui: SAVE SOUND in SHAPE, name it, a new category; the file
     };
     frame();
 
-    // A sound first (OSC), so SHAPE shows; SAVE SOUND sits after SOUNDS...
+    // A sound first (OSC), so SHAPE shows; SAVE SOUND sits before SOUNDS..., in
+    // TRACK (its page at 1280, ADR 0466).
     tap_at(block.part(SoundInComponent::osc), block.part(SoundInComponent::osc).getLocalBounds().getCentre());
     frame();
     REQUIRE_FALSE(block.showing_sound_in());
+    block.shape().controls().show_page(u::ShapePage::track);
+    frame();
     auto* save = block.shape().controls().control(u::ShapeCtl::save_sound);
     const auto* sounds = block.shape().controls().control(u::ShapeCtl::sounds);
     REQUIRE(save != nullptr);
     REQUIRE(sounds != nullptr);
     REQUIRE(save->isShowing());
-    CHECK(save->getX() > sounds->getRight()); // beside SOUNDS...
+    CHECK(save->getRight() < sounds->getX()); // beside SOUNDS...
     CHECK(save->getY() == sounds->getY());
     CHECK(save->getWidth() >= 44);
     tap_at(*save, save->getLocalBounds().getCentre());

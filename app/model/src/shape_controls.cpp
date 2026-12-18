@@ -188,24 +188,12 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::remove_b, CtlKind::tap, CtlSection::ab, shape_ctl::remove_b_w, "", "remove_b"},
 }};
 
-// Issue #421 (ADR 0434): SPEECH's first row, left to right, with each
-// control's width there (OCT and cents: A's and B's in one place, the one
-// edited shown).
-struct SpeechPlace {
-    ShapeCtl ctl;
-    int width;
-};
-constexpr std::array<SpeechPlace, 11> speech_row_one{{{ShapeCtl::sound, 44},
-                                                      {ShapeCtl::speech_mode, 64},
-                                                      {ShapeCtl::speech_words, 112},
-                                                      {ShapeCtl::direction, 72},
-                                                      {ShapeCtl::speech_rate, 64},
-                                                      {ShapeCtl::speech_blend, 64},
-                                                      {ShapeCtl::a_oct, 56},
-                                                      {ShapeCtl::b_oct, 56},
-                                                      {ShapeCtl::a_cents, 56},
-                                                      {ShapeCtl::b_cents, 56},
-                                                      {ShapeCtl::vari, 56}}};
+// Issue #421 (ADR 0434), #444 (ADR 0466): SPEECH's own group on the knobs,
+// in SOURCE's reading order (OCT and cents: A's and B's in one place, the
+// one edited shown); Direction too.
+constexpr std::array<ShapeCtl, 9> speech_knob_ctls{ShapeCtl::speech_mode, ShapeCtl::speech_words, ShapeCtl::speech_rate,
+                                                   ShapeCtl::speech_blend, ShapeCtl::a_oct,      ShapeCtl::b_oct,
+                                                   ShapeCtl::a_cents,     ShapeCtl::b_cents,    ShapeCtl::direction};
 // The second row's groups, each control in its order.
 constexpr std::array<ShapeCtl, 6> speech_move_ctls{ShapeCtl::speech_correct,   ShapeCtl::speech_vibrato,
                                                    ShapeCtl::speech_vib_rate,  ShapeCtl::speech_vib_delay,
@@ -214,12 +202,6 @@ constexpr std::array<ShapeCtl, 3> speech_colour_ctls{ShapeCtl::speech_early, Sha
                                                      ShapeCtl::speech_breath};
 constexpr std::array<ShapeCtl, 3> speech_robot_ctls{ShapeCtl::speech_carrier, ShapeCtl::speech_bands,
                                                     ShapeCtl::speech_shift};
-
-// A's control and B's in one place: the second shares the first's.
-bool speech_twin(ShapeCtl c) noexcept
-{
-    return c == ShapeCtl::b_oct || c == ShapeCtl::b_cents;
-}
 
 // Issue #413: TUNE's pitch movement.
 constexpr ShapeCtl speech_movement_ctls[] = {ShapeCtl::speech_vibrato, ShapeCtl::speech_vib_rate,
@@ -524,11 +506,23 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
         default: break;
         }
     }
+    // Issue #444 (ADR 0466, 0467): the tape is a sample's or an oscillator's
+    // (SPEECH, SLICES and a keymap's zones play without it); the direction
+    // isn't an oscillator's.
+    switch (ctl) {
+    case ShapeCtl::tape_on:
+    case ShapeCtl::tape_length:
+    case ShapeCtl::tape_rewind:
+    case ShapeCtl::tape_left: return sound.osc || (!sound.speech && !sound.keymap && !sound.slices);
+    case ShapeCtl::tape_mode: return !sound.osc && !sound.speech && !sound.keymap && !sound.slices; // an oscillator has no path to resume
+    case ShapeCtl::direction: return !sound.osc;
+    default: break;
+    }
     // Issue #185: SLICES' controls, and the sample's they take the places of.
     const bool slices = sound.slices && !sound.osc;
     switch (ctl) {
     case ShapeCtl::play: return !sound.osc;
-    case ShapeCtl::time_readout:
+    case ShapeCtl::time_readout: return !sound.osc; // issue #444: SLICES' too
     case ShapeCtl::root_down:
     case ShapeCtl::root_up:
     case ShapeCtl::root_fine:
@@ -2058,71 +2052,9 @@ engine::SamplerZone set_shape_on(const engine::SamplerZone& zone, ShapeCtl ctl, 
 }
 
 // ---------------------------------------------------------------------------
-// Layout
+// Layout (issue #444, ADR 0466): the fixed places.
 
 namespace {
-
-struct Section {
-    CtlSection id;
-    int width = 0;
-};
-
-// `b`: the track has a B, so REMOVE B has its place in A/B (issue #436).
-std::array<Section, static_cast<std::size_t>(CtlSection::count)> sections(bool b) noexcept
-{
-    std::array<Section, static_cast<std::size_t>(CtlSection::count)> out{};
-    for (std::size_t i = 0; i < out.size(); ++i) {
-        out[i].id = static_cast<CtlSection>(i);
-    }
-    for (const auto& s : specs) {
-        if (shape_ctl_place_of(s.id)) {
-            continue; // a filter tile: in its amp twin's place (issue #152)
-        }
-        if (s.id == ShapeCtl::remove_b && !b) {
-            continue;
-        }
-        auto& sec = out[static_cast<std::size_t>(s.section)];
-        sec.width += (sec.width > 0 ? shape_ctl::item_gap : 0) + s.width;
-    }
-    return out;
-}
-
-// Sections into rows of `width`: the row of each section. SPEECH's own
-// rows aren't in it (layout_speech below).
-std::array<int, static_cast<std::size_t>(CtlSection::count)> flow(int width, int& rows, bool b) noexcept
-{
-    std::array<int, static_cast<std::size_t>(CtlSection::count)> row_of{};
-    int x = 0;
-    int row = 0;
-    for (const auto& s : sections(b)) {
-        if (is_speech_section(s.id)) {
-            continue;
-        }
-        const int need = (x > 0 ? shape_ctl::section_gap : 0) + s.width;
-        if (x > 0 && x + need > width) {
-            ++row;
-            x = 0;
-        }
-        x += (x > 0 ? shape_ctl::section_gap : 0) + s.width;
-        row_of[static_cast<std::size_t>(s.id)] = row;
-    }
-    rows = row + 1;
-    return row_of;
-}
-
-// ---------------------------------------------------------------------------
-// Issue #421 (ADR 0434): a SPEECH sound's layout.
-
-int speech_head_width(SpeechHead h) noexcept
-{
-    switch (h) {
-    case SpeechHead::move: return speech_head::move_w;
-    case SpeechHead::colour: return speech_head::colour_w;
-    case SpeechHead::robot: return speech_head::robot_w;
-    case SpeechHead::count: break;
-    }
-    return 0;
-}
 
 std::span<const ShapeCtl> speech_group_ctls(SpeechHead h) noexcept
 {
@@ -2135,169 +2067,164 @@ std::span<const ShapeCtl> speech_group_ctls(SpeechHead h) noexcept
     return {};
 }
 
-// A block of the SPEECH layout: the first row (no head), a group (its
-// head), or one of SHAPE's other sections.
-struct SpeechBlock {
-    CtlSection section = CtlSection::speech;
-    std::optional<SpeechHead> head;
-    int width = 0;
-    int row = 0;
-    int x = 0;
+// What the edited sound is, for SOURCE's cells.
+enum class SourceKind : std::uint8_t { sample, slices, osc, speech, keymap };
+
+SourceKind source_kind(const ShapeSoundView& s) noexcept
+{
+    if (s.osc) {
+        return SourceKind::osc;
+    }
+    if (s.speech) {
+        return SourceKind::speech;
+    }
+    if (s.keymap) {
+        return SourceKind::keymap;
+    }
+    return s.slices ? SourceKind::slices : SourceKind::sample;
+}
+
+std::string_view source_kind_name(SourceKind k) noexcept
+{
+    switch (k) {
+    case SourceKind::sample: return "SAMPLE";
+    case SourceKind::slices: return "SLICES";
+    case SourceKind::osc: return "OSC";
+    case SourceKind::speech: return "SPEECH";
+    case SourceKind::keymap: return "KEYMAP";
+    }
+    return {};
+}
+
+// A sound's row (in its lane's band, or on the A·B page), left to right,
+// with each tile's width: REC, KEEP 1 2 4, LOAD, OSC / SPEECH; B's adds B
+// Offset and REMOVE B. SOUND first where one lane or the strip shows.
+struct RowPlace {
+    ShapeCtl ctl;
+    int width;
+};
+constexpr std::array<RowPlace, 6> row_a{{{ShapeCtl::rec_into_a, 52},
+                                         {ShapeCtl::keep_into_a_1, 44},
+                                         {ShapeCtl::keep_into_a_2, 44},
+                                         {ShapeCtl::keep_into_a_4, 44},
+                                         {ShapeCtl::load_into_a, 52},
+                                         {ShapeCtl::osc_into_a, 52}}};
+constexpr std::array<RowPlace, 8> row_b{{{ShapeCtl::rec_into_b, 52},
+                                         {ShapeCtl::keep_into_b_1, 44},
+                                         {ShapeCtl::keep_into_b_2, 44},
+                                         {ShapeCtl::keep_into_b_4, 44},
+                                         {ShapeCtl::load_into_b, 52},
+                                         {ShapeCtl::osc_into_b, 52},
+                                         {ShapeCtl::b_offset, 64},
+                                         {ShapeCtl::remove_b, shape_ctl::remove_b_w}}};
+constexpr int sound_w = 44;
+constexpr int grid_rows = shape::grid_rows;
+
+template <std::size_t N> constexpr int row_width(const std::array<RowPlace, N>& row) noexcept
+{
+    int w = 0;
+    for (const auto& p : row) {
+        w += (w > 0 ? shape_ctl::item_gap : 0) + p.width;
+    }
+    return w;
+}
+
+// A cell of SOURCE or TRACK.
+struct Cell {
+    ShapeCtl ctl;
+    int col;
+    int row;
+    int span = 1;
 };
 
-std::vector<SpeechBlock> speech_blocks(bool has_b_sound)
-{
-    using namespace shape_ctl;
-    std::vector<SpeechBlock> out;
-    SpeechBlock one;
-    for (const auto& p : speech_row_one) {
-        if (!speech_twin(p.ctl)) {
-            one.width += (one.width > 0 ? item_gap : 0) + p.width;
-        }
-    }
-    out.push_back(one);
-    constexpr std::array<std::pair<SpeechHead, CtlSection>, 3> groups{{{SpeechHead::move, CtlSection::speech_move},
-                                                                        {SpeechHead::colour, CtlSection::speech_colour},
-                                                                        {SpeechHead::robot, CtlSection::speech_robot}}};
-    for (const auto& [head, section] : groups) {
-        SpeechBlock g;
-        g.section = section;
-        g.head = head;
-        g.width = speech_head_width(head);
-        for (const auto c : speech_group_ctls(head)) {
-            g.width += item_gap + shape_ctl_spec(c).width;
-        }
-        out.push_back(g);
-    }
-    // The rest of SHAPE that SPEECH has (TIME, ROOT, the loop, TEMPO,
-    // CHANNELS and WARP have nothing for it).
-    const auto all = sections(has_b_sound);
-    for (const auto s : {CtlSection::env, CtlSection::new_a, CtlSection::tape, CtlSection::filter, CtlSection::fm,
-                         CtlSection::ab}) {
-        SpeechBlock b;
-        b.section = s;
-        b.width = all[static_cast<std::size_t>(s)].width;
-        out.push_back(b);
-    }
-    return out;
-}
+// TRACK: the same for every sound (the envelope views' tiles in the same
+// places, issue #152, #171, #358).
+constexpr std::array<Cell, 29> track_cells{{
+    {ShapeCtl::envelope, 0, 0, 2},
+    {ShapeCtl::attack, 2, 0},        {ShapeCtl::filter_attack, 2, 0}, {ShapeCtl::fm_attack, 2, 0},
+    {ShapeCtl::pitch_env, 2, 0},     {ShapeCtl::decay, 3, 0},         {ShapeCtl::filter_decay, 3, 0},
+    {ShapeCtl::fm_decay, 3, 0},      {ShapeCtl::pitch_decay, 3, 0},   {ShapeCtl::sustain, 4, 0},
+    {ShapeCtl::filter_sustain, 4, 0}, {ShapeCtl::fm_sustain, 4, 0},   {ShapeCtl::release, 5, 0},
+    {ShapeCtl::filter_release, 5, 0}, {ShapeCtl::fm_release, 5, 0},   {ShapeCtl::filter_vel, 6, 0},
+    {ShapeCtl::fm_vel, 6, 0},
+    {ShapeCtl::filter_type, 7, 0},   {ShapeCtl::cutoff_mode, 8, 0},   {ShapeCtl::cutoff, 9, 0},
+    {ShapeCtl::reso, 10, 0},         {ShapeCtl::filter_env, 11, 0},
+    {ShapeCtl::fm_ratio, 0, 1},      {ShapeCtl::fm_fine, 1, 1},       {ShapeCtl::fm_amount, 2, 1},
+    {ShapeCtl::fm_feedback, 3, 1},   {ShapeCtl::vari, 5, 1},          {ShapeCtl::save_sound, 10, 1},
+    {ShapeCtl::sounds, 11, 1},
+}};
 
-// The blocks into rows of `width`: the first row alone; the groups from the
-// second on (a group without room in its row starts the next); then each of
-// the rest in the first row with room for it, else a new row. The rows.
-int flow_speech(std::vector<SpeechBlock>& blocks, int width)
-{
-    using namespace shape_ctl;
-    std::vector<int> ends{blocks.front().width, 0};
-    for (auto& b : blocks) {
-        if (b.section == CtlSection::speech) {
-            continue; // row 0, x 0
-        }
-        if (b.head) {
-            auto r = ends.size() - 1;
-            if (ends[r] > 0 && ends[r] + speech_head::group_gap + b.width > width) {
-                ends.push_back(0);
-                ++r;
-            }
-            b.row = static_cast<int>(r);
-            b.x = ends[r] + (ends[r] > 0 ? speech_head::group_gap : 0);
-            ends[r] = b.x + b.width;
-            continue;
-        }
-        std::size_t r = 0;
-        while (r < ends.size() && ends[r] > 0 && ends[r] + section_gap + b.width > width) {
-            ++r;
-        }
-        if (r == ends.size()) {
-            ends.push_back(0);
-        }
-        b.row = static_cast<int>(r);
-        b.x = ends[r] + (ends[r] > 0 ? section_gap : 0);
-        ends[r] = b.x + b.width;
-    }
-    return static_cast<int>(ends.size());
-}
+// SOURCE, each kind's (the direction and the tape, where a kind has them,
+// in the same cells for every kind).
+constexpr Cell direction_cell{ShapeCtl::direction, 0, 1};
+constexpr std::array<Cell, 5> tape_cells{{{ShapeCtl::tape_on, 7, 1},
+                                          {ShapeCtl::tape_length, 8, 1, 2},
+                                          {ShapeCtl::tape_rewind, 10, 1},
+                                          {ShapeCtl::tape_mode, 11, 1},
+                                          {ShapeCtl::tape_left, 10, 2, 2}}};
+constexpr std::array<Cell, 28> sample_cells{{
+    {ShapeCtl::play, 0, 0},          {ShapeCtl::time_mode, 1, 0},      {ShapeCtl::time_value, 2, 0, 2},
+    {ShapeCtl::keep_pitch, 4, 0},    {ShapeCtl::tempo, 4, 0},          {ShapeCtl::time_readout, 5, 0, 2},
+    {ShapeCtl::root_down, 7, 0},     {ShapeCtl::root_up, 8, 0},        {ShapeCtl::root_fine, 9, 0},
+    {ShapeCtl::set_root, 10, 0, 2},  {ShapeCtl::loop_on, 1, 1},        {ShapeCtl::crossfade, 2, 1},
+    {ShapeCtl::channels, 3, 1, 2},   {ShapeCtl::warp, 5, 1, 2},
+    // Row 3: SLICES' controls, or WARP's strip (the tempo strip has its own layout).
+    {ShapeCtl::slice_mode, 0, 2, 2}, {ShapeCtl::slice_sens, 2, 2},     {ShapeCtl::slice_parts, 2, 2},
+    {ShapeCtl::slice_grid, 2, 2},    {ShapeCtl::slice_run, 3, 2},      {ShapeCtl::slice_choke, 4, 2},
+    {ShapeCtl::slice_one_shot, 5, 2}, {ShapeCtl::slice_to_clip, 6, 2, 2}, {ShapeCtl::slice_undo, 8, 2},
+    {ShapeCtl::warp_count, 0, 2, 2}, {ShapeCtl::warp_sens, 2, 2},      {ShapeCtl::warp_auto, 3, 2, 2},
+    {ShapeCtl::warp_clear, 5, 2},    {ShapeCtl::warp_undo, 6, 2},
+}};
+constexpr std::array<Cell, 7> osc_cells{{{ShapeCtl::osc_wave, 0, 0, 2},
+                                         {ShapeCtl::a_oct, 5, 0},
+                                         {ShapeCtl::b_oct, 5, 0},
+                                         {ShapeCtl::a_cents, 6, 0},
+                                         {ShapeCtl::b_cents, 6, 0},
+                                         {ShapeCtl::osc_free, 7, 0},
+                                         {ShapeCtl::osc_readout, 8, 0, 4}}};
+constexpr std::array<Cell, 21> speech_cells{{
+    {ShapeCtl::speech_mode, 0, 0},     {ShapeCtl::speech_words, 1, 0, 2}, {ShapeCtl::speech_rate, 3, 0},
+    {ShapeCtl::speech_blend, 4, 0},    {ShapeCtl::a_oct, 5, 0},           {ShapeCtl::b_oct, 5, 0},
+    {ShapeCtl::a_cents, 6, 0},         {ShapeCtl::b_cents, 6, 0},         {ShapeCtl::direction, 0, 1},
+    {ShapeCtl::speech_correct, 1, 1},  {ShapeCtl::speech_vibrato, 2, 1},  {ShapeCtl::speech_vib_rate, 3, 1},
+    {ShapeCtl::speech_vib_delay, 4, 1}, {ShapeCtl::speech_drift, 5, 1},   {ShapeCtl::speech_scoop, 6, 1},
+    {ShapeCtl::speech_early, 7, 1},    {ShapeCtl::speech_bright, 8, 1},   {ShapeCtl::speech_breath, 9, 1},
+    {ShapeCtl::speech_carrier, 0, 2},  {ShapeCtl::speech_bands, 1, 2},    {ShapeCtl::speech_shift, 2, 2},
+}};
 
-ShapeControlsLayout layout_speech(const Rect& area, int page, EnvView env, ShapeSoundView sound)
+ShapeLayout offset_shape_layout(ShapeLayout l, int dx, int dy)
 {
-    using namespace shape_ctl;
-    ShapeControlsLayout l;
-    const int fit = std::max(1, (area.h - top + row_gap) / (row_h + row_gap));
-    auto blocks = speech_blocks(sound.b);
-    int rows = flow_speech(blocks, area.w);
-    if (rows > fit) {
-        // Pages: a page button at the right, the blocks flowed in the rest.
-        blocks = speech_blocks(sound.b);
-        rows = flow_speech(blocks, area.w - page_w - item_gap);
-        l.pages = (rows + fit - 1) / fit;
-    }
-    l.page = std::clamp(page, 0, l.pages - 1);
-    l.rows = std::min(rows - l.page * fit, fit);
-    const int first = l.page * fit;
-    const auto place = [&](ShapeCtl c, int row, int x, int w) {
-        l.rects[idx(c)] = {area.x + x, area.y + top + row * (row_h + row_gap), w, row_h};
-        l.shown[idx(c)] = true;
+    const auto mv = [&](Rect& r) {
+        if (!r.empty()) {
+            r.x += dx;
+            r.y += dy;
+        }
     };
-    for (const auto& b : blocks) {
-        const int row = b.row - first;
-        if (row < 0 || row >= fit) {
-            continue;
-        }
-        int x = b.x;
-        if (b.section == CtlSection::speech) {
-            ShapeCtl last = ShapeCtl::sound;
-            for (const auto& p : speech_row_one) {
-                if (speech_twin(p.ctl)) {
-                    l.rects[idx(p.ctl)] = l.rects[idx(last)]; // B's OCT and cents in A's place
-                    l.shown[idx(p.ctl)] = true;
-                    continue;
-                }
-                place(p.ctl, row, x, p.width);
-                last = p.ctl;
-                x += p.width + item_gap;
-            }
-        } else if (b.head) {
-            const int hw = speech_head_width(*b.head);
-            l.heads[static_cast<std::size_t>(*b.head)] = {area.x + x, area.y + top + row * (row_h + row_gap), hw, row_h};
-            x += hw;
-            for (const auto c : speech_group_ctls(*b.head)) {
-                x += item_gap;
-                place(c, row, x, shape_ctl_spec(c).width);
-                x += shape_ctl_spec(c).width;
-            }
-        } else {
-            bool started = false;
-            for (const auto& spec : specs) {
-                if (spec.section != b.section || shape_ctl_place_of(spec.id) ||
-                    (spec.id == ShapeCtl::remove_b && !sound.b)) {
-                    continue;
-                }
-                x += started ? item_gap : 0;
-                started = true;
-                place(spec.id, row, x, spec.width);
-                x += spec.width;
-            }
-        }
+    mv(l.header);
+    for (auto& s : l.strips) {
+        mv(s.top_tabs);
+        mv(s.overview);
+        mv(s.wave);
+        mv(s.bottom_tabs);
     }
-    // The envelope views' tiles in the amp's places (issue #152, #171, #358).
-    for (const auto& spec : specs) {
-        if (spec.section != CtlSection::env) {
-            continue;
-        }
-        if (const auto twin = shape_ctl_place_of(spec.id)) {
-            l.rects[idx(spec.id)] = l.rects[idx(*twin)];
-            l.shown[idx(spec.id)] = l.shown[idx(*twin)];
-        }
+    for (auto& ln : l.lanes) {
+        mv(ln.frame);
+        mv(ln.band);
+        mv(ln.name);
+        mv(ln.info);
     }
-    for (const auto& spec : specs) {
-        if (!shape_ctl_in_view(spec.id, env, sound)) {
-            l.shown[idx(spec.id)] = false;
-        }
+    for (Rect* r : {&l.ab, &l.readout, &l.source, &l.track, &l.page_tiles}) {
+        mv(*r);
     }
-    if (l.pages > 1) {
-        l.page_button = {area.right() - page_w, area.y + top, page_w, row_h};
+    for (auto& y : l.rows) {
+        y += dy;
     }
     return l;
+}
+
+std::string ghost_label(ShapeCtl c)
+{
+    return std::string(shape_ctl_spec(c).label);
 }
 
 } // namespace
@@ -2318,13 +2245,6 @@ std::span<const ShapeCtl> speech_head_controls(SpeechHead head) noexcept
     return speech_group_ctls(head);
 }
 
-int shape_control_rows(int width, bool b) noexcept
-{
-    int rows = 1;
-    (void)flow(width, rows, b);
-    return rows;
-}
-
 ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env, ShapeSoundView sound)
 {
     using namespace shape_ctl;
@@ -2332,145 +2252,283 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
     if (area.empty()) {
         return l;
     }
-    if (sound.speech && !sound.osc) {
-        return layout_speech(area, page, env, sound); // issue #421: its own rows
-    }
-    const int fit = std::max(1, (area.h - top + row_gap) / (row_h + row_gap));
-    int rows = 1;
-    auto row_of = flow(area.w, rows, sound.b);
-    int width = area.w;
-    if (rows > fit) {
-        // Pages: a page button at the right, the sections flowed in the rest.
-        width = area.w - page_w - item_gap;
-        row_of = flow(width, rows, sound.b);
-        l.pages = (rows + fit - 1) / fit;
+    const ShapeLayout sl = layout_shape(area.w, area.h, sound.b, sound.target);
+    l.shape = sl;
+    const bool pages_mode = sl.mode == ShapeMode::pages;
+    const SourceKind kind = source_kind(sound);
+    const std::size_t edited = sound.target == SoundSlot::b && sound.b ? 1 : 0;
+
+    // Pages: A·B, then SOURCE and TRACK in parts of zone_rows rows each.
+    const int zr = std::max(1, sl.zone_rows);
+    if (pages_mode && !sl.source.empty()) {
+        l.page_kinds.push_back(ShapePage::ab);
+        l.page_parts.push_back(0);
+        for (int p = 0; p * zr < 3; ++p) {
+            l.page_kinds.push_back(ShapePage::source);
+            l.page_parts.push_back(p);
+        }
+        for (int p = 0; p * zr < 2; ++p) {
+            l.page_kinds.push_back(ShapePage::track);
+            l.page_parts.push_back(p);
+        }
+        l.pages = static_cast<int>(l.page_kinds.size());
+    } else if (pages_mode) {
+        l.page_kinds.push_back(ShapePage::ab); // no room for a zone: the strip and the A/B column
+        l.page_parts.push_back(0);
     }
     l.page = std::clamp(page, 0, l.pages - 1);
-    l.rows = std::min(rows - l.page * fit, fit);
-    const int first = l.page * fit;
-    // Place each control.
-    std::array<int, static_cast<std::size_t>(CtlSection::count)> x_of{};
-    std::array<bool, static_cast<std::size_t>(CtlSection::count)> started{};
-    std::vector<int> row_x(static_cast<std::size_t>(rows), 0);
-    for (const auto& s : sections(sound.b)) {
-        if (is_speech_section(s.id)) {
-            continue;
+    l.rows = sl.source.empty() ? 0 : zr;
+    const bool show_source = !pages_mode || (!l.page_kinds.empty() && l.page_kinds[static_cast<std::size_t>(l.page)] == ShapePage::source);
+    const bool show_track = !pages_mode || (!l.page_kinds.empty() && l.page_kinds[static_cast<std::size_t>(l.page)] == ShapePage::track);
+    const bool show_ab = !pages_mode || (!l.page_kinds.empty() && l.page_kinds[static_cast<std::size_t>(l.page)] == ShapePage::ab);
+    const int part = pages_mode ? l.page_parts[static_cast<std::size_t>(l.page)] : 0;
+    const Rect source_zone = sl.source;
+    const Rect track_zone = pages_mode ? sl.source : sl.track;
+
+    // A cell of a zone, if its row is on this page.
+    const auto cell_rect = [&](const Rect& zone, int col, int row, int span) -> Rect {
+        if (zone.empty() || row / zr != part) {
+            return {};
         }
-        const auto i = static_cast<std::size_t>(s.id);
-        auto& rx = row_x[static_cast<std::size_t>(row_of[i])];
-        x_of[i] = rx + (rx > 0 ? section_gap : 0);
-        rx = x_of[i] + s.width;
-    }
-    for (const auto& spec : specs) {
-        const auto sec = static_cast<std::size_t>(spec.section);
-        const int row = row_of[sec] - first;
-        if (row < 0 || row >= fit || shape_ctl_place_of(spec.id) || is_speech_section(spec.section) ||
-            (spec.id == ShapeCtl::remove_b && !sound.b)) {
-            continue;
+        return grid_cell(sl, zone, col, row, span);
+    };
+    const auto place = [&](ShapeCtl c, const Rect& r) {
+        if (r.empty()) {
+            return;
         }
-        const int x = x_of[sec] + (started[sec] ? item_gap : 0);
-        started[sec] = true;
-        x_of[sec] = x + spec.width;
-        l.rects[idx(spec.id)] = {area.x + x, area.y + top + row * (row_h + row_gap), spec.width, row_h};
-        l.shown[idx(spec.id)] = true;
-    }
-    // Issue #152: the filter's tiles in the amp's places; each view shows its
-    // own. Issue #169: an oscillator's controls in the sample's.
-    for (const auto& spec : specs) {
-        if (const auto twin = shape_ctl_place_of(spec.id)) {
-            l.rects[idx(spec.id)] = l.rects[idx(*twin)];
-            l.shown[idx(spec.id)] = l.shown[idx(*twin)];
-        }
-    }
-    // Issue #185: MODE spans ROOT's - and +; the readouts' place is the
-    // count, then UNDO at its right.
-    {
-        const Rect down = l.rects[idx(ShapeCtl::root_down)];
-        const Rect up = l.rects[idx(ShapeCtl::root_up)];
-        if (!down.empty() && !up.empty()) {
-            l.rects[idx(ShapeCtl::slice_mode)] = {down.x, down.y, up.right() - down.x, down.h};
-        }
-        const Rect r = l.rects[idx(ShapeCtl::time_readout)];
+        l.rects[idx(c)] = r;
+        l.shown[idx(c)] = true;
+    };
+    const auto ghost = [&](const Rect& r, std::string label, std::string reason) {
         if (!r.empty()) {
-            const int undo_w = shape_ctl_spec(ShapeCtl::slice_undo).width;
-            l.rects[idx(ShapeCtl::slice_to_clip)] = {r.x, r.y, std::max(0, r.w - undo_w - item_gap), r.h};
-            l.rects[idx(ShapeCtl::slice_undo)] = {r.right() - undo_w, r.y, undo_w, r.h};
+            l.ghosts.push_back({r, std::move(label), std::move(reason)});
         }
-    }
-    // Issue #191: WARP's strip, to its right in its row (before the page
-    // button): the count, SENS, AUTO WARP, CLEAR, UNDO. While the view is on
-    // it covers the controls there (they are hidden).
-    {
-        constexpr std::array<ShapeCtl, 5> strip{ShapeCtl::warp_count, ShapeCtl::warp_sens, ShapeCtl::warp_auto,
-                                                ShapeCtl::warp_clear, ShapeCtl::warp_undo};
-        const Rect w = l.rects[idx(ShapeCtl::warp)];
-        const int right = l.pages > 1 ? area.right() - page_w - item_gap : area.right();
-        if (!w.empty() && l.shown[idx(ShapeCtl::warp)]) {
-            int x = w.right();
-            for (const auto c : strip) {
-                x += item_gap;
-                const int cw = std::max(0, std::min(shape_ctl_spec(c).width, right - x));
-                l.rects[idx(c)] = {x, w.y, cw, w.h};
-                x += cw;
-            }
-            if (sound.warp_edit && !sound.osc) {
-                const Rect cover{w.right(), w.y, std::max(0, right - w.right()), w.h};
-                for (const auto& spec : specs) {
-                    const auto i = idx(spec.id);
-                    const auto& r = l.rects[i];
-                    if (spec.id == ShapeCtl::warp || shape_ctl_place_of(spec.id) == ShapeCtl::warp || r.empty()) {
-                        continue;
-                    }
-                    if (r.x < cover.right() && cover.x < r.right() && r.y < cover.bottom() && cover.y < r.bottom()) {
-                        l.shown[i] = false;
-                    }
+    };
+    const auto caption = [&](const Rect& zone, int c1, int c2, int r1, int r2, std::string text) {
+        const Rect a = cell_rect(zone, c1, r1, c2 - c1 + 1);
+        const Rect b = cell_rect(zone, c1, r2, 1);
+        if (a.empty() || b.empty()) {
+            // On a page of fewer rows: each row's part alone.
+            for (int r = r1; r <= r2; ++r) {
+                const Rect one = cell_rect(zone, c1, r, c2 - c1 + 1);
+                if (!one.empty()) {
+                    l.captions.push_back({{one.x, one.y + label_h, one.w, one.h - label_h}, text});
                 }
             }
+            return;
+        }
+        l.captions.push_back({{a.x, a.y + label_h, a.w, b.bottom() - a.y - label_h}, std::move(text)});
+    };
+
+    // The sound rows.
+    const auto lay_row = [&](std::size_t slot, int right, int y, bool with_sound) {
+        int x = right - (slot == 1 ? row_width(row_b) : row_width(row_a));
+        if (with_sound) {
+            place(ShapeCtl::sound, {x - item_gap - sound_w, y, sound_w, row_h});
+        }
+        const auto lay = [&](const auto& row) {
+            for (const auto& p : row) {
+                place(p.ctl, {x, y, p.width, row_h});
+                x += p.width + item_gap;
+            }
+        };
+        if (slot == 1) {
+            lay(row_b);
         } else {
-            for (const auto c : strip) {
-                l.rects[idx(c)] = {};
-                l.shown[idx(c)] = false;
+            lay(row_a);
+        }
+    };
+    if (sl.mode == ShapeMode::lanes) {
+        for (std::size_t s = 0; s < 2; ++s) {
+            const auto& band = sl.lanes[s].band;
+            lay_row(s, band.right(), band.y + 2, false);
+        }
+    } else if (sl.mode == ShapeMode::lane) {
+        const auto& band = sl.lanes[edited].band;
+        lay_row(edited, band.right(), band.y + 2, true);
+    } else if (show_ab && !sl.source.empty()) {
+        // The A·B page: the edited sound's row at the zone's left, SOUND first.
+        const int w = sound_w + item_gap + (edited == 1 ? row_width(row_b) : row_width(row_a));
+        lay_row(edited, sl.source.x + w, sl.rows[0], true);
+    }
+    // The A/B column: the balance, on every page.
+    if (!sl.ab.empty()) {
+        place(ShapeCtl::balance, sl.ab);
+    }
+
+    // SOURCE.
+    if (show_source && !source_zone.empty()) {
+        const auto put = [&](const Cell& c) { place(c.ctl, cell_rect(source_zone, c.col, c.row, c.span)); };
+        const auto ghost_cell = [&](ShapeCtl c, int col, int row, int span, std::string reason) {
+            ghost(cell_rect(source_zone, col, row, span), ghost_label(c), std::move(reason));
+        };
+        const auto tape = [&](const char* reason) {
+            for (const auto& c : tape_cells) {
+                if (reason == nullptr) {
+                    put(c);
+                } else {
+                    ghost_cell(c.ctl, c.col, c.row, c.span, c.ctl == ShapeCtl::tape_length ? reason : "");
+                }
+            }
+        };
+        switch (kind) {
+        case SourceKind::sample:
+        case SourceKind::slices: {
+            for (const auto& c : sample_cells) {
+                put(c);
+            }
+            put(direction_cell);
+            const bool sl_kind = kind == SourceKind::slices;
+            tape(sl_kind ? "NOT FOR SLICES" : nullptr);
+            if (sl_kind) {
+                ghost_cell(ShapeCtl::root_down, 7, 0, 1, "");
+                ghost_cell(ShapeCtl::root_up, 8, 0, 1, "");
+                ghost_cell(ShapeCtl::root_fine, 9, 0, 1, "");
+                ghost_cell(ShapeCtl::set_root, 10, 0, 2, "SLICES: NO ROOT");
+                ghost_cell(ShapeCtl::loop_on, 1, 1, 1, "");
+                ghost_cell(ShapeCtl::crossfade, 2, 1, 1, "");
+            }
+            if (!sound.stereo) {
+                ghost_cell(ShapeCtl::channels, 3, 1, 2, "MONO");
+            }
+            l.strip_row = cell_rect(source_zone, 0, 2, 10);
+            l.strip_free = !sl_kind && !sound.warp_edit;
+            if (l.strip_free && !l.strip_row.empty()) {
+                caption(source_zone, 0, 9, 2, 2, "TEMPO, WARP AND SLICES OPEN HERE");
+            }
+            break;
+        }
+        case SourceKind::osc:
+            for (const auto& c : osc_cells) {
+                put(c);
+            }
+            ghost_cell(ShapeCtl::direction, 0, 1, 1, "NOT FOR OSC");
+            caption(source_zone, 1, 6, 1, 2, "NO RECORDING:\nNO LOOP, WARP\nOR SLICES");
+            tape(nullptr);
+            ghost_cell(ShapeCtl::tape_mode, 11, 1, 1, "NOT FOR OSC"); // ADR 0466: no path to resume
+            break;
+        case SourceKind::speech:
+            for (const auto& c : speech_cells) {
+                put(c);
+            }
+            l.speech_voice = cell_rect(source_zone, 7, 0, 3);
+            l.speech_language = cell_rect(source_zone, 10, 0, 2);
+            l.speech_undo = cell_rect(source_zone, 11, 1, 1);
+            caption(source_zone, 4, 11, 2, 2, "NO TAPE: SPEECH IGNORES IT");
+            break;
+        case SourceKind::keymap:
+            put(direction_cell);
+            l.edit_keymap = cell_rect(source_zone, 0, 0, 3);
+            l.keymap_readout = cell_rect(source_zone, 3, 0, 5);
+            caption(source_zone, 1, 6, 1, 2, "TIME, ROOT AND LOOP\nPER ZONE: EDIT KEYMAP");
+            tape("NOT FOR KEYMAP");
+            break;
+        }
+        const std::string slot_name = sound.target == SoundSlot::b && sound.b ? "B" : "A";
+        l.zones[0] = {{source_zone.x - shape::zone_pad, source_zone.y - shape::grid_top - 1,
+                       source_zone.w + 2 * shape::zone_pad, source_zone.h + shape::grid_top + shape::grid_bottom},
+                      "SOURCE  \xc2\xb7  " + slot_name + "  \xc2\xb7  " + std::string(source_kind_name(kind))};
+    }
+
+    // TRACK.
+    if (show_track && !track_zone.empty()) {
+        for (const auto& c : track_cells) {
+            place(c.ctl, cell_rect(track_zone, c.col, c.row, c.span));
+        }
+        if (env == EnvView::amp) {
+            ghost(cell_rect(track_zone, 6, 0, 1), "Vel", "FILTER, FM");
+        } else if (env == EnvView::pitch) {
+            for (int c = 4; c <= 6; ++c) {
+                ghost(cell_rect(track_zone, c, 0, 1), "", "");
             }
         }
+        l.zones[pages_mode ? 0 : 1] = {{track_zone.x - shape::zone_pad, track_zone.y - shape::grid_top - 1,
+                                        track_zone.w + 2 * shape::zone_pad,
+                                        track_zone.h + shape::grid_top + shape::grid_bottom},
+                                       "TRACK  \xc2\xb7  A AND B"};
     }
+
+    // What isn't in this view isn't shown (the envelope views, A's or B's
+    // OCT and cents, SLICES' SENS / PARTS / GRID, KEEP PITCH or TEMPO).
     for (const auto& spec : specs) {
         if (!shape_ctl_in_view(spec.id, env, sound)) {
             l.shown[idx(spec.id)] = false;
         }
+        if (!l.shown[idx(spec.id)]) {
+            l.rects[idx(spec.id)] = {};
+        }
     }
-    if (l.pages > 1) {
-        l.page_button = {area.right() - page_w, area.y + top, page_w, row_h};
+    // REMOVE B without a B: its place, NO B.
+    if (!sound.b) {
+        const int right_b = sl.mode == ShapeMode::lanes ? sl.lanes[1].band.right() : 0;
+        if (right_b > 0) {
+            ghost({right_b - remove_b_w, sl.lanes[1].band.y + 2, remove_b_w, row_h}, "", "NO B");
+        }
+    }
+
+    // The page tiles.
+    if (pages_mode && l.pages > 1) {
+        if (zr >= grid_rows) {
+            for (std::size_t i = 0; i < l.page_tiles.size(); ++i) {
+                l.page_tiles[i] = {sl.page_tiles.x, sl.rows[i], sl.page_tiles.w, row_h};
+            }
+        } else {
+            l.page_button = {sl.page_tiles.x, sl.rows[0], sl.page_tiles.w, row_h};
+        }
+    }
+
+    // Moved to `area`.
+    if (area.x != 0 || area.y != 0) {
+        const auto mv = [&](Rect& r) {
+            if (!r.empty()) {
+                r.x += area.x;
+                r.y += area.y;
+            }
+        };
+        for (auto& r : l.rects) {
+            mv(r);
+        }
+        for (auto& r : l.page_tiles) {
+            mv(r);
+        }
+        for (auto& g : l.ghosts) {
+            mv(g.rect);
+        }
+        for (auto& c : l.captions) {
+            mv(c.rect);
+        }
+        for (auto& z : l.zones) {
+            mv(z.frame);
+        }
+        for (Rect* r : {&l.page_button, &l.strip_row, &l.speech_voice, &l.speech_language, &l.speech_undo,
+                        &l.edit_keymap, &l.keymap_readout}) {
+            mv(*r);
+        }
+        l.shape = offset_shape_layout(l.shape, area.x, area.y);
     }
     return l;
 }
 
 TempoStripLayout layout_tempo_strip(const ShapeControlsLayout& layout, const Rect& area)
 {
-    using namespace shape_ctl;
     TempoStripLayout t;
     const auto i = idx(ShapeCtl::tempo);
-    if (!layout.shown[i] || area.empty()) {
+    if (!layout.shown[i] || area.empty() || layout.strip_row.empty() || !layout.strip_free) {
         return t;
     }
-    const Rect& tile = layout.rects[i];
-    const int right = layout.pages > 1 ? area.right() - page_w - item_gap : area.right();
-    t.strip = {tile.x, tile.y, std::max(tile.w, right - tile.x), tile.h};
-    const int y = tile.y + label_h;
-    const int h = tile.h - label_h;
-    constexpr int buttons = tempo_strip::halve_w + tempo_strip::double_w + tempo_strip::set_w +
-                            tempo_strip::cancel_w + 4 * item_gap;
-    const int text_w = std::clamp(t.strip.w - buttons, 0, tempo_strip::text_w);
-    int x = t.strip.x;
-    const auto next = [&](int w) {
-        const Rect r{x, y, w, h};
-        x += w + item_gap;
-        return r;
+    // SOURCE's third row: the text over 4 cells, ÷2, ×2, SET, CANCEL (2).
+    const Rect& row = layout.strip_row;
+    t.strip = row;
+    const int y = row.y + shape_ctl::label_h;
+    const int h = row.h - shape_ctl::label_h;
+    const auto cell = [&](int col, int span) {
+        return Rect{row.x + col * shape::grid_col, y, span * shape::grid_col - 6, h};
     };
-    t.text = next(text_w);
-    t.halve = next(tempo_strip::halve_w);
-    t.dbl = next(tempo_strip::double_w);
-    t.set = next(tempo_strip::set_w);
-    t.cancel = next(tempo_strip::cancel_w);
+    t.text = cell(0, 4);
+    t.halve = cell(4, 1);
+    t.dbl = cell(5, 1);
+    t.set = cell(6, 1);
+    t.cancel = cell(7, 2);
     return t;
 }
 
@@ -2482,10 +2540,11 @@ OscStripLayout layout_osc_strip(const ShapeControlsLayout& layout, const Rect& a
     if (!layout.shown[i] || area.empty()) {
         return s;
     }
+    // Over the row, ending at the tile's right (or starting at the row's
+    // left where that has no room).
     const Rect& tile = layout.rects[i];
-    const int right = layout.pages > 1 ? area.right() - page_w - item_gap : area.right();
     const int w = osc_strip::osc_w + osc_strip::speech_w + osc_strip::cancel_w + 2 * item_gap;
-    const int x = std::max(area.x, std::min(tile.x, right - w));
+    const int x = std::max(area.x, tile.right() - w);
     s.strip = {x, tile.y, w, tile.h};
     const int y = tile.y + label_h;
     const int h = tile.h - label_h;
@@ -2535,10 +2594,18 @@ std::optional<ShapeGroup> shape_section_group(CtlSection section) noexcept
 
 std::optional<ShapeGroup> shape_ctl_group(ShapeCtl ctl, ShapeSoundView sound) noexcept
 {
-    // Issue #421: SPEECH's first row takes SOUND, DIRECTION, OCT, CENTS and VARI.
+    // Issue #444 (ADR 0466): SOUND is A/B's (in the sound rows), VARI the
+    // track's (in TRACK, with FM).
+    if (ctl == ShapeCtl::sound) {
+        return ShapeGroup::ab;
+    }
+    if (ctl == ShapeCtl::vari) {
+        return ShapeGroup::fm;
+    }
+    // Issue #421: SPEECH's own group takes DIRECTION, OCT and CENTS.
     if (sound.speech && !sound.osc) {
-        for (const auto& p : speech_row_one) {
-            if (p.ctl == ctl) {
+        for (const auto c : speech_knob_ctls) {
+            if (c == ctl) {
                 return ShapeGroup::speech;
             }
         }
@@ -2593,9 +2660,18 @@ std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeS
     };
     // Issue #421 (ADR 0434): SPEECH's rows in their places' order.
     if (group == ShapeGroup::speech) {
-        for (const auto& p : speech_row_one) {
-            if (wanted(p.ctl)) {
-                out.push_back(p.ctl);
+        for (const auto c : speech_knob_ctls) {
+            if (wanted(c)) {
+                out.push_back(c);
+            }
+        }
+        return out;
+    }
+    // Issue #444: A/B's in its places' order: SOUND, B OFFSET (the rows), the balance.
+    if (group == ShapeGroup::ab) {
+        for (const auto c : {ShapeCtl::sound, ShapeCtl::b_offset, ShapeCtl::balance}) {
+            if (wanted(c)) {
+                out.push_back(c);
             }
         }
         return out;
@@ -2627,6 +2703,9 @@ std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeS
         std::stable_sort(out.begin() + static_cast<std::ptrdiff_t>(first), out.end(),
                          [&](ShapeCtl a, ShapeCtl b) { return place(a) < place(b); });
     }
+    if (group == ShapeGroup::fm && wanted(ShapeCtl::vari)) {
+        out.push_back(ShapeCtl::vari); // issue #444: VARI after FM in TRACK's second row
+    }
     if (group == ShapeGroup::env && env == EnvView::pitch) {
         // Issue #358 (ADR 0378): Pitch is K1, P.Decay K2; the switch after them.
         std::stable_partition(out.begin(), out.end(), [](ShapeCtl c) { return c != ShapeCtl::envelope; });
@@ -2643,8 +2722,13 @@ std::vector<KnobPanel> shape_knob_panels(const ShapeControlsLayout& layout, cons
                                          EnvView env, ShapeSoundView sound)
 {
     std::vector<KnobPanel> out;
-    for (std::size_t g = 0; g < shape_group_count; ++g) {
-        const auto group = static_cast<ShapeGroup>(g);
+    // Issue #444 (ADR 0466): in the block's order: A/B (the sound rows and
+    // the balance), SOURCE (SPEECH's groups or a sample's), TRACK.
+    constexpr std::array<ShapeGroup, shape_group_count> order{
+        ShapeGroup::ab,         ShapeGroup::speech, ShapeGroup::speech_move, ShapeGroup::speech_colour,
+        ShapeGroup::speech_robot, ShapeGroup::pitch, ShapeGroup::loop,       ShapeGroup::warp,
+        ShapeGroup::tape,       ShapeGroup::env,    ShapeGroup::filter,      ShapeGroup::fm};
+    for (const auto group : order) {
         const auto ctls = shape_group_controls(group, env, sound);
         if (ctls.empty()) {
             continue; // nothing for the knobs: not a panel
@@ -2686,14 +2770,6 @@ std::vector<KnobPanel> shape_knob_panels(const ShapeControlsLayout& layout, cons
                 continue;
             }
             add(r);
-        }
-        // Issue #421: a SPEECH group's head too (shown with its controls).
-        for (const auto head : {SpeechHead::move, SpeechHead::colour, SpeechHead::robot}) {
-            const Rect& r = layout.heads[static_cast<std::size_t>(head)];
-            if (any && !r.empty() &&
-                shape_section_group(shape_ctl_spec(speech_group_ctls(head).front()).section) == group) {
-                add(r);
-            }
         }
         if (!any) {
             p.areas.clear();

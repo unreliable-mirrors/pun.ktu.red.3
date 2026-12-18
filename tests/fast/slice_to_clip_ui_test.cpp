@@ -115,9 +115,12 @@ TEST_CASE("slice to clip ui: SLICES, EQUAL 8, SLICE, SLICE TO CLIP; the CLIP BAR
         frame();
     };
 
-    // KEYS: no TO CLIP; the readouts in its place.
+    // KEYS: no TO CLIP. SOURCE's page at 1280 (ADR 0466).
+    controls.set_page(1);
+    frame();
     CHECK_FALSE(control(ShapeCtl::slice_to_clip).isShowing());
-    const auto readout_x = controls.controls_layout().rects[static_cast<std::size_t>(ShapeCtl::time_readout)].x;
+    const auto& cl = controls.controls_layout();
+    const auto to_clip_cell = pun::ui::grid_cell(cl.shape, cl.shape.source, 6, 2, 2);
 
     // SLICES, EQUAL, PARTS 8, SLICE: 8 slices.
     click(control(ShapeCtl::play));
@@ -131,7 +134,7 @@ TEST_CASE("slice to clip ui: SLICES, EQUAL 8, SLICE, SLICE TO CLIP; the CLIP BAR
     settle();
     REQUIRE(zone().slices.count == 8);
     REQUIRE(control(ShapeCtl::slice_to_clip).isShowing());
-    CHECK(control(ShapeCtl::slice_to_clip).getX() == readout_x);
+    CHECK(control(ShapeCtl::slice_to_clip).getX() == to_clip_cell.x); // SLICES' row, columns 7-8
     CHECK_FALSE(control(ShapeCtl::slice_to_clip).unavailable());
     CHECK(model.clip_bar().clip == pun::engine::no_clip);
 

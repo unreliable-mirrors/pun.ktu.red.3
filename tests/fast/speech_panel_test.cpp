@@ -49,7 +49,7 @@ std::size_t idx(ShapeCtl c)
 // The controls of a SHAPE block of the app at 1280x800 (960) and 1920x1080 (1440).
 Rect controls_area(int w)
 {
-    return layout_shape(w, w == 960 ? 372 : 652, true).controls;
+    return pun::ui::Rect{0, 0, w, w == 960 ? 372 : 652};
 }
 
 SamplerZone sample_zone()

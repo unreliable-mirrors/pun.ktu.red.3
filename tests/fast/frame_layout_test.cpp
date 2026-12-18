@@ -226,14 +226,18 @@ TEST_CASE("frame layout: short windows keep SHAPE's controls in every combinatio
                     REQUIRE(f.midi_fx_detail.h == (detail ? 160 : 0));
                     REQUIRE(f.sound.bottom() == f.bottom_row.y);
                     // SHAPE in SOUND keeps at least one whole row of
-                    // controls, with A alone and with A and B.
+                    // controls, with A alone and with A and B (issue #444:
+                    // its pages, each zone in parts of the rows that fit).
                     for (const bool has_b : {false, true}) {
                         INFO("has_b " << has_b);
                         const auto s = pun::ui::layout_shape(f.sound.w, f.sound.h, has_b);
-                        REQUIRE(s.control_rows >= 1);
-                        REQUIRE(s.controls.h >= pun::ui::shape_controls_height(1));
-                        REQUIRE(s.controls.bottom() <= f.sound.h);
-                        for (std::size_t i = 0; i < s.strip_count; ++i) {
+                        REQUIRE(s.zone_rows >= 1);
+                        REQUIRE(!s.source.empty());
+                        REQUIRE(s.source.bottom() <= f.sound.h);
+                        for (std::size_t i = 0; i < s.strips.size(); ++i) {
+                            if (!s.shown(i)) {
+                                continue;
+                            }
                             // The overview strip and the wave together (issue #97).
                             REQUIRE(s.strips[i].wave.bottom() - s.strips[i].overview.y >= pun::ui::shape::floor_wave_h);
                         }

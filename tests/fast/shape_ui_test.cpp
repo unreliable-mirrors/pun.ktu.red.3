@@ -316,11 +316,11 @@ TEST_CASE("shape ui: REC A, KEEP A and LOAD A drive the take into A through a re
     z.sample = z.source;
     REQUIRE(model.publish_zone(0, z));
 
-    // The controls alone, 1440 wide (1920's column) in a 220 px window: all on one page.
+    // The controls alone, over 1920's SHAPE block (1440 x 652): all on one page.
     juce::Component window;
     pun::app::ShapeControls controls(model);
-    controls.setSize(1440, 220);
-    window.setSize(1440, 220);
+    controls.setSize(1440, 652);
+    window.setSize(1440, 652);
     window.addAndMakeVisible(controls);
     pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
@@ -594,10 +594,10 @@ TEST_CASE("shape ui: the AMP | FILTER switch shows and edits the filter's envelo
     zone.filter.type = pun::engine::FilterType::low_pass;
     zone.amp = {0.08, 0.6, 0.6f, 1.2};
 
-    // The controls alone, two rows of 1920's SOUND block (134 px tall).
+    // The controls alone, over 1920's SHAPE block (ADR 0466: TRACK beside SOURCE).
     juce::Component window;
     ShapeControls controls(model);
-    const int h = pun::ui::shape_controls_height(2);
+    const int h = 652;
     controls.setSize(1440, h);
     window.setSize(1440, h);
     window.addAndMakeVisible(controls);

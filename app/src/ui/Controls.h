@@ -221,6 +221,11 @@ public:
     SliderKnob(const juce::String& label, ui::ValueSpec spec, float value, Orientation orientation);
 
     void set_notch(std::optional<float> normal); // e.g. 0 dB on a return fader
+    // Issue #444 (ADR 0466): a line indicator, not a fill: a 3 px line at the
+    // value with ticks outside the bar; vertical, the start at the top
+    // (SHAPE's A/B: A at the top, B at the bottom), `start` and `end` written
+    // dim at the ends. Unavailable, no line: the reason in the value's place.
+    void set_line(juce::String start, juce::String end);
     void paint(juce::Graphics& g) override;
     [[nodiscard]] juce::Rectangle<int> label_row_value() const override;
 
@@ -228,6 +233,8 @@ private:
     [[nodiscard]] float drag_position(const juce::MouseEvent& e) const override;
     Orientation orientation_;
     std::optional<float> notch_;
+    bool line_ = false;
+    juce::String line_start_, line_end_;
 };
 
 // One of a few choices; a tap cycles. "Active" draws it inverted (a latched

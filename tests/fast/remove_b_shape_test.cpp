@@ -74,14 +74,15 @@ TEST_CASE("REMOVE B: laid out and shown only with a B, beside OSC B, wide; its w
     CHECK_FALSE(pun::ui::is_shape_value_action("shape_remove_b")); // a press
     CHECK_FALSE(pun::ui::shape_knob_kind(ShapeCtl::remove_b).has_value());
 
-    // 1920 (1440 wide) and 1280 (960): on one of the pages with B, beside OSC
-    // B in its row; on none without B, and the layout without B as before.
+    // 1920 (1440 wide) and 1280 (960): on one of the pages with B (B edited:
+    // 1280's A·B page shows the edited sound's row), after B OFFSET in B's
+    // row; on none without B, and the layout without B as before.
     for (const auto& [w, h] : {std::pair{1440, 652}, std::pair{960, 372}}) {
         INFO("width " << w);
-        const auto with = pun::ui::shape_sound_view(z, SoundSlot::a);
+        const auto with = pun::ui::shape_sound_view(z, SoundSlot::b);
         const auto without = pun::ui::shape_sound_view(a_only, SoundSlot::a);
-        const auto area_b = pun::ui::layout_shape(w, h, true).controls;
-        const auto area_a = pun::ui::layout_shape(w, h, false).controls;
+        const auto area_b = pun::ui::Rect{0, 0, w, h};
+        const auto area_a = pun::ui::Rect{0, 0, w, h};
         const int pages_b = pun::ui::layout_shape_controls(area_b, 0, pun::ui::EnvView::amp, with).pages;
         int seen = 0;
         for (int p = 0; p < pages_b; ++p) {
@@ -92,9 +93,12 @@ TEST_CASE("REMOVE B: laid out and shown only with a B, beside OSC B, wide; its w
             ++seen;
             const auto r = l.rects[i(ShapeCtl::remove_b)];
             const auto osc = l.rects[i(ShapeCtl::osc_into_b)];
+            const auto offset = l.rects[i(ShapeCtl::b_offset)];
             REQUIRE(l.shown[i(ShapeCtl::osc_into_b)]);
+            REQUIRE(l.shown[i(ShapeCtl::b_offset)]);
             CHECK(r.y == osc.y);
-            CHECK(r.x == osc.right() + pun::ui::shape_ctl::item_gap);
+            CHECK(offset.x == osc.right() + pun::ui::shape_ctl::item_gap);
+            CHECK(r.x == offset.right() + pun::ui::shape_ctl::item_gap);
             CHECK(r.right() <= area_b.right());
             // The button is the row under its label line: armed, its cancel
             // and confirm halves are each at least as wide as tall.
@@ -165,11 +169,11 @@ TEST_CASE("REMOVE B: two steps through a real window; confirmed, the track and i
     }
     REQUIRE(model.publish_zone(0, z));
 
-    // The controls alone, 1440 wide (1920's column): all on one page.
+    // The controls alone, over 1920's SHAPE block (1440 x 652): all on one page.
     juce::Component window;
     pun::app::ShapeControls controls(model);
-    controls.setSize(1440, 220);
-    window.setSize(1440, 220);
+    controls.setSize(1440, 652);
+    window.setSize(1440, 652);
     window.addAndMakeVisible(controls);
     pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();

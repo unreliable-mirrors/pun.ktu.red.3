@@ -196,7 +196,7 @@ TEST_CASE("osc sound: SHAPE hides the sample's controls and shows the oscillator
                                        ShapeCtl::root_down, ShapeCtl::root_up,    ShapeCtl::root_fine,
                                        ShapeCtl::set_root,  ShapeCtl::loop_on,    ShapeCtl::crossfade};
     for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{960, 372, true}, std::tuple{1440, 652, true}}) {
-        const auto area = pun::ui::layout_shape(w, h, b).controls;
+        const auto area = pun::ui::Rect{0, 0, w, h};
         INFO("width " << w << " B " << b);
         const auto sample = pun::ui::layout_shape_controls(area, 0, EnvView::amp, {});
         const auto osc = pun::ui::layout_shape_controls(area, 0, EnvView::amp, {true, SoundSlot::a});
@@ -205,13 +205,24 @@ TEST_CASE("osc sound: SHAPE hides the sample's controls and shows the oscillator
         CHECK(osc.pages == sample.pages);
         CHECK(osc.rows == sample.rows);
         for (const auto& [o, s] : places) {
-            CHECK(pun::ui::shape_ctl_place_of(o) == s);
-            CHECK(osc.rects[i(o)] == sample.rects[i(s)]);
-            CHECK(osc.shown[i(o)] == sample.shown[i(s)]);
+            CHECK(pun::ui::shape_ctl_place_of(o) == s); // the learn places (ADR 0466: the cells are the kind's own)
             CHECK_FALSE(sample.shown[i(o)]);
         }
-        CHECK(osc_b.rects[i(ShapeCtl::b_oct)] == sample.rects[i(ShapeCtl::time_value)]);
-        CHECK(osc_b.rects[i(ShapeCtl::b_cents)] == sample.rects[i(ShapeCtl::root_fine)]);
+        // ADR 0466: the oscillator's own fixed SOURCE cells: WAVE first (two
+        // cells), OCT and cents at columns 5 and 6, FREE at 7, the readout
+        // after; B's OCT and cents in A's cells.
+        const auto& src = osc.shape.source;
+        if (!src.empty() && osc.shown[i(ShapeCtl::osc_wave)]) {
+            CHECK(osc.rects[i(ShapeCtl::osc_wave)].x == pun::ui::grid_cell(osc.shape, src, 0, 0, 2).x);
+            CHECK(osc.rects[i(ShapeCtl::osc_wave)].w == pun::ui::grid_cell(osc.shape, src, 0, 0, 2).w);
+            CHECK(osc.rects[i(ShapeCtl::a_oct)].x == pun::ui::grid_cell(osc.shape, src, 5, 0).x);
+            CHECK(osc.rects[i(ShapeCtl::a_cents)].x == pun::ui::grid_cell(osc.shape, src, 6, 0).x);
+            CHECK(osc.rects[i(ShapeCtl::osc_free)].x == pun::ui::grid_cell(osc.shape, src, 7, 0).x);
+            CHECK(osc.rects[i(ShapeCtl::osc_readout)].x == pun::ui::grid_cell(osc.shape, src, 8, 0).x);
+        }
+        CHECK(osc_b.rects[i(ShapeCtl::b_oct)] == osc.rects[i(ShapeCtl::a_oct)]);
+        CHECK(osc_b.rects[i(ShapeCtl::b_cents)] == osc.rects[i(ShapeCtl::a_cents)]);
+        CHECK_FALSE(osc.shown[i(ShapeCtl::direction)]); // ADR 0466: no DIRECTION for an oscillator
         CHECK_FALSE(osc_b.shown[i(ShapeCtl::a_oct)]);
         CHECK_FALSE(osc.shown[i(ShapeCtl::b_oct)]);
         for (const auto c : hidden) {
@@ -222,7 +233,8 @@ TEST_CASE("osc sound: SHAPE hides the sample's controls and shows the oscillator
         for (std::size_t k = 0; k < pun::ui::shape_ctl_count; ++k) {
             const auto ctl = static_cast<ShapeCtl>(k);
             if (pun::ui::shape_ctl_in_view(ctl, EnvView::amp, {}) &&
-                pun::ui::shape_ctl_in_view(ctl, EnvView::amp, {true, SoundSlot::a})) {
+                pun::ui::shape_ctl_in_view(ctl, EnvView::amp, {true, SoundSlot::a}) && ctl != ShapeCtl::a_oct &&
+                ctl != ShapeCtl::a_cents) {
                 INFO("control " << k);
                 CHECK(osc.rects[k] == sample.rects[k]);
                 CHECK(osc.shown[k] == sample.shown[k]);
@@ -230,7 +242,7 @@ TEST_CASE("osc sound: SHAPE hides the sample's controls and shows the oscillator
         }
     }
     // OSC A and OSC B beside LOAD A and LOAD B, every page shown once.
-    const auto area = pun::ui::layout_shape(1440, 652, true).controls;
+    const auto area = pun::ui::Rect{0, 0, 1440, 652};
     const auto l = pun::ui::layout_shape_controls(area, 0);
     CHECK(l.pages == 1);
     CHECK(l.shown[i(ShapeCtl::osc_into_a)]);

@@ -580,45 +580,74 @@ inline constexpr int page_w = 56;             // the page button
 {
     return rows <= 0 ? 0 : shape_ctl::top + rows * shape_ctl::row_h + (rows - 1) * shape_ctl::row_gap;
 }
-// The rows every section needs at `width`, on one page; `b`: with REMOVE B
-// (the track has a B, issue #436).
-[[nodiscard]] int shape_control_rows(int width, bool b = false) noexcept;
 
-// Issue #421 (ADR 0434): the SPEECH groups' heads, a column before each
-// group's controls in the second row: its name on two lines over a bar.
-namespace speech_head {
-inline constexpr int move_w = 48;   // PITCH / MOVEMENT
-inline constexpr int colour_w = 40; // VOICE / COLOUR
-inline constexpr int robot_w = 36;  // ROBOT
-inline constexpr int group_gap = 12; // between two groups (the head marks the start)
-} // namespace speech_head
+// Issue #421 (ADR 0434): SPEECH's groups, in their order on the panel knobs.
 enum class SpeechHead : std::uint8_t { move, colour, robot, count };
 inline constexpr std::size_t speech_head_count = static_cast<std::size_t>(SpeechHead::count);
 // "PITCH\nMOVEMENT", "VOICE\nCOLOUR", "ROBOT".
 [[nodiscard]] std::string_view speech_head_text(SpeechHead head) noexcept;
-// The controls a head stands before, in their order.
+// The controls of a group, in their order.
 [[nodiscard]] std::span<const ShapeCtl> speech_head_controls(SpeechHead head) noexcept;
 
+// Issue #444 (ADR 0466): a place a control of another kind of sound has, or
+// one with nothing for this sound: dashed, its label over it, why inside.
+struct ShapeGhost {
+    Rect rect;          // the whole cell, its label line included
+    std::string label;  // "Loop"; empty: none
+    std::string reason; // "NOT FOR SLICES", "NO B"; empty: none
+    friend bool operator==(const ShapeGhost&, const ShapeGhost&) = default;
+};
+// A note over free cells: dotted, dim, centred ("NO RECORDING: ...").
+struct ShapeCaption {
+    Rect rect;
+    std::string text;
+    friend bool operator==(const ShapeCaption&, const ShapeCaption&) = default;
+};
+// Where a zone shows: its frame and its legend ("SOURCE  ·  B  ·  SPEECH").
+struct ShapeZoneFrame {
+    Rect frame;
+    std::string legend;
+    friend bool operator==(const ShapeZoneFrame&, const ShapeZoneFrame&) = default;
+};
+// 1280 (ShapeMode::pages): what a page shows.
+enum class ShapePage : std::uint8_t { ab, source, track };
+
 struct ShapeControlsLayout {
+    ShapeLayout shape; // the block's layout (lanes, strip, zones)
     std::array<Rect, shape_ctl_count> rects{}; // on this page; empty when not shown
     std::array<bool, shape_ctl_count> shown{};
-    int rows = 0;      // rows shown
+    int rows = 0;      // the zones' rows shown (3; a page of a short block fewer)
     int pages = 1;
     int page = 0;      // clamped
-    Rect page_button;  // empty with one page
-    // Issue #421: SPEECH's group heads on this page; empty when not shown.
-    std::array<Rect, speech_head_count> heads{};
+    // Pages: the page tiles (A·B, SOURCE, TRACK; three rows), or with fewer
+    // rows a page the one button that steps through them.
+    std::array<Rect, 3> page_tiles{};
+    Rect page_button;
+    std::vector<ShapePage> page_kinds; // each page's
+    std::vector<int> page_parts;       // each page's part of its zone (its rows / zone_rows)
+    std::vector<ShapeGhost> ghosts;
+    std::vector<ShapeCaption> captions;
+    std::array<ShapeZoneFrame, 2> zones{}; // SOURCE, TRACK (pages: the one shown first)
+    // SOURCE's third row, columns 1-10: the tempo, WARP and SLICES strips
+    // open here; `strip_free`: nothing else is there (its caption shows).
+    Rect strip_row;
+    bool strip_free = false;
+    // SPEECH's VOICE, LANGUAGE and UNDO (the speech panel's buttons), and
+    // a keymap's EDIT KEYMAP and its readout; empty when not shown.
+    Rect speech_voice;
+    Rect speech_language;
+    Rect speech_undo;
+    Rect edit_keymap;
+    Rect keymap_readout;
 };
-// The controls in `area` (ShapeLayout::controls), on `page`. `env` (issue
-// #152) picks which envelope tiles are shown; the places are the same in
-// both views, so the switch never moves another control.
-// Issue #169: `sound` picks the sample's or the oscillator's controls, in
-// the same places.
-// Issue #421 (ADR 0434): a SPEECH sound has its own two rows first (the
-// first: SOUND, MODE, WORDS, DIRECTION, RATE, BLEND, OCT, CENTS, VARI; the
-// second: the PITCH MOVEMENT, VOICE COLOUR and ROBOT groups, each after its
-// head), then the envelope, the new A, the tape, the filter, FM and A/B
-// flowed into the room left at those rows' ends and on, in that order.
+// The controls of the SHAPE block `area` (its whole rect: the layout is
+// layout_shape's, so the controls sit in the lanes' bands and the zones),
+// on `page` (pages only). `env` (issue #152) picks which envelope tiles are
+// shown; the places are the same in every view. `sound` (issue #169) picks
+// the edited sound's kind: each kind's SOURCE controls have their own cells,
+// the cells of the others' are ghosts or captions; the sound rows, the
+// direction, the tape and TRACK are in the same places for every kind
+// (issue #444, ADR 0466).
 [[nodiscard]] ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env = EnvView::amp,
                                                         ShapeSoundView sound = {});
 

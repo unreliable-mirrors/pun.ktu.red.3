@@ -206,21 +206,87 @@ struct WaveStripLayout {
     friend bool operator==(const WaveStripLayout&, const WaveStripLayout&) = default;
 };
 
+// Issue #444 (ADR 0466): SHAPE's fixed layout. The A/B column at the left
+// (the balance's line indicator), the lanes (a sound's wave over its band:
+// its name and readout at the left, its row of REC, KEEP, LOAD, OSC /
+// SPEECH right-aligned; B's adds B Offset and REMOVE B), and under them the
+// SOURCE and TRACK zones, each a grid of 12 columns x 3 rows.
+namespace shape {
+inline constexpr int ab_w = 44;          // the A/B column
+inline constexpr int lane_x = pad + ab_w + 6; // a lane's frame, after the column
+inline constexpr int lane_inset = 4;     // the wave and the band inside the lane's frame
+inline constexpr int band_h = 66;        // a lane's band: the label line and a 44 px row, 4 px around
+inline constexpr int label_line_h = 18;  // a label line (0102), and the band's name and readout lines
+inline constexpr int lane_gap = 6;       // between two lanes, and over the zones
+inline constexpr int grid_col = 58;      // a SOURCE / TRACK column: a 52 px cell and its gap
+inline constexpr int grid_cols = 12;
+inline constexpr int grid_rows = 3;
+inline constexpr int grid_w = grid_cols * grid_col - 6; // 690
+inline constexpr int grid_row = 62;      // label line + 44
+inline constexpr int grid_gap = 6;       // between two rows (squeezed to 0 in a very short block)
+inline constexpr int grid_top = 4;
+inline constexpr int grid_bottom = 6;
+inline constexpr int zone_h = grid_top + grid_rows * grid_row + (grid_rows - 1) * grid_gap + grid_bottom; // 208
+inline constexpr int zone_pad = 5;       // a zone's frame around its grid
+inline constexpr int page_tile_w = 80;   // 1280: the A·B / SOURCE / TRACK page tiles
+// Two lanes need at least this each (the band, the tabs and a 34 px wave),
+// one lane the band, the tabs and a 16 px wave; below, the pages' strip.
+inline constexpr int min_two_lane_h = band_h + 2 * tab + min_wave_h_ab;  // 188
+inline constexpr int min_one_lane_h = band_h + 2 * tab + floor_wave_h;   // 170
+inline constexpr int min_strip_h = 2 * tab + floor_wave_h;               // 104
+// The zones side by side need this width (1920's 1440 has it).
+inline constexpr int zones_side_by_side_w = 2 * pad + 2 * grid_w + 20;  // 1420
+} // namespace shape
+
+// How SHAPE is laid out at its size.
+enum class ShapeMode : std::uint8_t {
+    lanes, // A's lane over B's, SOURCE and TRACK side by side (1920, bottom row 64 or 220)
+    lane,  // the edited sound's lane alone (1920, bottom row 400)
+    pages, // the edited sound's strip; A·B, SOURCE and TRACK on pages (1280, short blocks)
+};
+
+// A lane (lanes, lane): its frame, the band under the wave and its parts.
+struct LaneLayout {
+    Rect frame; // the lane, framed; empty: not shown
+    Rect band;  // under the wave
+    Rect name;  // "A · SAMPLE", left in the band (inverted with "· EDITING" while edited, at 220)
+    Rect info;  // the sound's readout, under the name
+    friend bool operator==(const LaneLayout&, const LaneLayout&) = default;
+};
+
 struct ShapeLayout {
+    ShapeMode mode = ShapeMode::lanes;
     Rect header;
-    std::array<WaveStripLayout, 2> strips{}; // A, B
-    std::size_t strip_count = 1;
-    Rect readout;
-    Rect controls;    // the controls (issue #83, layout_shape_controls)
-    int control_rows = 0; // the rows of controls that fit
+    std::array<WaveStripLayout, 2> strips{}; // A, B (by sound); all empty when not shown
+    std::array<LaneLayout, 2> lanes{};       // lanes, lane: A, B
+    Rect ab;        // the A/B column: the balance's line indicator, the lanes' (or the strip's) height
+    Rect readout;   // pages: the strip's readout, over its L tab row (empty otherwise)
+    // The zones' grids (their 12 x 3 cells; the frames are zone_pad outside).
+    // lanes, lane: SOURCE and TRACK side by side; pages: the one zone shown
+    // (`source`), the page tiles at the right.
+    Rect source;
+    Rect track;
+    std::array<int, shape::grid_rows> rows{}; // the grid rows' tops (label lines)
+    int zone_rows = shape::grid_rows;         // pages: rows a page holds (3, or fewer in a very short block)
+    Rect page_tiles;                          // pages: the page tiles' column (or the page button)
+    [[nodiscard]] bool shown(std::size_t strip) const noexcept
+    {
+        return strip < strips.size() && !strips[strip].wave.empty();
+    }
     friend bool operator==(const ShapeLayout&, const ShapeLayout&) = default;
 };
 
-// The SHAPE block at w x h (a 960 x 372 column at 1280, 0105 / 0108).
-// The controls take as many rows (of the rows they need, shape_control_rows)
-// as fit with the waves at min_wave_h (A alone) or min_wave_h_ab (each of A
-// and B), and always one; the waves get the rest, up to max_wave_h.
-[[nodiscard]] ShapeLayout layout_shape(int w, int h, bool has_b);
+// The SHAPE block at w x h (1440 x 652 at 1920 with the bottom row at 220,
+// 960 x 372 at 1280; 0105 / 0108), the sound edited `edited` (the lane or
+// strip shown alone). Issue #444 (ADR 0466): the zones side by side from
+// zones_side_by_side_w; both lanes while each keeps min_two_lane_h, else the
+// edited one alone while it keeps min_one_lane_h; else pages, the strip
+// over the zone (its rows' gaps squeezed, then fewer rows a page, so the
+// strip keeps min_strip_h). Lanes and the strip take the rest, the waves
+// at most max_wave_h.
+[[nodiscard]] ShapeLayout layout_shape(int w, int h, bool has_b, engine::SoundSlot edited = engine::SoundSlot::a);
+// A grid cell of a zone: `col`, `row` (0-based), `span` columns wide.
+[[nodiscard]] Rect grid_cell(const ShapeLayout& layout, const Rect& zone, int col, int row, int span = 1) noexcept;
 
 // ---------------------------------------------------------------------------
 // The visible range (issue #97: zoom)
@@ -540,6 +606,14 @@ struct HandleHit {
 // envelope's "PITCH +24 ST, P.DECAY 80 MS" (issue #358).
 [[nodiscard]] std::string shape_readout(const engine::SamplerZone& zone, const std::array<ShapeSound, 2>& sounds,
                                         const HandleHit& dragging, bool snapping, EnvView env = EnvView::amp);
+// Issue #444 (ADR 0466): a lane's name, "A  ·  SAMPLE", "B  ·  OSC SAW",
+// "B  ·  SPEECH", "A  ·  KEYMAP", "A  ·  SLICES" ("B  ·  NO B" without one),
+// and its readout while nothing is dragged: a sample's S, E, bars, loop and
+// direction; SLICES' count; an oscillator's OCT, cents and phase; SPEECH's
+// rate; a keymap's zones and span.
+[[nodiscard]] std::string shape_lane_name(const engine::SamplerZone& zone, engine::SoundSlot slot);
+[[nodiscard]] std::string shape_lane_readout(const engine::SamplerZone& zone, const ShapeSound& sound,
+                                             engine::SoundSlot slot);
 
 // ---------------------------------------------------------------------------
 // Debug (--demo-shape=<state>)

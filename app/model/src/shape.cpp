@@ -289,47 +289,128 @@ void WavePeaks::run()
 // ---------------------------------------------------------------------------
 // Layout
 
-ShapeLayout layout_shape(int w, int h, bool has_b)
+namespace {
+
+// A strip in `r`: the S / E tabs on top, the overview and the wave (issue
+// #97: the overview strip on top of the wave's rectangle), the L tabs under.
+WaveStripLayout strip_in(const Rect& r) noexcept
+{
+    using namespace shape;
+    WaveStripLayout s;
+    const int wave_h = std::max(0, r.h - 2 * tab);
+    const bool short_wave = wave_h < overview_short_below;
+    const int oh = short_wave ? overview_h_short : overview_h;
+    const int og = short_wave ? overview_gap_short : overview_gap;
+    s.top_tabs = {r.x, r.y, r.w, tab};
+    s.overview = {r.x, r.y + tab, r.w, oh};
+    s.wave = {r.x, r.y + tab + oh + og, r.w, std::max(1, wave_h - oh - og)};
+    s.bottom_tabs = {r.x, r.y + tab + wave_h, r.w, tab};
+    return s;
+}
+
+// A zone of `rows` rows `gap` apart.
+constexpr int zone_height(int rows, int gap) noexcept
+{
+    using namespace shape;
+    return grid_top + rows * grid_row + (rows - 1) * gap + grid_bottom;
+}
+
+} // namespace
+
+ShapeLayout layout_shape(int w, int h, bool has_b, engine::SoundSlot edited)
 {
     using namespace shape;
     ShapeLayout l;
-    const int n = has_b ? 2 : 1;
-    l.strip_count = static_cast<std::size_t>(n);
-    const int x = pad;
+    const std::size_t ed = edited == engine::SoundSlot::b && has_b ? 1 : 0;
     const int iw = std::max(0, w - 2 * pad);
-    l.header = {x, 4, iw, header_h - 8};
-    int y = header_h;
-    // For the waves and the controls (issue #83): the controls take whole
-    // rows of 44 px targets while the waves keep their minimum, at least one.
-    const int avail = h - header_h - readout_h - n * 2 * tab - bottom_pad;
-    const int keep = n * (has_b ? min_wave_h_ab : min_wave_h);
-    int rows = shape_control_rows(iw, has_b); // issue #436: REMOVE B with a B
-    while (rows > 1 && keep + shape_controls_height(rows) > avail) {
-        --rows;
+    l.header = {pad, 4, iw, header_h - 8};
+    const int top = header_h;
+    const bool wide = w >= zones_side_by_side_w;
+    const int room = h - top - lane_gap - zone_h; // the lanes' (or the strip's), over the zones
+    l.mode = wide && (room - lane_gap) / 2 >= min_two_lane_h ? ShapeMode::lanes
+             : wide && room >= min_one_lane_h               ? ShapeMode::lane
+                                                             : ShapeMode::pages;
+    const int frame_w = std::max(0, w - lane_x - pad);
+    const int ix = lane_x + lane_inset;
+    const int inner_w = std::max(0, frame_w - 2 * lane_inset);
+    const auto lane = [&](std::size_t i, int y, int lh) {
+        auto& ln = l.lanes[i];
+        ln.frame = {lane_x, y, frame_w, lh};
+        l.strips[i] = strip_in({ix, y + 2, inner_w, lh - band_h - 2});
+        ln.band = {ix, y + lh - band_h, inner_w, band_h};
+        // The row is right-aligned (at most 552 px with SOUND and B's): the
+        // name and the readout have the rest.
+        const int text_w = std::max(0, inner_w - 572);
+        ln.name = {ix, ln.band.y + 8, text_w, label_line_h};
+        ln.info = {ix, ln.band.y + 32, text_w, label_line_h};
+    };
+    const auto grid = [&](int zone_top, int rows, int gap) {
+        l.zone_rows = rows;
+        for (int r = 0; r < grid_rows; ++r) {
+            l.rows[static_cast<std::size_t>(r)] = zone_top + grid_top + (r % rows) * (grid_row + gap);
+        }
+        return rows * grid_row + (rows - 1) * gap;
+    };
+    const int lane_max = band_h + 2 * tab + max_wave_h + 2;
+    int zone_top = 0;
+    if (l.mode == ShapeMode::lanes) {
+        const int lh = std::min((room - lane_gap) / 2, lane_max);
+        lane(0, top, lh);
+        lane(1, top + lh + lane_gap, lh);
+        l.ab = {pad, top, ab_w, 2 * lh + lane_gap};
+        zone_top = top + 2 * lh + 2 * lane_gap;
+    } else if (l.mode == ShapeMode::lane) {
+        const int lh = std::min(room, lane_max);
+        lane(ed, top, lh);
+        l.ab = {pad, top, ab_w, lh};
+        zone_top = top + lh + lane_gap;
     }
-    l.control_rows = rows;
-    const int wave_h = std::clamp((avail - shape_controls_height(rows)) / n, floor_wave_h, max_wave_h);
-    for (int i = 0; i < n; ++i) {
-        auto& s = l.strips[static_cast<std::size_t>(i)];
-        s.top_tabs = {x, y, iw, tab};
-        y += tab;
-        // Issue #97: the overview strip on top of the wave's rectangle.
-        const bool short_wave = wave_h < overview_short_below;
-        const int oh = short_wave ? overview_h_short : overview_h;
-        const int og = short_wave ? overview_gap_short : overview_gap;
-        s.overview = {x, y, iw, oh};
-        s.wave = {x, y + oh + og, iw, wave_h - oh - og};
-        y += wave_h;
-        s.bottom_tabs = {x, y, iw, tab};
-        y += tab;
+    if (l.mode != ShapeMode::pages) {
+        const int gh = grid(zone_top, grid_rows, grid_gap);
+        l.source = {pad, l.rows[0], grid_w, gh};
+        l.track = {w - pad - grid_w, l.rows[0], grid_w, gh};
+        return l;
     }
-    l.readout = {x, y, iw, readout_h};
-    y += readout_h;
-    // Less than one whole row (a short block: 1280 x 800 with a MIDI FX
-    // detail open, issue #84): the controls give way, not half drawn.
-    const int rest = h - y - bottom_pad;
-    l.controls = rest >= shape_controls_height(1) ? Rect{x, y, iw, rest} : Rect{x, y, iw, 0};
+    // Pages (1280; a block too short for a lane): the edited sound's strip
+    // over one zone. A very short block squeezes the rows' gaps, then puts
+    // fewer rows on a page, so the strip keeps its tabs and a wave.
+    const int avail = h - top - lane_gap - min_strip_h - 4; // the strip and its frame
+    int rows = 0; // no room for a row: the strip alone
+    int gap = grid_gap;
+    if (avail >= zone_height(3, grid_gap)) {
+        rows = 3;
+    } else if (avail >= zone_height(3, 0)) {
+        rows = 3;
+        gap = (avail - zone_height(3, 0)) / 2;
+    } else if (avail >= zone_height(2, grid_gap)) {
+        rows = 2;
+    } else if (avail >= zone_height(1, grid_gap)) {
+        rows = 1;
+    }
+    const int zh = rows > 0 ? zone_height(rows, gap) : -lane_gap;
+    const int strip_h = std::clamp(h - top - lane_gap - zh, 0, 2 * tab + max_wave_h + 4);
+    l.lanes[ed].frame = {lane_x, top, frame_w, strip_h};
+    l.strips[ed] = strip_in({ix, top + 2, inner_w, std::max(0, strip_h - 4)});
+    l.readout = {ix + 4, l.strips[ed].bottom_tabs.bottom() - 20, std::min(560, inner_w / 2), label_line_h};
+    l.ab = {pad, top, ab_w, strip_h};
+    zone_top = top + strip_h + lane_gap;
+    if (rows == 0 || zone_top + zh > h) {
+        l.zone_rows = 0;
+        return l; // no whole row: the controls give way, not half drawn
+    }
+    const int gh = grid(zone_top, rows, gap);
+    l.source = {pad, l.rows[0], grid_w, gh};
+    l.page_tiles = {w - pad - page_tile_w, l.rows[0], page_tile_w, gh};
     return l;
+}
+
+Rect grid_cell(const ShapeLayout& layout, const Rect& zone, int col, int row, int span) noexcept
+{
+    using namespace shape;
+    if (zone.empty() || row < 0 || row >= grid_rows) {
+        return {};
+    }
+    return {zone.x + col * grid_col, layout.rows[static_cast<std::size_t>(row)], span * grid_col - 6, grid_row};
 }
 
 // ---------------------------------------------------------------------------
@@ -633,7 +714,7 @@ WaveView scroll_to_amount(const WaveView& view, std::int64_t frames, double amou
 
 int hit_overview(const ShapeLayout& layout, int x, int y) noexcept
 {
-    for (std::size_t i = 0; i < layout.strip_count && i < layout.strips.size(); ++i) {
+    for (std::size_t i = 0; i < layout.strips.size(); ++i) {
         const Rect& o = layout.strips[i].overview;
         // Grabbed overview_grab tall, upward from the wave (never into it:
         // the wave is double-tapped and zoomed; the tabs above win).
@@ -653,7 +734,7 @@ double overview_frame(const Rect& overview, std::int64_t frames, double x) noexc
 
 int hit_wave(const ShapeLayout& layout, int x, int y) noexcept
 {
-    for (std::size_t i = 0; i < layout.strip_count && i < layout.strips.size(); ++i) {
+    for (std::size_t i = 0; i < layout.strips.size(); ++i) {
         if (inside(layout.strips[i].wave, x, y)) {
             return static_cast<int>(i);
         }
@@ -969,9 +1050,9 @@ HandleHit hit_handles(const ShapeLayout& layout, const std::array<ShapeSound, 2>
             best = {h, slot};
         }
     };
-    for (std::size_t i = 0; i < layout.strip_count && i < sounds.size(); ++i) {
+    for (std::size_t i = 0; i < sounds.size(); ++i) {
         const auto& s = sounds[i];
-        if (!s.present || !s.shapeable) {
+        if (!s.present || !s.shapeable || !layout.shown(i)) {
             continue;
         }
         const auto& strip = layout.strips[i];
@@ -985,7 +1066,7 @@ HandleHit hit_handles(const ShapeLayout& layout, const std::array<ShapeSound, 2>
                      slot);
         }
     }
-    if (best.handle != Handle::none || !sounds[0].present || sounds[0].is_osc() || sounds[0].is_keymap() ||
+    if (best.handle != Handle::none || !sounds[0].present || !layout.shown(0) || sounds[0].is_osc() || sounds[0].is_keymap() ||
         sounds[0].is_speech()) {
         return best; // issue #169: an oscillator's display has no envelope handles
     }
@@ -1140,6 +1221,69 @@ std::string bar_position_text(const ShapeSound& s, double frame)
 std::string snap_text(engine::TrimSnap snap, bool snapping)
 {
     return std::string("SNAP: ") + (snapping ? engine::trim_snap_name(snap) : "FREE");
+}
+
+std::string shape_lane_name(const engine::SamplerZone& zone, engine::SoundSlot slot)
+{
+    const std::string name = slot == engine::SoundSlot::b ? "B" : "A";
+    const std::string dot = "  \xc2\xb7  ";
+    const ShapeSound s = shape_sound(zone, slot);
+    if (!s.present) {
+        return name + dot + (slot == engine::SoundSlot::b ? "NO B" : "NO SOUND");
+    }
+    if (s.is_osc()) {
+        return name + dot + "OSC " + std::string(osc_wave_name(s.osc.wave));
+    }
+    if (s.is_speech()) {
+        return name + dot + "SPEECH";
+    }
+    if (s.is_keymap()) {
+        return name + dot + "KEYMAP";
+    }
+    std::string out = name + dot + (s.slicing ? "SLICES" : "SAMPLE");
+    if (const auto tag = wave_channels_tag(s.channels); !tag.empty()) {
+        out += dot + std::string(tag); // issue #295: what the wave shows
+    }
+    return out;
+}
+
+std::string shape_lane_readout(const engine::SamplerZone& zone, const ShapeSound& s, engine::SoundSlot slot)
+{
+    if (!s.present) {
+        return {}; // B's lane says what makes one
+    }
+    if (s.is_osc()) {
+        char c[16];
+        std::snprintf(c, sizeof c, "%+03d", static_cast<int>(std::lround(s.osc.cents)));
+        return std::string("OCT ") + (s.osc.oct >= 0 ? "+" : "") + std::to_string(s.osc.oct) + "  " + c + " CT  " +
+               (s.osc.free ? "FREE" : "PHASE 0") + "  ONE CYCLE";
+    }
+    if (s.is_speech()) {
+        const auto& st = s.speech->settings();
+        return std::to_string(st.words_per_minute) + " WORDS A MINUTE";
+    }
+    if (s.is_keymap()) {
+        return keymap_text(*s.keymap);
+    }
+    const auto secs = [&](std::int64_t f) { return time_text(static_cast<double>(f) / s.rate); };
+    std::string out = "S " + secs(s.start) + "  E " + secs(s.end);
+    if (s.slicing) {
+        return std::to_string(s.markers.size()) + " SLICES  " + out;
+    }
+    if (s.shapeable) {
+        out += "  " + fixed(s.readout.bars, 2) + " BARS";
+    }
+    if (s.loop_on) {
+        out += "  LOOP " + secs(s.loop_start) + " -> " + secs(s.loop_end);
+    }
+    if (const char* refusal = engine::direction_refusal(zone, slot)) {
+        out += std::string("  ") + refusal;
+    } else if (engine::direction_of(zone, slot) == engine::PlayDirection::reverse) {
+        out += "  REV: PLAYS E -> S";
+    } else if (engine::direction_of(zone, slot) == engine::PlayDirection::ping_pong) {
+        out += "  P-P: ALTERNATING";
+    }
+    return out;
 }
 
 std::string shape_readout(const engine::SamplerZone& zone, const std::array<ShapeSound, 2>& sounds,

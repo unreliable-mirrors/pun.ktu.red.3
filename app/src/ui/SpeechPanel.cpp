@@ -366,6 +366,24 @@ void SpeechPanel::place_pitch_line()
     pitch_.setVisible(!r.isEmpty());
 }
 
+void SpeechPanel::set_keys_host(juce::Component* host)
+{
+    if (host == keys_host_) {
+        return;
+    }
+    keys_host_ = host;
+    for (auto* b : {&voice_, &language_, &undo_}) {
+        if (host != nullptr) {
+            host->addChildComponent(*b);
+        } else {
+            addAndMakeVisible(*b);
+        }
+        // Outside, a tap while learning picks it (SpeechEditor's on_tap).
+        b->setInterceptsMouseClicks(host != nullptr || !learning_, host != nullptr || !learning_);
+    }
+    resized();
+}
+
 void SpeechPanel::set_learn(ui::LearnSession* learn, const engine::Mapping* mapping)
 {
     const bool on = learn != nullptr && learn->on();
@@ -373,9 +391,11 @@ void SpeechPanel::set_learn(ui::LearnSession* learn, const engine::Mapping* mapp
     mapping_ = mapping;
     if (on != learning_) {
         learning_ = on;
-        for (juce::Component* c : {static_cast<juce::Component*>(&text_), static_cast<juce::Component*>(&voice_),
-                                   static_cast<juce::Component*>(&language_), static_cast<juce::Component*>(&undo_)}) {
-            c->setInterceptsMouseClicks(!on, !on);
+        text_.setInterceptsMouseClicks(!on, !on);
+        if (keys_host_ == nullptr) {
+            for (auto* b : {&voice_, &language_, &undo_}) {
+                b->setInterceptsMouseClicks(!on, !on);
+            }
         }
     }
     juce::String key;
@@ -408,12 +428,14 @@ void SpeechPanel::show(const View& view, double now_ms)
 
 void SpeechPanel::resized()
 {
-    layout_ = ui::layout_speech_panel({0, 0, getWidth(), getHeight()}, view_.undo);
+    layout_ = ui::layout_speech_panel({0, 0, getWidth(), getHeight()}, view_.undo, keys_host_ == nullptr);
     text_.setBounds(to_juce(layout_.text));
-    voice_.setBounds(to_juce(layout_.voice));
-    language_.setBounds(to_juce(layout_.language));
-    undo_.setBounds(to_juce(layout_.undo));
-    undo_.setVisible(!layout_.undo.empty());
+    if (keys_host_ == nullptr) {
+        voice_.setBounds(to_juce(layout_.voice));
+        language_.setBounds(to_juce(layout_.language));
+        undo_.setBounds(to_juce(layout_.undo));
+        undo_.setVisible(!layout_.undo.empty());
+    }
     syllables_.setBounds(to_juce(layout_.syllables));
     place_pitch_line();
 }
@@ -498,9 +520,31 @@ SpeechEditor::SpeechEditor(ui::ViewModel& model) : model_(model)
             typed(i);
             publish_text();
         };
-        p.voice().on_tap = [this, slot] { open_list(Picking::voice, slot); };
-        p.language().on_tap = [this, slot] { open_list(Picking::language, slot); };
-        p.undo().on_tap = [this, slot] { undo(slot); };
+        // Issue #444: in SOURCE's cells, a tap while learning picks the key.
+        const auto learnt = [this](std::string_view action) {
+            if (learn_ == nullptr || !learn_->on()) {
+                return false;
+            }
+            learn_->select(action);
+            repaint();
+            return true;
+        };
+        p.voice().on_tap = [this, slot, learnt] {
+            if (!learnt(ui::shape_speech_voice_action)) {
+                open_list(Picking::voice, slot);
+            }
+        };
+        p.language().on_tap = [this, slot, learnt] {
+            if (!learnt(ui::shape_speech_language_action)) {
+                open_list(Picking::language, slot);
+            }
+        };
+        p.undo().on_tap = [this, slot, learnt] {
+            if (!learnt(ui::shape_speech_undo_action)) {
+                undo(slot);
+            }
+        };
+        p.set_keys_host(this);
     }
     list_.on_close = [this] { close_list(); };
     list_.on_extra = [this] { // issue #394: GET VOICES...
@@ -531,7 +575,7 @@ void SpeechEditor::set_speech(const ui::SpeechWork* work, std::vector<ui::PickIt
     languages_ = std::move(languages);
 }
 
-void SpeechEditor::place(const std::array<ui::Rect, 2>& areas)
+void SpeechEditor::place(const std::array<ui::Rect, 2>& areas, const Keys& keys)
 {
     for (std::size_t i = 0; i < panels_.size(); ++i) {
         auto& p = panels_[i];
@@ -541,6 +585,68 @@ void SpeechEditor::place(const std::array<ui::Rect, 2>& areas)
         }
         p.setBounds(to_juce(areas[i]));
         p.setVisible(show);
+    }
+    if (!(keys.voice == keys_.voice && keys.language == keys_.language && keys.undo == keys_.undo &&
+          keys.slot == keys_.slot)) {
+        repaint(to_juce(keys_.voice).getUnion(to_juce(keys_.language)).getUnion(to_juce(keys_.undo)));
+        keys_ = keys;
+        repaint(to_juce(keys_.voice).getUnion(to_juce(keys_.language)).getUnion(to_juce(keys_.undo)));
+    }
+    show_keys();
+}
+
+void SpeechEditor::show_keys()
+{
+    // Issue #444 (ADR 0466): the edited SPEECH sound's keys, under their
+    // label lines in SOURCE; the other sound's hidden.
+    const auto under_label = [](const ui::Rect& r) { return to_juce(r).withTrimmedTop(ui::shape_ctl::label_h); };
+    for (std::size_t i = 0; i < panels_.size(); ++i) {
+        auto& p = panels_[i];
+        const bool mine = (i == 1) == (keys_.slot == engine::SoundSlot::b) && p.isVisible();
+        p.voice().setBounds(under_label(keys_.voice));
+        p.language().setBounds(under_label(keys_.language));
+        p.undo().setBounds(under_label(keys_.undo));
+        p.voice().setVisible(mine && !keys_.voice.empty());
+        p.language().setVisible(mine && !keys_.language.empty());
+        p.undo().setVisible(mine && !keys_.undo.empty() && p.view().undo);
+    }
+}
+
+void SpeechEditor::paint(juce::Graphics& g)
+{
+    // The keys' label lines (they stand in SHAPE's SOURCE zone).
+    if (keys_.voice.empty() || !panels_[keys_.slot == engine::SoundSlot::b ? 1 : 0].isVisible()) {
+        return;
+    }
+    g.setFont(theme::font(14.0f));
+    const auto label = [&](const ui::Rect& r, const char* text) {
+        text_cache::draw(g, text, to_juce(r).withHeight(ui::shape_ctl::label_h), juce::Justification::centredLeft, true,
+                         theme::green);
+    };
+    label(keys_.voice, "Voice");
+    label(keys_.language, "Language");
+    if (panels_[keys_.slot == engine::SoundSlot::b ? 1 : 0].view().undo) {
+        label(keys_.undo, "Words");
+    }
+}
+
+void SpeechEditor::paintOverChildren(juce::Graphics& g)
+{
+    if (learn_ == nullptr || !learn_->on()) {
+        return;
+    }
+    auto& p = panels_[keys_.slot == engine::SoundSlot::b ? 1 : 0];
+    const std::array<std::pair<const TapButton*, std::string_view>, 3> keys{
+        {{&p.voice(), ui::shape_speech_voice_action},
+         {&p.language(), ui::shape_speech_language_action},
+         {&p.undo(), ui::shape_speech_undo_action}}};
+    for (const auto& [b, action] : keys) {
+        if (!b->isVisible()) {
+            continue;
+        }
+        const std::string name(action);
+        const auto tag = mapping_ != nullptr ? ui::learned_tag(*mapping_, name) : std::nullopt;
+        ShapeControls::learn_box(g, b->getBounds(), tag ? str(*tag) : juce::String(), learn_->marked() == name);
     }
 }
 
@@ -766,6 +872,16 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
             type_next_.reset();
             p.text().grabKeyboardFocus();
         }
+    }
+    show_keys(); // UNDO came or went
+    // Issue #444: the keys' learn tags, on a change.
+    juce::String learn;
+    if (learn_ != nullptr && learn_->on()) {
+        learn << str(learn_->marked()) << "|" << (mapping_ != nullptr ? static_cast<int>(mapping_->bindings.size()) : 0);
+    }
+    if (learn != keys_learn_) {
+        keys_learn_ = learn;
+        repaint(to_juce(keys_.voice).getUnion(to_juce(keys_.language)).getUnion(to_juce(keys_.undo)));
     }
 }
 

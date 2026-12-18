@@ -67,8 +67,9 @@ const pun::ui::ShapeCtlState& at(const pun::ui::ShapeCtlStates& s, ShapeCtl c)
 constexpr std::array slice_ctls{ShapeCtl::slice_to_clip,  ShapeCtl::slice_undo, ShapeCtl::slice_mode,
                                 ShapeCtl::slice_sens,  ShapeCtl::slice_parts, ShapeCtl::slice_grid,
                                 ShapeCtl::slice_run,   ShapeCtl::slice_choke, ShapeCtl::slice_one_shot};
-constexpr std::array freed{ShapeCtl::time_readout, ShapeCtl::root_down, ShapeCtl::root_up, ShapeCtl::root_fine,
-                           ShapeCtl::set_root,     ShapeCtl::loop_on,   ShapeCtl::crossfade};
+// The time readout stays: SLICES show it too (issue #444).
+constexpr std::array freed{ShapeCtl::root_down, ShapeCtl::root_up, ShapeCtl::root_fine, ShapeCtl::set_root,
+                           ShapeCtl::loop_on,   ShapeCtl::crossfade};
 
 ShapeSoundView slices_view(SliceMode mode = SliceMode::transients)
 {
@@ -80,7 +81,7 @@ ShapeSoundView slices_view(SliceMode mode = SliceMode::transients)
 
 } // namespace
 
-TEST_CASE("slices shape: PLAY after Sound, SLICES' controls in the places of the root, the loop and the readouts",
+TEST_CASE("slices shape: PLAY first in SOURCE, SLICES' controls in their own fixed row, ghosts in the rest",
           "[ui][shape][slices]")
 {
     CHECK(pun::ui::shape_ctl_choices(ShapeCtl::play) == std::vector<std::string>{"KEYS", "SLICES"});
@@ -114,21 +115,36 @@ TEST_CASE("slices shape: PLAY after Sound, SLICES' controls in the places of the
         }
     }
 
-    for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{960, 372, true}, std::tuple{1440, 652, true}}) {
-        INFO("width " << w << (b ? " with B" : ""));
-        const auto area = pun::ui::layout_shape(w, h, b).controls;
-        const auto keys = pun::ui::layout_shape_controls(area, 0);
-        const auto sl = pun::ui::layout_shape_controls(area, 0, EnvView::amp, slices_view());
-        const auto eq = pun::ui::layout_shape_controls(area, 0, EnvView::amp, slices_view(SliceMode::equal));
-        const auto gr = pun::ui::layout_shape_controls(area, 0, EnvView::amp, slices_view(SliceMode::grid));
+    for (const auto& [w, h] : {std::pair{960, 372}, std::pair{1440, 652}}) {
+        INFO("width " << w);
+        const auto area = pun::ui::Rect{0, 0, w, h};
+        // ADR 0466: SOURCE's page (the A·B page first where there are pages).
+        int page = 0;
+        while (page < 8 && !pun::ui::layout_shape_controls(area, page, EnvView::amp, slices_view())
+                                .shown[i(ShapeCtl::play)]) {
+            ++page;
+        }
+        const auto keys = pun::ui::layout_shape_controls(area, page);
+        const auto sl = pun::ui::layout_shape_controls(area, page, EnvView::amp, slices_view());
+        const auto eq = pun::ui::layout_shape_controls(area, page, EnvView::amp, slices_view(SliceMode::equal));
+        const auto gr = pun::ui::layout_shape_controls(area, page, EnvView::amp, slices_view(SliceMode::grid));
         CHECK(sl.pages == keys.pages);
         const auto r = [&](const pun::ui::ShapeControlsLayout& l, ShapeCtl c) { return l.rects[i(c)]; };
-        // PLAY right after Sound, on the first row, in both views.
+        const auto& src = sl.shape.source;
+        REQUIRE_FALSE(src.empty());
+        const auto cell = [&](int col, int row, int span = 1) {
+            return pun::ui::grid_cell(sl.shape, src, col, row, span);
+        };
+        const auto at_cell = [&](const pun::ui::Rect& rect, int col, int row, int span = 1) {
+            return rect == cell(col, row, span);
+        };
+        // PLAY in SOURCE's first cell, TIME after it, in both views.
         CHECK(keys.shown[i(ShapeCtl::play)]);
         CHECK(sl.shown[i(ShapeCtl::play)]);
-        CHECK(r(keys, ShapeCtl::play).x == r(keys, ShapeCtl::sound).right() + pun::ui::shape_ctl::item_gap);
-        CHECK(r(keys, ShapeCtl::play).y == r(keys, ShapeCtl::sound).y);
-        CHECK(r(keys, ShapeCtl::time_mode).x == r(keys, ShapeCtl::play).right() + pun::ui::shape_ctl::item_gap);
+        CHECK(r(keys, ShapeCtl::play) == r(sl, ShapeCtl::play));
+        CHECK(r(keys, ShapeCtl::play).x == cell(0, 0).x);
+        CHECK(r(keys, ShapeCtl::time_mode).x == cell(1, 0).x);
+        CHECK(r(keys, ShapeCtl::time_mode).y == r(keys, ShapeCtl::play).y);
         for (const auto c : slice_ctls) {
             CHECK_FALSE(keys.shown[i(c)]);
         }
@@ -136,48 +152,41 @@ TEST_CASE("slices shape: PLAY after Sound, SLICES' controls in the places of the
             CHECK(keys.shown[i(c)]);
             CHECK_FALSE(sl.shown[i(c)]);
         }
-        // The places.
-        const auto down = r(keys, ShapeCtl::root_down);
-        const auto up = r(keys, ShapeCtl::root_up);
-        CHECK(r(sl, ShapeCtl::slice_mode) == pun::ui::Rect{down.x, down.y, up.right() - down.x, down.h});
-        CHECK(r(sl, ShapeCtl::slice_sens) == r(keys, ShapeCtl::root_fine));
-        CHECK(r(eq, ShapeCtl::slice_parts) == r(keys, ShapeCtl::root_fine));
-        CHECK(r(gr, ShapeCtl::slice_grid) == r(keys, ShapeCtl::root_fine));
-        CHECK(r(sl, ShapeCtl::slice_run) == r(keys, ShapeCtl::set_root));
-        CHECK(r(sl, ShapeCtl::slice_choke) == r(keys, ShapeCtl::loop_on));
-        CHECK(r(sl, ShapeCtl::slice_one_shot) == r(keys, ShapeCtl::crossfade));
-        const auto readout = r(keys, ShapeCtl::time_readout);
-        const auto info = r(sl, ShapeCtl::slice_to_clip);
-        const auto undo = r(sl, ShapeCtl::slice_undo);
-        CHECK(info.x == readout.x);
-        CHECK(undo.right() == readout.right());
-        CHECK(info.right() + pun::ui::shape_ctl::item_gap == undo.x);
-        CHECK(undo.w >= 44);
+        CHECK(sl.shown[i(ShapeCtl::time_readout)]);
+        // SLICES' own row: SOURCE's third, in fixed cells.
+        CHECK(at_cell(r(sl, ShapeCtl::slice_mode), 0, 2, 2));
+        CHECK(at_cell(r(sl, ShapeCtl::slice_sens), 2, 2));
+        CHECK(at_cell(r(eq, ShapeCtl::slice_parts), 2, 2));
+        CHECK(at_cell(r(gr, ShapeCtl::slice_grid), 2, 2));
+        CHECK(at_cell(r(sl, ShapeCtl::slice_run), 3, 2));
+        CHECK(at_cell(r(sl, ShapeCtl::slice_choke), 4, 2));
+        CHECK(at_cell(r(sl, ShapeCtl::slice_one_shot), 5, 2));
+        CHECK(at_cell(r(sl, ShapeCtl::slice_to_clip), 6, 2, 2));
+        CHECK(at_cell(r(sl, ShapeCtl::slice_undo), 8, 2));
+        CHECK(r(sl, ShapeCtl::slice_undo).w >= 44);
         for (const auto c : slice_ctls) {
             const bool by_mode = c == ShapeCtl::slice_parts || c == ShapeCtl::slice_grid;
             CHECK(sl.shown[i(c)] == !by_mode);
         }
+        // What SLICES has no use for is a ghost in its place, with the reason.
+        CHECK_FALSE(sl.ghosts.empty());
         // Every other control stays where it is.
         for (std::size_t k = 0; k < pun::ui::shape_ctl_count; ++k) {
             const auto ctl = static_cast<ShapeCtl>(k);
             if (pun::ui::shape_ctl_in_view(ctl, EnvView::amp) &&
                 pun::ui::shape_ctl_in_view(ctl, EnvView::amp, slices_view())) {
+                INFO("control " << k);
                 CHECK(keys.rects[k] == sl.rects[k]);
                 CHECK(keys.shown[k] == sl.shown[k]);
             }
         }
     }
-    // 1280: the first row is full (878 of 878) and 1280 keeps two pages of
-    // two rows.
+    // 1280: three fixed pages, three rows each (ADR 0466).
     {
-        const auto area = pun::ui::layout_shape(960, 372, false).controls;
-        const auto l = pun::ui::layout_shape_controls(area, 0);
-        CHECK(l.pages == 2);
-        CHECK(l.rows == 2);
-        const int edge = area.right() - pun::ui::shape_ctl::page_w - pun::ui::shape_ctl::item_gap;
-        CHECK(l.rects[i(ShapeCtl::crossfade)].right() == edge);
-        CHECK(l.rects[i(ShapeCtl::crossfade)].y == l.rects[i(ShapeCtl::sound)].y);
-        CHECK(pun::ui::shape_control_rows(edge - area.x) == 4);
+        const auto area = pun::ui::Rect{0, 0, 960, 372};
+        const auto l = pun::ui::layout_shape_controls(area, 0, EnvView::amp, slices_view());
+        CHECK(l.pages == 3);
+        CHECK(l.rows == 3);
     }
 }
 

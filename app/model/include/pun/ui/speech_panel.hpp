@@ -72,7 +72,9 @@ struct SpeechPanelLayout {
     Rect line;
 };
 // In `area`, the sound's place from its S / E tabs to its loop's.
-[[nodiscard]] SpeechPanelLayout layout_speech_panel(const Rect& area, bool undo);
+// Issue #444 (ADR 0466): `keys` false, VOICE, LANGUAGE and UNDO are in
+// SHAPE's SOURCE zone (empty here) and the TEXT field takes the width.
+[[nodiscard]] SpeechPanelLayout layout_speech_panel(const Rect& area, bool undo, bool keys = true);
 
 // ---------------------------------------------------------------------------
 // The pitch line (issue #421, ADR 0434 decision 4)

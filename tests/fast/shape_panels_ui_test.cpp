@@ -332,9 +332,10 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     // The FM row: a tap on Feedback; Ratio, Fine, Amount, Feedback on 1-4.
     tap(ShapeCtl::fm_feedback);
     REQUIRE(panels.focus_model().id() == "shape_fm");
-    CHECK(panels.shown_tags().size() == 4);
+    CHECK(panels.shown_tags().size() == 5); // issue #444: VARI after FM
     CHECK(panels.tag_of("shape_fm_ratio") == 1);
     CHECK(panels.tag_of("shape_fm_feedback") == 4);
+    CHECK(panels.tag_of("shape_vari") == 5);
     turn(1, 40);
     turn(2, 16);
     turn(3, 30);
@@ -432,8 +433,8 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
         CHECK(in_window(free.tag()).getY() == bounds(ShapeCtl::tape_length).getY());
     }
 
-    // The gap between TIME and ROOT is the pitch group's: Sound, Play, Time,
-    // Speed, Vari, Fine.
+    // The gap between TIME and ROOT is the pitch group's: Play, Time, Speed,
+    // Fine (issue #444: Sound in A/B, VARI in FM).
     {
         const auto readout = bounds(ShapeCtl::time_readout);
         const auto down = bounds(ShapeCtl::root_down);
@@ -441,19 +442,17 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
         tap_at({(readout.getRight() + down.getX()) / 2, down.getCentreY()});
     }
     REQUIRE(panels.focus_model().id() == "shape_pitch");
-    CHECK(panels.tag_of("shape_sound") == 1);
-    CHECK(panels.tag_of("shape_play") == 2);
-    CHECK(panels.tag_of("shape_time_mode") == 3);
-    CHECK(panels.tag_of("shape_time") == 4);
-    CHECK(panels.tag_of("shape_vari") == 5);
-    CHECK(panels.tag_of("shape_root_fine") == 6);
-    // No B: Sound is dotted, its knob does nothing.
-    turn(1, 8);
+    CHECK(panels.tag_of("shape_sound") == 0);
+    CHECK(panels.tag_of("shape_play") == 1);
+    CHECK(panels.tag_of("shape_time_mode") == 2);
+    CHECK(panels.tag_of("shape_time") == 3);
+    CHECK(panels.tag_of("shape_root_fine") == 4);
+    CHECK(panels.tag_of("shape_vari") == 0);
     CHECK(controls.target() == SoundSlot::a);
     // Time: SPEED to BARS and back.
-    turn(3, 8);
+    turn(2, 8);
     CHECK(zone().shape.mode == pun::engine::TimeMode::bars);
-    turn(3, -8);
+    turn(2, -8);
     CHECK(zone().shape.mode == pun::engine::TimeMode::speed);
 
     // The wave: S and E on knobs 1 and 2 (no loop).
@@ -483,19 +482,18 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     CHECK(zone(1).fm.amount > 0.0);
     CHECK(zone(0).fm.amount == Approx(t1_amount));
 
-    // Its pitch group: Sound, Wave, Oct and Cents (no wave panel: one cycle
-    // drawn); its loop group the direction (dotted) and FREE.
+    // Its pitch group: Wave, Oct and Cents (no wave panel: one cycle drawn);
+    // its loop group FREE (issue #444: Sound in A/B, VARI in FM, no DIRECTION).
     tap(ShapeCtl::a_oct);
     REQUIRE(panels.focus_model().id() == "shape_pitch");
-    CHECK(panels.tag_of("shape_sound") == 1);
-    CHECK(panels.tag_of("shape_osc_wave") == 2);
-    CHECK(panels.tag_of("shape_a_oct") == 3);
-    CHECK(panels.tag_of("shape_vari") == 4);
-    CHECK(panels.tag_of("shape_a_cents") == 5);
-    turn(5, 20);
-    CHECK(zone(1).osc.cents > 0.0);
+    CHECK(panels.tag_of("shape_osc_wave") == 1);
+    CHECK(panels.tag_of("shape_a_oct") == 2);
+    CHECK(panels.tag_of("shape_a_cents") == 3);
+    const auto cents0 = zone(1).osc.cents;
+    turn(3, -20); // down: knob 3 has turned up a lot already
+    CHECK(zone(1).osc.cents < cents0);
     const auto wave = zone(1).osc.wave;
-    turn(2, 8);
+    turn(1, 8);
     CHECK(zone(1).osc.wave != wave);
     CHECK(pun::ui::osc_wave_index(zone(1).osc.wave) == pun::ui::osc_wave_index(wave) + 1);
     {
@@ -503,20 +501,21 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
         CHECK(pun::ui::panel_by_id(all, "shape_wave_a") == nullptr);
         const auto* loop = pun::ui::panel_by_id(all, "shape_loop");
         REQUIRE(loop != nullptr);
-        CHECK(loop->controls == std::vector<std::string>{"shape_direction", "shape_osc_free"});
+        CHECK(loop->controls == std::vector<std::string>{"shape_osc_free"});
     }
 
-    // Track 3 (a keymap): its pitch group is Sound and Vari (TIME and ROOT
-    // hidden), so the focus stays on it.
+    // Track 3 (a keymap): no pitch group (TIME and ROOT hidden; issue #444:
+    // Sound in A/B, VARI in FM).
     REQUIRE(model.select_track(2));
     frame();
     frame();
-    REQUIRE(panels.focus_model().id() == "shape_pitch");
     {
         const auto all = panels.panels();
         const auto* pitch = pun::ui::panel_by_id(all, "shape_pitch");
-        REQUIRE(pitch != nullptr);
-        CHECK(pitch->controls == std::vector<std::string>{"shape_sound", "shape_vari"});
+        CHECK((pitch == nullptr || pitch->controls.empty()));
+        const auto* fm = pun::ui::panel_by_id(all, "shape_fm");
+        REQUIRE(fm != nullptr);
+        CHECK(fm->controls.back() == "shape_vari");
     }
     // Its envelope, filter and FM are groups.
     tap(ShapeCtl::cutoff);

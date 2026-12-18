@@ -162,64 +162,96 @@ TEST_CASE("shape: the peaks worker computes off the message thread, once per sou
     CHECK(st.last_overview_ms < 2000.0);
 }
 
-TEST_CASE("shape: the layout at 1280 and 1920, A alone and A/B stacked", "[ui][shape]")
+TEST_CASE("shape: the layout at 1280 and 1920, lanes, one lane and pages", "[ui][shape]")
 {
     using namespace pun::ui::shape;
-    using pun::ui::shape_controls_height;
-    using pun::ui::min_target_px;
-    // 1280: the 960 x 372 column (0105, 0108). The controls (#83) take two
-    // of the rows they need while the wave keeps min_wave_h.
-    const auto a = pun::ui::layout_shape(960, 372, false);
-    CHECK(a.strip_count == 1);
-    CHECK(a.header.y >= 0);
-    CHECK(a.strips[0].top_tabs.y == header_h);
-    CHECK(a.strips[0].top_tabs.h == tab);
-    // Issue #97: the overview strip on top of the wave's band (6 px + 2).
-    CHECK(a.strips[0].overview.y == header_h + tab);
-    CHECK(a.strips[0].overview.h == overview_h);
-    CHECK(a.strips[0].wave.y == header_h + tab + overview_h + overview_gap);
-    CHECK(a.control_rows == 2);
-    CHECK(a.strips[0].wave.h == min_wave_h - overview_h - overview_gap); // 80
-    CHECK(a.strips[0].wave.w == 960 - 2 * pad);
-    CHECK(a.strips[0].bottom_tabs.y == a.strips[0].wave.bottom());
-    CHECK(a.readout.y == a.strips[0].bottom_tabs.bottom());
-    CHECK(a.controls.h >= shape_controls_height(2));
-    CHECK(a.controls.bottom() <= 372);
-
-    // A/B at 1280: one row of 44 px targets; the waves shrink (34 px each).
-    const auto ab = pun::ui::layout_shape(960, 372, true);
-    CHECK(ab.strip_count == 2);
-    CHECK(ab.control_rows == 1);
-    // Under 40 px the overview is 4 px + 1: the waves 29 px each.
-    CHECK(ab.strips[0].overview.h == overview_h_short);
-    CHECK(ab.strips[0].wave.h == min_wave_h_ab - overview_h_short - overview_gap_short);
-    CHECK(ab.strips[1].wave.h == min_wave_h_ab - overview_h_short - overview_gap_short);
-    CHECK(ab.strips[1].top_tabs.y == ab.strips[0].bottom_tabs.bottom());
-    CHECK(ab.readout.bottom() <= 372);
-    CHECK(ab.controls.h >= shape_controls_height(1));
-    CHECK(ab.controls.h - pun::ui::shape_ctl::top - pun::ui::shape_ctl::label_h >= min_target_px);
-    CHECK(ab.controls.bottom() <= 372);
-
-    // 1920: the 1440 x 652 column; the wave stops growing at max_wave_h and
-    // every control fits on one page (three rows since REC A / KEEP A /
-    // LOAD A, issue #102; two before).
-    const auto big = pun::ui::layout_shape(1440, 652, false);
-    CHECK(big.strips[0].wave.h == max_wave_h - overview_h - overview_gap); // 212
-    CHECK(big.control_rows == 3);
-    CHECK(pun::ui::shape_control_rows(1440 - 2 * pad) == 3);
-    CHECK(big.controls.h > 200);
-    const auto big_ab = pun::ui::layout_shape(1440, 652, true);
-    CHECK(big_ab.strips[1].wave.h == big_ab.strips[0].wave.h);
-    CHECK(big_ab.strips[0].wave.h > min_wave_h);
-    CHECK(big_ab.control_rows == 3);
-    CHECK(big_ab.controls.h >= shape_controls_height(3));
-    CHECK(big_ab.strips[0].wave.h >= 90); // 106 - the overview (140 with two rows)
-
-    // A very short block: the controls give way, the waves keep 16 px.
-    const auto tiny = pun::ui::layout_shape(960, 200, true);
-    CHECK(tiny.strips[0].wave.bottom() - tiny.strips[0].overview.y >= floor_wave_h);
-    CHECK(tiny.strips[0].wave.h > 0);
-    CHECK(tiny.controls.h == 0);
+    using pun::ui::ShapeMode;
+    using SoundSlot = pun::engine::SoundSlot;
+    // Issue #444 (ADR 0466). 1920 with the bottom row at 220: the 1440 x 652
+    // column; A's lane over B's (both always, B's empty without a B), each a
+    // wave over its band, the zones side by side under them.
+    for (const bool b : {false, true}) {
+        const auto l = pun::ui::layout_shape(1440, 652, b);
+        CHECK(l.mode == ShapeMode::lanes);
+        CHECK(l.shown(0));
+        CHECK(l.shown(1));
+        CHECK(l.lanes[0].frame.y == header_h);
+        CHECK(l.lanes[1].frame.y == l.lanes[0].frame.bottom() + lane_gap);
+        CHECK(l.lanes[0].frame.h == l.lanes[1].frame.h);
+        CHECK(l.lanes[0].frame.h >= min_two_lane_h);
+        CHECK(l.lanes[0].band.h == band_h);
+        CHECK(l.lanes[0].band.bottom() == l.lanes[0].frame.bottom());
+        CHECK(l.strips[0].bottom_tabs.bottom() <= l.lanes[0].band.y);
+        CHECK(l.strips[0].top_tabs.h == tab);
+        CHECK(l.strips[0].wave.y == l.strips[0].overview.bottom() + overview_gap);
+        CHECK(l.strips[0].wave.h >= min_wave_h_ab - overview_h - overview_gap);
+        // The A/B column at the left, as tall as both lanes.
+        CHECK(l.ab.x == pad);
+        CHECK(l.ab.w == ab_w);
+        CHECK(l.ab.y == header_h);
+        CHECK(l.ab.bottom() == l.lanes[1].frame.bottom());
+        CHECK(l.strips[0].wave.x > l.ab.right());
+        // SOURCE at the left, TRACK at the right, 3 rows of 62.
+        CHECK(l.source.x == pad);
+        CHECK(l.track.right() == 1440 - pad);
+        CHECK(l.source.w == grid_w);
+        CHECK(l.source.h == 3 * grid_row + 2 * grid_gap);
+        CHECK(l.source.bottom() + grid_bottom <= 652);
+        CHECK(l.source.right() < l.track.x);
+        CHECK(l.rows[0] > l.lanes[1].frame.bottom());
+        CHECK(l.zone_rows == 3);
+        CHECK(l.readout.empty()); // the bands read
+    }
+    // 1920 with the bottom row at 64: the lanes taller, the zones the same.
+    const auto tall = pun::ui::layout_shape(1440, 808, true);
+    CHECK(tall.mode == ShapeMode::lanes);
+    CHECK(tall.lanes[0].frame.h > pun::ui::layout_shape(1440, 652, true).lanes[0].frame.h);
+    CHECK(tall.strips[0].wave.h <= max_wave_h);
+    // 1920 with the bottom row at 400: the edited sound's lane alone.
+    for (const auto edited : {SoundSlot::a, SoundSlot::b}) {
+        const auto one = pun::ui::layout_shape(1440, 472, true, edited);
+        const std::size_t i = edited == SoundSlot::b ? 1 : 0;
+        CHECK(one.mode == ShapeMode::lane);
+        CHECK(one.shown(i));
+        CHECK_FALSE(one.shown(1 - i));
+        CHECK(one.lanes[i].frame.y == header_h);
+        CHECK(one.lanes[1 - i].frame.empty());
+        CHECK(one.ab.h == one.lanes[i].frame.h);
+        CHECK(one.source.bottom() + grid_bottom <= 472);
+    }
+    // Without a B, B can't be the lane shown.
+    CHECK(pun::ui::layout_shape(1440, 472, false, SoundSlot::b).shown(0));
+    // 1280: the 960 x 372 column: the strip, and one zone a page (3 rows).
+    const auto p = pun::ui::layout_shape(960, 372, true);
+    CHECK(p.mode == ShapeMode::pages);
+    CHECK(p.shown(0));
+    CHECK_FALSE(p.shown(1));
+    CHECK(p.zone_rows == 3);
+    CHECK(p.lanes[0].band.empty());
+    CHECK(p.lanes[0].frame.h >= min_strip_h);
+    CHECK(p.track.empty());
+    CHECK(p.source.x == pad);
+    CHECK(p.page_tiles.right() == 960 - pad);
+    CHECK(p.source.right() < p.page_tiles.x);
+    CHECK(p.source.bottom() + grid_bottom <= 372);
+    CHECK_FALSE(p.readout.empty());
+    CHECK(p.readout.bottom() <= p.strips[0].bottom_tabs.bottom());
+    // Short blocks (ADR 0116; a MIDI FX detail open): the rows' gaps go, then
+    // a page holds fewer rows; the strip keeps its tabs and a wave.
+    for (const int h : {372, 368, 340, 312, 300, 250, 200}) {
+        const auto s = pun::ui::layout_shape(960, h, true);
+        INFO("960 x " << h);
+        CHECK(s.mode == ShapeMode::pages);
+        CHECK(s.strips[0].bottom_tabs.bottom() - s.strips[0].top_tabs.y >= min_strip_h);
+        CHECK(s.strips[0].wave.h > 0);
+        if (!s.source.empty()) {
+            CHECK(s.source.bottom() <= h);
+            CHECK(s.zone_rows >= 1);
+        }
+    }
+    CHECK(pun::ui::layout_shape(960, 312, true).zone_rows < 3);
+    // 1920 with a MIDI FX detail and the bottom row at 400: 312 px, pages.
+    CHECK(pun::ui::layout_shape(1440, 312, true).mode == ShapeMode::pages);
 }
 
 TEST_CASE("shape: a sound as the waveform shows it: S, E, the loop, the snap; frames and x", "[ui][shape]")
@@ -501,9 +533,11 @@ TEST_CASE("shape: what a press grabs: S / E tabs, L tabs with the loop on, the e
     std::array<ShapeSound, 2> fixed{pun::ui::shape_sound(tone, SoundSlot::a), ShapeSound{}};
     CHECK(pun::ui::hit_handle(layout, fixed, tone.amp, x_of(0) + 5, top, bounds).handle == Handle::none);
 
-    // A tab at the very start stays inside the block.
-    const auto r = pun::ui::tab_rect(strip, 384000, 0.0, true, bounds);
-    CHECK(r.x == bounds.x);
+    // A tab at the very start stays inside the block (here a block whose
+    // edge is just right of the wave's start).
+    const pun::ui::Rect edge{strip.wave.x + 4, 0, 900, 372};
+    const auto r = pun::ui::tab_rect(strip, 384000, 0.0, true, edge);
+    CHECK(r.x == edge.x);
     CHECK(r.w == pun::ui::shape::tab);
 }
 

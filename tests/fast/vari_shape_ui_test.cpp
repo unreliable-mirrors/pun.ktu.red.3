@@ -109,6 +109,8 @@ TEST_CASE("vari ui: drag, CC and double tap set the track's VARI; a set, DUPLICA
         REQUIRE(model.select_track(track));
         frame();
         frame();
+        shape.controls().show_page(pun::ui::ShapePage::track); // ADR 0466: VARI in TRACK, after FM
+        frame();
         REQUIRE(tile->isShowing());
         CHECK_FALSE(tile->unavailable());
         CHECK_FALSE(tile->getWantsKeyboardFocus());

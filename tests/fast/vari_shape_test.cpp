@@ -141,7 +141,7 @@ TEST_CASE("vari shape: a sample, SLICES, a keymap and an oscillator all have it,
     CHECK(at_2[idx(ShapeCtl::time_value)] == at_1[idx(ShapeCtl::time_value)]);
 }
 
-TEST_CASE("vari shape: beside Speed at 1280 and 1920, every target 44 px, the rows as before", "[ui][shape][vari]")
+TEST_CASE("vari shape: in TRACK after FM at 1280 and 1920, the same cell for every sound, every target 44 px", "[ui][shape][vari]")
 {
     using namespace pun::ui;
     ShapeSoundView sample{};
@@ -153,20 +153,22 @@ TEST_CASE("vari shape: beside Speed at 1280 and 1920, every target 44 px, the ro
     ShapeSoundView keymap{};
     keymap.keymap = true;
     for (const auto& [w, h] : {std::pair{960, 372}, std::pair{1440, 652}}) {
-        const auto area = layout_shape(w, h, false).controls;
+        const auto area = pun::ui::Rect{0, 0, w, h};
         Rect place;
         for (const auto& view : {sample, slices, osc, keymap}) {
             INFO("width " << w << " slices " << view.slices << " osc " << view.osc << " keymap " << view.keymap);
-            const auto l = layout_shape_controls(area, 0, EnvView::amp, view);
-            CHECK(l.pages == (w == 960 ? 2 : 1));
-            CHECK(l.rows == (w == 960 ? 2 : 3));
-            REQUIRE(l.shown[idx(ShapeCtl::vari)]); // the first page
+            // Issue #444 (ADR 0466): TRACK's second row, after FM (TRACK's page at 1280).
+            const auto l = layout_shape_controls(area, w == 960 ? 2 : 0, EnvView::amp, view);
+            CHECK(l.pages == (w == 960 ? 3 : 1));
+            CHECK(l.rows == 3);
+            REQUIRE(l.shown[idx(ShapeCtl::vari)]);
             const auto r = l.rects[idx(ShapeCtl::vari)];
             CHECK((place.empty() || place == r)); // the same place for every sound
             place = r;
-            const auto speed = l.rects[idx(ShapeCtl::time_value)];
-            CHECK(r.y == speed.y);
-            CHECK(r.x == speed.right() + shape_ctl::item_gap);
+            const auto fm = l.rects[idx(ShapeCtl::fm_feedback)];
+            CHECK(r.y == fm.y);
+            CHECK(r.x > fm.right());
+            CHECK(r == grid_cell(l.shape, l.shape.track.empty() ? l.shape.source : l.shape.track, 5, 1));
             for (std::size_t i = 0; i < shape_ctl_count; ++i) {
                 if (!l.shown[i]) {
                     continue;
@@ -182,8 +184,6 @@ TEST_CASE("vari shape: beside Speed at 1280 and 1920, every target 44 px, the ro
                     CHECK_FALSE(overlaps(l.rects[i], r));
                 }
             }
-            // X-Fade still ends the first row's play group.
-            CHECK(l.rects[idx(ShapeCtl::crossfade)].y == r.y);
         }
     }
 }

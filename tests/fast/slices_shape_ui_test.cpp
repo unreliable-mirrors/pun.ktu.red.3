@@ -132,7 +132,10 @@ TEST_CASE("slices shape ui: SLICES, EQUAL 8, SLICE, a marker dragged, one delete
         frame();
     };
 
-    // KEYS: the root's and the loop's controls; PLAY after Sound.
+    // KEYS: the root's and the loop's controls; PLAY first in SOURCE (its page
+    // at 1280, ADR 0466).
+    controls.set_page(1);
+    frame();
     CHECK(control(ShapeCtl::play).isShowing());
     CHECK(control(ShapeCtl::root_fine).isShowing());
     CHECK_FALSE(control(ShapeCtl::slice_run).isShowing());
@@ -148,10 +151,14 @@ TEST_CASE("slices shape ui: SLICES, EQUAL 8, SLICE, a marker dragged, one delete
     CHECK_FALSE(control(ShapeCtl::root_fine).isShowing());
     CHECK_FALSE(control(ShapeCtl::loop_on).isShowing());
     CHECK(control(ShapeCtl::slice_sens).isShowing());
-    CHECK(control(ShapeCtl::slice_sens).getBounds() == fine_bounds);
-    CHECK(control(ShapeCtl::slice_choke).getBounds() == loop_bounds);
+    // SLICES' own row, SOURCE's third (ADR 0466); the root and the loop ghosts.
+    CHECK(control(ShapeCtl::slice_sens).getY() > fine_bounds.getBottom());
+    CHECK(control(ShapeCtl::slice_choke).getY() > loop_bounds.getBottom());
+    // The same row: CHOKE's square sits inside SENS's tile's height.
+    CHECK(control(ShapeCtl::slice_choke).getY() >= control(ShapeCtl::slice_sens).getY());
+    CHECK(control(ShapeCtl::slice_choke).getBottom() <= control(ShapeCtl::slice_sens).getBottom());
     CHECK(control(ShapeCtl::slice_one_shot).isShowing());
-    CHECK(controls.pages() == 2);
+    CHECK(controls.pages() == 3);
 
     // MODE -> EQUAL: PARTS in SENS's place; 16 -> 32 -> 4 -> 8.
     click(control(ShapeCtl::slice_mode));

@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -150,59 +151,60 @@ TEST_CASE("warp shape: WARP shown for a sample, available only in BARS with KEEP
     }
     CHECK(pun::ui::shape_ctl_spec(ShapeCtl::warp).width == 44);
 
-    // 1280: two pages still; WARP is in the second page's first row (the
-    // tape's), whose controls end inside the row (878 px of 878).
-    {
-        const auto area = pun::ui::layout_shape(960, 372, false).controls;
-        const int row_end = area.right() - pun::ui::shape_ctl::page_w - pun::ui::shape_ctl::item_gap;
-        const auto k = pun::ui::layout_shape_controls(area, 1, EnvView::amp, warp);
-        REQUIRE(k.pages == 2);
+    // Issue #444 (ADR 0466): WARP in its fixed SOURCE cell (the second row,
+    // columns 6-7); on, its strip takes SOURCE's third row (a sample's free
+    // row): MARKERS, SENS, AUTO WARP, CLEAR, UNDO in fixed cells; the tape and
+    // TRACK stay. 1280: SOURCE's page (the second of three).
+    for (const auto& [area, page] : {std::pair{pun::ui::Rect{0, 0, 960, 372}, 1},
+                                     std::pair{pun::ui::Rect{0, 0, 1440, 652}, 0}}) {
+        INFO("width " << area.w);
+        const auto k = pun::ui::layout_shape_controls(area, page, EnvView::amp, warp);
+        REQUIRE(k.pages == (area.w == 960 ? 3 : 1));
         REQUIRE(k.shown[idx(ShapeCtl::warp)]);
+        const auto& src = k.shape.source;
         const auto w = k.rects[idx(ShapeCtl::warp)];
-        // Issue #295: CHANNELS starts the row, WARP after it.
-        CHECK(k.rects[idx(ShapeCtl::channels)].x == area.x);
-        CHECK(w.x == k.rects[idx(ShapeCtl::channels)].right() + pun::ui::shape_ctl::section_gap);
+        CHECK(w == pun::ui::grid_cell(k.shape, src, 5, 1, 2));
+        // Issue #295: CHANNELS before it, the tape after it, in the same row.
+        CHECK(k.rects[idx(ShapeCtl::channels)].right() < w.x);
         CHECK(k.rects[idx(ShapeCtl::tape_on)].y == w.y);
-        CHECK(k.rects[idx(ShapeCtl::tape_on)].x == w.right() + pun::ui::shape_ctl::section_gap);
-        CHECK(k.rects[idx(ShapeCtl::filter_env)].y == w.y);
-        CHECK(k.rects[idx(ShapeCtl::filter_env)].right() == row_end);
+        CHECK(k.rects[idx(ShapeCtl::tape_on)].x > w.right());
         CHECK_FALSE(k.shown[idx(ShapeCtl::warp_auto)]);
-        CHECK(pun::ui::layout_shape_controls(area, 0, EnvView::amp, warp).pages == 2);
-        CHECK_FALSE(pun::ui::layout_shape_controls(area, 0, EnvView::amp, warp).shown[idx(ShapeCtl::warp)]);
-        // The view on: the strip to WARP's right, the row's controls there
-        // hidden; the first page as it was.
-        const auto e = pun::ui::layout_shape_controls(area, 1, EnvView::amp, edit);
-        int x = w.right();
-        for (const auto c : {ShapeCtl::warp_count, ShapeCtl::warp_sens, ShapeCtl::warp_auto, ShapeCtl::warp_clear,
-                             ShapeCtl::warp_undo}) {
+        if (area.w == 960) {
+            CHECK_FALSE(pun::ui::layout_shape_controls(area, 0, EnvView::amp, warp).shown[idx(ShapeCtl::warp)]);
+        }
+        // The view on: the strip in the third row; nothing else moves.
+        const auto e = pun::ui::layout_shape_controls(area, page, EnvView::amp, edit);
+        const std::array<std::pair<ShapeCtl, std::array<int, 2>>, 5> cells{{{ShapeCtl::warp_count, {0, 2}},
+                                                                            {ShapeCtl::warp_sens, {2, 1}},
+                                                                            {ShapeCtl::warp_auto, {3, 2}},
+                                                                            {ShapeCtl::warp_clear, {5, 1}},
+                                                                            {ShapeCtl::warp_undo, {6, 1}}}};
+        for (const auto& [c, cell] : cells) {
             INFO("control " << idx(c));
             CHECK(e.shown[idx(c)]);
-            CHECK(e.rects[idx(c)].x == x + pun::ui::shape_ctl::item_gap);
-            CHECK(e.rects[idx(c)].y == w.y);
-            CHECK(e.rects[idx(c)].w == pun::ui::shape_ctl_spec(c).width);
-            CHECK(e.rects[idx(c)].right() <= row_end);
-            x = e.rects[idx(c)].right();
+            CHECK(e.rects[idx(c)] == pun::ui::grid_cell(e.shape, src, cell[0], 2, cell[1]));
+            CHECK(e.rects[idx(c)].right() <= src.right());
         }
-        for (const auto c : {ShapeCtl::tape_on, ShapeCtl::tape_length, ShapeCtl::filter_type, ShapeCtl::cutoff,
-                             ShapeCtl::filter_env}) {
-            CHECK_FALSE(e.shown[idx(c)]);
-        }
-        CHECK(e.shown[idx(ShapeCtl::warp)]);
-        CHECK(e.shown[idx(ShapeCtl::fm_ratio)] == k.shown[idx(ShapeCtl::fm_ratio)]);
-        const auto p0 = pun::ui::layout_shape_controls(area, 0, EnvView::amp, warp);
-        const auto e0 = pun::ui::layout_shape_controls(area, 0, EnvView::amp, edit);
         for (std::size_t i = 0; i < pun::ui::shape_ctl_count; ++i) {
-            CHECK(p0.rects[i] == e0.rects[i]);
-            CHECK(p0.shown[i] == e0.shown[i]);
+            const auto c = static_cast<ShapeCtl>(i);
+            if (k.shown[i] && e.shown[i]) {
+                INFO("control " << i);
+                CHECK(k.rects[i] == e.rects[i]);
+            }
+            if (c == ShapeCtl::tape_on || c == ShapeCtl::tape_length || c == ShapeCtl::warp) {
+                CHECK(e.shown[i]);
+            }
         }
     }
-    // 1920 and 1280 with B: WARP on some page, its strip inside its row.
-    for (const auto& [w, b] : {std::pair{1600, false}, std::pair{960, true}}) {
+    // 1920 with B and 1280 with B: WARP on some page, its strip inside SOURCE.
+    for (const auto& [w, h, b] : {std::tuple{1600, 652, false}, std::tuple{960, 372, true}}) {
         INFO("width " << w << (b ? " with B" : ""));
-        const auto area = pun::ui::layout_shape(w, 372, b).controls;
+        const auto area = pun::ui::Rect{0, 0, w, h};
+        auto view = edit;
+        view.b = b;
         bool found = false;
         for (int page = 0; page < 8 && !found; ++page) {
-            const auto l = pun::ui::layout_shape_controls(area, page, EnvView::amp, edit);
+            const auto l = pun::ui::layout_shape_controls(area, page, EnvView::amp, view);
             if (l.page != page) {
                 break;
             }
@@ -210,11 +212,9 @@ TEST_CASE("warp shape: WARP shown for a sample, available only in BARS with KEEP
                 continue;
             }
             found = true;
-            const int row_end = l.pages > 1 ? area.right() - pun::ui::shape_ctl::page_w - pun::ui::shape_ctl::item_gap
-                                            : area.right();
             CHECK(l.shown[idx(ShapeCtl::warp_undo)]);
-            CHECK(l.rects[idx(ShapeCtl::warp_undo)].right() <= row_end);
-            CHECK(l.rects[idx(ShapeCtl::warp_undo)].w == pun::ui::shape_ctl_spec(ShapeCtl::warp_undo).width);
+            CHECK(l.rects[idx(ShapeCtl::warp_undo)].right() <= l.shape.source.right());
+            CHECK(l.rects[idx(ShapeCtl::warp_undo)].w >= 44);
         }
         CHECK(found);
     }
