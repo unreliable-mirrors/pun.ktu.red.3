@@ -344,6 +344,32 @@ inline constexpr std::string_view no_sound_json = "NO SOUND.JSON";
 inline constexpr std::string_view not_a_sound = "NOT A SOUND";
 } // namespace set_reason
 
+// FROM SET (issue #448, ADR 0471): another set read without its audio, for
+// browsing. What each sound's JSON names, since a sound without its audio
+// reads empty once clamped (a sample's or a keymap's; an oscillator and
+// SPEECH keep their settings, a SPEECH sound without its renders).
+struct SetSoundAudio {
+    bool sample = false;           // names one audio file (a sample sound)
+    std::int64_t frames = 0;       // its length as set.json gives it (0: not given)
+    double sample_rate = 0.0;      // as set.json gives it (0: not given)
+    std::size_t zones = 0;         // keymap zones with a file
+    std::size_t speech_renders = 0; // SPEECH renders with a file
+
+    bool operator==(const SetSoundAudio&) const = default;
+};
+
+struct SetOutlineResult {
+    // The set, clamped, with no audio decoded: sample and keymap sounds read
+    // empty (`audio` says what they name), SPEECH sounds without renders.
+    std::optional<engine::SetState> state;
+    // By track (as state->tracks, at least as long): sound A's, B's.
+    std::vector<std::array<SetSoundAudio, 2>> audio;
+    std::string reason; // empty when read: SetFile::read's reasons
+    LegacyMigration migrated;
+
+    explicit operator bool() const noexcept { return state.has_value(); }
+};
+
 // A sound library (issue #182, ADR 0208: the factory sounds; phase 9's
 // presets later): a JSON file of named sounds, each in the set's format for
 // one track:
@@ -411,6 +437,18 @@ public:
 
     // Reads and checks a set file. A newer format is refused.
     [[nodiscard]] static SetReadResult read(const std::filesystem::path& path);
+
+    // FROM SET (issue #448, ADR 0471). Both only read the file (it is opened
+    // read-only and never written) and migrate an older set as read() does.
+    //   read_outline: set.json alone, no sample decoded (a damaged or missing
+    //     sample doesn't fail it): for browsing another set.
+    //   read_tracks: as read(), but only the samples of `tracks` (engine
+    //     tracks, 0-based) are decoded; every other track's sample and
+    //     keymap sounds read empty. A sample of those tracks missing or
+    //     damaged fails it, as read().
+    [[nodiscard]] static SetOutlineResult read_outline(const std::filesystem::path& path);
+    [[nodiscard]] static SetReadResult read_tracks(const std::filesystem::path& path,
+                                                   const std::vector<std::size_t>& tracks);
 
     // set.json's text for a state, and a state from it (the JSON half of
     // write and read; exposed for tests). from_json has no samples: every

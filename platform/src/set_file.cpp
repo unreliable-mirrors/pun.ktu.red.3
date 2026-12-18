@@ -3208,11 +3208,47 @@ SetWriteResult write_zip(const fs::path& path, const engine::SetState& state, co
     }
 }
 
+// FROM SET (issue #448, ADR 0471): which samples a read decodes. Default:
+// all. `tracks` set: only those tracks' (the others' sounds read empty).
+// `outline` set: none, and what each sound names is written there.
+struct ReadPlan {
+    const std::vector<std::size_t>* tracks = nullptr;
+    std::vector<std::array<SetSoundAudio, 2>>* outline = nullptr;
+};
+
+// What each sound names, from its refs and the "samples" list (no audio).
+std::vector<std::array<SetSoundAudio, 2>> sound_audio_of(const std::vector<SampleRef>& refs,
+                                                         const juce::var& samples, std::size_t tracks)
+{
+    std::vector<std::array<SetSoundAudio, 2>> out(tracks);
+    const auto infos = refs.empty() ? std::map<juce::String, SampleInfo>{} : sample_infos(samples);
+    for (const auto& ref : refs) {
+        if (ref.track >= out.size()) {
+            continue;
+        }
+        SetSoundAudio& a = out[ref.track][ref.b ? 1 : 0];
+        if (ref.speech) {
+            ++a.speech_renders;
+        } else if (ref.zone >= 0) {
+            ++a.zones;
+        } else {
+            a.sample = true;
+            if (const auto info = infos.find(ref.name); info != infos.end()) {
+                a.frames = std::max<std::int64_t>(info->second.frames, 0);
+                a.sample_rate = std::isfinite(info->second.sample_rate) && info->second.sample_rate > 0.0
+                                    ? info->second.sample_rate
+                                    : 0.0;
+            }
+        }
+    }
+    return out;
+}
+
 // A set's or a saved sound's zip read, once open: `entry`'s JSON (missing:
 // `no_entry`; with `kind`, one of another kind is refused), then its
-// samples, clamped.
+// samples (as `plan` says), clamped.
 SetReadResult read_zip_entries(juce::ZipFile& zip, const char* entry_name, std::string_view no_entry,
-                               std::string_view kind)
+                               std::string_view kind, const ReadPlan& plan = {})
 {
     try {
         if (zip.getNumEntries() == 0) {
@@ -3241,6 +3277,16 @@ SetReadResult read_zip_entries(juce::ZipFile& zip, const char* entry_name, std::
             return r;
         }
         r.migrated = move_legacy_sends(*r.state, r.legacy); // issue #222: 3.0.1's sends into slots
+        if (plan.outline != nullptr) {
+            // Issue #448: nothing decoded; what each sound names, before the
+            // clamp empties the sounds without their audio.
+            *plan.outline = sound_audio_of(refs, samples, r.state->tracks.size());
+            refs.clear();
+        } else if (plan.tracks != nullptr) {
+            std::erase_if(refs, [&](const SampleRef& ref) {
+                return std::find(plan.tracks->begin(), plan.tracks->end(), ref.track) == plan.tracks->end();
+            });
+        }
         if (auto reason = read_samples(zip, samples, refs, *r.state); !reason.empty()) {
             return failed_read(reason);
         }
@@ -3260,7 +3306,7 @@ bool starts_as_zip(juce::InputStream& in)
 
 // The same from a file (missing: `not_found`).
 SetReadResult read_zip(const fs::path& path, const char* entry_name, std::string_view not_found,
-                       std::string_view no_entry, std::string_view kind)
+                       std::string_view no_entry, std::string_view kind, const ReadPlan& plan = {})
 {
     try {
         std::error_code ec;
@@ -3275,7 +3321,7 @@ SetReadResult read_zip(const fs::path& path, const char* entry_name, std::string
             }
         }
         juce::ZipFile zip(file);
-        return read_zip_entries(zip, entry_name, no_entry, kind);
+        return read_zip_entries(zip, entry_name, no_entry, kind, plan);
     } catch (...) {
         return failed_read(set_reason::not_a_zip);
     }
@@ -3332,6 +3378,30 @@ SetWriteResult SetFile::write(const fs::path& path, const engine::SetState& stat
 SetReadResult SetFile::read(const fs::path& path)
 {
     return read_zip(path, set_json_name, set_reason::not_found, set_reason::no_set_json, {});
+}
+
+SetOutlineResult SetFile::read_outline(const fs::path& path)
+{
+    SetOutlineResult out;
+    std::vector<std::array<SetSoundAudio, 2>> audio;
+    ReadPlan plan;
+    plan.outline = &audio;
+    SetReadResult r = read_zip(path, set_json_name, set_reason::not_found, set_reason::no_set_json, {}, plan);
+    out.reason = std::move(r.reason);
+    out.migrated = r.migrated;
+    if (r.state) {
+        audio.resize(std::max(audio.size(), r.state->tracks.size()));
+        out.audio = std::move(audio);
+        out.state = std::move(r.state);
+    }
+    return out;
+}
+
+SetReadResult SetFile::read_tracks(const fs::path& path, const std::vector<std::size_t>& tracks)
+{
+    ReadPlan plan;
+    plan.tracks = &tracks;
+    return read_zip(path, set_json_name, set_reason::not_found, set_reason::no_set_json, {}, plan);
 }
 
 std::string SetFile::sound_to_json(const engine::SetState& sound)

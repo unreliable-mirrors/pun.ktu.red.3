@@ -831,6 +831,33 @@ bool ViewModel::apply_track_sound(std::size_t track, const TrackSound& sound)
     return ok;
 }
 
+bool ViewModel::apply_track_channel(std::size_t track, const engine::SetChannel& channel)
+{
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return false;
+    }
+    const bool ok = engine_.restore_track_channel(track, channel);
+    pending_dirty_ |= dirty_tracks;
+    track_fx_changed(track);
+    midi_fx_changed(track);
+    return ok;
+}
+
+bool ViewModel::remove_unused_clip(engine::ClipId clip)
+{
+    if (engine_.clip_store().get(clip) == nullptr || engine_.clip_recording(clip) ||
+        engine_.clip_usage(clip).uses() != 0) {
+        return false;
+    }
+    if (!engine_.clip_store().remove(clip)) {
+        return false;
+    }
+    refresh_scenes();
+    refresh_scene_clips();
+    pending_dirty_ |= dirty_scenes | dirty_clip_bar;
+    return true;
+}
+
 bool ViewModel::sync_audition()
 {
     // An audition of a track no longer selected stops (issue #106).

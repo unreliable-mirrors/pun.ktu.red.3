@@ -23,6 +23,7 @@ add_library(ui_model STATIC
     src/get_voices.cpp
     src/fx_clipboard.cpp
     src/free_knob.cpp
+    src/from_set.cpp
     src/gif_decoder.cpp
     src/help_topics.cpp
     src/hum_preview.cpp
