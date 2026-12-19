@@ -166,7 +166,6 @@ TEST_CASE("shape: the layout at 1280 and 1920, lanes, one lane and pages", "[ui]
 {
     using namespace pun::ui::shape;
     using pun::ui::ShapeMode;
-    using SoundSlot = pun::engine::SoundSlot;
     // Issue #444 (ADR 0466). 1920 with the bottom row at 220: the 1440 x 652
     // column; A's lane over B's (both always, B's empty without a B), each a
     // wave over its band, the zones side by side under them.
