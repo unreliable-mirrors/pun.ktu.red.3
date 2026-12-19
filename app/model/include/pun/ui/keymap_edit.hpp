@@ -28,7 +28,8 @@
 // - The editing actions (issue #202): dragging zone edges on the map and
 //   the wave's S / E / L tabs, PICK ZONE / LAYER / STACK and group edits,
 //   ADD ZONE..., the drop's REPLACE / ADD AS RR, SPLIT KEY / VEL, MERGE ▶,
-//   DELETE, UNDO; each a new zone list, republished the same way.
+//   DELETE; each a new zone list, republished the same way, a step of the
+//   set's UNDO (issue #457).
 //
 // Message thread only.
 
@@ -36,6 +37,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/set_history.hpp>
 #include <pun/ui/shape_controls.hpp>
 #include <pun/ui/view_state.hpp>
 
@@ -122,7 +124,7 @@ enum class KeymapCtl : std::uint8_t {
     split_vel,   // tap SPLIT VEL: at AUD VEL (inside the zone's range), else its middle
     merge,       // tap MERGE ▶: with the next zone of the same sample, ranges adjacent
     del,         // tap DELETE: armed, a second tap deletes the picked zones
-    undo,        // tap UNDO: the last edit of this session (64 steps)
+    // UNDO is the set's (Ctrl+Z, issue #457, ADR 0481): no button here.
     count
 };
 inline constexpr std::size_t keymap_ctl_count = static_cast<std::size_t>(KeymapCtl::count);
@@ -141,7 +143,7 @@ struct KeymapCtlSpec {
 // Layout
 
 // The paged row's pages (compact). EDIT (issue #202): ADD ZONE..., SPLIT
-// KEY, SPLIT VEL, MERGE ▶, DELETE (PICK and UNDO are in the actions row).
+// KEY, SPLIT VEL, MERGE ▶, DELETE (PICK is in the actions row).
 enum class KeymapPage : std::uint8_t { zone, zone_more, edit, shared, count };
 inline constexpr int keymap_page_count = static_cast<int>(KeymapPage::count);
 [[nodiscard]] std::string_view keymap_page_name(KeymapPage page) noexcept; // "ZONE", "ZONE", "EDIT", "SHARED"
@@ -478,28 +480,20 @@ inline constexpr std::int64_t min_loop_frames = 64;
 // "DELETE 3 ZONES? TAP AGAIN".
 [[nodiscard]] std::string delete_armed_text(std::size_t count);
 
-// UNDO: 64 steps per editor session, one per edit. Edits with the same
-// non-zero gesture as the step before are that step (a drag, a knob turned).
-class KeymapUndo {
-public:
-    static constexpr std::size_t max_steps = 64;
-    struct Step {
-        std::vector<engine::KeymapZone> zones; // as they were before the edit
-        std::size_t selected = 0;
-    };
-    // Before an edit: the zones as they are. Past 64 steps the oldest goes.
-    void record(std::span<const engine::KeymapZone> before, std::size_t selected, std::uint64_t gesture = 0);
-    // The next edit is a new step, whatever its gesture.
-    void seal() noexcept { last_gesture_ = 0; }
-    [[nodiscard]] std::optional<Step> undo();
-    [[nodiscard]] std::size_t size() const noexcept { return steps_.size(); }
-    [[nodiscard]] bool empty() const noexcept { return steps_.empty(); }
-    void clear() noexcept;
-
-private:
-    std::vector<Step> steps_;
-    std::uint64_t last_gesture_ = 0;
-};
+// Issue #457 (ADR 0477): every edit is a step of the set's UNDO, of the
+// track's instrument, named "KEYMAP GAIN 03 A" (the control's word, the
+// track, the keymap's sound). A knob turned (`gesture`: its press, or a MIDI
+// run) merges into one step; taps, choices and ON squares never merge.
+[[nodiscard]] UndoTag keymap_undo_tag(KeymapCtl ctl, std::size_t track, engine::SoundSlot slot,
+                                      std::uint64_t gesture = 0);
+// An edge dragged on the map ("KEYMAP KEY HI 03 A") or a wave tab ("KEYMAP
+// LOOP START 03 A"): one step a drag (`gesture`: its press).
+[[nodiscard]] UndoTag keymap_edge_undo_tag(ZoneEdge edge, std::size_t track, engine::SoundSlot slot,
+                                           std::uint64_t gesture);
+[[nodiscard]] UndoTag keymap_marker_undo_tag(ZoneMarker marker, std::size_t track, engine::SoundSlot slot,
+                                             std::uint64_t gesture);
+// ADD ZONE... and the drop's ADD AS RR, when the file lands.
+[[nodiscard]] UndoTag keymap_add_undo_tag(bool round_robin, std::size_t track, engine::SoundSlot slot);
 
 // ---------------------------------------------------------------------------
 // Text

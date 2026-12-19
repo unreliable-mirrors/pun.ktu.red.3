@@ -44,7 +44,8 @@
 // and velocity fields ZONE ONLY); ADD ZONE... (armed: a tap on the map, then
 // a file), a file dropped on the map (a new zone at that key, or onto a zone:
 // REPLACE / ADD AS RR / CANCEL), on the wave (REPLACE); SPLIT KEY / VEL,
-// MERGE ▶, a two-step DELETE, UNDO (64 steps a session, a drag one step).
+// MERGE ▶, a two-step DELETE. Every edit is a step of the set's UNDO (issue
+// #457: Ctrl+Z; a drag or a knob turn one step; no UNDO button, ADR 0481).
 // Every edit goes through apply_zones() (republished through Keymap::make);
 // on_zones_edited sees every applied list. Files are read off the message
 // thread (load_sample_file).
@@ -110,7 +111,8 @@ public:
     // Esc (and nothing else) closes it while open.
     bool key_pressed(const juce::KeyPress& key);
 
-    // One edit, a new zone list for the keymap edited (an UNDO step).
+    // One edit, a new zone list for the keymap edited (a step of the set's
+    // UNDO, "KEYMAP 01 A").
     void apply_zones(std::vector<engine::KeymapZone> zones);
     // A sample read (REPLACE..., ADD ZONE..., a drop; tests: waits for the
     // read and applies it).
@@ -125,7 +127,6 @@ public:
     void answer_drop(DropAnswer answer);
     [[nodiscard]] Control* drop_button(DropAnswer answer) const noexcept;
     [[nodiscard]] ui::KeymapPick pick() const noexcept { return pick_; }
-    [[nodiscard]] std::size_t undo_steps() const noexcept { return undo_.size(); }
     [[nodiscard]] bool add_armed() const noexcept { return add_armed_; }
     [[nodiscard]] bool delete_armed() const noexcept { return del_armed_; }
     // --demo-keymap=drag: the selected zone's Key Hi edge dragged to and
@@ -172,11 +173,17 @@ public:
     void mouseUp(const juce::MouseEvent& e) override;
 
 private:
-    // Every edit: an UNDO step (edits of one gesture are one), then published.
-    void edit_zones(std::vector<engine::KeymapZone> zones, std::uint64_t gesture,
+    // Every edit: a step of the set's UNDO named by `tag` (a drag's or a
+    // knob's frames fold into one: its merge key), published once a frame
+    // (a tag that never merges: at once).
+    void edit_zones(std::vector<engine::KeymapZone> zones, const ui::UndoTag& tag,
                     std::optional<std::size_t> select_after = std::nullopt);
-    void put_zones(std::vector<engine::KeymapZone> zones); // publishes, no step
-    bool take(const ui::KeymapEdit& edit);                  // an action's result: applied, or its message
+    // An action's result: applied (a step named by `tag`), or its message.
+    bool take(const ui::KeymapEdit& edit, const ui::UndoTag& tag);
+    // An edited zone, published at the next tick; the edit waiting goes to
+    // the engine first when this one is another step.
+    void stage(const engine::SamplerZone& zone, const ui::UndoTag& tag);
+    [[nodiscard]] ui::UndoTag tag_of(ui::KeymapCtl ctl, std::uint64_t gesture = 0) const;
     void message(const std::string& text, ui::MessageKind kind = ui::MessageKind::info);
     [[nodiscard]] std::vector<std::uint16_t> picked() const;
     [[nodiscard]] bool group_picked() const;                // more than one zone picked
@@ -184,7 +191,6 @@ private:
     void refuse_zone_only(ui::KeymapCtl ctl);
     void end_gesture();
     std::uint64_t knob_gesture(ui::KeymapCtl ctl);
-    void undo();
     void split(bool key);
     void merge();
     void delete_tapped();
@@ -249,6 +255,7 @@ private:
     std::size_t selected_ = 0;
     int page_ = 0;
     std::optional<engine::SamplerZone> pending_; // published at the next tick
+    ui::UndoTag pending_tag_;                    // its step's name and merge key (issue #457)
     ui::KeymapEditLayout layout_;
 
     bool follow_ = true;
@@ -293,7 +300,6 @@ private:
 
     // Issue #202: the editing state.
     ui::KeymapPick pick_ = ui::KeymapPick::zone;
-    ui::KeymapUndo undo_;
     std::uint64_t next_gesture_ = 1;
     struct Knob {
         ui::KeymapCtl ctl = ui::KeymapCtl::count;

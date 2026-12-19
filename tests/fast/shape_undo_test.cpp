@@ -381,13 +381,17 @@ TEST_CASE("shape undo: an undo puts back only the fields its step changed (issue
     auto& h = r.history();
     const double cutoff0 = r.zone().filter.cutoff_hz;
     REQUIRE(r.edit(tag_of(ShapeCtl::cutoff), [](e::SamplerZone& z) { z.filter.cutoff_hz = 900.0; }));
-    // A change since that is no step (straight to the engine; the tracks
-    // part is still on the exemption list): it stays when CUTOFF is undone.
+    // A change since that is no step (straight to the engine, in a NotAStep:
+    // the tracks part is off the exemption list, #457): it stays when CUTOFF
+    // is undone.
     auto z = r.zone();
     z.amp.attack_seconds = 0.25;
     auto snap = std::make_unique<e::ProjectSnapshot>();
     snap->zone = z;
-    r.engine.publish(0, std::move(snap));
+    {
+        SetHistory::NotAStep not_a_step(h);
+        r.engine.publish(0, std::move(snap));
+    }
     r.frame();
     REQUIRE(h.undo() == SetHistory::Outcome::done);
     CHECK(r.zone().filter.cutoff_hz == cutoff0);

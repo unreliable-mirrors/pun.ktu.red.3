@@ -467,8 +467,11 @@ TEST_CASE("set history: undo and redo stop nothing that plays (issue 451)", "[ui
 {
     Rig r;
     auto& h = r.history();
-    r.engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.3f, 480000), 60,
-                                                    pun::test::instant_envelope()));
+    {
+        SetHistory::NotAStep setup(h); // the sound the test plays (issue #457: tracks are steps)
+        r.engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.3f, 480000), 60,
+                                                        pun::test::instant_envelope()));
+    }
     e::ClipContents contents;
     contents.beats = 4;
     e::ClipNote n;

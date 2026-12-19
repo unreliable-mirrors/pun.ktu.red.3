@@ -78,6 +78,13 @@ TEST_CASE("keymap edit: the layout at 1920 and at 1280", "[ui][keymap]")
     CHECK(w.wave.w == u::keymap_edit::wave_w_wide);
     CHECK(w.rect(KeymapCtl::key_lo).x > w.wave.right());
     CHECK(w.rect(KeymapCtl::sample).w > w.rect(KeymapCtl::gain).w); // two columns
+    // Issue #457: UNDO's room went to ADD ZONE..., SPLIT KEY / VEL and MERGE;
+    // DELETE ends the row where UNDO did.
+    CHECK(w.rect(KeymapCtl::add).w == 144);
+    CHECK(w.rect(KeymapCtl::split_key).w == 120);
+    CHECK(w.rect(KeymapCtl::split_vel).w == 120);
+    CHECK(w.rect(KeymapCtl::merge).w == 112);
+    CHECK(w.rect(KeymapCtl::del).right() == 10 + 520 + 8 + 840 - 8);
 
     // 1280 x 800 with the bottom row folded: 960 x 528.
     const auto c0 = u::layout_keymap_edit(960, 528, 0);
@@ -100,8 +107,9 @@ TEST_CASE("keymap edit: the layout at 1920 and at 1280", "[ui][keymap]")
     CHECK(c1.rect(KeymapCtl::key_lo).empty());
     CHECK_FALSE(c1.rect(KeymapCtl::sample).empty());
     CHECK_FALSE(c1.rect(KeymapCtl::set_root).empty());
-    // Issue #202: the EDIT page (ADD ZONE..., SPLIT, MERGE, DELETE); PICK and
-    // UNDO in the actions row on every page.
+    // Issue #202: the EDIT page (ADD ZONE..., SPLIT, MERGE, DELETE); PICK in
+    // the actions row on every page, with UNDO's room (issue #457: no UNDO
+    // button, ADR 0481).
     const auto ce = u::layout_keymap_edit(960, 528, 2);
     for (const auto c : {KeymapCtl::add, KeymapCtl::split_key, KeymapCtl::split_vel, KeymapCtl::merge, KeymapCtl::del}) {
         INFO(u::keymap_action_name(c));
@@ -111,8 +119,9 @@ TEST_CASE("keymap edit: the layout at 1920 and at 1280", "[ui][keymap]")
     }
     for (const auto& l : {c0, c1, ce}) {
         CHECK_FALSE(l.rect(KeymapCtl::pick).empty());
-        CHECK_FALSE(l.rect(KeymapCtl::undo).empty());
-        CHECK(inside(l.rect(KeymapCtl::undo), 960, 528));
+        CHECK(l.rect(KeymapCtl::pick).w == 264);
+        CHECK(l.rect(KeymapCtl::pick).w >= l.rect(KeymapCtl::pick).h); // never narrower than tall
+        CHECK(inside(l.rect(KeymapCtl::pick), 960, 528));
     }
     CHECK(u::keymap_page_name(u::KeymapPage::edit) == "EDIT");
     const auto c2 = u::layout_keymap_edit(960, 528, 3);

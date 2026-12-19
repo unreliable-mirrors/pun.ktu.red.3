@@ -186,12 +186,12 @@ KeymapEditorComponent::KeymapEditorComponent(ui::ViewModel& model)
         controls_[i] = std::move(control);
     }
     // The shared row: SHAPE's controls on the same zone (its keymap view).
-    shared_->on_edit = [this](const engine::SamplerZone& zone, const ui::UndoTag&) { // issue #455: the tag is #457's
+    shared_->on_edit = [this](const engine::SamplerZone& zone, const ui::UndoTag& tag) {
         auto z = zone;
         z.keymap = zone_.keymap; // a field edited since its last update stays
         z.b.keymap = zone_.b.keymap;
         zone_ = z;
-        pending_ = z;
+        stage(z, tag); // issue #457: a step named as SHAPE names it ("CUTOFF 01")
     };
     shared_->post_message = [this](const juce::String& t, ui::MessageKind kind) {
         if (post_message) {
@@ -263,7 +263,7 @@ bool KeymapEditorComponent::open(std::size_t track, engine::SoundSlot slot)
     notes_.clear();
     serial_ = shape.track == track ? shape.serial : ~0ull;
     keymap_ = nullptr;
-    // A new session: UNDO starts empty (load_zone), nothing armed.
+    // A new session: nothing armed.
     pick_ = ui::KeymapPick::zone;
     add_armed_ = false;
     del_armed_ = false;
@@ -329,8 +329,7 @@ void KeymapEditorComponent::load_zone(const engine::SamplerZone& zone)
         zones_.assign(k->zones().begin(), k->zones().end());
     }
     // Another keymap (opened, A / B, or changed elsewhere: an undo, a load):
-    // this session's steps don't apply to it.
-    undo_.clear();
+    // a knob turned or an edge dragged starts again from it.
     knob_.reset();
     drag_.reset();
     selected_ = zones_.empty() ? 0 : std::min(selected_, zones_.size() - 1);
@@ -363,10 +362,24 @@ void KeymapEditorComponent::rebuild_map()
 
 void KeymapEditorComponent::apply_zones(std::vector<engine::KeymapZone> zones)
 {
-    edit_zones(std::move(zones), 0);
+    edit_zones(std::move(zones), {ui::sound_undo_label("KEYMAP", track_, slot_), 0});
 }
 
-void KeymapEditorComponent::edit_zones(std::vector<engine::KeymapZone> zones, std::uint64_t gesture,
+ui::UndoTag KeymapEditorComponent::tag_of(KeymapCtl ctl, std::uint64_t gesture) const
+{
+    return ui::keymap_undo_tag(ctl, track_, slot_, gesture);
+}
+
+void KeymapEditorComponent::stage(const engine::SamplerZone& zone, const ui::UndoTag& tag)
+{
+    if (pending_ && (tag.merge == 0 || tag.merge != pending_tag_.merge)) {
+        publish_pending(); // another step: the one waiting goes first
+    }
+    pending_ = zone;
+    pending_tag_ = tag;
+}
+
+void KeymapEditorComponent::edit_zones(std::vector<engine::KeymapZone> zones, const ui::UndoTag& tag,
                                        std::optional<std::size_t> select_after)
 {
     if (!open_ || zones.empty()) {
@@ -378,21 +391,6 @@ void KeymapEditorComponent::edit_zones(std::vector<engine::KeymapZone> zones, st
         }
         return; // nothing changed: no step
     }
-    undo_.record(zones_, selected_, gesture);
-    if (gesture == 0) {
-        undo_.seal();
-    }
-    put_zones(std::move(zones));
-    if (select_after) {
-        select(*select_after);
-    }
-}
-
-void KeymapEditorComponent::put_zones(std::vector<engine::KeymapZone> zones)
-{
-    if (!open_) {
-        return;
-    }
     if (on_zones_edited) {
         on_zones_edited(zones);
     }
@@ -402,7 +400,10 @@ void KeymapEditorComponent::put_zones(std::vector<engine::KeymapZone> zones)
         return; // nothing left: refused (a keymap keeps one zone)
     }
     zone_ = edited;
-    pending_ = edited;
+    stage(edited, tag);
+    if (tag.merge == 0) {
+        publish_pending(); // a tap, a choice, a file landing: its step now
+    }
     keymap_ = k;
     zones_.assign(k->zones().begin(), k->zones().end()); // as clamped
     selected_ = std::min(selected_, zones_.size() - 1);
@@ -415,16 +416,19 @@ void KeymapEditorComponent::put_zones(std::vector<engine::KeymapZone> zones)
     if (pick_ != ui::KeymapPick::zone) {
         repaint(to_juce(layout_.map)); // the picked outlines
     }
+    if (select_after) {
+        select(*select_after);
+    }
 }
 
-bool KeymapEditorComponent::take(const ui::KeymapEdit& edit)
+bool KeymapEditorComponent::take(const ui::KeymapEdit& edit, const ui::UndoTag& tag)
 {
     end_gesture();
     if (!edit.ok) {
         message(edit.message, ui::MessageKind::failure);
         return false;
     }
-    edit_zones(edit.zones, 0, edit.selected);
+    edit_zones(edit.zones, tag, edit.selected);
     message(edit.message);
     return true;
 }
@@ -465,7 +469,6 @@ void KeymapEditorComponent::refuse_zone_only(KeymapCtl ctl)
 void KeymapEditorComponent::end_gesture()
 {
     knob_.reset();
-    undo_.seal();
 }
 
 std::uint64_t KeymapEditorComponent::knob_gesture(KeymapCtl ctl)
@@ -477,38 +480,21 @@ std::uint64_t KeymapEditorComponent::knob_gesture(KeymapCtl ctl)
         knob_->last_ms = now_ms_;
         return knob_->gesture;
     }
-    undo_.seal();
     knob_ = Knob{ctl, next_gesture_++, zones_, now_ms_, dragging};
     return knob_->gesture;
-}
-
-void KeymapEditorComponent::undo()
-{
-    end_gesture();
-    auto step = undo_.undo();
-    if (!step) {
-        message("NOTHING TO UNDO");
-        return;
-    }
-    const auto sel = step->selected;
-    put_zones(std::move(step->zones));
-    if (!zones_.empty()) {
-        select(std::min(sel, zones_.size() - 1));
-        repaint(to_juce(layout_.map));
-    }
-    message("UNDONE \xc2\xb7 " + std::to_string(undo_.size()) + " STEPS LEFT");
 }
 
 void KeymapEditorComponent::split(bool key)
 {
     const auto p = picked();
     take(key ? ui::split_keymap_key(zones_, tiles_, p, selected_, last_key_ >= 0 ? std::optional<int>(last_key_) : std::nullopt)
-             : ui::split_keymap_vel(zones_, tiles_, p, selected_, aud_vel_));
+             : ui::split_keymap_vel(zones_, tiles_, p, selected_, aud_vel_),
+         tag_of(key ? KeymapCtl::split_key : KeymapCtl::split_vel));
 }
 
 void KeymapEditorComponent::merge()
 {
-    take(ui::merge_keymap_next(zones_, tiles_, selected_));
+    take(ui::merge_keymap_next(zones_, tiles_, selected_), tag_of(KeymapCtl::merge));
 }
 
 void KeymapEditorComponent::delete_tapped()
@@ -525,7 +511,7 @@ void KeymapEditorComponent::delete_tapped()
         return;
     }
     del_armed_ = false;
-    if (take(ui::delete_keymap_zones(zones_, p, selected_))) {
+    if (take(ui::delete_keymap_zones(zones_, p, selected_), tag_of(KeymapCtl::del))) {
         if (pick_ != ui::KeymapPick::zone) {
             pick_ = ui::KeymapPick::zone; // the group is gone
             repaint(to_juce(layout_.map));
@@ -536,9 +522,18 @@ void KeymapEditorComponent::delete_tapped()
 void KeymapEditorComponent::publish_pending()
 {
     if (pending_) {
-        (void)model_.publish_zone(track_, *pending_);
+        // Issue #457 (ADR 0477): a step of the track's instrument, named by
+        // the edit; a drag's or a knob's frames fold into one (its merge key).
+        {
+            ui::SetHistory::Transaction step(model_.history(),
+                                             pending_tag_.label.empty() ? ui::sound_undo_label("KEYMAP", track_, slot_)
+                                                                        : pending_tag_.label,
+                                             ui::UndoScope::of_track(track_), pending_tag_.merge);
+            (void)model_.publish_zone(track_, *pending_);
+        }
         serial_ = model_.shape().track == track_ ? model_.shape().serial : serial_;
         pending_.reset();
+        pending_tag_ = {};
     }
 }
 
@@ -592,7 +587,7 @@ void KeymapEditorComponent::tick(std::uint32_t dirty, double now_ms)
         }
     }
     poll_load();
-    // A knob let go ends its UNDO step; an armed DELETE times out.
+    // A knob let go ends its step; an armed DELETE times out.
     if (knob_ && knob_->dragged) {
         const auto* v = dynamic_cast<const ValueControl*>(control(knob_->ctl));
         if (v == nullptr || !v->dragging()) {
@@ -735,7 +730,6 @@ void KeymapEditorComponent::select(std::size_t zone)
     set_root_ = false;
     del_armed_ = false;
     knob_.reset();
-    undo_.seal();
     if (before) {
         repaint_tile(*before);
     }
@@ -815,7 +809,7 @@ void KeymapEditorComponent::played(int key, int vel, double now_ms)
     if (set_root_) {
         set_root_ = false;
         end_gesture();
-        apply_zones(ui::set_keymap_root(zones_, selected_, key));
+        edit_zones(ui::set_keymap_root(zones_, selected_, key), tag_of(KeymapCtl::set_root)); // a step when it lands
         if (post_message) {
             post_message("ROOT SET: " + str(ui::note_name(key)), ui::MessageKind::info);
         }
@@ -932,7 +926,8 @@ void KeymapEditorComponent::poll_load()
     switch (kind) {
     case LoadKind::replace:
         end_gesture();
-        edit_zones(ui::replace_keymap_sample(zones_, zone, loaded.sound), 0, zone);
+        // Issue #457: a step when the file lands, against the keymap as it is then.
+        edit_zones(ui::replace_keymap_sample(zones_, zone, loaded.sound), tag_of(KeymapCtl::sample), zone);
         message("REPLACED: " + name);
         break;
     case LoadKind::add: {
@@ -940,7 +935,7 @@ void KeymapEditorComponent::poll_load()
         if (edit.ok) {
             edit.message = name + " \xc2\xb7 " + edit.message;
         }
-        take(edit);
+        take(edit, ui::keymap_add_undo_tag(false, track_, slot_));
         break;
     }
     case LoadKind::round_robin: {
@@ -948,7 +943,7 @@ void KeymapEditorComponent::poll_load()
         if (edit.ok) {
             edit.message = name + " \xc2\xb7 " + edit.message;
         }
-        take(edit);
+        take(edit, ui::keymap_add_undo_tag(true, track_, slot_));
         break;
     }
     }
@@ -1086,13 +1081,13 @@ void KeymapEditorComponent::value_changed(KeymapCtl ctl, float value)
         refuse_zone_only(ctl);
         return;
     }
-    // One UNDO step a turn; a group edit from the zones as the turn began.
+    // One step of the set's UNDO a turn; a group edit from the zones as the turn began.
     del_armed_ = false;
     const auto gesture = knob_gesture(ctl);
     if (ui::keymap_group_ctl(ctl) && group_picked()) {
-        edit_zones(ui::group_keymap_value(knob_->base, picked(), selected_, ctl, value), gesture);
+        edit_zones(ui::group_keymap_value(knob_->base, picked(), selected_, ctl, value), tag_of(ctl, gesture));
     } else {
-        edit_zones(ui::set_keymap_value(zones_, selected_, ctl, value), gesture);
+        edit_zones(ui::set_keymap_value(zones_, selected_, ctl, value), tag_of(ctl, gesture));
     }
 }
 
@@ -1104,13 +1099,13 @@ void KeymapEditorComponent::on_changed(KeymapCtl ctl, bool on)
         sync_controls(true);
     } else if (ctl == KeymapCtl::loop && !zones_.empty()) {
         end_gesture();
-        apply_zones(ui::set_keymap_loop(zones_, selected_, on));
+        edit_zones(ui::set_keymap_loop(zones_, selected_, on), tag_of(KeymapCtl::loop));
     } else if (ctl == KeymapCtl::varispeed && !zones_.empty()) {
-        // Every picked zone (PICK ZONE / LAYER / STACK); one UNDO step.
+        // Every picked zone (PICK ZONE / LAYER / STACK); one step.
         end_gesture();
         del_armed_ = false;
         const auto p = picked();
-        apply_zones(ui::set_keymap_varispeed(zones_, p, on));
+        edit_zones(ui::set_keymap_varispeed(zones_, p, on), tag_of(KeymapCtl::varispeed));
         message(ui::varispeed_text(on, p.size()));
         sync_controls(true);
     }
@@ -1208,7 +1203,6 @@ void KeymapEditorComponent::tapped(KeymapCtl ctl)
     case KeymapCtl::split_vel: split(false); break;
     case KeymapCtl::merge: merge(); break;
     case KeymapCtl::del: delete_tapped(); break;
-    case KeymapCtl::undo: undo(); break;
     default: break;
     }
     sync_controls(true);
@@ -1253,10 +1247,6 @@ void KeymapEditorComponent::sync_controls(bool force)
             case KeymapCtl::del:
                 word = del_armed_ ? "TAP AGAIN" : "DELETE";
                 selected = del_armed_;
-                break;
-            case KeymapCtl::undo:
-                word = "UNDO";
-                dim = undo_.empty();
                 break;
             case KeymapCtl::play_range: word = "PLAY RANGE"; break;
             case KeymapCtl::round_robin: word = str(ui::round_robin_text(tiles_, selected_)); break;
@@ -1585,7 +1575,8 @@ void KeymapEditorComponent::drag_to(juce::Point<int> p, bool shift)
         const int v = ui::edge_value_at(layout_.map, view_, scale_, drag_->zone_edge, p.x, p.y);
         if (v != drag_->value) {
             drag_->value = v;
-            edit_zones(ui::drag_zone_edge(drag_->base, drag_->members, drag_->zone_edge, v), drag_->gesture);
+            edit_zones(ui::drag_zone_edge(drag_->base, drag_->members, drag_->zone_edge, v),
+                       ui::keymap_edge_undo_tag(drag_->zone_edge, track_, slot_, drag_->gesture));
         }
         return;
     }
@@ -1597,7 +1588,8 @@ void KeymapEditorComponent::drag_to(juce::Point<int> p, bool shift)
     }
     if (frame != drag_->frame) {
         drag_->frame = frame;
-        edit_zones(ui::drag_zone_marker(drag_->base, selected_, drag_->marker, frame), drag_->gesture);
+        edit_zones(ui::drag_zone_marker(drag_->base, selected_, drag_->marker, frame),
+                   ui::keymap_marker_undo_tag(drag_->marker, track_, slot_, drag_->gesture));
     }
 }
 
@@ -1608,7 +1600,7 @@ void KeymapEditorComponent::end_drag()
     }
     const auto d = std::move(*drag_);
     drag_.reset();
-    undo_.seal();
+    publish_pending(); // issue #457: the drag's step, as it ends
     if (!d.moved) {
         return;
     }

@@ -3,10 +3,11 @@
 
 // The keymap editor's VARISPEED toggle through a real window (issue #262,
 // ADR 0307, 0308): on the 120-zone demo keymap a tap sets the selected zone
-// VARISPEED in the engine (one UNDO step, the tile's V mark); PICK LAYER
-// shows the layer mixed (dotted) and a tap sets all 30; a learned press
-// turns them off; UNDO brings them back; in learn mode a tap picks it as the
-// target. Plus, not run with the suites, PNGs of the editor with it.
+// VARISPEED in the engine (one step of the set's UNDO, issue #457; the
+// tile's V mark); PICK LAYER shows the layer mixed (dotted) and a tap sets
+// all 30; a learned press turns them off; the set's UNDO brings them back,
+// REDO again; in learn mode a tap picks it as the target. Plus, not run
+// with the suites, PNGs of the editor with it.
 
 #include "Controls.h"
 #include "KeymapEditor.h"
@@ -54,6 +55,7 @@ struct Rig {
     std::vector<std::string> messages;
     juce::ComponentPeer* peer = nullptr;
     double now = 100.0;
+    std::size_t steps = 0; // the set's UNDO steps as the editor opened
     juce::int64 time = juce::Time::currentTimeMillis();
 
     Rig(int w, int h)
@@ -83,6 +85,8 @@ struct Rig {
         auto& button = block.shape().edit_keymap_button();
         tap(button, button.getLocalBounds().getCentre());
         REQUIRE(editor.is_open());
+        model.history().set_clock([this] { return now; });
+        steps = model.history().size(); // the demo keymap published: a step
     }
 
     void frame()
@@ -165,7 +169,7 @@ TEST_CASE("keymap varispeed ui: the toggle, the mixed layer, a learned press, UN
     CHECK_FALSE(rig.square().on());
     CHECK_FALSE(rig.square().mixed());
 
-    // A tap: the selected zone alone, in the engine; one UNDO step; its tile V.
+    // A tap: the selected zone alone, in the engine; one step; its tile V.
     const std::size_t target = 4 * 10 + 1;
     rig.select(target);
     (void)editor.createComponentSnapshot(editor.getLocalBounds()); // the map's image drawn
@@ -181,7 +185,9 @@ TEST_CASE("keymap varispeed ui: the toggle, the mixed layer, a learned press, UN
             CHECK(after[k] == before[k]);
         }
     }
-    CHECK(editor.undo_steps() == 1);
+    auto& history = rig.model.history();
+    CHECK(history.size() == rig.steps + 1);
+    CHECK(history.undo_label() == "KEYMAP VARISPEED 01 A");
     CHECK(rig.square().on());
     const auto t = u::tile_of_zone(editor.tiles(), target);
     REQUIRE(t);
@@ -210,7 +216,7 @@ TEST_CASE("keymap varispeed ui: the toggle, the mixed layer, a learned press, UN
         CHECK(plain == before[k]); // nothing else changes
     }
     CHECK(on == 30);
-    CHECK(editor.undo_steps() == 2);
+    CHECK(history.size() == rig.steps + 2);
     CHECK(rig.square().on());
     CHECK_FALSE(rig.square().mixed());
 
@@ -224,21 +230,21 @@ TEST_CASE("keymap varispeed ui: the toggle, the mixed layer, a learned press, UN
     for (const auto& z : after) {
         CHECK_FALSE(z.varispeed);
     }
-    CHECK(editor.undo_steps() == 3);
+    CHECK(history.size() == rig.steps + 3);
     press.pressed = false; // a release does nothing
     editor.perform(press);
     rig.frame();
-    CHECK(editor.undo_steps() == 3);
+    CHECK(history.size() == rig.steps + 3);
 
-    // UNDO: the layer on again, then the one zone, then none.
-    rig.tap_ctl(u::KeymapCtl::undo);
+    // The set's UNDO: the layer on again, then the one zone, then none.
+    CHECK(history.undo() == u::SetHistory::Outcome::done);
     rig.frame();
     on = 0;
     for (const auto& z : rig.engine_zones()) {
         on += z.varispeed ? 1 : 0;
     }
     CHECK(on == 30);
-    rig.tap_ctl(u::KeymapCtl::undo);
+    CHECK(history.undo() == u::SetHistory::Outcome::done);
     rig.frame();
     after = rig.engine_zones();
     CHECK(after[target].varispeed);
@@ -248,10 +254,17 @@ TEST_CASE("keymap varispeed ui: the toggle, the mixed layer, a learned press, UN
     }
     CHECK(on == 1);
     CHECK(rig.square().mixed()); // PICK LAYER still
-    rig.tap_ctl(u::KeymapCtl::undo);
+    CHECK(history.undo() == u::SetHistory::Outcome::done);
     rig.frame();
     CHECK(rig.engine_zones() == before);
-    CHECK(editor.undo_steps() == 0);
+    CHECK(history.size() == rig.steps);
+    // REDO: the one zone again; UNDO once more.
+    CHECK(history.redo() == u::SetHistory::Outcome::done);
+    rig.frame();
+    CHECK(rig.engine_zones()[target].varispeed);
+    CHECK(history.undo() == u::SetHistory::Outcome::done);
+    rig.frame();
+    CHECK(rig.engine_zones() == before);
 
     // MIDI learn: a tap on it picks it as the target, and acts on nothing.
     u::LearnSession learn;

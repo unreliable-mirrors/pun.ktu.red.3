@@ -3,8 +3,9 @@
 
 // The keymap editor's editing actions through a real window (issue #202,
 // ADR 0233): on the 120-zone demo keymap, a zone's Key Hi edge is dragged
-// two keys right (one UNDO step), SPLIT KEY cuts it in two, UNDO twice
-// brings it back; PICK LAYER makes a Gain drag move the whole layer. Each
+// two keys right (one step of the set's UNDO, issue #457), SPLIT KEY cuts it
+// in two, the set's UNDO twice brings it back, REDO again; PICK LAYER makes
+// a Gain drag move the whole layer. Each
 // step is checked in the engine's keymap.
 
 #include "KeymapEditor.h"
@@ -95,7 +96,9 @@ TEST_CASE("keymap actions ui: drag an edge, SPLIT KEY, UNDO, PICK LAYER", "[ui][
     auto& button = block.shape().edit_keymap_button();
     tap(button, button.getLocalBounds().getCentre());
     REQUIRE(editor.is_open());
-    CHECK(editor.undo_steps() == 0);
+    auto& history = model.history();
+    history.set_clock([&] { return now; });
+    const auto steps = history.size(); // the keymap published: a step before the editor
 
     // Select a zone of the second layer.
     const std::size_t target = 4 * 10 + 1;
@@ -135,7 +138,8 @@ TEST_CASE("keymap actions ui: drag an edge, SPLIT KEY, UNDO, PICK LAYER", "[ui][
             CHECK(after[k] == before[k]);
         }
     }
-    CHECK(editor.undo_steps() == 1);
+    CHECK(history.size() == steps + 1);
+    CHECK(history.undo_label() == "KEYMAP KEY HI 01 A");
     CHECK_FALSE(editor.overlaps().empty());
     CHECK(editor.selected() == target);
 
@@ -151,20 +155,31 @@ TEST_CASE("keymap actions ui: drag an edge, SPLIT KEY, UNDO, PICK LAYER", "[ui][
     CHECK(split[target + 1].key_hi == key_hi + 2);
     CHECK(split[target + 1].root_key == before[target].root_key);
     CHECK(split[target + 1].sample == split[target].sample);
-    CHECK(editor.undo_steps() == 2);
+    CHECK(history.size() == steps + 2);
+    CHECK(history.undo_label() == "KEYMAP SPLIT KEY 01 A");
 
-    // UNDO: the split, then the drag.
-    tap_ctl(u::KeymapCtl::undo);
+    // The set's UNDO (Ctrl+Z): the split, then the drag; the editor follows.
+    CHECK(history.undo() == u::SetHistory::Outcome::done);
     frame();
     auto undone = zones_of_engine();
     REQUIRE(undone.size() == 120);
     CHECK(undone[target].key_hi == key_hi + 2);
-    tap_ctl(u::KeymapCtl::undo);
+    CHECK(editor.zones().size() == 120);
+    CHECK(history.undo() == u::SetHistory::Outcome::done);
     frame();
     undone = zones_of_engine();
     REQUIRE(undone.size() == 120);
     CHECK(undone[target] == before[target]);
-    CHECK(editor.undo_steps() == 0);
+    CHECK(editor.zones()[target] == before[target]);
+    CHECK(history.size() == steps);
+    // REDO: the drag again; UNDO once more.
+    CHECK(history.redo() == u::SetHistory::Outcome::done);
+    frame();
+    CHECK(zones_of_engine()[target].key_hi == key_hi + 2);
+    CHECK(editor.zones()[target].key_hi == key_hi + 2);
+    CHECK(history.undo() == u::SetHistory::Outcome::done);
+    frame();
+    CHECK(zones_of_engine()[target] == before[target]);
 
     // PICK LAYER: a Gain drag moves every zone of the layer by the same offset;
     // Key Lo is ZONE ONLY.
@@ -198,7 +213,8 @@ TEST_CASE("keymap actions ui: drag an edge, SPLIT KEY, UNDO, PICK LAYER", "[ui][
         }
     }
     CHECK(moved == 30);
-    CHECK(editor.undo_steps() == 1); // the drag: one step
+    CHECK(history.size() == steps + 1); // the drag: one step
+    CHECK(history.undo_label() == "KEYMAP GAIN 01 A");
     // Key Lo refused, ZONE ONLY.
     messages.clear();
     e::AppAction cc;

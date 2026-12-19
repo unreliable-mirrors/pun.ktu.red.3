@@ -467,6 +467,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/keymap_actions_ui_test.cpp
         fast/keymap_edit_test.cpp
         fast/keymap_edit_ui_test.cpp
+        fast/keymap_undo_test.cpp
         fast/keymap_varispeed_edit_test.cpp
         fast/keymap_varispeed_ui_test.cpp
         fast/launch_test.cpp

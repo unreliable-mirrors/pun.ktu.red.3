@@ -54,7 +54,6 @@ constexpr std::array<KeymapCtlSpec, keymap_ctl_count> specs{{
     {KeymapCtl::split_vel, CtlKind::tap, "Split", "split_vel"},
     {KeymapCtl::merge, CtlKind::tap, "Merge", "merge"},
     {KeymapCtl::del, CtlKind::tap, "Delete", "delete"},
-    {KeymapCtl::undo, CtlKind::tap, "Undo", "undo"},
 }};
 
 std::size_t idx(KeymapCtl c) noexcept
@@ -185,10 +184,10 @@ KeymapEditLayout layout_keymap_edit(int w, int h, int page)
         l.readout = Rect{x0, l.tabs.bottom(), cw, k::readout_h};
         y = l.readout.bottom() + k::gap;
         int x = x0;
+        // Issue #457: PICK takes UNDO's room (UNDO is the set's, Ctrl+Z; ADR 0481).
         for (const auto& [c, width] : std::initializer_list<std::pair<KeymapCtl, int>>{
                  {KeymapCtl::prev, 88}, {KeymapCtl::next, 88}, {KeymapCtl::follow, 104},
-                 {KeymapCtl::audition, 112}, {KeymapCtl::aud_vel, 96}, {KeymapCtl::pick, 176},
-                 {KeymapCtl::undo, 80}}) {
+                 {KeymapCtl::audition, 112}, {KeymapCtl::aud_vel, 96}, {KeymapCtl::pick, 264}}) {
             set(c, Rect{x, y, width, k::row_h});
             x += width + 8;
         }
@@ -273,11 +272,12 @@ KeymapEditLayout layout_keymap_edit(int w, int h, int page)
         set(c, Rect{x, y, width, k::row_h});
         x += width + 8;
     }
-    // Issue #202: the editing actions after a gap.
+    // Issue #202: the editing actions after a gap. Issue #457: UNDO's room
+    // (92 px) went to ADD ZONE..., SPLIT KEY / VEL and MERGE (ADR 0481).
     x += 8;
     for (const auto& [c, width] : std::initializer_list<std::pair<KeymapCtl, int>>{
-             {KeymapCtl::pick, 192}, {KeymapCtl::add, 112}, {KeymapCtl::split_key, 100}, {KeymapCtl::split_vel, 100},
-             {KeymapCtl::merge, 92}, {KeymapCtl::del, 104}, {KeymapCtl::undo, 84}}) {
+             {KeymapCtl::pick, 192}, {KeymapCtl::add, 144}, {KeymapCtl::split_key, 120}, {KeymapCtl::split_vel, 120},
+             {KeymapCtl::merge, 112}, {KeymapCtl::del, 104}}) {
         if (x + width > right) {
             break; // never past the block (they all fit from 1400 px)
         }
@@ -1470,7 +1470,7 @@ KeymapEdit delete_keymap_zones(std::span<const KeymapZone> zones, std::span<cons
         }
         r.zones.push_back(zones[i]);
     }
-    r.message = "DELETED " + zones_word(n) + " \xc2\xb7 UNDO BRINGS " + (n == 1 ? "IT" : "THEM") + " BACK";
+    r.message = "DELETED " + zones_word(n) + " \xc2\xb7 CTRL+Z BRINGS " + (n == 1 ? "IT" : "THEM") + " BACK";
     return r;
 }
 
@@ -1479,33 +1479,51 @@ std::string delete_armed_text(std::size_t count)
     return "DELETE " + zones_word(count) + "? TAP AGAIN";
 }
 
-void KeymapUndo::record(std::span<const KeymapZone> before, std::size_t selected, std::uint64_t gesture)
+// ---------------------------------------------------------------------------
+// The set's UNDO (issue #457)
+
+UndoTag keymap_undo_tag(KeymapCtl ctl, std::size_t track, engine::SoundSlot slot, std::uint64_t gesture)
 {
-    if (gesture != 0 && gesture == last_gesture_ && !steps_.empty()) {
-        return; // the same drag or turn: one step
+    std::string what = "KEYMAP ";
+    switch (ctl) {
+    case KeymapCtl::sample: what += "REPLACE"; break;
+    case KeymapCtl::add: what += "ADD ZONE"; break;
+    case KeymapCtl::split_key: what += "SPLIT KEY"; break;
+    case KeymapCtl::split_vel: what += "SPLIT VEL"; break;
+    default:
+        for (const char c : keymap_ctl_spec(ctl).label) {
+            what += static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+        }
+        break;
     }
-    last_gesture_ = gesture;
-    if (steps_.size() >= max_steps) {
-        steps_.erase(steps_.begin());
+    UndoTag tag;
+    tag.label = sound_undo_label(what, track, slot);
+    if (keymap_ctl_spec(ctl).kind == CtlKind::tile) {
+        tag.merge = merge_key("keymap.knob", track, static_cast<std::uint64_t>(slot) << 8 | idx(ctl), gesture);
     }
-    steps_.push_back(Step{copy_of(before), selected});
+    return tag;
 }
 
-std::optional<KeymapUndo::Step> KeymapUndo::undo()
+UndoTag keymap_edge_undo_tag(ZoneEdge edge, std::size_t track, engine::SoundSlot slot, std::uint64_t gesture)
 {
-    last_gesture_ = 0;
-    if (steps_.empty()) {
-        return std::nullopt;
-    }
-    auto s = std::move(steps_.back());
-    steps_.pop_back();
-    return s;
+    const char* what = edge == ZoneEdge::key_lo   ? "KEYMAP KEY LO"
+                       : edge == ZoneEdge::key_hi ? "KEYMAP KEY HI"
+                       : edge == ZoneEdge::vel_lo ? "KEYMAP VEL LO"
+                       : edge == ZoneEdge::vel_hi ? "KEYMAP VEL HI"
+                                                  : "KEYMAP";
+    return {sound_undo_label(what, track, slot),
+            merge_key("keymap.edge", track, static_cast<std::uint64_t>(slot), gesture)};
 }
 
-void KeymapUndo::clear() noexcept
+UndoTag keymap_marker_undo_tag(ZoneMarker marker, std::size_t track, engine::SoundSlot slot, std::uint64_t gesture)
 {
-    steps_.clear();
-    last_gesture_ = 0;
+    return {sound_undo_label("KEYMAP " + std::string(zone_marker_name(marker)), track, slot),
+            merge_key("keymap.marker", track, static_cast<std::uint64_t>(slot), gesture)};
+}
+
+UndoTag keymap_add_undo_tag(bool round_robin, std::size_t track, engine::SoundSlot slot)
+{
+    return {sound_undo_label(round_robin ? "KEYMAP ADD AS RR" : "KEYMAP ADD ZONE", track, slot), 0};
 }
 
 // ---------------------------------------------------------------------------

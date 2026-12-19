@@ -4,8 +4,8 @@
 // The keymap editor's editing actions (issue #202, ADR 0233): dragging zone
 // edges (snapping to keys and velocity steps) and the wave's tabs, PICK
 // LAYER / STACK with group edits as offsets and ZONE ONLY, ADD ZONE, the
-// drop's REPLACE and ADD AS RR, SPLIT KEY / VEL, MERGE, DELETE, UNDO, the
-// 256-zone cap, the learn names and their words.
+// drop's REPLACE and ADD AS RR, SPLIT KEY / VEL, MERGE, DELETE, the set's
+// UNDO labels (issue #457), the 256-zone cap, the learn names and their words.
 
 #include <pun/engine/keymap.hpp>
 #include <pun/ui/keymap_edit.hpp>
@@ -354,45 +354,51 @@ TEST_CASE("keymap actions: DELETE and UNDO", "[ui][keymap]")
     REQUIRE(d.zones.size() == 2);
     CHECK(d.zones[1] == zones[2]);
     CHECK(d.selected == 1); // the next in the order: zone 2, now 1
-    CHECK(d.message.find("UNDO") != std::string::npos);
+    CHECK(d.message.find("CTRL+Z") != std::string::npos); // the set's UNDO (issue #457)
     const Picked all{0, 1, 2};
     const auto none = u::delete_keymap_zones(zones, all, 0);
     CHECK_FALSE(none.ok);
     CHECK(none.message.find("ONE ZONE") != std::string::npos);
     CHECK(u::delete_armed_text(3) == "DELETE 3 ZONES? TAP AGAIN");
+}
 
-    // UNDO: one step an edit, a gesture one step, 64 at most.
-    u::KeymapUndo undo;
-    CHECK(undo.empty());
-    CHECK_FALSE(undo.undo());
-    undo.record(zones, 0);
-    undo.record(d.zones, 1);
-    CHECK(undo.size() == 2);
-    // A drag: many edits, one step.
-    undo.record(zones, 2, 7);
-    undo.record(d.zones, 2, 7);
-    undo.record(zones, 2, 7);
-    CHECK(undo.size() == 3);
-    undo.seal();
-    undo.record(zones, 2, 7); // sealed: a new step
-    CHECK(undo.size() == 4);
-    auto s = undo.undo();
-    REQUIRE(s);
-    CHECK(s->zones == zones);
-    CHECK(s->selected == 2);
-    s = undo.undo();
-    REQUIRE(s);
-    CHECK(s->zones == zones); // the drag's step: the zones as it began
-    s = undo.undo();
-    REQUIRE(s);
-    CHECK(s->zones == d.zones);
-    CHECK(s->selected == 1);
-    for (int i = 0; i < 70; ++i) {
-        undo.record(zones, static_cast<std::size_t>(i % 3));
-    }
-    CHECK(undo.size() == u::KeymapUndo::max_steps);
-    undo.clear();
-    CHECK(undo.empty());
+TEST_CASE("keymap actions: the set's UNDO labels and merge keys (issue 457)", "[ui][keymap][undo]")
+{
+    using e::SoundSlot;
+    CHECK(u::keymap_undo_tag(KeymapCtl::gain, 2, SoundSlot::a, 5).label == "KEYMAP GAIN 03 A");
+    CHECK(u::keymap_undo_tag(KeymapCtl::key_lo, 0, SoundSlot::b, 5).label == "KEYMAP KEY LO 01 B");
+    CHECK(u::keymap_undo_tag(KeymapCtl::xfade, 0, SoundSlot::a, 5).label == "KEYMAP X-FADE 01 A");
+    CHECK(u::keymap_undo_tag(KeymapCtl::set_root, 0, SoundSlot::a).label == "KEYMAP SET ROOT 01 A");
+    CHECK(u::keymap_undo_tag(KeymapCtl::varispeed, 0, SoundSlot::a).label == "KEYMAP VARISPEED 01 A");
+    CHECK(u::keymap_undo_tag(KeymapCtl::loop, 0, SoundSlot::a).label == "KEYMAP LOOP 01 A");
+    CHECK(u::keymap_undo_tag(KeymapCtl::sample, 0, SoundSlot::a).label == "KEYMAP REPLACE 01 A");
+    CHECK(u::keymap_undo_tag(KeymapCtl::split_key, 0, SoundSlot::a).label == "KEYMAP SPLIT KEY 01 A");
+    CHECK(u::keymap_undo_tag(KeymapCtl::split_vel, 0, SoundSlot::a).label == "KEYMAP SPLIT VEL 01 A");
+    CHECK(u::keymap_undo_tag(KeymapCtl::merge, 0, SoundSlot::a).label == "KEYMAP MERGE 01 A");
+    CHECK(u::keymap_undo_tag(KeymapCtl::del, 0, SoundSlot::a).label == "KEYMAP DELETE 01 A");
+    CHECK(u::keymap_add_undo_tag(false, 0, SoundSlot::a).label == "KEYMAP ADD ZONE 01 A");
+    CHECK(u::keymap_add_undo_tag(true, 0, SoundSlot::a).label == "KEYMAP ADD AS RR 01 A");
+    CHECK(u::keymap_edge_undo_tag(u::ZoneEdge::key_hi, 0, SoundSlot::a, 3).label == "KEYMAP KEY HI 01 A");
+    CHECK(u::keymap_edge_undo_tag(u::ZoneEdge::vel_lo, 0, SoundSlot::a, 3).label == "KEYMAP VEL LO 01 A");
+    CHECK(u::keymap_marker_undo_tag(u::ZoneMarker::loop_start, 0, SoundSlot::a, 3).label ==
+          "KEYMAP LOOP START 01 A");
+    // A knob merges per track, sound, control and turn; taps never merge.
+    const auto gain = u::keymap_undo_tag(KeymapCtl::gain, 0, SoundSlot::a, 5);
+    CHECK(gain.merge != 0);
+    CHECK(gain.merge == u::keymap_undo_tag(KeymapCtl::gain, 0, SoundSlot::a, 5).merge);
+    CHECK(gain.merge != u::keymap_undo_tag(KeymapCtl::gain, 0, SoundSlot::a, 6).merge);
+    CHECK(gain.merge != u::keymap_undo_tag(KeymapCtl::pan, 0, SoundSlot::a, 5).merge);
+    CHECK(gain.merge != u::keymap_undo_tag(KeymapCtl::gain, 1, SoundSlot::a, 5).merge);
+    CHECK(gain.merge != u::keymap_undo_tag(KeymapCtl::gain, 0, SoundSlot::b, 5).merge);
+    CHECK(u::keymap_undo_tag(KeymapCtl::loop, 0, SoundSlot::a, 5).merge == 0);
+    CHECK(u::keymap_undo_tag(KeymapCtl::del, 0, SoundSlot::a, 5).merge == 0);
+    CHECK(u::keymap_add_undo_tag(true, 0, SoundSlot::a).merge == 0);
+    // A drag: one key a press.
+    CHECK(u::keymap_edge_undo_tag(u::ZoneEdge::key_hi, 0, SoundSlot::a, 3).merge ==
+          u::keymap_edge_undo_tag(u::ZoneEdge::key_hi, 0, SoundSlot::a, 3).merge);
+    CHECK(u::keymap_edge_undo_tag(u::ZoneEdge::key_hi, 0, SoundSlot::a, 3).merge !=
+          u::keymap_edge_undo_tag(u::ZoneEdge::key_hi, 0, SoundSlot::a, 4).merge);
+    CHECK(u::keymap_marker_undo_tag(u::ZoneMarker::start, 0, SoundSlot::a, 3).merge != 0);
 }
 
 TEST_CASE("keymap actions: learn names and words", "[ui][keymap]")
@@ -403,9 +409,11 @@ TEST_CASE("keymap actions: learn names and words", "[ui][keymap]")
     CHECK(u::app_action_words("keymap_split_vel").text == "KEYMAP SPLIT VELOCITY");
     CHECK(u::app_action_words("keymap_merge").text == "KEYMAP MERGE");
     CHECK(u::app_action_words("keymap_delete").text == "KEYMAP DELETE");
-    CHECK(u::app_action_words("keymap_undo").text == "KEYMAP UNDO");
+    // Issue #457: the keymap's UNDO is gone (the set's: Ctrl+Z, the mappable
+    // "undo"); a mapping that names it no longer resolves.
+    CHECK_FALSE(u::parse_keymap_action("keymap_undo"));
     for (const auto c : {KeymapCtl::pick, KeymapCtl::add, KeymapCtl::split_key, KeymapCtl::split_vel, KeymapCtl::merge,
-                         KeymapCtl::del, KeymapCtl::undo}) {
+                         KeymapCtl::del}) {
         const auto name = u::keymap_action_name(c);
         INFO(name);
         const auto a = u::parse_keymap_action(name);

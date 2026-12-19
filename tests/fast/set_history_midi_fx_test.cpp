@@ -363,8 +363,11 @@ TEST_CASE("set history: undoing MIDI FX stops nothing that plays (issue 453)", "
 {
     MidiFxRig r;
     auto& h = r.history();
-    r.engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.3f, 480000), 60,
-                                                    pun::test::instant_envelope()));
+    {
+        SetHistory::NotAStep setup(h); // the sound the test plays (issue #457: tracks are steps)
+        r.engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.3f, 480000), 60,
+                                                        pun::test::instant_envelope()));
+    }
     e::ClipId clip = e::no_clip;
     {
         SetHistory::NotAStep setup(r.history()); // the rig's clip, not a step
