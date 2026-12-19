@@ -1008,13 +1008,25 @@ std::vector<juce::KeyPress> every_key()
 const std::vector<std::string>& key_steps()
 {
     static const std::vector<std::string> keys = [] {
+        // Named as the platform writes them (Ctrl elsewhere, Cmd on a Mac,
+        // and the modifiers in the platform's order).
+        const auto key = [](int code, bool shift) {
+            const int mods = juce::ModifierKeys::commandModifier | (shift ? juce::ModifierKeys::shiftModifier : 0);
+            return juce::KeyPress(code, juce::ModifierKeys(mods), 0).getTextDescription().toStdString();
+        };
         // The TRACKS row's, wherever the keys reach it (Shift changes none
         // of them; Ctrl+Shift+R and Ctrl+Shift+Delete only open and arm):
         // ADD, DUPLICATE, RENAME, DELETE (Enter confirms), MOVE (track 1
         // can only go right; in the keymap editor track 4 goes both ways).
-        const std::vector<std::string> row = {"ctrl + T",         "ctrl + shift + T", "ctrl + D",
-                                              "ctrl + shift + D", "ctrl + R",         "ctrl + delete",
-                                              "ctrl + backspace", "ctrl + cursor right", "ctrl + shift + cursor right"};
+        const std::vector<std::string> row = {key('T', false),
+                                              key('T', true),
+                                              key('D', false),
+                                              key('D', true),
+                                              key('R', false),
+                                              key(juce::KeyPress::deleteKey, false),
+                                              key(juce::KeyPress::backspaceKey, false),
+                                              key(juce::KeyPress::rightKey, false),
+                                              key(juce::KeyPress::rightKey, true)};
         std::vector<std::string> out;
         for (const std::string where : {"", "SCENES ", "SCENE STRIP ", "KEYMAP "}) {
             for (const auto& k : row) {
@@ -1024,13 +1036,13 @@ const std::vector<std::string>& key_steps()
         // SCENES: NEW SCENE; on a scene's strip DUP, RENAME and DELETE are
         // the scene's (same names, its labels).
         for (const std::string where : {"SCENES ", "SCENE STRIP "}) {
-            out.push_back(where + "ctrl + I");
-            out.push_back(where + "ctrl + shift + I");
+            out.push_back(where + key('I', false));
+            out.push_back(where + key('I', true));
         }
-        out.push_back("KEYMAP ctrl + cursor left");
-        out.push_back("KEYMAP ctrl + shift + cursor left");
+        out.push_back("KEYMAP " + key(juce::KeyPress::leftKey, false));
+        out.push_back("KEYMAP " + key(juce::KeyPress::leftKey, true));
         // TRACK FX: Ctrl+V pastes the picked slot (Ctrl+C copies: no step).
-        out.push_back("TRACK FX ctrl + V");
+        out.push_back("TRACK FX " + key('V', false));
         return out;
     }();
     return keys;
