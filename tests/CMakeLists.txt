@@ -597,6 +597,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/set_history_midi_fx_test.cpp
         fast/set_history_scenes_test.cpp
         fast/set_history_tracks_test.cpp
+        fast/set_undo_every_action_ui_test.cpp
         fast/view_model_test.cpp
         fast/visuals_test.cpp
         fast/visuals_ui_test.cpp
@@ -604,6 +605,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/warp_shape_ui_test.cpp
         fast/window_placement_test.cpp
         fast/window_placement_ui_test.cpp
+        support/app_actions.cpp
         support/desktop_lock.cpp
         support/desktop_window.cpp
         support/headless_window.cpp

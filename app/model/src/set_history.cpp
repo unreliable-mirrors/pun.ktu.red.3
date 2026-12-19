@@ -640,18 +640,10 @@ void SetHistory::observe_outside()
         return;
     }
     ++outside_; // the set is no longer what any step left
-    ++seq_;
-    for (std::size_t i = 0; i < part_seq_.size(); ++i) {
-        if ((c >> i & 1u) != 0) {
-            part_seq_[i] = seq_;
-        }
-    }
     if (not_a_step_ > 0 || !armed_) {
         return;
     }
-    if (const std::uint32_t bad = c & ~set_changes_not_yet_steps; bad != 0) {
-        violation({bad, false, {}});
-    }
+    violation({c, false, {}}); // every part is a step's (issue #462)
 }
 
 void SetHistory::observe()
@@ -757,17 +749,11 @@ void SetHistory::end()
     step.bytes += kept_audio(step.before, step.after); // issue #455: sounds replaced or removed
     const std::uint32_t in_scope = step.scope.changes();
     if (const std::uint32_t outside = txn_changes_ & ~in_scope; outside != 0) {
-        // Parts the step doesn't hold changed too: the saved marker and the
-        // routing count them as changes outside a step.
+        // Parts the step doesn't hold changed too: the saved marker counts
+        // them as changes outside a step.
         ++outside_;
-        ++seq_;
-        for (std::size_t i = 0; i < part_seq_.size(); ++i) {
-            if ((outside >> i & 1u) != 0) {
-                part_seq_[i] = seq_;
-            }
-        }
-        if (armed_ && (outside & ~set_changes_not_yet_steps) != 0) {
-            violation({outside & ~set_changes_not_yet_steps, true, step.label});
+        if (armed_) {
+            violation({outside, true, step.label});
         }
     }
     land(std::move(step));
@@ -826,7 +812,6 @@ void SetHistory::land(UndoStep step)
             bytes_ -= top->bytes;
             top->bytes = std::max(top->bytes, step.bytes);
             bytes_ += top->bytes;
-            own_seq_ = ++seq_;
         }
         if (top->before == top->after) {
             // Back where it started (a drag returned): no step at all.
@@ -852,7 +837,6 @@ void SetHistory::land(UndoStep step)
     const bool mergeable = step.merge != 0;
     bytes_ += step.bytes;
     done_.push_back(std::move(step));
-    own_seq_ = ++seq_;
     open_ = mergeable;
     open_held_ = mergeable && pointer_ && pointer_();
     open_kept_ = false;
@@ -948,7 +932,6 @@ void SetHistory::tick()
                 done_.push_back(std::move(undone_.back()));
                 undone_.pop_back();
             }
-            own_seq_ = ++seq_;
             if (on_applied_) {
                 on_applied_(scope);
             }
@@ -993,34 +976,6 @@ std::string_view SetHistory::redo_label() const noexcept
     return undone_.empty() ? std::string_view{} : std::string_view{undone_.back().label};
 }
 
-bool SetHistory::owns_undo(std::uint32_t local_parts)
-{
-    observe();
-    if (!can_undo()) {
-        return false;
-    }
-    for (std::size_t i = 0; i < part_seq_.size(); ++i) {
-        if ((local_parts >> i & 1u) != 0 && part_seq_[i] > own_seq_) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool SetHistory::owns_redo(std::uint32_t local_parts)
-{
-    observe();
-    if (!can_redo()) {
-        return false;
-    }
-    for (std::size_t i = 0; i < part_seq_.size(); ++i) {
-        if ((local_parts >> i & 1u) != 0 && part_seq_[i] > own_seq_) {
-            return false;
-        }
-    }
-    return true;
-}
-
 std::optional<SetHistory::Landed> SetHistory::take_landed()
 {
     auto l = std::move(landed_);
@@ -1044,9 +999,6 @@ void SetHistory::opened(bool saved)
     pending_.reset();
     landed_.reset();
     letting_go_.clear(); // issue #459: the old set's
-    seq_ = 0;
-    own_seq_ = 0;
-    part_seq_.fill(0);
     armed_ = true;
 }
 

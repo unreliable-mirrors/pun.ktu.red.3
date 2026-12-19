@@ -424,10 +424,6 @@ TEST_CASE("set history scenes: off the exemption list and the old Ctrl+Z routes;
           "step; inside an outer step a clip and a slot join it (issue 460)",
           "[ui][undo][scenes]")
 {
-    STATIC_CHECK((u::set_changes_not_yet_steps & e::set_change_scenes) == 0);
-    STATIC_CHECK((u::set_changes_not_yet_steps & e::set_change_chain) == 0);
-    STATIC_CHECK((u::set_changes_with_own_undo_key & e::set_change_scenes) == 0);
-    STATIC_CHECK((u::set_changes_with_own_undo_key & e::set_change_chain) == 0);
     CHECK(UndoScope::of_scenes().changes() == e::set_change_scenes);
     CHECK(UndoScope::of_chain().changes() == e::set_change_chain);
 
@@ -447,9 +443,9 @@ TEST_CASE("set history scenes: off the exemption list and the old Ctrl+Z routes;
     CHECK((r.violations[1].changes & e::set_change_chain) != 0);
     r.violations.clear();
 
-    // Ctrl+Z after a scene or chain edit is the set's.
+    // Ctrl+Z after a scene or chain edit is the set's (the only stack, issue #462).
     REQUIRE(r.model.append_chain_step(a));
-    CHECK(h.owns_undo());
+    CHECK(h.can_undo());
     r.frame();
 
     // SCENES' clip list: NEW makes a clip into the cell, one step with the

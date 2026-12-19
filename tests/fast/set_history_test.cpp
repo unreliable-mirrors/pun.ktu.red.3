@@ -538,9 +538,8 @@ TEST_CASE("set history: the guard catches a change outside a step or outside its
     REQUIRE(r.violations.size() == 2);
     CHECK(r.violations[1].changes == u::set_change_spectrum);
 
-    // The TRACKS row is a step now too (issue #458): the exemption list is
-    // empty, a rename behind its back is caught.
-    STATIC_CHECK(u::set_changes_not_yet_steps == 0u);
+    // The TRACKS row is a step now too (issue #458; no part is exempt since
+    // issue #462): a rename behind its back is caught.
     r.row.rename(0, "LEAD");
     r.frame();
     REQUIRE(r.violations.size() == 3);
@@ -580,32 +579,27 @@ TEST_CASE("set history: the guard catches a change outside a step or outside its
     CHECK(seen == 0);
 }
 
-TEST_CASE("set history: Ctrl+Z goes to the stack unless a part with its own undo changed since (issue 451)",
-          "[ui][undo]")
+TEST_CASE("set history: one stack answers Ctrl+Z, whatever changed outside a step (issues 451, 462)", "[ui][undo]")
 {
     Rig r;
     auto& h = r.history();
-    CHECK_FALSE(h.owns_undo()); // nothing to undo: the old routes
+    CHECK_FALSE(h.can_undo()); // nothing to undo: nothing happens
+    CHECK(h.undo() == SetHistory::Outcome::nothing);
     REQUIRE(r.model.set_master_limit_on(false));
-    CHECK(h.owns_undo());
-    CHECK_FALSE(h.owns_redo());
-    // A scene made by SCENES is a step since #460: the stack keeps Ctrl+Z.
-    (void)r.model.create_scene();
-    CHECK(h.owns_undo());
-    // A channel change outside a step (played live; the channels part is off
-    // the exemption list since #453) has no Ctrl+Z of its own: the stack
-    // keeps it.
-    REQUIRE(r.model.set_master_comp_on(true));
-    CHECK(h.owns_undo());
+    CHECK(h.can_undo());
+    CHECK_FALSE(h.can_redo());
+    // A move played live (no step) leaves the stack as it was: Ctrl+Z
+    // undoes the last step still.
     {
         SetHistory::NotAStep live(h);
         REQUIRE(r.engine.set_track_level(0, -2.0f));
     }
-    CHECK(h.owns_undo());
+    r.frame();
+    CHECK(h.undo_label() == "MASTER LIMIT OFF");
     CHECK(h.undo() == SetHistory::Outcome::done);
-    CHECK(h.owns_redo());
+    CHECK(h.can_redo());
     (void)r.model.create_scene();
-    CHECK_FALSE(h.owns_redo()); // a new step clears the redo side
+    CHECK_FALSE(h.can_redo()); // a new step clears the redo side
     CHECK(r.violations.empty());
 }
 

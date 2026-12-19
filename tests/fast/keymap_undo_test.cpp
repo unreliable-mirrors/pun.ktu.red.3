@@ -286,7 +286,6 @@ TEST_CASE("keymap undo: every keymap edit is a step of the set's UNDO, undone an
 TEST_CASE("keymap undo: no change to a track's instrument outside a step; the keymap's UNDO is gone (issue 457)",
           "[ui][undo][keymap]")
 {
-    CHECK((u::set_changes_not_yet_steps & e::set_change_tracks) == 0u);
     Rig r;
     // The editor's edits: steps, no violation.
     r.turn("keymap_fine", 0.8f);

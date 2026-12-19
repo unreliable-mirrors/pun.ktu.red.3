@@ -444,7 +444,6 @@ TEST_CASE("set history tracks: a selection putting a track on the row is not a s
 
 TEST_CASE("set history tracks: the row is off the exemption list, which is empty (issue 458)", "[ui][undo][tracks]")
 {
-    STATIC_CHECK(u::set_changes_not_yet_steps == 0u);
     CHECK((UndoScope::of_row().changes() & u::set_change_row) != 0u);
     CHECK((UndoScope::of_whole_track(3).changes() & u::set_change_row) != 0u);
     Rig r;

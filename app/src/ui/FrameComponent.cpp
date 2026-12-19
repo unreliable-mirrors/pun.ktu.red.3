@@ -1791,17 +1791,18 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     // Set-wide UNDO / REDO (issue #451, ADR 0477): Ctrl+Z / Ctrl+Y (Cmd on a
     // Mac) undo and redo the set's last step: every area's (the CLIP BAR's
     // clips since #459, SCENES and the SONG CHAIN since #460). Ctrl+Shift+Z
-    // is REDO too (it was SCENES' undo of a delete, now Ctrl+Z's).
+    // is REDO too (it was SCENES' undo of a delete, now Ctrl+Z's). The keys
+    // are the set's alone, with nothing to undo too (issue #462).
     if (shortcut_down(mods) && !mods.isAltDown()) {
         const int code = key.getKeyCode();
         const bool z = code == 'Z' || code == 'z';
-        if (z && !mods.isShiftDown() && set_undo(false)) {
+        if (z && !mods.isShiftDown()) {
+            set_undo(false);
             return true;
         }
         if (((code == 'Y' || code == 'y') && !mods.isShiftDown()) || (z && mods.isShiftDown())) {
-            if (set_undo(true)) {
-                return true;
-            }
+            set_undo(true);
+            return true;
         }
     }
     // Esc ends assign mode first (issue #125).
@@ -2973,19 +2974,15 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
     }
 }
 
-bool FrameComponent::set_undo(bool redo)
+void FrameComponent::set_undo(bool redo)
 {
     auto& history = model_.history();
     clip_bar_.flush_text(); // what is typed in a clip's TEXT is the last step (issue #459)
-    if (redo ? !history.owns_redo() : !history.owns_undo()) {
-        return false; // an old route's (issue #451: the areas not moved yet)
-    }
     const auto outcome = redo ? history.redo() : history.undo();
     if (outcome == ui::SetHistory::Outcome::done) {
         update_blocks(~0u, now_ms());
     }
     show_undo_landed();
-    return true;
 }
 
 void FrameComponent::show_undo_landed()
@@ -3555,6 +3552,11 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
     case K::recent_next:
     case K::recent_load:
     case K::open_file: recent_.perform(action, pressed); break;
+    case K::sounds_get_voices: // issue #394: GET VOICES... (no picker needed)
+        if (pressed) {
+            open_get_voices();
+        }
+        break;
     case K::sounds: // issue #182: SOUNDS... and its â—€ â–¶ (closed: they open it)
     case K::sounds_prev:
     case K::sounds_next:
@@ -3562,11 +3564,6 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
     case K::sounds_import: // issue #199: IMPORT...
     case K::sounds_instruments: // issue #245: the INSTRUMENTS tab
     case K::sounds_install_pack: // issue #245: INSTALL PACK...
-    case K::sounds_get_voices: // issue #394: GET VOICES... (no picker needed)
-        if (pressed) {
-            open_get_voices();
-        }
-        break;
     case K::sounds_pack: // issue #253: a pack's own tab
         if (!pressed) {
             break;

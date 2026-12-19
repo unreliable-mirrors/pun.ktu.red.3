@@ -414,7 +414,6 @@ TEST_CASE("set history: undoing MIDI FX stops nothing that plays (issue 453)", "
 
 TEST_CASE("set history: the channels part is off the exemption list (issue 453)", "[ui][undo][midi_fx]")
 {
-    CHECK((u::set_changes_not_yet_steps & e::set_change_channels) == 0u);
     MidiFxRig r;
     // MIDI FX behind the history's back: caught.
     (void)r.engine.set_track_midi_fx(0, 0, MidiFxType::arp);

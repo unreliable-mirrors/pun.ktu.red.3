@@ -10,6 +10,7 @@
 #include <pun/engine/chop_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/ui/mod_brackets.hpp>
+#include <pun/ui/mod_targets.hpp>
 #include <pun/ui/rate_source.hpp>
 
 #include <algorithm>
@@ -1776,6 +1777,16 @@ void TrackFxComponent::write(std::size_t t, std::size_t slot, const ui::TfxWrite
 {
     if (t == track()) {
         ui_.touched(slot); // issue #230: the slot a learned move moves
+    }
+    // Issue #462: a tile writing more than one parameter (a synced Rate and
+    // its FEEL) is one step of the set's UNDO, merged by the tile's first.
+    std::optional<ui::SetHistory::Transaction> step;
+    if (writes.size() > 1) {
+        const std::size_t first = writes.front().first == ui::mix_index ? engine::track_fx_mix_param : writes.front().first;
+        const auto type = slot < engine::fx_slot_count ? model_.track_fx_of(t).chain.slots[slot].type : EffectType::none;
+        step.emplace(model_.history(),
+                     ui::mod_target_name(engine::track_fx_address(t, slot, first), static_cast<std::uint8_t>(type)),
+                     ui::UndoScope::of_channel(t), ui::merge_key("trackfx.tile", t, slot, first));
     }
     for (const auto& [index, value] : writes) {
         if (index == ui::mix_index) {

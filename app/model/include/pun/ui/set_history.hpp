@@ -32,21 +32,19 @@
 // (Engine::take_set_changes); the history adds the TRACKS row's and the
 // spectrum overlay's. A change outside a transaction is a violation, unless
 // it is in a NotAStep bracket (a move played live: MUTE / SOLO, MACRO
-// values, TAP tempo) or in a part still on set_changes_not_yet_steps (the
-// areas whose issues haven't moved them yet: the list shrinks with each).
-// A transaction that changes a part outside its scope is a violation too.
+// values, TAP tempo); every part is a step's (issue #462 retired the list of
+// parts not moved yet). A transaction that changes a part outside its scope
+// is a violation too.
 // Violations are counted (violations(), last_violation()) and go to the
 // handler: by default an assert in debug builds, nothing in release. The
 // guard is off until the first opened() (the set the app starts with).
 //
-// Ctrl+Z while areas move (owns_undo / owns_redo): the set's stack answers
-// when its last step (made, undone or redone) is newer than the last change
-// to a part that keeps its own Ctrl+Z (set_changes_with_own_undo_key);
-// otherwise the old route does, as before.
+// Ctrl+Z / Ctrl+Y are this stack's alone: no area keeps a Ctrl+Z of its own
+// (issue #462 retired the routing between the two).
 //
 // The saved marker: mark() at a save's capture, mark_saved() when it is
 // written; at_saved() is true while the stack is back at that step and no
-// change outside a step (a MUTE, an area not yet moved) came since. Opening
+// change outside a step (a MUTE, a MACRO value) came since. Opening
 // a set clears the stack (opened()); saving doesn't.
 
 #include <pun/engine/clips_part.hpp>
@@ -77,15 +75,6 @@ class TrackList;
 // The two parts the app holds, beside the engine's set_change_* bits.
 inline constexpr std::uint32_t set_change_row = 1u << 8;      // the TRACKS row: order, names, colours
 inline constexpr std::uint32_t set_change_spectrum = 1u << 9; // MASTER's spectrum overlay
-
-// The exemption list: parts whose edits aren't steps yet. Each area issue
-// took its part off when its edits became transactions; the TRACKS row
-// (#458) was the last, so it is empty (issue #462 retires it).
-inline constexpr std::uint32_t set_changes_not_yet_steps = 0;
-
-// Parts with a Ctrl+Z of their own: none since the CLIP BAR (#459), SCENES
-// and the SONG CHAIN (#460) moved to the set's stack.
-inline constexpr std::uint32_t set_changes_with_own_undo_key = 0;
 
 // Which parts a step holds. Area issues add theirs: a flag here, its bits in
 // changes(), its state in SetParts, its capture and its restore in
@@ -331,11 +320,6 @@ public:
     [[nodiscard]] std::string_view undo_label() const noexcept;
     [[nodiscard]] std::string_view redo_label() const noexcept;
     [[nodiscard]] bool waiting() const noexcept { return pending_.has_value(); }
-    // Ctrl+Z / Ctrl+Y while areas move: true when this stack answers, false
-    // when the old route does (a part in `local_parts` changed since this
-    // stack's last step, undo or redo; or it has nothing to undo / redo).
-    [[nodiscard]] bool owns_undo(std::uint32_t local_parts = set_changes_with_own_undo_key);
-    [[nodiscard]] bool owns_redo(std::uint32_t local_parts = set_changes_with_own_undo_key);
     // The last undo or redo applied since the last call (immediately or after
     // waiting): its label, and whether it was a redo.
     struct Landed {
@@ -426,11 +410,6 @@ private:
     };
     std::vector<LettingGo> letting_go_;
     std::optional<Landed> landed_;
-
-    // Routing: one counter for this stack's moves and the parts' changes.
-    std::uint64_t seq_ = 0;
-    std::uint64_t own_seq_ = 0;
-    std::array<std::uint64_t, 32> part_seq_{};
 
     bool armed_ = false;
     std::size_t violations_ = 0;

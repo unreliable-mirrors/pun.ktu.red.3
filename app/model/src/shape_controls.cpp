@@ -2083,8 +2083,8 @@ engine::SamplerZone set_shape_on(const engine::SamplerZone& zone, ShapeCtl ctl, 
         const SoundSlot target = target_of(zone, context);
         engine::SamplerSound snd = engine::sound_of(z, target);
         const ShapeSound s = shape_sound(zone, target);
-        if (!s.present) {
-            return z;
+        if (!s.present || s.wave == nullptr) {
+            return z; // issue #462: an oscillator (a learned LOOP on it) has no region to loop
         }
         const bool never_set = snd.loop.start == 0 && snd.loop.end < 0;
         if (on && never_set) {

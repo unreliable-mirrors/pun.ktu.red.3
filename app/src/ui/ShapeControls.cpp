@@ -1059,6 +1059,26 @@ void ShapeControls::perform(const ui::ShapeAction& action, const engine::AppActi
     if (control == nullptr || control->unavailable()) {
         return;
     }
+    // Issue #462: a learned control acts where SHAPE shows it for this kind
+    // of sound (in any envelope view, with WARP's strip open, A's or B's own
+    // OCT and cents on their sound): not an oscillator's LOOP or X-Fade, a
+    // sample's OCT, SPEECH's settings on a sample.
+    {
+        auto view = sound_view_;
+        view.warp_edit = true;
+        if (c == ShapeCtl::a_oct || c == ShapeCtl::a_cents) {
+            view = ui::shape_sound_view(zone_, engine::SoundSlot::a, slice_settings_.mode, true);
+        } else if (c == ShapeCtl::b_oct || c == ShapeCtl::b_cents) {
+            view = ui::shape_sound_view(zone_, engine::SoundSlot::b, slice_settings_.mode, true);
+        }
+        bool shown = false;
+        for (const auto env : {ui::EnvView::amp, ui::EnvView::filter, ui::EnvView::fm, ui::EnvView::pitch}) {
+            shown = shown || ui::shape_ctl_in_view(c, env, view);
+        }
+        if (!shown) {
+            return;
+        }
+    }
     if (spec.kind == CtlKind::tile || spec.kind == CtlKind::slider) {
         if (!app.continuous) {
             return; // a knob follows a CC; a press does nothing

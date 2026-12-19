@@ -387,7 +387,6 @@ TEST_CASE("set history: the modulators' part is off the exemption list; other ar
 {
     Rig r;
     auto& h = r.history();
-    CHECK((u::set_changes_not_yet_steps & e::set_change_modulators) == 0u);
     // Outside a step: a violation now.
     REQUIRE(r.engine.set_modulator(5, e::default_modulator_settings(e::ModType::lfo)) == e::ModResult::ok);
     h.observe();

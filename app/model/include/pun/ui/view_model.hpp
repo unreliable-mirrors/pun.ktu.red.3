@@ -725,8 +725,8 @@ public:
     void set_opened();
 
     // Set-wide UNDO / REDO (issue #451, ADR 0477; set_history.hpp): the open
-    // set's one stack. Each set edit here is a transaction on it (the areas
-    // not moved yet: see set_changes_not_yet_steps); update() ticks it (an
+    // set's one stack. Each set edit here is a transaction on it (every
+    // part, issue #462); update() ticks it (an
     // idle run closes, a waiting undo is tried again, the guard runs). The
     // app attaches the TRACKS row and the spectrum overlay, the pointer
     // probe, and calls history().opened() when a set opens.
