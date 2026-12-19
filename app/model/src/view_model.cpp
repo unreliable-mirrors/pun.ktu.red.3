@@ -7,6 +7,8 @@
 #include <pun/ui/demo_device.hpp>
 #include <pun/ui/modulators.hpp> // the modulators' undo labels (issue #454)
 #include <pun/ui/shape_controls.hpp> // with_osc (issue #169)
+#include <pun/ui/mod_targets.hpp>    // undo labels (issue #452)
+#include <pun/ui/track_fx.hpp>       // track_fx_name (issue #452)
 
 #include <algorithm>
 #include <cmath>
@@ -60,6 +62,18 @@ void ViewModel::applied(const UndoScope& scope)
     }
     if (scope.tracks != 0) {
         pending_dirty_ |= dirty_tracks | dirty_shape | poll_keys();
+    }
+    if (scope.channels != 0) { // issue #452
+        for (std::size_t t = 0; t < max_tracks; ++t) {
+            if ((scope.channels >> t & 1u) != 0) {
+                track_fx_changed(t);
+                midi_fx_changed(t);
+            }
+        }
+        pending_dirty_ |= dirty_tracks;
+    }
+    if (scope.modulators) {
+        pending_dirty_ |= poll_bank() | dirty_modulators;
     }
 }
 
@@ -552,6 +566,22 @@ std::string join(std::string_view a, std::string_view b, std::string_view c = {}
     s.reserve(a.size() + b.size() + c.size());
     s.append(a).append(b).append(c);
     return s;
+}
+
+// Issue #452: "T05", "T05 FX2".
+std::string track_word(std::size_t track)
+{
+    char text[16];
+    (void)std::snprintf(text, sizeof text, "T%02u", static_cast<unsigned>(track + 1));
+    return text;
+}
+
+std::string fx_slot_word(std::size_t track, std::size_t slot)
+{
+    char text[24];
+    (void)std::snprintf(text, sizeof text, "T%02u FX%u", static_cast<unsigned>(track + 1),
+                        static_cast<unsigned>(slot + 1));
+    return text;
 }
 
 } // namespace
@@ -1394,8 +1424,34 @@ void ViewModel::track_fx_changed(std::size_t track)
     pending_dirty_ |= poll_master_tab(); // CUE shows in MASTER (issue #87)
 }
 
+// Issue #452 (ADR 0477): every TRACK FX and channel edit below is a step of
+// the set's UNDO. An effect added, replaced, removed, duplicated or moved
+// holds the modulators too (assignments are aimed at slots); a continuous
+// control merges by its target (track, slot, parameter).
+namespace {
+
+engine::EffectType fx_type_at(const engine::Engine& e, std::size_t track, std::size_t slot)
+{
+    if (track >= e.track_count() || slot >= engine::fx_slot_count) {
+        return engine::EffectType::none;
+    }
+    return e.track_fx(track).slots[slot].type;
+}
+
+std::string fx_param_word(const engine::Engine& e, std::size_t track, std::size_t slot, std::size_t param)
+{
+    return mod_target_name(engine::track_fx_address(track, slot, param),
+                           static_cast<std::uint8_t>(fx_type_at(e, track, slot)));
+}
+
+} // namespace
+
 bool ViewModel::set_track_fx(std::size_t track, std::size_t slot, engine::EffectType type)
 {
+    const bool replace = fx_type_at(engine_, track, slot) != engine::EffectType::none;
+    SetHistory::Transaction step(history_,
+                                 join(replace ? "REPLACE WITH " : "ADD ", track_fx_name(type), " " + fx_slot_word(track, slot)),
+                                 UndoScope::of_channel_fx(track));
     if (track >= max_tracks || type == engine::EffectType::none || !engine_.set_track_fx(track, slot, type)) {
         return false;
     }
@@ -1405,6 +1461,9 @@ bool ViewModel::set_track_fx(std::size_t track, std::size_t slot, engine::Effect
 
 bool ViewModel::remove_track_fx(std::size_t track, std::size_t slot)
 {
+    SetHistory::Transaction step(
+        history_, join("REMOVE ", track_fx_name(fx_type_at(engine_, track, slot)), " " + fx_slot_word(track, slot)),
+        UndoScope::of_channel_fx(track));
     if (track >= max_tracks || !engine_.remove_track_fx(track, slot)) {
         return false;
     }
@@ -1414,6 +1473,9 @@ bool ViewModel::remove_track_fx(std::size_t track, std::size_t slot)
 
 bool ViewModel::duplicate_track_fx(std::size_t track, std::size_t slot)
 {
+    SetHistory::Transaction step(
+        history_, join("DUPLICATE ", track_fx_name(fx_type_at(engine_, track, slot)), " " + fx_slot_word(track, slot)),
+        UndoScope::of_channel_fx(track));
     if (track >= max_tracks || !engine_.duplicate_track_fx(track, slot)) {
         return false;
     }
@@ -1423,6 +1485,15 @@ bool ViewModel::duplicate_track_fx(std::size_t track, std::size_t slot)
 
 bool ViewModel::move_track_fx(std::size_t track, std::size_t slot, int direction)
 {
+    // A run of moves on the track (◀ ◀ ◀ tapped, a key held) folds into one
+    // step; the label says where the effect went last.
+    const auto to = static_cast<long long>(slot) + direction;
+    char where[16];
+    (void)std::snprintf(where, sizeof where, " TO FX%lld", to + 1);
+    SetHistory::Transaction step(history_,
+                                 join("MOVE ", track_fx_name(fx_type_at(engine_, track, slot)),
+                                      " " + track_word(track) + where),
+                                 UndoScope::of_channel_fx(track), merge_key("trackfx.move", track));
     if (track >= max_tracks || !engine_.move_track_fx(track, slot, direction)) {
         return false;
     }
@@ -1432,6 +1503,9 @@ bool ViewModel::move_track_fx(std::size_t track, std::size_t slot, int direction
 
 bool ViewModel::set_track_fx_on(std::size_t track, std::size_t slot, bool on)
 {
+    SetHistory::Transaction step(
+        history_, join(fx_slot_word(track, slot) + " ", track_fx_name(fx_type_at(engine_, track, slot)), on_off(on)),
+        UndoScope::of_channel(track));
     if (track >= max_tracks || !engine_.set_track_fx_on(track, slot, on)) {
         return false;
     }
@@ -1441,6 +1515,8 @@ bool ViewModel::set_track_fx_on(std::size_t track, std::size_t slot, bool on)
 
 bool ViewModel::set_track_fx_mix(std::size_t track, std::size_t slot, float mix)
 {
+    SetHistory::Transaction step(history_, fx_param_word(engine_, track, slot, engine::track_fx_mix_param),
+                                 UndoScope::of_channel(track), merge_key("trackfx.mix", track, slot));
     if (track >= max_tracks || !engine_.set_track_fx_mix(track, slot, mix)) {
         return false;
     }
@@ -1450,6 +1526,8 @@ bool ViewModel::set_track_fx_mix(std::size_t track, std::size_t slot, float mix)
 
 bool ViewModel::set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value)
 {
+    SetHistory::Transaction step(history_, fx_param_word(engine_, track, slot, index), UndoScope::of_channel(track),
+                                 merge_key("trackfx.param", track, slot, index));
     if (track >= max_tracks || !engine_.set_track_fx_param(track, slot, index, value)) {
         return false;
     }
@@ -1459,6 +1537,10 @@ bool ViewModel::set_track_fx_param(std::size_t track, std::size_t slot, std::siz
 
 bool ViewModel::set_track_fx_rate_source(std::size_t track, std::size_t slot, std::size_t modulator)
 {
+    char m[16];
+    (void)std::snprintf(m, sizeof m, " M%02u", static_cast<unsigned>(modulator + 1));
+    SetHistory::Transaction step(history_, join(fx_slot_word(track, slot), " RATE MOD", m),
+                                 UndoScope::of_channel(track));
     if (track >= max_tracks || !engine_.set_track_fx_rate_source(track, slot, modulator)) {
         return false;
     }
@@ -1468,6 +1550,8 @@ bool ViewModel::set_track_fx_rate_source(std::size_t track, std::size_t slot, st
 
 bool ViewModel::set_track_fx_bypass(std::size_t track, bool on)
 {
+    SetHistory::Transaction step(history_, join(track_word(track), " TRACK FX BYPASS", on_off(on)),
+                                 UndoScope::of_channel(track));
     if (track >= max_tracks || !engine_.set_track_fx_bypass(track, on)) {
         return false;
     }
@@ -1477,6 +1561,7 @@ bool ViewModel::set_track_fx_bypass(std::size_t track, bool on)
 
 bool ViewModel::set_track_comp_on(std::size_t track, bool on)
 {
+    SetHistory::Transaction step(history_, join(track_word(track), " COMP", on_off(on)), UndoScope::of_channel(track));
     if (track >= max_tracks || !engine_.set_track_comp_on(track, on)) {
         return false;
     }
@@ -1486,6 +1571,8 @@ bool ViewModel::set_track_comp_on(std::size_t track, bool on)
 
 bool ViewModel::set_track_comp_auto(std::size_t track, bool on)
 {
+    SetHistory::Transaction step(history_, join(track_word(track), " COMP AUTO", on_off(on)),
+                                 UndoScope::of_channel(track));
     if (track >= max_tracks || !engine_.set_track_comp_auto_makeup(track, on)) {
         return false;
     }
@@ -1495,6 +1582,9 @@ bool ViewModel::set_track_comp_auto(std::size_t track, bool on)
 
 bool ViewModel::set_track_comp_param(std::size_t track, engine::CompParam param, float value)
 {
+    SetHistory::Transaction step(history_, join(track_word(track), " COMP ", comp_word(param)),
+                                 UndoScope::of_channel(track),
+                                 merge_key("channel.comp", track, static_cast<std::uint64_t>(param)));
     if (track >= max_tracks || !engine_.set_track_comp_param(track, param, value)) {
         return false;
     }
@@ -1504,6 +1594,8 @@ bool ViewModel::set_track_comp_param(std::size_t track, engine::CompParam param,
 
 bool ViewModel::set_track_level(std::size_t track, float db)
 {
+    SetHistory::Transaction step(history_, join(track_word(track), " LEVEL"), UndoScope::of_channel(track),
+                                 merge_key("channel.level", track));
     if (track >= max_tracks || !engine_.set_track_level(track, db)) {
         return false;
     }
@@ -1513,6 +1605,8 @@ bool ViewModel::set_track_level(std::size_t track, float db)
 
 bool ViewModel::set_track_pan(std::size_t track, float pan)
 {
+    SetHistory::Transaction step(history_, join(track_word(track), " PAN"), UndoScope::of_channel(track),
+                                 merge_key("channel.pan", track));
     if (track >= max_tracks || !engine_.set_track_pan(track, pan)) {
         return false;
     }
@@ -1522,6 +1616,8 @@ bool ViewModel::set_track_pan(std::size_t track, float pan)
 
 bool ViewModel::set_track_vari(std::size_t track, float vari)
 {
+    SetHistory::Transaction step(history_, join(track_word(track), " VARI"), UndoScope::of_channel(track),
+                                 merge_key("channel.vari", track));
     return track < max_tracks && engine_.set_track_vari(track, vari);
 }
 

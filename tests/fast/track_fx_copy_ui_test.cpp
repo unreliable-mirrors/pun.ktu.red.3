@@ -4,13 +4,14 @@
 // COPY / PASTE an effect on the TRACK FX tab (issue #231; ADR 0268, 0270,
 // 0271) through a real window's peer and the engine: the edit strip's COPY
 // (its note line) and PASTE ("PASTE" unavailable with nothing copied, then
-// "PASTE DISTORTION" over the slot's effect: the strip closes, the note box
-// and UNDO); + ADD's PASTE first; the picked slot's COPY and PASTE over its
-// dimmed tiles; Ctrl+C (only while a slot is picked); UNDO taking a paste
+// "PASTE DISTORTION" over the slot's effect: the strip closes, the note
+// box); + ADD's PASTE first; the picked slot's COPY and PASTE over its
+// dimmed tiles; Ctrl+C (only while a slot is picked); the set's UNDO (no
+// UNDO button, ADR 0481) taking a paste
 // back with the replaced effect's settings and assignments (the pasted
 // ones removed; an empty slot empty again); modulation copied and re-aimed,
 // across tracks; the learned trackfx_copy / trackfx_paste (the last touched
-// slot) and trackfx_move_undo; the overflow note; the clipboard surviving a
+// slot); the overflow note; the clipboard surviving a
 // set load; learning the picked slot's COPY / PASTE.
 
 #include "TrackFx.h"
@@ -128,6 +129,10 @@ TEST_CASE("track fx ui: COPY / PASTE an effect with its modulation, + ADD's PAST
         tab.perform(*pun::ui::parse_track_fx_action(a.name), a);
         frame();
     };
+    const auto undo = [&] { // Ctrl+Z (issue #452, ADR 0481)
+        REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+        frame();
+    };
     auto& strip = tab.edit_strip();
     auto* copy_b = strip.action(static_cast<int>(pun::ui::TrackFxEdit::copy));
     auto* paste_b = strip.action(static_cast<int>(pun::ui::TrackFxEdit::paste));
@@ -163,7 +168,7 @@ TEST_CASE("track fx ui: COPY / PASTE an effect with its modulation, + ADD's PAST
 
     // + ADD on the empty slot 4: PASTE DISTORTION first. It fills the slot
     // with the settings and M2 aimed at slot 4; the strip closes; the note
-    // box and UNDO at the slot.
+    // box at the slot.
     tap(head(3));
     REQUIRE(tab.tab_ui().mode() == Mode::add);
     auto& paste_add = tab.part(K::paste_add);
@@ -178,15 +183,12 @@ TEST_CASE("track fx ui: COPY / PASTE an effect with its modulation, + ADD's PAST
     CHECK(has(mod(1, 0, 3, e::track_fx_mix_param, 0.25f)));
     CHECK(has(dist_mix));
     CHECK(tab.toast() == "DISTORTION PASTED TO SLOT 4");
-    REQUIRE(tab.part(K::move_undo).isShowing());
     CHECK(tab.move_flash_frame().intersects(head(3).getBounds()));
-    // UNDO: slot 4 empty again, its assignment gone.
-    tap(tab.part(K::move_undo));
+    // The set's UNDO: slot 4 empty again, its assignment gone.
+    undo();
     CHECK(chain().slots[3].type == EffectType::none);
     CHECK_FALSE(has(mod(1, 0, 3, e::track_fx_mix_param, 0.25f)));
-    CHECK(tab.toast() == juce::String(juce::CharPointer_UTF8("UNDONE \xc2\xb7 SLOT 4 EMPTY AGAIN")));
-    CHECK_FALSE(tab.part(K::move_undo).isVisible()); // one step
-    frames(static_cast<int>(pun::ui::track_fx::undone_note_ms / 20.0) + 2);
+    frames(static_cast<int>(pun::ui::track_fx::move_note_ms / 20.0) + 2);
     CHECK(tab.toast().isEmpty());
 
     // The picked slot: COPY and PASTE DISTORTION over its dimmed tiles,
@@ -211,13 +213,11 @@ TEST_CASE("track fx ui: COPY / PASTE an effect with its modulation, + ADD's PAST
     CHECK(tab.toast() == "DISTORTION PASTED OVER TREMOLO");
     CHECK(tab.tab_ui().picked() == 2u);
     // UNDO: TREMOLO back with its Depth and M1; the pasted M2 gone.
-    REQUIRE(tab.part(K::move_undo).isShowing());
-    tap(tab.part(K::move_undo));
+    undo();
     CHECK(chain().slots[2].type == EffectType::tremolo);
     CHECK(chain().slots[2].params.values[e::TremoloEffect::depth] == 0.62f);
     CHECK(has(trem_depth));
     CHECK_FALSE(has(mod(1, 0, 2, e::track_fx_mix_param, 0.25f)));
-    CHECK(tab.toast() == juce::String(juce::CharPointer_UTF8("UNDONE \xc2\xb7 TREMOLO BACK IN SLOT 3")));
 
     // Ctrl+C while picked: TREMOLO with M1; the note box says so (no UNDO).
     REQUIRE(tab.tab_ui().picked() == 2u);
@@ -228,7 +228,6 @@ TEST_CASE("track fx ui: COPY / PASTE an effect with its modulation, + ADD's PAST
     REQUIRE(tab.clipboard()->mods.size() == 1);
     CHECK(tab.clipboard()->mods[0] == trem_depth);
     CHECK(tab.toast() == "TREMOLO COPIED");
-    CHECK_FALSE(tab.part(K::move_undo).isVisible());
     CHECK(pick_paste.isShowing()); // PASTE TREMOLO now
     // Without a pick, Ctrl+C / Ctrl+V aren't the tab's.
     name(2);
@@ -259,7 +258,7 @@ TEST_CASE("track fx ui: COPY / PASTE an effect with its modulation, + ADD's PAST
     CHECK(tab.toast() == "TREMOLO PASTED OVER TREMOLO");
     CHECK(chain(1).slots[0].params.values[e::TremoloEffect::depth] == 0.2f);
     CHECK(has(mod(0, 1, 0, e::TremoloEffect::depth, -0.3f)));
-    press("trackfx_move_undo");
+    undo();
     CHECK(chain(1).slots[0].params.values[e::TremoloEffect::depth] == 0.9f);
     CHECK(has(mod(0, 1, 0, e::TremoloEffect::depth, -0.3f))); // the replaced one's, back
 
@@ -274,7 +273,7 @@ TEST_CASE("track fx ui: COPY / PASTE an effect with its modulation, + ADD's PAST
     CHECK(tab.tab_ui().mode() == Mode::slots);
     CHECK(chain().slots[0].type == EffectType::tremolo);
     CHECK(tab.toast() == "TREMOLO PASTED OVER FILTER");
-    tap(tab.part(K::move_undo));
+    undo();
     CHECK(chain().slots[0].type == EffectType::filter);
 
     // No free assignment slots: the effect pastes, the note says what didn't.
@@ -304,7 +303,7 @@ TEST_CASE("track fx ui: COPY / PASTE an effect with its modulation, + ADD's PAST
 
     // MIDI learn: a tap on a name picks it, so the picked slot's COPY and
     // PASTE are targets.
-    frames(static_cast<int>(pun::ui::track_fx::move_undo_ms / 20.0) + 2);
+    frames(static_cast<int>(pun::ui::track_fx::move_note_ms / 20.0) + 2);
     pun::ui::LearnSession learn;
     tab.set_learn(&learn);
     learn.start();

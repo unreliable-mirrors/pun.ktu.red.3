@@ -122,8 +122,10 @@ TEST_CASE("track fx move: a tap on a name picks a filled slot, one at a time; wh
     CHECK_FALSE(ui.last_touched());
 }
 
-TEST_CASE("track fx move: a move's pick, page, flash, note and UNDO", "[ui][track_fx]")
+TEST_CASE("track fx move: a move's pick, page, flash and note", "[ui][track_fx]")
 {
+    // No UNDO of the tab's own (ADR 0481): the set's UNDO takes moves back
+    // (set_history_channel_test).
     auto chain = n6();
     TrackFxUi ui;
     double now = 1000.0;
@@ -131,60 +133,33 @@ TEST_CASE("track fx move: a move's pick, page, flash, note and UNDO", "[ui][trac
 
     // ▸ across 4 | 5: LO-FI to 5, AUTOPAN to 4; the pick and the page follow.
     move(chain, 3, +1);
-    ui.moved_fx(3, +1, chain, 2, now, false);
+    ui.moved_fx(3, +1, chain, now, false);
     CHECK(ui.picked() == 4u);
     CHECK(ui.page() == 1);
     CHECK(ui.move_flash() == 4u);
     CHECK(ui.move_note() == "LO-FI TO SLOT 5 \xc2\xb7 AUTOPAN TO 4 \xc2\xb7 PAGE 5-8");
-    CHECK(ui.undo_offered());
-    auto undo = ui.undo_move(chain, 2, now);
-    REQUIRE(undo);
-    CHECK(undo->at == 4);
-    CHECK(undo->to == 3);
-    CHECK_FALSE(ui.undo_move(chain, 3, now)); // another track's
     ui.validate(chain);
     CHECK(ui.picked() == 4u); // still on the page shown
 
-    // Twice more ▸ within the 5 s: one run (into the holes: they stay).
+    // Twice more ▸ (into the holes: they stay).
     now += 1000.0;
     move(chain, 4, +1);
-    ui.moved_fx(4, +1, chain, 2, now, false);
+    ui.moved_fx(4, +1, chain, now, false);
     CHECK(ui.move_note() == "LO-FI TO SLOT 6 \xc2\xb7 BITCRUSHER TO 5");
     now += 1000.0;
     move(chain, 5, +1);
-    ui.moved_fx(5, +1, chain, 2, now, false);
+    ui.moved_fx(5, +1, chain, now, false);
     CHECK(ui.move_note() == "LO-FI TO SLOT 7");
     CHECK(chain.slots[5].type == EffectType::none); // the hole left behind
     CHECK(ui.picked() == 6u);
-    undo = ui.undo_move(chain, 2, now);
-    REQUIRE(undo);
-    CHECK(undo->at == 6);
-    CHECK(undo->to == 3); // where the run began
 
-    // UNDO: back the way it came (the effect's neighbour moves, reversed)
-    // gives the chain as it was.
-    for (std::size_t at = undo->at; at != undo->to; --at) {
-        move(chain, at, -1);
-    }
-    for (std::size_t i = 0; i < 8; ++i) {
-        CHECK(chain.slots[i].type == n6().slots[i].type);
-    }
-    ui.undone(*undo, chain, now, false);
-    CHECK(ui.picked() == 3u);
-    CHECK(ui.page() == 0);
-    CHECK(ui.move_flash() == 3u);
-    CHECK(ui.move_note() == "UNDONE \xc2\xb7 LO-FI BACK TO SLOT 4 \xc2\xb7 PAGE 1-4");
-    CHECK_FALSE(ui.undo_offered()); // one step
-    CHECK_FALSE(ui.undo_move(chain, 2, now));
-
-    // The timers: the flash 1.2 s, the pick 5 s after the last move, the
-    // note 2.5 s after UNDO (5 s after a move).
+    // The timers: the flash 1.2 s, the note 5 s and the pick 5 s after the
+    // last move.
     CHECK(ui.expire(now + tfx::move_flash_ms, false));
     CHECK_FALSE(ui.move_flash());
-    CHECK(ui.expire(now + tfx::undone_note_ms, false));
+    CHECK_FALSE(ui.move_note().empty());
+    CHECK(ui.expire(now + tfx::move_note_ms, false));
     CHECK(ui.move_note().empty());
-    CHECK(ui.picked() == 3u);
-    CHECK(ui.expire(now + tfx::pick_timeout_ms, false));
     CHECK_FALSE(ui.picked());
 
     // A learned move of the last touched (nothing picked), at 64: no page in
@@ -193,39 +168,15 @@ TEST_CASE("track fx move: a move's pick, page, flash, note and UNDO", "[ui][trac
     TrackFxUi folded;
     folded.touched(3);
     move(chain, 3, +1);
-    folded.moved_fx(3, +1, chain, 0, 0.0, true);
+    folded.moved_fx(3, +1, chain, 0.0, true);
     CHECK_FALSE(folded.picked());
     CHECK(folded.last_touched() == 4u);
     CHECK(folded.move_note() == "LO-FI TO SLOT 5 \xc2\xb7 AUTOPAN TO 4");
     CHECK(folded.page() == 1);
-    // UNDO is gone 5 s after the move, and with it the note.
-    CHECK(folded.undo_move(chain, 0, tfx::move_undo_ms - 1.0));
-    CHECK_FALSE(folded.undo_move(chain, 0, tfx::move_undo_ms));
-    CHECK(folded.expire(tfx::move_undo_ms, false));
-    CHECK_FALSE(folded.undo_offered());
+    (void)folded.expire(tfx::move_note_ms - 1.0, false); // the flash goes
+    CHECK_FALSE(folded.move_note().empty());
+    CHECK(folded.expire(tfx::move_note_ms, false));
     CHECK(folded.move_note().empty());
-
-    // A move and back again: nothing to undo; a new run after another effect.
-    chain = n6();
-    TrackFxUi back;
-    back.touched(1);
-    move(chain, 1, +1);
-    back.moved_fx(1, +1, chain, 0, 0.0, false);
-    move(chain, 2, -1);
-    back.moved_fx(2, -1, chain, 0, 10.0, false);
-    CHECK_FALSE(back.undo_offered());
-    CHECK(back.move_note() == "DISTORTION TO SLOT 2 \xc2\xb7 TREMOLO TO 3");
-    move(chain, 4, -1);
-    back.moved_fx(4, -1, chain, 0, 20.0, false);
-    auto u = back.undo_move(chain, 0, 20.0);
-    REQUIRE(u);
-    CHECK(u->at == 3);
-    CHECK(u->to == 4);
-    // The chain changed under it (the effect replaced): no UNDO.
-    chain.slots[3].type = EffectType::reverb;
-    CHECK_FALSE(back.undo_move(chain, 0, 20.0));
-    back.validate(chain);
-    CHECK_FALSE(back.undo_offered());
 
     // In SPECTRUM the page stays (all 8 heads show).
     chain = n6();
@@ -233,7 +184,7 @@ TEST_CASE("track fx move: a move's pick, page, flash, note and UNDO", "[ui][trac
     spec.set_view(TrackFxUi::View::spectrum);
     spec.touched(3);
     move(chain, 3, +1);
-    spec.moved_fx(3, +1, chain, 0, 0.0, false);
+    spec.moved_fx(3, +1, chain, 0.0, false);
     CHECK(spec.page() == 0);
     CHECK(spec.view() == TrackFxUi::View::spectrum);
     CHECK(spec.move_note() == "LO-FI TO SLOT 5 \xc2\xb7 AUTOPAN TO 4");
@@ -261,7 +212,6 @@ TEST_CASE("track fx move: the picked head's arrows at 1280 / 1920, the ends, lea
     CHECK(pun::ui::track_fx_move_note(chain, 5, 6, false).empty()); // nothing landed there
     std::swap(chain.slots[5], chain.slots[6]);
     CHECK(pun::ui::track_fx_move_note(chain, 5, 6, false) == "BITCRUSHER TO SLOT 7");
-    CHECK(pun::ui::track_fx_undo_note(chain, 6, false) == "UNDONE \xc2\xb7 BITCRUSHER BACK TO SLOT 7");
 
     // Learn: the tab's, never pinned; presses; known words.
     using K = TrackFxAction::Kind;
@@ -275,7 +225,6 @@ TEST_CASE("track fx move: the picked head's arrows at 1280 / 1920, the ends, lea
     for (const auto& [kind, name, words] :
          {std::tuple{K::move_left, "trackfx_move_left", "TRACK FX MOVE LEFT"},
           std::tuple{K::move_right, "trackfx_move_right", "TRACK FX MOVE RIGHT"},
-          std::tuple{K::move_undo, "trackfx_move_undo", "TRACK FX MOVE UNDO"},
           std::tuple{K::fx_pick, "trackfx_fx3_pick", "TRACK FX SLOT 3 PICK"}}) {
         TrackFxAction a{kind};
         a.slot = 2;

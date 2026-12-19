@@ -645,64 +645,34 @@ public:
     //   the pick and the last touched follow the effect; crossing 4 | 5 in
     //   SLOTS the page follows; the moved slot flashes (move_flash_ms); the
     //   note says what moved ("REVERB TO SLOT 5 · AUTOPAN TO 4 · PAGE
-    //   5-8"; no page at 64) and UNDO MOVE is offered for move_undo_ms.
-    //   Moves of the same effect of the same track while UNDO is offered are
-    //   one run: UNDO takes the effect back to where the run began.
-    // - expire(): the timers run out (`hold`: learning, the pick and UNDO
-    //   wait). True when something shown changed.
+    //   5-8"; no page at 64) for move_note_ms. UNDO is the set's (Ctrl+Z,
+    //   the mappable UNDO; ADR 0481): the tab has no UNDO of its own.
+    // - expire(): the timers run out (`hold`: learning, the pick and the
+    //   note wait). True when something shown changed.
     [[nodiscard]] std::optional<std::size_t> picked() const noexcept { return picked_; }
     bool pick(std::size_t slot, const engine::FxChainStatus& chain, double now_ms) noexcept;
     void end_pick() noexcept { picked_.reset(); }
     void touched(std::size_t slot) noexcept;
     [[nodiscard]] std::optional<std::size_t> last_touched() const noexcept { return touched_; }
     [[nodiscard]] std::optional<std::size_t> move_slot() const noexcept { return picked_ ? picked_ : touched_; }
-    void moved_fx(std::size_t from, int direction, const engine::FxChainStatus& after, std::size_t track, double now_ms,
-                  bool folded);
-    // UNDO MOVE: the effect's slot now and the slot it goes back to, while
-    // offered for `track` and the effect is still where the run left it.
-    struct UndoMove {
-        std::size_t at = 0;
-        std::size_t to = 0;
-    };
-    [[nodiscard]] std::optional<UndoMove> undo_move(const engine::FxChainStatus& chain, std::size_t track,
-                                                    double now_ms) const noexcept;
-    // After the engine took the effect back: flash, the pick follows, the
-    // page too, the note ("UNDONE · REVERB BACK TO SLOT 4"); UNDO is gone.
-    void undone(const UndoMove& undo, const engine::FxChainStatus& after, double now_ms, bool folded);
-    // The moved slot's flash (lavender frame) and the note under UNDO MOVE.
+    void moved_fx(std::size_t from, int direction, const engine::FxChainStatus& after, double now_ms, bool folded);
+    // The moved slot's flash (lavender frame) and the note.
     [[nodiscard]] std::optional<std::size_t> move_flash() const noexcept { return flash_; }
     void flash(std::size_t slot, double now_ms) noexcept;
     [[nodiscard]] const std::string& move_note() const noexcept { return note_; }
-    // UNDO is offered: a run of moves, or a paste (issue #231).
-    [[nodiscard]] bool undo_offered() const noexcept { return undo_.has_value() || paste_.has_value(); }
     bool expire(double now_ms, bool hold) noexcept;
-    // Another track shown: no pick, nothing touched, no note or UNDO.
+    // Another track shown: no pick, nothing touched, no note.
     void forget_moves() noexcept;
 
     // COPY / PASTE (issue #231; ADR 0268, 0270, 0271). They act on the
     // picked slot, else the last touched (move_slot()), from hardware; on
     // screen on the slot whose strip or picked head was used. The note box
-    // and UNDO are the moves' (one-step: a paste ends a move's UNDO and a
-    // move a paste's).
-    // - copied(): the note ("DELAY COPIED") for copy_note_ms; an offered
-    //   UNDO ends (the box says one thing).
-    // - pasted(): `slot` of `track` now holds `type`: it flashes, it is the
-    //   last touched, the note ("DELAY PASTED OVER REVERB") and UNDO for
-    //   move_undo_ms.
-    // - undo_paste(): while offered for `track` and the pasted effect is
-    //   still in its slot (validate() ends it otherwise).
-    // - unpasted(): after the app took it back: flash, the note
-    //   ("UNDONE · REVERB BACK IN SLOT 3") for undone_note_ms; UNDO is gone.
+    // is the moves'.
+    // - copied(): the note ("DELAY COPIED") for copy_note_ms.
+    // - pasted(): `slot` now holds the pasted effect: it flashes, it is the
+    //   last touched, the note ("DELAY PASTED OVER REVERB") for move_note_ms.
     void copied(std::string note, double now_ms);
-    void pasted(std::size_t slot, engine::EffectType type, std::size_t track, std::string note, double now_ms);
-    struct UndoPaste {
-        std::size_t track = 0;
-        std::size_t slot = 0;
-        engine::EffectType type = engine::EffectType::none;
-    };
-    [[nodiscard]] std::optional<UndoPaste> undo_paste(const engine::FxChainStatus& chain, std::size_t track,
-                                                      double now_ms) const noexcept;
-    void unpasted(std::size_t slot, std::string note, double now_ms);
+    void pasted(std::size_t slot, std::string note, double now_ms);
 
 private:
     void close_on(std::size_t slot) noexcept;
@@ -714,12 +684,6 @@ private:
     View view_ = View::slots;
     bool pre_ = false;
     // Issue #230.
-    struct UndoRun {
-        std::size_t track = 0;
-        std::size_t from = 0; // where the run began
-        std::size_t at = 0;   // where the effect is now
-        engine::EffectType type = engine::EffectType::none;
-    };
     std::optional<std::size_t> picked_;
     double pick_until_ = 0.0;
     std::optional<std::size_t> touched_;
@@ -727,17 +691,14 @@ private:
     double flash_until_ = 0.0;
     std::string note_;
     double note_until_ = 0.0;
-    std::optional<UndoRun> undo_;
-    std::optional<UndoPaste> paste_; // issue #231
 };
 
 namespace track_fx {
 // Issue #230 (ADR 0266): the pick's timeout, the moved slot's flash, how long
-// the note and UNDO MOVE show; the picked head's arrows (44 px each).
+// the note shows; the picked head's arrows (44 px each).
 inline constexpr double pick_timeout_ms = 5000.0;
 inline constexpr double move_flash_ms = 1200.0;
-inline constexpr double move_undo_ms = 5000.0;
-inline constexpr double undone_note_ms = 2500.0;
+inline constexpr double move_note_ms = 5000.0;
 inline constexpr double copy_note_ms = 2500.0; // issue #231: "DELAY COPIED"
 inline constexpr int arrow_w = 44;
 inline constexpr int pick_name_wide = 200; // narrower: the type's code alone between the arrows ("◂ DLY ▸")
@@ -766,11 +727,10 @@ struct TrackFxPickButtons {
     return direction < 0 ? slot > 0 : slot + 1 < track_fx_slots;
 }
 // The note after a move of `from` to `to` ("REVERB TO SLOT 5 · AUTOPAN TO 4
-// · PAGE 5-8"; into a hole "REVERB TO SLOT 5"), and after UNDO ("UNDONE ·
-// REVERB BACK TO SLOT 4"); `page`: the page turned to follow.
+// · PAGE 5-8"; into a hole "REVERB TO SLOT 5"); `page`: the page turned to
+// follow.
 [[nodiscard]] std::string track_fx_move_note(const engine::FxChainStatus& after, std::size_t from, std::size_t to,
                                              bool page);
-[[nodiscard]] std::string track_fx_undo_note(const engine::FxChainStatus& after, std::size_t to, bool page);
 
 // The points the tab's spectrum wants (issue #225): POST and PRE of the
 // shown track. TRACK FX shown at 220 / 400 in SPECTRUM: the tap drawn filled,
@@ -833,12 +793,11 @@ struct TrackFxAction {
         page, // issue #219 (ADR 0248): PAGE, a press flips
         view, spectrum_pre, // issue #225 (ADR 0255): VIEW and PRE / POST, a press flips; the tab's
         // Issue #230 (ADR 0266): a press picks slot N (or ends its pick);
-        // moves the picked slot (else the last touched) one left / right;
-        // UNDO MOVE. The tab's, never pinned.
-        fx_pick, move_left, move_right, move_undo,
+        // moves the picked slot (else the last touched) one left / right.
+        // The tab's, never pinned. (UNDO MOVE went: ADR 0481.)
+        fx_pick, move_left, move_right,
         // Issue #231 (ADR 0268): COPY / PASTE the picked slot, else the last
-        // touched. The tab's, never pinned. move_undo takes back a paste too
-        // (its learn name kept; the button reads UNDO).
+        // touched. The tab's, never pinned.
         copy, paste,
         fx_step, // issue #338: a press turns CHOP's step `step` over, as a tap on it
     };
@@ -855,9 +814,9 @@ struct TrackFxAction {
 // "trackfx_mute", "trackfx_solo" (toggles), "trackfx_mute_solo" (the button),
 // "trackfx_cue", "trackfx_clip", "trackfx_page", "trackfx_view",
 // "trackfx_spectrum_pre", "trackfx_fx3_pick", "trackfx_move_left",
-// "trackfx_move_right", "trackfx_move_undo", "trackfx_copy",
+// "trackfx_move_right", "trackfx_copy",
 // "trackfx_paste", "trackfx_fx2_step_05" (1-based); pinned: "trackfx_t03_fx1_on" (engine track 3, 1-based).
-// PAGE, VIEW, PRE / POST, the picks, the moves, UNDO, COPY and PASTE are the
+// PAGE, VIEW, PRE / POST, the picks, the moves, COPY and PASTE are the
 // tab's, never pinned.
 [[nodiscard]] std::string track_fx_action_name(const TrackFxAction& action);
 [[nodiscard]] std::optional<TrackFxAction> parse_track_fx_action(std::string_view name);

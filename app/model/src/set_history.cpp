@@ -29,6 +29,13 @@ void fill(SetParts& into, const SetParts& from)
     if (!into.spectrum && from.spectrum) {
         into.spectrum = from.spectrum;
     }
+    for (const SetParts::Channel& c : from.channels) { // issue #452
+        const auto at = std::lower_bound(into.channels.begin(), into.channels.end(), c.track,
+                                         [](const SetParts::Channel& a, std::size_t t) { return a.track < t; });
+        if (at == into.channels.end() || at->track != c.track) {
+            into.channels.insert(at, c);
+        }
+    }
     if (!into.modulators && from.modulators) {
         into.modulators = from.modulators;
     }
@@ -134,6 +141,49 @@ std::size_t kept_audio(const SetParts& before, const SetParts& after)
     return bytes;
 }
 
+// Issue #452: `want` (the channel now) takes the fields this step changed
+// (`from` -> `to`) from `to`; the others stay as they are now. MUTE / SOLO
+// are played live (ADR 0477 item 6): never put back.
+void take_changed(engine::SetChannel& want, const engine::SetChannel& to, const engine::SetChannel& from)
+{
+    if (to.level_db != from.level_db) {
+        want.level_db = to.level_db;
+    }
+    if (to.pan != from.pan) {
+        want.pan = to.pan;
+    }
+    if (to.vari != from.vari) {
+        want.vari = to.vari;
+    }
+    if (to.comp.on != from.comp.on) {
+        want.comp.on = to.comp.on;
+    }
+    if (to.comp.auto_makeup != from.comp.auto_makeup) {
+        want.comp.auto_makeup = to.comp.auto_makeup;
+    }
+    for (std::size_t i = 0; i < to.comp.params.size(); ++i) {
+        if (to.comp.params[i] != from.comp.params[i]) {
+            want.comp.params[i] = to.comp.params[i];
+        }
+    }
+    for (std::size_t s = 0; s < to.fx.slots.size(); ++s) {
+        if (!(to.fx.slots[s] == from.fx.slots[s])) {
+            want.fx.slots[s] = to.fx.slots[s];
+        }
+    }
+    if (to.fx.bypass != from.fx.bypass) {
+        want.fx.bypass = to.fx.bypass;
+    }
+    for (std::size_t s = 0; s < to.midi_fx.slots.size(); ++s) {
+        if (!(to.midi_fx.slots[s] == from.midi_fx.slots[s])) {
+            want.midi_fx.slots[s] = to.midi_fx.slots[s];
+        }
+    }
+    if (to.midi_fx.bypass != from.midi_fx.bypass) {
+        want.midi_fx.bypass = to.midi_fx.bypass;
+    }
+}
+
 } // namespace
 
 std::string track_undo_label(std::string_view what, std::size_t track)
@@ -157,7 +207,7 @@ std::uint32_t UndoScope::changes() const noexcept
 {
     return (transport ? engine::set_change_transport : 0u) | (master ? engine::set_change_master : 0u) |
            (spectrum ? set_change_spectrum : 0u) | (modulators ? engine::set_change_modulators : 0u) |
-           (tracks != 0 ? engine::set_change_tracks : 0u);
+           (tracks != 0 ? engine::set_change_tracks : 0u) | (channels != 0 ? engine::set_change_channels : 0u);
 }
 
 UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
@@ -165,6 +215,7 @@ UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
     transport = transport || other.transport;
     master = master || other.master;
     spectrum = spectrum || other.spectrum;
+    channels |= other.channels;
     modulators = modulators || other.modulators;
     tracks |= other.tracks;
     return *this;
@@ -216,6 +267,11 @@ SetParts SetHistory::capture(const UndoScope& scope) const
     }
     if (scope.spectrum && overlay_ != nullptr) {
         p.spectrum = overlay_->to_set();
+    }
+    for (std::size_t t = 0; t < 32 && t < engine_.track_count(); ++t) { // issue #452
+        if ((scope.channels >> t & 1u) != 0) {
+            p.channels.push_back({t, engine_.capture_channel(t)});
+        }
     }
     if (scope.modulators) {
         p.modulators = engine_.capture_modulators();
@@ -290,6 +346,18 @@ bool SetHistory::apply(const UndoStep& step, bool undo)
     }
     if (to.master) {
         (void)engine_.restore_master(*to.master);
+    }
+    // Issue #452: each channel's fields this step changed; no queue (never
+    // fails), nothing that plays stops.
+    for (const SetParts::Channel& c : to.channels) {
+        const auto f = std::find_if(from.channels.begin(), from.channels.end(),
+                                    [&](const SetParts::Channel& x) { return x.track == c.track; });
+        if (f == from.channels.end() || f->channel == c.channel) {
+            continue;
+        }
+        engine::SetChannel want = engine_.capture_channel(c.track);
+        take_changed(want, c.channel, f->channel);
+        (void)engine_.restore_track_channel(c.track, want);
     }
     if (to.spectrum && overlay_ != nullptr && !(overlay_->to_set() == *to.spectrum)) {
         overlay_->set(to.spectrum->overlay);
@@ -412,6 +480,7 @@ void SetHistory::begin(std::string label, UndoScope scope, std::uint64_t merge)
         added.transport = scope.transport && !txn_.scope.transport;
         added.master = scope.master && !txn_.scope.master;
         added.spectrum = scope.spectrum && !txn_.scope.spectrum;
+        added.channels = scope.channels & ~txn_.scope.channels;
         added.modulators = scope.modulators && !txn_.scope.modulators;
         added.tracks = scope.tracks & ~txn_.scope.tracks;
         fill(txn_.before, capture(added));

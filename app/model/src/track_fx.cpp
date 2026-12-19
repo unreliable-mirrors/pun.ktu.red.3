@@ -2818,12 +2818,6 @@ void TrackFxUi::validate(const engine::FxChainStatus& chain) noexcept
                     chain.slots[*picked_].type == EffectType::none || track_fx_page_of(*picked_) != page_)) {
         picked_.reset();
     }
-    if (undo_ && (undo_->at >= track_fx_slots || chain.slots[undo_->at].type != undo_->type)) {
-        undo_.reset(); // the chain changed under it: nothing to take back
-    }
-    if (paste_ && (paste_->slot >= track_fx_slots || chain.slots[paste_->slot].type != paste_->type)) {
-        paste_.reset(); // issue #231: the pasted effect went
-    }
     if (mode_ == Mode::slots || strip_ >= track_fx_slots) {
         return;
     }
@@ -2877,8 +2871,7 @@ void TrackFxUi::flash(std::size_t slot, double now_ms) noexcept
     }
 }
 
-void TrackFxUi::moved_fx(std::size_t from, int direction, const engine::FxChainStatus& after, std::size_t track,
-                         double now_ms, bool folded)
+void TrackFxUi::moved_fx(std::size_t from, int direction, const engine::FxChainStatus& after, double now_ms, bool folded)
 {
     const auto to_i = static_cast<std::ptrdiff_t>(from) + direction;
     if (from >= track_fx_slots || to_i < 0 || to_i >= static_cast<std::ptrdiff_t>(track_fx_slots)) {
@@ -2894,45 +2887,7 @@ void TrackFxUi::moved_fx(std::size_t from, int direction, const engine::FxChainS
     follow_page(from, to);
     flash(to, now_ms);
     note_ = track_fx_move_note(after, from, to, page_ != page_before && !folded);
-    note_until_ = now_ms + track_fx::move_undo_ms;
-    paste_.reset(); // issue #231: one step, the last action's
-    // One run: the same effect of the same track, moved again while UNDO is offered.
-    if (undo_ && undo_->track == track && undo_->at == from) {
-        undo_->at = to;
-    } else {
-        undo_ = UndoRun{track, from, to, after.slots[to].type};
-    }
-    if (undo_->at == undo_->from) {
-        undo_.reset(); // back where it began: nothing to undo
-    }
-}
-
-std::optional<TrackFxUi::UndoMove> TrackFxUi::undo_move(const engine::FxChainStatus& chain, std::size_t track,
-                                                        double now_ms) const noexcept
-{
-    if (!undo_ || undo_->track != track || now_ms >= note_until_ || undo_->at >= track_fx_slots ||
-        chain.slots[undo_->at].type != undo_->type || undo_->at == undo_->from) {
-        return std::nullopt;
-    }
-    return UndoMove{undo_->at, undo_->from};
-}
-
-void TrackFxUi::undone(const UndoMove& undo, const engine::FxChainStatus& after, double now_ms, bool folded)
-{
-    if (undo.at >= track_fx_slots || undo.to >= track_fx_slots) {
-        return;
-    }
-    if (picked_ == undo.at) {
-        picked_ = undo.to;
-        pick_until_ = now_ms + track_fx::pick_timeout_ms;
-    }
-    touched_ = undo.to;
-    const auto page_before = page_;
-    follow_page(undo.at, undo.to);
-    flash(undo.to, now_ms);
-    note_ = track_fx_undo_note(after, undo.to, page_ != page_before && !folded);
-    note_until_ = now_ms + track_fx::undone_note_ms;
-    undo_.reset();
+    note_until_ = now_ms + track_fx::move_note_ms;
 }
 
 bool TrackFxUi::expire(double now_ms, bool hold) noexcept
@@ -2944,7 +2899,7 @@ bool TrackFxUi::expire(double now_ms, bool hold) noexcept
             pick_until_ = std::max(pick_until_, now_ms + track_fx::pick_timeout_ms);
         }
         if (!note_.empty()) {
-            note_until_ = std::max(note_until_, now_ms + track_fx::move_undo_ms);
+            note_until_ = std::max(note_until_, now_ms + track_fx::move_note_ms);
         }
     }
     if (picked_ && now_ms >= pick_until_) {
@@ -2957,8 +2912,6 @@ bool TrackFxUi::expire(double now_ms, bool hold) noexcept
     }
     if (!note_.empty() && now_ms >= note_until_) {
         note_.clear();
-        undo_.reset();
-        paste_.reset();
         changed = true;
     }
     return changed;
@@ -2970,8 +2923,6 @@ void TrackFxUi::forget_moves() noexcept
     touched_.reset();
     flash_.reset();
     note_.clear();
-    undo_.reset();
-    paste_.reset();
 }
 
 // ---------------------------------------------------------------------------
@@ -2981,11 +2932,9 @@ void TrackFxUi::copied(std::string note, double now_ms)
 {
     note_ = std::move(note);
     note_until_ = now_ms + track_fx::copy_note_ms;
-    undo_.reset(); // the box says one thing
-    paste_.reset();
 }
 
-void TrackFxUi::pasted(std::size_t slot, engine::EffectType type, std::size_t track, std::string note, double now_ms)
+void TrackFxUi::pasted(std::size_t slot, std::string note, double now_ms)
 {
     if (slot >= track_fx_slots) {
         return;
@@ -2996,31 +2945,7 @@ void TrackFxUi::pasted(std::size_t slot, engine::EffectType type, std::size_t tr
     }
     flash(slot, now_ms);
     note_ = std::move(note);
-    note_until_ = now_ms + track_fx::move_undo_ms;
-    undo_.reset(); // one step: a move's UNDO goes
-    paste_ = UndoPaste{track, slot, type};
-}
-
-std::optional<TrackFxUi::UndoPaste> TrackFxUi::undo_paste(const engine::FxChainStatus& chain, std::size_t track,
-                                                          double now_ms) const noexcept
-{
-    if (!paste_ || paste_->track != track || now_ms >= note_until_ || paste_->slot >= track_fx_slots ||
-        chain.slots[paste_->slot].type != paste_->type) {
-        return std::nullopt;
-    }
-    return paste_;
-}
-
-void TrackFxUi::unpasted(std::size_t slot, std::string note, double now_ms)
-{
-    if (slot < track_fx_slots) {
-        touched_ = slot;
-        flash(slot, now_ms);
-    }
-    note_ = std::move(note);
-    note_until_ = now_ms + track_fx::undone_note_ms;
-    paste_.reset();
-    undo_.reset();
+    note_until_ = now_ms + track_fx::move_note_ms;
 }
 
 TrackFxPickButtons layout_track_fx_pick_buttons(const Rect& slot) noexcept
@@ -3067,19 +2992,6 @@ std::string track_fx_move_note(const engine::FxChainStatus& after, std::size_t f
     if (after.slots[from].type != EffectType::none) {
         s += std::string(dot) + track_fx_name(after.slots[from].type) + " TO " + std::to_string(from + 1);
     }
-    if (page) {
-        s += std::string(dot) + "PAGE " + track_fx_page_name(track_fx_page_of(to));
-    }
-    return s;
-}
-
-std::string track_fx_undo_note(const engine::FxChainStatus& after, std::size_t to, bool page)
-{
-    if (to >= track_fx_slots || after.slots[to].type == EffectType::none) {
-        return {};
-    }
-    std::string s = "UNDONE" + std::string(dot) + track_fx_name(after.slots[to].type) + " BACK TO SLOT " +
-                    std::to_string(to + 1);
     if (page) {
         s += std::string(dot) + "PAGE " + track_fx_page_name(track_fx_page_of(to));
     }
@@ -3305,7 +3217,6 @@ std::string track_fx_action_name(const TrackFxAction& a)
     case Kd::fx_pick: return std::string(prefix) + "fx" + std::to_string(a.slot + 1) + "_pick";
     case Kd::move_left: return std::string(prefix) + "move_left";
     case Kd::move_right: return std::string(prefix) + "move_right";
-    case Kd::move_undo: return std::string(prefix) + "move_undo";
     case Kd::copy: return std::string(prefix) + "copy"; // issue #231: the tab's too
     case Kd::paste: return std::string(prefix) + "paste";
     case Kd::fx_step: // issue #338
@@ -3334,9 +3245,9 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
         a.kind = Kd::spectrum_pre;
         return a;
     }
-    // Issue #230 (ADR 0266): the moves and UNDO MOVE.
-    if (name == "move_left" || name == "move_right" || name == "move_undo") {
-        a.kind = name == "move_left" ? Kd::move_left : name == "move_right" ? Kd::move_right : Kd::move_undo;
+    // Issue #230 (ADR 0266): the moves (UNDO MOVE went: ADR 0481).
+    if (name == "move_left" || name == "move_right") {
+        a.kind = name == "move_left" ? Kd::move_left : Kd::move_right;
         return a;
     }
     if (name == "copy" || name == "paste") { // issue #231 (ADR 0268)

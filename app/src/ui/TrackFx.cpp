@@ -320,8 +320,7 @@ void move_arrow(juce::Graphics& g, juce::Rectangle<int> box, bool left, bool can
     g.fillPath(p);
 }
 
-constexpr int toast_h = 44;      // the note and UNDO MOVE (issue #230)
-constexpr int toast_undo_w = 112;
+constexpr int toast_h = 44; // the note (issue #230)
 constexpr float toast_font = 13.0f;
 
 juce::String slot_label(std::size_t slot, EffectType type)
@@ -657,10 +656,9 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
         spec_heads_[i] = make(Kind::spec_head, static_cast<int>(i));
     }
     spec_taps_ = make(Kind::spec_taps);
-    // Issue #230: the note after a move (taps go through it) and UNDO MOVE.
+    // Issue #230: the note after a move (taps go through it).
     move_note_ = make(Kind::move_note);
     move_note_->setInterceptsMouseClicks(false, false);
-    move_undo_ = make(Kind::move_undo);
     // Issue #231: + ADD's PASTE, the picked slot's COPY and PASTE.
     paste_add_ = make(Kind::paste_add);
     pick_copy_ = make(Kind::pick_copy);
@@ -781,7 +779,6 @@ TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
     case Kind::spec_head: return *spec_heads_[i];
     case Kind::spec_taps: return *spec_taps_;
     case Kind::move_note: return *move_note_;
-    case Kind::move_undo: return *move_undo_;
     case Kind::paste_add: return *paste_add_;
     case Kind::pick_copy: return *pick_copy_;
     case Kind::pick_paste: return *pick_paste_;
@@ -1544,7 +1541,6 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         break;
     }
     case Kind::move_note: k << toast_text(); break; // issue #230
-    case Kind::move_undo: k << (undo_available() ? "on" : "off"); break;
     case Kind::paste_add: // issue #231
     case Kind::pick_copy:
     case Kind::pick_paste: k << static_cast<int>(clip_type()); break;
@@ -1850,7 +1846,6 @@ void TrackFxComponent::part_released(const TfxPart& part, ui::PressGesture::Rele
         }
         break;
     }
-    case Kind::move_undo: (void)undo(); break; // issue #230; a paste's too (#231)
     case Kind::paste_add: (void)paste_fx(ui_.strip_slot()); break; // issue #231: + ADD's PASTE
     case Kind::pick_copy:
         if (const auto p = shown_pick()) {
@@ -2054,11 +2049,6 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
     case K::move_right:
         if (press) {
             (void)move_fx(action.kind == K::move_left ? -1 : +1);
-        }
-        break;
-    case K::move_undo:
-        if (press) {
-            (void)undo(); // a paste's too (issue #231)
         }
         break;
     case K::copy: // issue #231 (ADR 0268): the picked slot, else the last touched
@@ -2487,14 +2477,7 @@ void TrackFxComponent::build_hits()
     add(layout_.mute_solo, {K::mute_solo});
     add(layout_.cue, {K::cue});
     add(layout_.clip, {K::clip});
-    // Issue #230: UNDO MOVE, while it shows.
-    place_toast();
-    if (move_undo_->isVisible()) {
-        // First: it lies over the tiles under it.
-        const auto b = move_undo_->getBounds();
-        hits_.insert(hits_.begin(), Hit{ui::Rect{b.getX(), b.getY(), b.getWidth(), b.getHeight()},
-                                        ui::track_fx_action_name({K::move_undo})});
-    }
+    place_toast(); // issue #230: the note
     // Issue #231: the picked slot's COPY and PASTE (over its tiles: first too).
     for (auto* p : {pick_paste_.get(), pick_copy_.get()}) {
         if (p->isVisible()) {
@@ -2789,22 +2772,6 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
         g.setFont(theme::font(toast_font));
         text_cache::draw_fitted(g, toast_text(), r.reduced(10, 0), juce::Justification::centredLeft, 1, 0.6f,
                                 theme::lavender);
-        break;
-    }
-    case Kind::move_undo: {
-        // UNDO MOVE: offered, filled lavender; learning without a move to take
-        // back, outlined (a learn target).
-        // Issue #231: it takes back a paste too, so it reads UNDO.
-        const bool on = undo_available();
-        if (on) {
-            g.setColour(theme::lavender);
-            g.fillRect(r);
-        } else {
-            g.setColour(theme::lavender);
-            theme::dashed_frame(g, r.toFloat().reduced(0.5f), 2.0f, 2.0f);
-        }
-        g.setFont(theme::font(15.0f));
-        text_cache::draw(g, "UNDO", r, juce::Justification::centred, false, on ? theme::background : theme::lavender);
         break;
     }
     case Kind::paste_add: {
@@ -3337,29 +3304,14 @@ std::optional<std::size_t> TrackFxComponent::shown_pick() const noexcept
 
 bool TrackFxComponent::toast_shown() const
 {
-    // The note for 5 s after a move; learning with a slot picked, UNDO MOVE
-    // shows as a learn target even without one.
-    return ui_.mode() == Mode::slots && (!ui_.move_note().empty() || (learning() && shown_pick()));
-}
-
-bool TrackFxComponent::undo_shown() const
-{
-    return toast_shown() && (learning() || undo_available());
-}
-
-bool TrackFxComponent::undo_available() const
-{
-    const auto& v = view();
-    const auto t = track();
-    return ui_.undo_paste(v.chain, t, now_ms_).has_value() || ui_.undo_move(v.chain, t, now_ms_).has_value();
+    // The note for 5 s after a move or a paste (UNDO is the set's: Ctrl+Z
+    // or the mappable UNDO, ADR 0481).
+    return ui_.mode() == Mode::slots && !ui_.move_note().empty();
 }
 
 juce::String TrackFxComponent::toast_text() const
 {
-    if (!ui_.move_note().empty()) {
-        return str(ui_.move_note());
-    }
-    return juce::String(juce::CharPointer_UTF8("\xe2\x97\x80 \xe2\x96\xb6 MOVE IT \xc2\xb7 UNDO TAKES IT BACK"));
+    return str(ui_.move_note());
 }
 
 void TrackFxComponent::place_toast()
@@ -3368,17 +3320,13 @@ void TrackFxComponent::place_toast()
     // dimmed and take no touches anyway), shifted left to stay clear of the
     // channel end; in SPECTRUM under its head; at 64 in the row's middle,
     // beside its head (after it, or before it where there is no room). The
-    // note as wide as its text, UNDO MOVE after it.
-    const bool shown = toast_shown();
-    const bool undo = undo_shown();
-    if (!shown) {
+    // note as wide as its text.
+    if (!toast_shown()) {
         move_note_->setVisible(false);
-        move_undo_->setVisible(false);
         return;
     }
     const int lo = layout_.chain.right() + 8;
     const int right_max = (layout_.end.empty() ? getWidth() : layout_.end.x) - 8;
-    const int undo_w = undo ? toast_undo_w + 4 : 0;
     const int text_w = juce::roundToInt(text_cache::width(theme::font(toast_font), toast_text())) + 20;
     // The effect's slot: the one moved (flashing), else the picked one.
     const auto at = ui_.move_flash() ? ui_.move_flash() : ui_.picked() ? ui_.picked() : ui_.last_touched();
@@ -3393,30 +3341,25 @@ void TrackFxComponent::place_toast()
     int left = anchor.x + 4;
     if (folded()) {
         // Beside the head, on the side with more room, never over it; the
-        // note squeezed (or gone, UNDO MOVE alone) to fit.
+        // note squeezed (or gone) to fit.
         const int after = right_max - (anchor.right() + 4);
         const int before = anchor.x - 4 - lo;
         room = std::max(after, before);
         left = after >= before ? anchor.right() + 4 : -1;
     }
-    int note_w = std::max(0, std::min(text_w, room - undo_w));
+    int note_w = std::max(0, std::min(text_w, room));
     if (folded() && note_w < 80) {
         note_w = 0;
     }
-    const int w = note_w + undo_w;
     if (left < 0) {
-        left = anchor.x - 4 - w; // before the head
+        left = anchor.x - 4 - note_w; // before the head
     }
-    left = std::clamp(left, lo, std::max(lo, right_max - w));
+    left = std::clamp(left, lo, std::max(lo, right_max - note_w));
     const int y = folded() ? (getHeight() - toast_h) / 2 : getHeight() - 10 - toast_h;
     move_note_->setBounds(left, y, note_w, toast_h);
     move_note_->setVisible(note_w > 0);
-    move_undo_->setBounds(left + note_w + 4, y, toast_undo_w, toast_h);
-    move_undo_->setVisible(undo);
     move_note_->toFront(false);
-    move_undo_->toFront(false);
     move_note_->set_look(look_of(*move_note_));
-    move_undo_->set_look(look_of(*move_undo_));
 }
 
 void TrackFxComponent::update_frames()
@@ -3464,28 +3407,7 @@ bool TrackFxComponent::move_fx(int direction)
     if (!model_.move_track_fx(t, *slot, direction)) {
         return false;
     }
-    ui_.moved_fx(*slot, direction, view().chain, t, now_ms_, folded());
-    laid_key_.clear();
-    if (isVisible()) {
-        after_change();
-    }
-    return true;
-}
-
-bool TrackFxComponent::undo_move()
-{
-    const auto t = track();
-    const auto u = ui_.undo_move(view().chain, t, now_ms_);
-    if (!u) {
-        return false;
-    }
-    // Back the way it came: the effect's neighbour moves, reversed.
-    const int direction = u->to < u->at ? -1 : +1;
-    std::size_t at = u->at;
-    while (at != u->to && model_.move_track_fx(t, at, direction)) {
-        at = static_cast<std::size_t>(static_cast<int>(at) + direction);
-    }
-    ui_.undone({u->at, at}, view().chain, now_ms_, folded());
+    ui_.moved_fx(*slot, direction, view().chain, now_ms_, folded());
     laid_key_.clear();
     if (isVisible()) {
         after_change();
@@ -3536,38 +3458,12 @@ bool TrackFxComponent::paste_fx(std::size_t slot)
     } else if (ui_.mode() != Mode::slots) {
         ui_.replaced();
     }
-    ui_.pasted(slot, p->pasted.type, t, std::move(note), now_ms_);
-    last_paste_ = std::move(p);
+    ui_.pasted(slot, std::move(note), now_ms_);
     laid_key_.clear();
     if (isVisible()) {
         after_change();
     }
     return true;
-}
-
-bool TrackFxComponent::undo_paste()
-{
-    const auto t = track();
-    if (!last_paste_ || last_paste_->track != t || !ui_.undo_paste(view().chain, t, now_ms_)) {
-        return false;
-    }
-    const auto u = ui::fx_undo_paste<ui::TrackFxClipOps>(model_, *last_paste_);
-    if (!u) {
-        return false;
-    }
-    last_paste_.reset();
-    const auto restored = u->restored ? ui::track_fx_name(u->restored->type) : std::string();
-    ui_.unpasted(u->slot, ui::fx_unpasted_note(restored, u->slot, u->not_made), now_ms_);
-    laid_key_.clear();
-    if (isVisible()) {
-        after_change();
-    }
-    return true;
-}
-
-bool TrackFxComponent::undo()
-{
-    return undo_paste() || undo_move();
 }
 
 bool TrackFxComponent::key_copy_paste(bool paste)

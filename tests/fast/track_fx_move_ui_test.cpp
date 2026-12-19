@@ -5,13 +5,13 @@
 // window's peer and the engine: a tap on a slot's name picks it (◂ ▸ in its
 // head, its tiles dim and take no touches, a lavender frame), the arrows
 // move it with the engine's MOVE (the dotted ends do nothing), the page
-// follows across 4 | 5, the flash and the note, UNDO MOVE takes a run of
-// moves back; the pick ends on its name, Esc, 5 s, a long press (the edit
-// strip), assign mode and another track; learned picks, moves (the last
-// touched slot without a pick) and UNDO; at 64 a learned move flashes the
+// follows across 4 | 5, the flash and the note, the set's UNDO (ADR 0477,
+// 0481: no UNDO button) takes a run of moves back; the pick ends on its
+// name, Esc, 5 s, a long press (the edit strip), assign mode and another track; learned picks, moves (the last
+// touched slot without a pick); at 64 a learned move flashes the
 // folded head and the note shows; in SPECTRUM the heads don't pick, a learned
 // pick goes back to SLOTS; learning, a tap on a name picks it so the arrows
-// and UNDO MOVE are targets.
+// are targets.
 
 #include "TrackFx.h"
 
@@ -65,6 +65,7 @@ TEST_CASE("track fx ui: pick and arrows move an effect through the engine; the p
     REQUIRE(peer != nullptr);
 
     double now = 0.0;
+    model.history().set_clock([&] { return now; }); // issue #452: a run of moves folds on this clock
     const auto frame = [&] {
         now += 20.0;
         tab.tick(model.update(now), now);
@@ -95,6 +96,10 @@ TEST_CASE("track fx ui: pick and arrows move an effect through the engine; the p
     const auto left = [&](int slot) { click(head(slot), {22, 22}); };
     const auto right = [&](int slot) { click(head(slot), {head(slot).getWidth() - 22, 22}); };
     const auto picked = [&] { return tab.tab_ui().picked(); };
+    const auto undo = [&] { // Ctrl+Z (issue #452, ADR 0481)
+        REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+        frame();
+    };
     const auto press = [&](const char* action) {
         pun::engine::AppAction a;
         a.name = action;
@@ -139,7 +144,7 @@ TEST_CASE("track fx ui: pick and arrows move an effect through the engine; the p
     CHECK_FALSE(tab.part(K::move_note).isVisible());
 
     // LO-FI picked in slot 4, ▸: to 5 with AUTOPAN to 4; the page follows to
-    // 5-8, the pick too; the flash, the note and UNDO MOVE.
+    // 5-8, the pick too; the flash and the note.
     name(3);
     REQUIRE(picked() == 3u);
     right(3);
@@ -154,9 +159,8 @@ TEST_CASE("track fx ui: pick and arrows move an effect through the engine; the p
                                        .expanded(3));
     CHECK(tab.tab_ui().move_note() == "LO-FI TO SLOT 5 \xc2\xb7 AUTOPAN TO 4 \xc2\xb7 PAGE 5-8");
     REQUIRE(tab.part(K::move_note).isShowing());
-    REQUIRE(tab.part(K::move_undo).isShowing());
     CHECK(tab.part(K::move_note).getBottom() == 210);
-    CHECK(tab.part(K::move_undo).getHeight() == 44);
+    CHECK(tab.part(K::move_note).getHeight() == 44);
     // ▸ twice more: into the holes (they stay); one run.
     right(4);
     right(5);
@@ -172,22 +176,16 @@ TEST_CASE("track fx ui: pick and arrows move an effect through the engine; the p
     // The flash goes after 1.2 s.
     frames(61);
     CHECK(tab.move_flash_frame().isEmpty());
-    // UNDO MOVE: the run back the way it came, as it was; page 1-4 again.
-    tap(tab.part(K::move_undo));
+    // The set's UNDO: the run back as it was, one step; the pick ends with
+    // the effect gone from its slot; the note goes 5 s after the last move.
+    undo();
     CHECK(is_n6());
-    CHECK(tab.tab_ui().page() == 0);
-    CHECK(picked() == 3u);
-    CHECK(tab.tab_ui().move_note() == "UNDONE \xc2\xb7 LO-FI BACK TO SLOT 4 \xc2\xb7 PAGE 1-4");
-    CHECK_FALSE(tab.part(K::move_undo).isVisible()); // one step
-    // 5 s untouched: the pick ends (the note went after 2.5 s).
-    frames(126);
-    CHECK_FALSE(tab.part(K::move_note).isVisible());
-    CHECK(picked() == 3u);
-    frames(122);
-    CHECK(picked() == 3u);
-    frames(2);
     CHECK_FALSE(picked());
+    frames(251);
     CHECK_FALSE(tab.part(K::move_note).isVisible());
+    CHECK(tab.tab_ui().page() == 1); // where the moves turned it
+    tap(tab.part(K::page));
+    REQUIRE(tab.tab_ui().page() == 0);
 
     // Esc ends a pick; a long press (right-click) opens the edit strip, and
     // the pick ends.
@@ -210,15 +208,16 @@ TEST_CASE("track fx ui: pick and arrows move an effect through the engine; the p
     tap(tab.edit_strip().done_button());
     REQUIRE(tab.tab_ui().mode() == Mode::slots);
 
-    // Learned: trackfx_fx2_pick picks; trackfx_move_right moves it; UNDO.
+    // Learned: trackfx_fx2_pick picks; trackfx_move_right moves it; the set's UNDO.
     press("trackfx_fx2_pick");
     CHECK(picked() == 1u);
     press("trackfx_move_right");
     CHECK(chain().slots[2].type == EffectType::distortion);
     CHECK(picked() == 2u);
-    press("trackfx_move_undo");
+    undo();
     CHECK(is_n6());
-    press("trackfx_fx2_pick"); // again: the pick ends
+    CHECK(picked() == 2u); // the pick stays on its slot (TREMOLO there again)
+    press("trackfx_fx3_pick"); // again: the pick ends
     CHECK_FALSE(picked());
     // Without a pick: the last slot touched (TREMOLO's ON, twice).
     left(2);
@@ -228,7 +227,7 @@ TEST_CASE("track fx ui: pick and arrows move an effect through the engine; the p
     press("trackfx_move_left");
     CHECK(chain().slots[1].type == EffectType::tremolo);
     CHECK(tab.move_flash_frame().getX() == tab.tab_layout().slots[1].x - 3);
-    press("trackfx_move_undo");
+    undo();
     CHECK(is_n6());
 
     // Assign mode: the pick ends and none starts.
@@ -276,7 +275,7 @@ TEST_CASE("track fx ui: pick and arrows move an effect through the engine; the p
     CHECK(tab.tab_ui().view() == pun::ui::TrackFxUi::View::spectrum);
     CHECK(tab.move_flash_frame() == tab.part(K::spec_head, 4).getBounds());
     CHECK(tab.part(K::move_note).isShowing());
-    press("trackfx_move_undo");
+    undo();
     CHECK(is_n6());
     tap(tab.part(K::view));
     REQUIRE(tab.tab_ui().view() == pun::ui::TrackFxUi::View::slots);
@@ -300,14 +299,14 @@ TEST_CASE("track fx ui: pick and arrows move an effect through the engine; the p
     REQUIRE(tab.part(K::move_note).isShowing());
     CHECK(tab.part(K::move_note).getY() == 10);
     CHECK(tab.tab_ui().move_note() == "TREMOLO TO SLOT 4 \xc2\xb7 LO-FI TO 3");
-    tap(tab.part(K::move_undo));
+    undo();
     CHECK(is_n6());
     tab.set_height(pun::ui::BottomHeight::normal);
     tab.setSize(1096, 220);
     frames(130);
 
     // MIDI learn: a name is trackfx_fx3_pick and picks it (silent), so the
-    // arrows are targets; the pick waits; UNDO MOVE shows as a target.
+    // arrows are targets; the pick waits.
     pun::ui::LearnSession learn;
     tab.set_learn(&learn);
     learn.start();
@@ -320,9 +319,6 @@ TEST_CASE("track fx ui: pick and arrows move an effect through the engine; the p
     right(2);
     CHECK(learn.target() == "trackfx_move_right");
     CHECK(is_n6()); // learning: nothing moved
-    REQUIRE(tab.part(K::move_undo).isShowing());
-    tap(tab.part(K::move_undo));
-    CHECK(learn.target() == "trackfx_move_undo");
     frames(400); // 8 s: the pick waits
     CHECK(picked() == 2u);
     learn.stop();

@@ -133,6 +133,12 @@ template <class Ops>
     if (track >= max_tracks || slot >= Ops::slots || Ops::empty(clip.settings)) {
         return std::nullopt;
     }
+    // Issue #452 (ADR 0477): one step of the set's UNDO, the channel and the
+    // assignments together ("PASTE DELAY T05 FX2").
+    SetHistory::Transaction step(model.history(),
+                                 "PASTE " + Ops::name(clip.settings) + " T" + (track < 9 ? "0" : "") +
+                                     std::to_string(track + 1) + " " + Ops::slot_word + std::to_string(slot + 1),
+                                 UndoScope::of_channel_fx(track));
     FxPaste<typename Ops::Settings> p;
     p.track = track;
     p.slot = slot;
@@ -218,6 +224,7 @@ struct TrackFxClipOps {
     using Settings = engine::FxSlotStatus;
     static constexpr engine::ModDomain domain = engine::ModDomain::track_fx;
     static constexpr std::size_t slots = engine::fx_slot_count;
+    static constexpr const char* slot_word = "FX"; // issue #452: the undo label
     [[nodiscard]] static Settings read(const ViewModel& model, std::size_t track, std::size_t slot);
     [[nodiscard]] static bool empty(const Settings& s) noexcept { return s.type == engine::EffectType::none; }
     [[nodiscard]] static bool same_effect(const Settings& a, const Settings& b) noexcept { return a.type == b.type; }
@@ -237,6 +244,7 @@ struct MidiFxClipOps {
     using Settings = engine::MidiFxSlotStatus;
     static constexpr engine::ModDomain domain = engine::ModDomain::midi_fx;
     static constexpr std::size_t slots = engine::midi_fx_slot_count;
+    static constexpr const char* slot_word = "MFX"; // issue #452: the undo label
     [[nodiscard]] static Settings read(const ViewModel& model, std::size_t track, std::size_t slot);
     [[nodiscard]] static bool empty(const Settings& s) noexcept { return s.type == engine::MidiFxType::none; }
     [[nodiscard]] static bool same_effect(const Settings& a, const Settings& b) noexcept { return a.type == b.type; }

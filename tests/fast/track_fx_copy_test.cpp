@@ -266,59 +266,32 @@ TEST_CASE("track fx copy: notes, the note box and a paste's UNDO, buttons, strip
     CHECK(aimed[1] == mod(1, 5, 7, 8, 0.1f));
     CHECK(aimed[0].target.param == 3);
 
-    // TrackFxUi: COPY's note (2.5 s, no UNDO); PASTE's flash, note, UNDO for
-    // 5 s (not another track's; not once the effect went); UNDO's note; one
-    // step with the moves.
+    // TrackFxUi: COPY's note (2.5 s); PASTE's flash and note for 5 s. No
+    // UNDO of the tab's own (ADR 0481): the set's UNDO takes a paste back.
     FxChainStatus chain;
     chain.slots[2].type = EffectType::delay;
     chain.slots[3].type = EffectType::reverb;
     TrackFxUi ui;
     ui.copied("DELAY COPIED", 0.0);
     CHECK(ui.move_note() == "DELAY COPIED");
-    CHECK_FALSE(ui.undo_offered());
     CHECK_FALSE(ui.expire(tfx::copy_note_ms - 1.0, false));
     CHECK(ui.expire(tfx::copy_note_ms, false));
     CHECK(ui.move_note().empty());
 
-    ui.pasted(2, EffectType::delay, 1, "DELAY PASTED OVER TREMOLO", 1000.0);
+    ui.pasted(2, "DELAY PASTED OVER TREMOLO", 1000.0);
     CHECK(ui.move_note() == "DELAY PASTED OVER TREMOLO");
     CHECK(ui.move_flash() == 2u);
     CHECK(ui.last_touched() == 2u);
-    CHECK(ui.undo_offered());
-    REQUIRE(ui.undo_paste(chain, 1, 1000.0 + tfx::move_undo_ms - 1.0));
-    CHECK(ui.undo_paste(chain, 1, 1000.0)->slot == 2u);
-    CHECK_FALSE(ui.undo_paste(chain, 0, 1000.0)); // another track
-    CHECK_FALSE(ui.undo_paste(chain, 1, 1000.0 + tfx::move_undo_ms));
-    CHECK_FALSE(ui.undo_move(chain, 1, 1000.0)); // not a move
-    // The pasted effect went: validate() ends it.
-    auto gone = chain;
-    gone.slots[2].type = EffectType::reverb;
-    ui.validate(gone);
-    CHECK_FALSE(ui.undo_paste(chain, 1, 1000.0));
-    ui.pasted(2, EffectType::delay, 1, "DELAY PASTED TO SLOT 3", 2000.0);
-    ui.unpasted(2, "UNDONE \xc2\xb7 SLOT 3 EMPTY AGAIN", 2100.0);
-    CHECK_FALSE(ui.undo_offered());
-    CHECK(ui.move_note() == "UNDONE \xc2\xb7 SLOT 3 EMPTY AGAIN");
-    CHECK(ui.expire(2100.0 + tfx::undone_note_ms, false));
-    // One step: a move ends a paste's UNDO; a paste a move's; COPY both.
-    ui.pasted(2, EffectType::delay, 0, "DELAY PASTED TO SLOT 3", 3000.0);
-    auto moved = chain;
-    std::swap(moved.slots[2], moved.slots[3]);
-    ui.moved_fx(2, +1, moved, 0, 3100.0, false);
-    CHECK_FALSE(ui.undo_paste(moved, 0, 3100.0));
-    CHECK(ui.undo_move(moved, 0, 3100.0));
-    ui.pasted(3, EffectType::delay, 0, "DELAY PASTED OVER DELAY", 3200.0);
-    CHECK_FALSE(ui.undo_move(moved, 0, 3200.0));
-    CHECK(ui.undo_paste(moved, 0, 3200.0));
-    ui.copied("DELAY COPIED", 3300.0);
-    CHECK_FALSE(ui.undo_offered());
-    ui.pasted(3, EffectType::delay, 0, "DELAY PASTED OVER DELAY", 3400.0);
+    (void)ui.expire(1000.0 + tfx::move_note_ms - 1.0, false); // the flash goes
+    CHECK_FALSE(ui.move_note().empty());
+    CHECK(ui.expire(1000.0 + tfx::move_note_ms, false));
+    CHECK(ui.move_note().empty());
+    // Learning holds the note.
+    ui.pasted(3, "DELAY PASTED OVER DELAY", 4000.0);
+    (void)ui.expire(4000.0 + tfx::move_note_ms + 10.0, true); // the flash goes, the note waits
+    CHECK(ui.move_note() == "DELAY PASTED OVER DELAY");
     ui.forget_moves(); // another track
-    CHECK_FALSE(ui.undo_offered());
-    // Learning holds it.
-    ui.pasted(3, EffectType::delay, 0, "DELAY PASTED OVER DELAY", 4000.0);
-    (void)ui.expire(4000.0 + tfx::move_undo_ms + 10.0, true); // the flash goes, the note and UNDO wait
-    CHECK(ui.undo_paste(moved, 0, 4000.0 + tfx::move_undo_ms + 10.0));
+    CHECK(ui.move_note().empty());
 
     // The picked slot's COPY / PASTE: at 1280 (141 px) stacked under the
     // head, at 1920 (256 px) side by side, COPY a third.

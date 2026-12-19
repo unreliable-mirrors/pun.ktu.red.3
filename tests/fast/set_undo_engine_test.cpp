@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 using pun::engine::ClipContents;
@@ -272,6 +273,52 @@ TEST_CASE("set undo engine: the restore paths don't allocate or lock on the audi
             (void)engine.restore_master(b ? master_b : master_a);
             (void)engine.restore_transport(b ? transport_b : transport_a);
             (void)engine.restore_modulator_bank(b ? bank_b : bank_a);
+            for (int k = 0; k < 3; ++k) {
+                (void)render_block(engine, left, right);
+            }
+        }
+        CHECK(log.total() == 0);
+        for (const float v : left) {
+            REQUIRE(std::isfinite(v));
+        }
+    } else {
+        SUCCEED("the guard is compiled out of release builds");
+    }
+}
+
+TEST_CASE("set undo engine: a channel restored for undo doesn't allocate or lock on the audio thread (issue 452)",
+          "[engine][sets][undo][realtime][rt-guard]")
+{
+    if constexpr (pun::engine::audio_thread_guard_enabled) {
+        using pun::engine::EffectType;
+        pun::test::ViolationLog log;
+        EngineConfig config = manual_config();
+        config.violation_handler = &pun::test::ViolationLog::record;
+        config.violation_context = &log;
+        Engine engine(config);
+        engine.prepare(48000.0, 512);
+        engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.1f, 96000), 60,
+                                                      pun::test::instant_envelope()));
+        REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, 0)));
+        REQUIRE(engine.push_command(Command::make_transport(pun::engine::TransportAction::start)));
+        std::vector<float> left(512), right(512);
+        // A: REVERB, DELAY; B: the two moved, a FILTER added, COMP on, Level,
+        // Pan and VARI changed, BYPASS on (TRACK FX's undo steps both ways).
+        REQUIRE(engine.set_track_fx(0, 0, EffectType::reverb));
+        REQUIRE(engine.set_track_fx(0, 1, EffectType::delay));
+        const auto a = engine.capture_channel(0);
+        auto b = a;
+        std::swap(b.fx.slots[0], b.fx.slots[1]);
+        b.fx.slots[2].type = EffectType::filter;
+        b.fx.slots[2].mix = 0.5f;
+        b.comp.on = true;
+        b.comp.params[static_cast<std::size_t>(CompParam::threshold)] = -30.0f;
+        b.level_db = -9.0f;
+        b.pan = 0.5f;
+        b.vari = 2.0f;
+        b.fx.bypass = true;
+        for (int round = 0; round < 40; ++round) {
+            REQUIRE(engine.restore_track_channel(0, round % 2 == 0 ? b : a));
             for (int k = 0; k < 3; ++k) {
                 (void)render_block(engine, left, right);
             }

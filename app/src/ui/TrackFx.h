@@ -46,22 +46,21 @@
 //   at 1280 "◂ DLY ▸"), a lavender frame round it, its tiles and picture
 //   dim and take no touches. Each arrow moves it one slot (the engine's
 //   neighbour MOVE), the pick follows, the page follows across 4 | 5; the
-//   moved slot flashes (a 3 px lavender frame, 1.2 s) and a note with UNDO
-//   MOVE shows at the slots' bottom left for 5 s. The pick ends on a tap on
+//   moved slot flashes (a 3 px lavender frame, 1.2 s) and a note shows at
+//   the slots' bottom left for 5 s. The pick ends on a tap on
 //   the name, Esc, 5 s without a move, a strip, VIEW, PAGE, folding, assign
 //   mode or another track. Learned: trackfx_fxN_pick, trackfx_move_left /
 //   _right (the picked slot, else the last touched; at 64 and in SPECTRUM
-//   too), trackfx_move_undo. Learning, a tap on a name picks it as well
-//   (picking is silent), so its arrows and UNDO MOVE can be learned; the
-//   pick and UNDO wait while learning.
+//   too). Learning, a tap on a name picks it as well (picking is silent), so
+//   its arrows can be learned; the pick waits while learning. No UNDO of
+//   its own: Ctrl+Z and the mappable UNDO are the set's (ADR 0477, 0481).
 // - COPY / PASTE (issue #231; ADR 0268, 0270, 0271): COPY and PASTE DELAY in
 //   the edit strip, PASTE DELAY first in + ADD's strip, COPY and PASTE over
 //   the picked slot's dimmed tiles, Ctrl+C / Ctrl+V while a slot is picked,
 //   learned trackfx_copy / trackfx_paste (the picked slot, else the last
 //   touched). The clipboard is the tab's (one effect with the assignments
 //   pinned to its slot, kept until quit); the logic is pun/ui/fx_clipboard.hpp.
-//   A paste's note and UNDO use the moves' box (the button reads UNDO; the
-//   learned trackfx_move_undo takes back either).
+//   A paste's note uses the moves' box.
 // - COMP (issue #257; ADR 0300, 0306): its KEY tile opens the KEY list in
 //   the add strip's room (SELF, the TRACKS row's tracks with their names and
 //   colours, this track and those not in use dotted; CANCEL, Esc or folding
@@ -115,7 +114,7 @@ public:
         page, peek, peek_title, strip_head, strip_text, // issue #219 (ADR 0248)
         cue, master, picture, comp_curve,
         view, spec_head, spec_taps, // issue #225 (ADR 0255): VIEW, the heads above the spectrum, PRE / POST
-        move_note, move_undo,       // issue #230 (ADR 0266): the note after a move and UNDO (a paste's too, #231)
+        move_note,                  // issue #230 (ADR 0266): the note after a move (a paste's too, #231)
         paste_add, pick_copy, pick_paste, // issue #231 (ADR 0268): + ADD's PASTE, the picked slot's COPY / PASTE
         key_title, key_option,            // issue #257: a COMP's KEY list, its title and options (SELF, the tracks)
         gate,                             // issue #336: a GATE's light and reduction
@@ -264,10 +263,9 @@ public:
     [[nodiscard]] juce::Rectangle<int> move_flash_frame() const noexcept { return flash_drawn_; }
     // Issue #231 (ADR 0268, 0270): Ctrl+C / Ctrl+V while a slot is picked
     // (true: it acted); the app's clipboard of one effect, kept until quit
-    // (across tracks and sets); the last paste, which UNDO takes back.
+    // (across tracks and sets).
     bool key_copy_paste(bool paste);
     [[nodiscard]] const std::optional<ui::TrackFxClip>& clipboard() const noexcept { return clipboard_; }
-    [[nodiscard]] const std::optional<ui::TrackFxPaste>& last_paste() const noexcept { return last_paste_; }
     // The note box's text as shown (empty: none), for tests.
     [[nodiscard]] juce::String toast() const { return move_note_->isVisible() ? toast_text() : juce::String(); }
     // Issue #257: the KEY list as laid out (tests).
@@ -352,28 +350,22 @@ private:
     void toggle_on(std::size_t slot);
     void swap_with(std::size_t slot);
     // Issue #230: the slot whose arrows show (picked, at 220 / 400 in SLOTS);
-    // a move of the picked (else last touched) slot; UNDO MOVE; a learned
-    // pick; the picked head; the note and UNDO MOVE placed; the frames.
+    // a move of the picked (else last touched) slot; a learned
+    // pick; the picked head; the note placed; the frames.
     [[nodiscard]] std::optional<std::size_t> shown_pick() const noexcept;
     bool move_fx(int direction);
-    bool undo_move();
     void learned_pick(std::size_t slot);
     void paint_pick_head(juce::Graphics& g, juce::Rectangle<int> r, std::size_t slot) const;
     [[nodiscard]] bool toast_shown() const;
-    [[nodiscard]] bool undo_shown() const;
     [[nodiscard]] juce::String toast_text() const;
     void place_toast();
     void update_frames();
     [[nodiscard]] bool folded() const noexcept { return height_ == ui::BottomHeight::folded; }
     // Issue #231: COPY a slot (`strip`: from its edit strip, whose note line
-    // says so; else the note box); PASTE the clipboard into a slot; UNDO (a
-    // paste's, else a run of moves'); the slot hardware's COPY / PASTE act
+    // says so; else the note box); PASTE the clipboard into a slot; the slot hardware's COPY / PASTE act
     // on (picked, else last touched); the clipboard's type.
     bool copy_fx(std::size_t slot, bool strip);
     bool paste_fx(std::size_t slot);
-    bool undo();
-    bool undo_paste();
-    [[nodiscard]] bool undo_available() const;
     [[nodiscard]] engine::EffectType clip_type() const noexcept
     {
         return clipboard_ ? clipboard_->settings.type : engine::EffectType::none;
@@ -449,9 +441,9 @@ private:
     std::size_t held_track_ = 0;
     ui::TrackFxUi::View last_view_ = ui::TrackFxUi::View::slots;
 
-    // Issue #230: the note and UNDO MOVE, the frames as drawn, the clock,
+    // Issue #230: the note, the frames as drawn, the clock,
     // the track the moves are about, assign mode, the demo's held pick.
-    std::unique_ptr<TfxPart> move_note_, move_undo_;
+    std::unique_ptr<TfxPart> move_note_;
     juce::Rectangle<int> pick_drawn_, flash_drawn_;
     double now_ms_ = 0.0;
     std::size_t moves_track_ = ui::max_tracks;
@@ -461,10 +453,9 @@ private:
     std::optional<std::size_t> demo_flash_;
 
     // Issue #231: + ADD's PASTE, the picked slot's COPY and PASTE, the
-    // clipboard, the last paste (for UNDO), the demo's paste on the first tick.
+    // clipboard, the demo's paste on the first tick.
     std::unique_ptr<TfxPart> paste_add_, pick_copy_, pick_paste_;
     std::optional<ui::TrackFxClip> clipboard_;
-    std::optional<ui::TrackFxPaste> last_paste_;
     std::optional<std::size_t> demo_paste_;
 
     // Issue #257: the KEY list (title, COMP's 17 options, GATE's 18; CANCEL is + ADD's),

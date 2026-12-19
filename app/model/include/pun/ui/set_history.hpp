@@ -102,8 +102,12 @@ struct UndoScope {
     // Issue #455: tracks' instruments (bit t: track t's SetTrack: its sounds,
     // SHAPE, slices, warp, the root by hand, the keymap...).
     std::uint32_t tracks = 0;
+    // Issue #452: channel strips, a bit per track (Level, Pan, VARI, COMP,
+    // TRACK FX, MIDI FX; MUTE / SOLO are held but never put back: played
+    // live, ADR 0477 item 6).
+    std::uint32_t channels = 0;
 
-    static constexpr std::size_t max_tracks = 32; // the bits of `tracks`
+    static constexpr std::size_t max_tracks = 32; // the bits of `tracks` and `channels`
 
     // Designated, so a new flag needs no change here (GCC's
     // -Wmissing-field-initializers leaves designated initializers alone).
@@ -115,6 +119,17 @@ struct UndoScope {
     [[nodiscard]] static UndoScope of_track(std::size_t track) noexcept
     {
         return {.tracks = track < max_tracks ? std::uint32_t{1} << track : 0u};
+    }
+    // A track's channel (a track out of range: nothing).
+    [[nodiscard]] static UndoScope of_channel(std::size_t track) noexcept
+    {
+        return {.channels = track < max_tracks ? std::uint32_t{1} << track : 0u};
+    }
+    // A track's channel and the modulators: an effect added, removed, moved
+    // or pasted (the assignments aimed at its slot; issue #452).
+    [[nodiscard]] static UndoScope of_channel_fx(std::size_t track) noexcept
+    {
+        return {.modulators = true, .channels = track < max_tracks ? std::uint32_t{1} << track : 0u};
     }
     // The set_change_* bits it covers.
     [[nodiscard]] std::uint32_t changes() const noexcept;
@@ -128,6 +143,13 @@ struct SetParts {
     std::optional<engine::SetTransport> transport;
     std::optional<engine::SetMaster> master;
     std::optional<engine::SetSpectrum> spectrum;
+    // Issue #452: the channels in scope, by track (ascending).
+    struct Channel {
+        std::size_t track = 0;
+        engine::SetChannel channel;
+        friend bool operator==(const Channel&, const Channel&) = default;
+    };
+    std::vector<Channel> channels;
     std::optional<engine::SetModulators> modulators;
     // Issue #455: the scope's tracks' instruments, by track, in order.
     std::vector<std::pair<std::size_t, engine::SetTrack>> tracks;
