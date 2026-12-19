@@ -1408,7 +1408,7 @@ bool ViewModel::move_midi_fx(std::size_t track, std::size_t slot, int direction)
     // A run of moves on the track folds into one step; the label says where
     // the effect went last ("MOVE ARP T03 TO MFX2").
     const auto to = static_cast<std::ptrdiff_t>(slot) + direction;
-    char where[16];
+    char where[32]; // room for any long long: GCC -Wformat-truncation
     (void)std::snprintf(where, sizeof where, " TO MFX%lld", static_cast<long long>(to + 1));
     SetHistory::Transaction step(history_,
                                  join("MOVE ", midi_fx_name(midi_fx_type_at(engine_, track, slot)),
@@ -1605,7 +1605,7 @@ bool ViewModel::move_track_fx(std::size_t track, std::size_t slot, int direction
     // A run of moves on the track (◀ ◀ ◀ tapped, a key held) folds into one
     // step; the label says where the effect went last.
     const auto to = static_cast<long long>(slot) + direction;
-    char where[16];
+    char where[32]; // room for any long long: GCC -Wformat-truncation
     (void)std::snprintf(where, sizeof where, " TO FX%lld", to + 1);
     SetHistory::Transaction step(history_,
                                  join("MOVE ", track_fx_name(fx_type_at(engine_, track, slot)),
