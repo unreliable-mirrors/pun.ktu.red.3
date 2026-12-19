@@ -237,8 +237,10 @@ ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells,
         l.info.h = std::max(text_info_h, info_end - l.info.y);
     }
 
-    // The right panel, from the bottom: LANE (400), UNDO | REDO, MODE |
-    // INPUT Q, the undo line, then REC | + ADD LAST.
+    // The right panel, from the bottom: LANE (400), MODE | INPUT Q, the undo
+    // line, then REC | + ADD LAST. The row UNDO | REDO had (issue #459, ADR
+    // 0481: undo is Ctrl+Z / Ctrl+Y) goes to REC and + ADD LAST up to
+    // square (never narrower than tall), the rest to the undo line.
     const int rx = width - pad - right;
     const int rhalf = (right - tile_gap) / 2;
     int y = y0 + inner;
@@ -248,15 +250,13 @@ ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells,
         y -= tile_gap;
     }
     y -= min_target_px;
-    l.undo = {rx, y, rhalf, min_target_px};
-    l.redo = {rx + rhalf + tile_gap, y, right - rhalf - tile_gap, min_target_px};
-    y -= tile_gap + min_target_px;
     l.mode = {rx, y, rhalf, min_target_px};
     l.input_q = {rx + rhalf + tile_gap, y, right - rhalf - tile_gap, min_target_px};
-    y -= tile_gap + undo_line_height;
-    l.undo_line = {rx, y, right, undo_line_height};
-    y -= tile_gap;
-    l.rec = {rx, y0, rhalf, std::max(min_target_px, y - y0)};
+    const int above = y - tile_gap - undo_line_height - tile_gap - y0; // REC's room
+    const int was = above - tile_gap - min_target_px;                  // with the old row
+    const int rec_h = std::max(min_target_px, std::max(was, std::min(above, rhalf)));
+    l.rec = {rx, y0, rhalf, rec_h};
+    l.undo_line = {rx, l.rec.bottom() + tile_gap, right, std::max(undo_line_height, y - tile_gap - (l.rec.bottom() + tile_gap))};
     l.add_last = {rx + rhalf + tile_gap, y0, right - rhalf - tile_gap, l.rec.h};
     l.add_last_len = {rx, y0, right, l.rec.h}; // issue #372
 
@@ -932,52 +932,17 @@ void ClipBarUi::toggle_rec_mode() noexcept
     rec_mode_ = rec_mode_ == engine::RecordMode::overdub ? engine::RecordMode::replace : engine::RecordMode::overdub;
 }
 
-void ClipBarUi::pushed(engine::ClipId clip, std::string label)
+void ClipBarUi::copied(engine::ClipId copy, std::string original, std::vector<std::string> kept_by)
 {
-    auto& l = labels_[clip];
-    l.undo.push_back(std::move(label));
-    if (l.undo.size() > clip_bar::max_undo_labels) {
-        l.undo.erase(l.undo.begin());
-    }
-    l.redo.clear();
-}
-
-void ClipBarUi::undone(engine::ClipId clip)
-{
-    auto& l = labels_[clip];
-    if (!l.undo.empty()) {
-        l.redo.push_back(std::move(l.undo.back()));
-        l.undo.pop_back();
-    }
-}
-
-void ClipBarUi::redone(engine::ClipId clip)
-{
-    auto& l = labels_[clip];
-    if (!l.redo.empty()) {
-        l.undo.push_back(std::move(l.redo.back()));
-        l.redo.pop_back();
-    }
-}
-
-void ClipBarUi::copied(engine::ClipId copy, std::string label, std::string original, std::vector<std::string> kept_by)
-{
-    labels_[copy] = Labels{{std::move(label)}, {}};
     copies_[copy] = CopyInfo{std::move(original), std::move(kept_by)};
 }
 
-std::string ClipBarUi::undo_line(engine::ClipId clip, std::size_t undo_count) const
+std::string clip_undo_line(std::string_view undo_label)
 {
-    if (clip == engine::no_clip || undo_count == 0) {
+    if (undo_label.empty()) {
         return "NOTHING TO UNDO";
     }
-    std::string name = "EDIT";
-    if (const auto it = labels_.find(clip); it != labels_.end() && it->second.undo.size() >= undo_count &&
-                                            !it->second.undo.empty()) {
-        name = it->second.undo.back();
-    }
-    return "UNDO \xe2\x86\x92 " + name + " " + std::string(mid_dot) + " " +
-           plural(static_cast<std::uint32_t>(undo_count), "STEP", "STEPS");
+    return "UNDO \xe2\x86\x92 " + std::string(undo_label);
 }
 
 std::string ClipBarUi::copy_line(engine::ClipId clip) const
@@ -1048,7 +1013,7 @@ void ClipBarHeight::next() noexcept
 
 namespace {
 constexpr std::array<std::string_view, clip_bar_action_count> action_names{
-    "clip_rec",        "clip_add_last",   "clip_undo",       "clip_redo",        "clip_launch",
+    "clip_rec",        "clip_add_last",   "clip_launch",
     "clip_new",        "clip_keep",       "clip_recent",     "clip_share",       "clip_launch_q",
     "clip_rows",       "clip_rows_up",    "clip_rows_down",  "clip_page_prev",   "clip_page_next",
     "clip_follow",     "clip_step",       "clip_length",     "clip_double",      "clip_shift_left",

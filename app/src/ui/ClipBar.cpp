@@ -420,7 +420,7 @@ ClipBarComponent::ClipBarComponent(ui::ViewModel& model) : model_(model), colour
     };
     for (const Kind k : {Kind::name, Kind::info, Kind::share, Kind::launch_q, Kind::hum, Kind::new_clip, Kind::keep, Kind::recent,
                          Kind::ruler, Kind::rec, Kind::add_last, Kind::undo_line,
-                         Kind::mode, Kind::input_q, Kind::undo, Kind::redo, Kind::lane_toggle, Kind::height,
+                         Kind::mode, Kind::input_q, Kind::lane_toggle, Kind::height,
                          Kind::overview, Kind::text, Kind::text_line}) {
         (void)add(k);
     }
@@ -617,8 +617,6 @@ void ClipBarComponent::apply_layout()
         case Kind::undo_line: place(p.get(), layout_.undo_line, !folded); break;
         case Kind::mode: place(p.get(), layout_.mode, !folded); break;
         case Kind::input_q: place(p.get(), layout_.input_q, !folded); break;
-        case Kind::undo: place(p.get(), layout_.undo, !folded); break;
-        case Kind::redo: place(p.get(), layout_.redo, !folded); break;
         case Kind::lane_toggle: place(p.get(), layout_.lane_toggle, !folded); break;
         case Kind::height: place(p.get(), layout_.height_tile, folded); break;
         case Kind::overview: place(p.get(), layout_.overview, folded); break;
@@ -695,23 +693,18 @@ void ClipBarComponent::tick(std::uint32_t dirty, double now_ms)
     if (length_drag_) {
         drag_length(false, now_ms);
     }
-    // A REC pass that changed its clip is one undo step (0069, 0072).
+    // A REC pass that changed its clip is one step of the set's UNDO (the
+    // view model makes it, issue #459); a copy it recorded into is named.
     for (const auto& r : model_.finished_passes()) {
-        if (!r.changed || r.clip == engine::no_clip) {
+        if (!r.changed || r.clip == engine::no_clip || r.copied_from == engine::no_clip) {
             continue;
         }
-        const std::string what = "REC PASS " + std::to_string(r.pass) +
-                                 (r.mode == engine::RecordMode::replace ? " REPL" : " ODUB");
-        if (r.copied_from != engine::no_clip) {
-            std::vector<std::string> kept;
-            for (const auto t : r.kept_by) {
-                kept.push_back(track_label ? track_label(t).toStdString() : "T" + std::to_string(t + 1));
-            }
-            const auto original = model_.clip(r.copied_from);
-            ui_.copied(r.clip, what, original ? original->name() : std::string("THE ORIGINAL"), kept);
-        } else {
-            ui_.pushed(r.clip, what);
+        std::vector<std::string> kept;
+        for (const auto t : r.kept_by) {
+            kept.push_back(track_label ? track_label(t).toStdString() : "T" + std::to_string(t + 1));
         }
+        const auto original = model_.clip(r.copied_from);
+        ui_.copied(r.clip, original ? original->name() : std::string("THE ORIGINAL"), kept);
     }
     tick_text();
     const bool text_changed = update_text(); // after the edits it published
@@ -943,8 +936,6 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
     case Kind::recent:
     case Kind::mode:
     case Kind::input_q:
-    case Kind::undo:
-    case Kind::redo:
     case Kind::lane_toggle:
     case Kind::height:
     case Kind::header: {
@@ -965,8 +956,6 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
             f = {"Input Q", ui_.input_quantize() ? (none ? juce::String("STEP") : str(ui::step_name(c->step))) : juce::String("OFF"),
                  false, false};
             break;
-        case Kind::undo: f = {shortcut_title_label("Z"), "UNDO", false, v.undo == 0 || v.locked}; break;
-        case Kind::redo: f = {shortcut_title_label("Y"), "REDO", false, v.redo == 0 || v.locked}; break;
         case Kind::lane_toggle: f = {"Velocity Lane", ui_.lane() ? "ON" : "OFF", ui_.lane(), false}; break;
         case Kind::height: f = {"Height", juce::String(static_cast<int>(height_)), false, false, false, 0}; break;
         default:
@@ -1046,7 +1035,7 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
                juce::String(static_cast<int>(v.on_track.current() != engine::no_clip)) + // issue #372: NEW n BARS
                juce::String(static_cast<int>(model_.add_last_bars()));
     case Kind::add_last_len: return colour + "|" + juce::String(static_cast<int>(model_.add_last_bars()));
-    case Kind::undo_line: return str(ui_.undo_line(v.clip, v.undo));
+    case Kind::undo_line: return str(ui::clip_undo_line(v.undo_label));
     case Kind::overview: {
         juce::String l = colour + "|" + juce::String(static_cast<int>(v.clip)) + "|" +
                          juce::String(v.shown ? static_cast<juce::int64>(v.shown->version()) : 0) + "|" +
@@ -1157,8 +1146,6 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
     case Kind::recent:
     case Kind::mode:
     case Kind::input_q:
-    case Kind::undo:
-    case Kind::redo:
     case Kind::lane_toggle:
     case Kind::height:
     case Kind::header: {
@@ -1179,8 +1166,6 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
             f = {"Input Q", ui_.input_quantize() ? (none ? juce::String("STEP") : str(ui::step_name(c->step))) : juce::String("OFF"),
                  false, false};
             break;
-        case Kind::undo: f = {shortcut_title_label("Z"), "UNDO", false, v.undo == 0 || v.locked}; break;
-        case Kind::redo: f = {shortcut_title_label("Y"), "REDO", false, v.redo == 0 || v.locked}; break;
         case Kind::lane_toggle: f = {"Velocity Lane", ui_.lane() ? "ON" : "OFF", ui_.lane(), false}; break;
         case Kind::height: f = {"Height", juce::String(static_cast<int>(height_)), false, false, false, 0}; break;
         default:
@@ -1547,7 +1532,7 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
     }
     case Kind::undo_line: {
         g.setFont(theme::font(11.0f));
-        text_cache::draw(g, str(ui_.undo_line(v.clip, v.undo)), r, juce::Justification::centredLeft, true, theme::lavender);
+        text_cache::draw(g, str(ui::clip_undo_line(v.undo_label)), r, juce::Justification::centredLeft, true, theme::lavender);
         break;
     }
     case Kind::overview: {
@@ -1641,8 +1626,6 @@ std::optional<ClipBarAction> ClipBarComponent::action_of(const ClipPart& p) cons
     case Kind::add_last: return ClipBarAction::add_last;
     case Kind::mode: return ClipBarAction::mode;
     case Kind::input_q: return ClipBarAction::input_q;
-    case Kind::undo: return ClipBarAction::undo;
-    case Kind::redo: return ClipBarAction::redo;
     case Kind::lane_toggle: return ClipBarAction::lane;
     case Kind::height: return ClipBarAction::height;
     case Kind::text: return ClipBarAction::text;
@@ -2096,19 +2079,7 @@ bool ClipBarComponent::key_pressed(const juce::KeyPress& key)
         sync_add_last_picker();
         return true;
     }
-    const auto mods = key.getModifiers();
-    if (!shortcut_down(mods) || mods.isAltDown()) { // Cmd on a Mac (issue #269)
-        return false;
-    }
-    const int code = juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
-    if (code == 'Z' && !mods.isShiftDown()) {
-        act(ClipBarAction::undo);
-        return true;
-    }
-    if (code == 'Y' || (code == 'Z' && mods.isShiftDown())) {
-        act(ClipBarAction::redo);
-        return true;
-    }
+    // Ctrl+Z / Ctrl+Y: the set's UNDO / REDO, the frame's (issue #459).
     return false;
 }
 
@@ -2229,8 +2200,6 @@ void ClipBarComponent::publish_text(TypedText typed)
     }
     if (shown) {
         report(r, "TEXT", continues);
-    } else if (!continues && !r.copied) {
-        ui_.pushed(r.clip, "TEXT");
     }
 }
 
@@ -2374,45 +2343,9 @@ void ClipBarComponent::act(ClipBarAction a)
     if (a != A::clear_all) {
         ui_.disarm_clear();
     }
-    if (a == A::undo || a == A::redo) {
-        publish_text(); // what is typed is the last step
-    }
     switch (a) {
     case A::rec: rec_press(); break;
     case A::add_last: add_last_press(); break;
-    case A::undo: {
-        if (v.clip == engine::no_clip) {
-            break;
-        }
-        const auto clip = v.clip;
-        const auto r = model_.undo_clip();
-        if (r) {
-            ui_.undone(clip);
-            if (r.relinked) {
-                // The copy step undone (0075): back to the shared clip.
-                ui_.forget_copy(clip);
-                ui_.continue_with(r.clip);
-                const auto original = model_.clip(r.clip);
-                message("UNDO: BACK TO " + (original ? str(original->name()) : juce::String("THE ORIGINAL")));
-            }
-        } else {
-            report(r, "UNDO", false);
-        }
-        break;
-    }
-    case A::redo: {
-        if (v.clip == engine::no_clip) {
-            break;
-        }
-        const auto clip = v.clip;
-        const auto r = model_.redo_clip();
-        if (r) {
-            ui_.redone(clip);
-        } else {
-            report(r, "REDO", false);
-        }
-        break;
-    }
     case A::launch: {
         if (v.clip == engine::no_clip) {
             break;
@@ -2531,14 +2464,14 @@ bool ClipBarComponent::edit(const engine::ClipEdit& e, bool continues)
         return false;
     }
     const auto label = ui::edit_label(e, c->step, meter());
-    const auto r = model_.edit_clip(e, continues);
+    const auto r = model_.edit_clip(e, continues, label); // a step of the set's UNDO (issue #459)
     report(r, label, continues);
     return static_cast<bool>(r);
 }
 
 void ClipBarComponent::edit_contents(engine::ClipContents next, const std::string& label)
 {
-    report(model_.edit_clip_contents(std::move(next)), label, false);
+    report(model_.edit_clip_contents(std::move(next), false, label), label, false);
 }
 
 void ClipBarComponent::report(const engine::ClipEditResult& r, const std::string& label, bool continues)
@@ -2547,7 +2480,7 @@ void ClipBarComponent::report(const engine::ClipEditResult& r, const std::string
     case engine::ClipEditStatus::done: break;
     case engine::ClipEditStatus::recording: message("REC PASS INTO THIS CLIP: EDITS WAIT", true); return;
     case engine::ClipEditStatus::busy: message("BUSY: TRY AGAIN", true); return;
-    case engine::ClipEditStatus::nothing: message(label == "UNDO" ? "NOTHING TO UNDO" : "NOTHING TO REDO"); return;
+    case engine::ClipEditStatus::nothing:
     case engine::ClipEditStatus::no_such_clip:
     case engine::ClipEditStatus::unchanged: return;
     }
@@ -2562,15 +2495,14 @@ void ClipBarComponent::report(const engine::ClipEditResult& r, const std::string
         for (auto& tag : ui::scene_tags(model_.scenes(), r.kept_in)) { // as SCENES numbers them (#368)
             kept.push_back(std::move(tag));
         }
-        ui_.copied(r.clip, label, original_name, kept);
+        ui_.copied(r.clip, original_name, kept);
         ui_.continue_with(r.clip); // the drag goes on in the copy, on the same page
         message("COPY: " + str(model_.clip_bar().shown ? model_.clip_bar().shown->name() : std::string()) + " " +
                 str(ui_.copy_line(r.clip)));
         return;
     }
-    if (!continues) {
-        ui_.pushed(r.clip != engine::no_clip ? r.clip : model_.clip_bar().clip, label);
-    }
+    (void)label;
+    (void)continues;
 }
 
 void ClipBarComponent::message(const juce::String& text, bool error)
@@ -2608,18 +2540,15 @@ void ClipBarComponent::add_last_press()
         message("+ ADD LAST: NOTHING PLAYED IN THE LAST CLIP LENGTH");
         return;
     }
-    const juce::String what = "+ ADD LAST (" + juce::String(static_cast<int>(r.added)) + ")";
     if (r.copied_from != engine::no_clip) {
         std::vector<std::string> kept;
         for (const auto t : r.kept_by) {
             kept.push_back(track_label ? track_label(t).toStdString() : "T" + std::to_string(t + 1));
         }
         std::string original = r.previous ? r.previous->name() : std::string("THE ORIGINAL");
-        ui_.copied(r.clip, what.toStdString(), original, kept);
+        ui_.copied(r.clip, original, kept);
         ui_.continue_with(r.clip);
         message("COPY: " + str(ui_.copy_line(r.clip)));
-    } else if (!r.created) {
-        ui_.pushed(r.clip, what.toStdString());
     }
     added_text_ = r.created ? "NEW CLIP: " + juce::String(static_cast<int>(r.added)) + " NOTES" : utf8("ADDED \xc2\xb7 UNDO TAKES IT BACK");
     added_until_ms_ = now_ms_ + 1500.0;
@@ -2720,14 +2649,12 @@ void ClipBarComponent::show_demo(const ui::ClipBarDemo& demo)
     }
     if (demo.copy) {
         // CLIP_012 2: the copy an edit from this track made of CLIP_012,
-        // which the next track keeps (0075); its first undo step goes back.
+        // which the next track keeps (0075); its undo goes back.
         (void)model_.update(now_ms_);
         refresh(now_ms_);
-        const auto e = engine::ClipEdit::toggle(70, 5);
-        edit(e);
+        edit(engine::ClipEdit::toggle(70, 5));
         const auto sel = model_.state().selected;
-        ui_.copied(view().clip, ui::edit_label(e, engine::StepLength::sixteenth, meter()), "CLIP_012",
-                   {track_label ? track_label(sel + 1).toStdString() : std::string("T02")});
+        ui_.copied(view().clip, "CLIP_012", {track_label ? track_label(sel + 1).toStdString() : std::string("T02")});
     }
     if (demo.recent) {
         open_recent(true);

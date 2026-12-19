@@ -77,6 +77,15 @@ void ViewModel::applied(const UndoScope& scope)
     if (scope.modulators) {
         pending_dirty_ |= poll_bank() | dirty_modulators;
     }
+    if (scope.clips) {
+        // Issue #459: the CLIP BAR follows the track's clip (an undone copy:
+        // the original), SCENES their slots, MIDI FX a print's effects.
+        refresh_scenes();
+        refresh_scene_clips();
+        midi_fx_changed(state_.selected);
+        pending_dirty_ |= dirty_clip_bar | dirty_scenes;
+        (void)poll_clip_bar(last_ms_ < 0.0 ? 0.0 : last_ms_, true);
+    }
 }
 
 void ViewModel::use_demo_spectrum()
@@ -304,7 +313,15 @@ std::uint32_t ViewModel::update(double now_ms)
     }
     // Issue #85: ● REC's passes go into their clips (at least once a bar,
     // 0069), then the CLIP BAR's clip.
-    passes_ = engine_.update_recording();
+    {
+        // Issue #459: the versions a pass publishes as it loops aren't steps;
+        // the pass is one when it lands (pass_landed).
+        SetHistory::NotAStep recording(history_);
+        passes_ = engine_.update_recording();
+    }
+    for (const auto& pass : passes_) {
+        pass_landed(pass);
+    }
     if (!passes_.empty()) {
         dirty |= dirty_clip_bar;
     }
@@ -1051,6 +1068,7 @@ bool ViewModel::apply_track_channel(std::size_t track, const engine::SetChannel&
 
 bool ViewModel::remove_unused_clip(engine::ClipId clip)
 {
+    SetHistory::NotAStep not_yet(history_); // FROM SET's own UNDO until #461 makes it a step
     if (engine_.clip_store().get(clip) == nullptr || engine_.clip_recording(clip) ||
         engine_.clip_usage(clip).uses() != 0) {
         return false;
@@ -2275,14 +2293,12 @@ std::uint32_t ViewModel::poll_clip_bar(double now_ms, bool force)
         dirty |= dirty_clip_bar;
         force = true;
     }
-    const auto& history = engine_.clip_history();
-    const std::size_t undo = want != engine::no_clip ? history.undo_count(want) : 0;
-    const std::size_t redo = want != engine::no_clip ? history.redo_count(want) : 0;
+    // Issue #459: the undo line names the set's next UNDO.
+    const std::string_view undo_label = history_.undo_label();
     const bool locked = want != engine::no_clip && engine_.clip_recording(want);
     const engine::RecStatus rec = engine_.rec_status(sel);
-    if (undo != v.undo || redo != v.redo || locked != v.locked || rec.phase != v.rec.phase || rec.pass != v.rec.pass) {
-        v.undo = undo;
-        v.redo = redo;
+    if (undo_label != v.undo_label || locked != v.locked || rec.phase != v.rec.phase || rec.pass != v.rec.pass) {
+        v.undo_label = std::string(undo_label);
         v.locked = locked;
         v.rec = rec;
         dirty |= dirty_clip_bar;
@@ -2355,21 +2371,82 @@ void ViewModel::launched(engine::ClipId clip, double now_ms)
     (void)poll_clip_bar(now_ms, true);
 }
 
-engine::ClipEditResult ViewModel::edit_clip(const engine::ClipEdit& edit, bool continues_gesture)
+std::string ViewModel::clip_step_label(std::string_view what, engine::ClipId clip) const
+{
+    std::string s(what.empty() ? std::string_view("EDIT") : what);
+    if (const auto c = engine_.clip_store().get(clip)) {
+        s += ' ';
+        s += c->name();
+    }
+    return s;
+}
+
+std::uint64_t ViewModel::clip_gesture_key(bool continues_gesture) noexcept
+{
+    if (!continues_gesture) {
+        ++clip_gesture_; // a new gesture: a step of its own
+    }
+    return merge_key("clip.gesture", clip_gesture_);
+}
+
+void ViewModel::pass_landed(const engine::RecordResult& pass)
+{
+    // Issue #459 (ADR 0477 item 5): a ● REC pass that changed its clip is one
+    // step when it lands: its clip before the pass (none: REC made it, or
+    // it recorded into a copy of a shared clip that the track held before)
+    // and after it.
+    if (!pass.changed || pass.clip == engine::no_clip || pass.previous == nullptr) {
+        return;
+    }
+    SetParts after = history_.capture_now(UndoScope::of_clips());
+    if (!after.clips) {
+        return;
+    }
+    SetParts before = after;
+    auto& clips = before.clips->clips;
+    const auto at = std::ranges::find(clips, pass.clip, &engine::ClipsPartClip::id);
+    if (at == clips.end()) {
+        return;
+    }
+    if (pass.created || pass.copied_from != engine::no_clip) {
+        *at = engine::ClipsPartClip{pass.clip, nullptr, {}};
+    } else {
+        at->clip = pass.previous;
+    }
+    if (pass.copied_from != engine::no_clip && pass.track < before.clips->tracks.size()) {
+        auto& held = before.clips->tracks[pass.track];
+        for (engine::ClipId* c : {&held.playing, &held.pending}) {
+            if (*c == pass.clip) {
+                *c = pass.copied_from;
+            }
+        }
+    }
+    const char* mode = pass.mode == engine::RecordMode::replace ? "REC REPL" : "REC ODUB";
+    history_.add_step(clip_step_label(mode, pass.clip), UndoScope::of_clips(),
+                      std::move(before), std::move(after));
+}
+
+engine::ClipEditResult ViewModel::edit_clip(const engine::ClipEdit& edit, bool continues_gesture, std::string_view what)
 {
     if (clip_bar_.clip == engine::no_clip) {
         return {};
     }
+    // Issue #459: a step of the set's UNDO; a gesture's edits are one.
+    SetHistory::Transaction step(history_, clip_step_label(what, clip_bar_.clip), UndoScope::of_clips(),
+                                 clip_gesture_key(continues_gesture));
     auto r = engine_.edit_clip(clip_bar_.clip, edit, continues_gesture, state_.selected);
     after_clip_edit(r);
     return r;
 }
 
-engine::ClipEditResult ViewModel::edit_clip_contents(engine::ClipContents contents, bool continues_gesture)
+engine::ClipEditResult ViewModel::edit_clip_contents(engine::ClipContents contents, bool continues_gesture,
+                                                     std::string_view what)
 {
     if (clip_bar_.clip == engine::no_clip) {
         return {};
     }
+    SetHistory::Transaction step(history_, clip_step_label(what, clip_bar_.clip), UndoScope::of_clips(),
+                                 clip_gesture_key(continues_gesture));
     auto r = engine_.edit_clip_contents(clip_bar_.clip, std::move(contents), continues_gesture, state_.selected);
     after_clip_edit(r);
     return r;
@@ -2384,36 +2461,20 @@ engine::ClipEditResult ViewModel::set_clip_text(std::size_t track, engine::ClipI
     }
     auto contents = now->contents();
     contents.text = std::move(text);
-    const auto r = engine_.edit_clip_contents(clip, std::move(contents), continues_gesture, track);
+    // Issue #459: a step of the set's UNDO; a visit's typing is one, however
+    // long its pauses (kept open until another step, an undo or a redo).
+    const std::uint64_t key = clip_gesture_key(continues_gesture);
+    engine::ClipEditResult r;
+    {
+        SetHistory::Transaction step(history_, clip_step_label("TEXT", clip), UndoScope::of_clips(), key);
+        r = engine_.edit_clip_contents(clip, std::move(contents), continues_gesture, track);
+    }
+    history_.keep_open(key);
     if (track == state_.selected && clip == clip_bar_.clip) {
         after_clip_edit(r);
     } else {
         pending_dirty_ |= dirty_clip_bar;
     }
-    return r;
-}
-
-engine::ClipEditResult ViewModel::undo_clip()
-{
-    if (clip_bar_.clip == engine::no_clip) {
-        return {};
-    }
-    // Issue #453: the undo of a PRINT FX switches its MIDI FX back ON with
-    // the original clip, the clip history's step; not one of the set's until
-    // the CLIP BAR's issue (#459) makes PRINT FX one step (ADR 0485).
-    SetHistory::NotAStep not_yet(history_);
-    auto r = engine_.undo_clip(clip_bar_.clip);
-    after_clip_edit(r);
-    return r;
-}
-
-engine::ClipEditResult ViewModel::redo_clip()
-{
-    if (clip_bar_.clip == engine::no_clip) {
-        return {};
-    }
-    auto r = engine_.redo_clip(clip_bar_.clip);
-    after_clip_edit(r);
     return r;
 }
 
@@ -2423,11 +2484,11 @@ engine::PrintFxResult ViewModel::print_midi_fx()
         return {};
     }
     const std::size_t sel = state_.selected;
-    // Issue #453 (ADR 0485): the effects switched OFF are part of the print,
-    // the clip history's step (the CLIP BAR's UNDO, Ctrl+Z after a print,
-    // takes back both); not a step of the set's until #459 moves the clips.
-    // Played, they go OFF at the clip's next loop start, on the audio thread.
-    SetHistory::NotAStep not_yet(history_);
+    // Issue #459: a step of the set's UNDO (the MIDI FX it switches OFF come
+    // back ON with the original), the clips and the track's channel (#452).
+    UndoScope scope = UndoScope::of_clips();
+    scope |= UndoScope::of_channel(sel);
+    SetHistory::Transaction step(history_, clip_step_label("PRINT FX", clip_bar_.clip), scope);
     auto r = engine_.print_midi_fx(sel, clip_bar_.clip);
     if (r) {
         clip_bar_.clip = r.printed;
@@ -2443,6 +2504,8 @@ engine::AddLastResult ViewModel::add_last()
     const std::size_t sel = state_.selected;
     engine::AddLastOptions options;
     options.new_bars = engine_.add_last_bars(); // the set's (issue #372)
+    // Issue #459: one step, the clip it made included (its launch isn't).
+    SetHistory::Transaction step(history_, track_undo_label("+ ADD LAST", sel), UndoScope::of_clips());
     engine::AddLastResult r = engine_.add_last(sel, options);
     if (r.clip == engine::no_clip) {
         return r;
@@ -2461,6 +2524,9 @@ engine::AddLastResult ViewModel::add_last()
 
 bool ViewModel::press_rec(const engine::RecordOptions& options)
 {
+    // Issue #459: arming is played live; the clip it makes (or the copy of a
+    // shared one) is part of the pass's step when it lands (pass_landed).
+    SetHistory::NotAStep live(history_);
     const bool ok = engine_.press_rec(state_.selected, options);
     pending_dirty_ |= dirty_clip_bar;
     return ok;
@@ -2485,15 +2551,20 @@ engine::ClipId ViewModel::new_clip()
     engine::ClipContents contents;
     contents.beats = engine::clip_beats_for_bars(1, engine_.set_meter()); // a bar of the set's meter (ADR 0323)
     contents.step = engine::StepLength::sixteenth;
-    return add_clip(std::move(contents));
+    return add_clip(std::move(contents), "NEW CLIP");
 }
 
-engine::ClipId ViewModel::add_clip(engine::ClipContents contents)
+engine::ClipId ViewModel::add_clip(engine::ClipContents contents, std::string label)
 {
     const std::size_t sel = state_.selected;
     if (sel >= engine_.track_count()) {
         return engine::no_clip;
     }
+    // Issue #459: one step (its launch isn't one).
+    if (label.empty()) {
+        label = contents.name.empty() ? std::string("RECENT CLIP") : "RECENT " + contents.name;
+    }
+    SetHistory::Transaction step(history_, label, UndoScope::of_clips());
     const engine::ClipId id = engine_.clip_store().create(std::move(contents));
     if (id == engine::no_clip) {
         return id;
@@ -2506,14 +2577,16 @@ engine::ClipId ViewModel::add_clip(engine::ClipContents contents)
     return id;
 }
 
-engine::ClipId ViewModel::add_clip_as_edit(engine::ClipContents contents)
+engine::ClipId ViewModel::add_clip_as_edit(engine::ClipContents contents, std::string label)
 {
+    // Issue #459: the clip and its notes, one step.
+    SetHistory::Transaction step(history_, label, UndoScope::of_clips());
     engine::ClipContents empty;
     empty.name = contents.name;
     empty.beats = contents.beats;
     empty.step = contents.step;
     empty.quantize = contents.quantize;
-    const engine::ClipId id = add_clip(std::move(empty));
+    const engine::ClipId id = add_clip(std::move(empty), std::move(label));
     if (id == engine::no_clip) {
         return id;
     }
@@ -2542,6 +2615,9 @@ std::shared_ptr<const engine::Clip> ViewModel::clip(engine::ClipId id) const
 
 bool ViewModel::set_clip_linked(bool linked)
 {
+    // Issue #459: SHARE is a step of the set's UNDO.
+    SetHistory::Transaction step(history_, clip_step_label(linked ? "SHARE LINKED" : "SHARE COPY", clip_bar_.clip),
+                                 UndoScope::of_clips());
     if (clip_bar_.clip == engine::no_clip || !engine_.set_clip_linked(clip_bar_.clip, linked)) {
         return false;
     }

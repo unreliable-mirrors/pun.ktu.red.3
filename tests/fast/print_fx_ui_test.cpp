@@ -217,8 +217,9 @@ TEST_CASE("midi fx row ui: PRINT arms, prints into a new clip, keeps the origina
     CHECK(kept[0].name == "RIFF");
     CHECK(kept[0].notes == 3);
 
-    // The clip bar's UNDO: the original back, the ARP ON.
-    REQUIRE(model.undo_clip());
+    // The set's UNDO (issue #459): the original back, the ARP ON.
+    REQUIRE(model.history().undo_label().starts_with("PRINT FX "));
+    REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
     for (int i = 0; i < 4; ++i) {
         frame();
     }

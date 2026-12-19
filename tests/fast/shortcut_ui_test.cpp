@@ -257,7 +257,7 @@ TEST_CASE("shortcut: the TOP BAR's learn key on both platforms", "[shortcut][ui]
     }
 }
 
-TEST_CASE("shortcut: the CLIP BAR's undo key and its UNDO / REDO labels on both platforms", "[shortcut][ui][clip_bar]")
+TEST_CASE("shortcut: the CLIP BAR leaves Ctrl+Z / Ctrl+Y to the set's UNDO on both platforms (issue 459)", "[shortcut][ui][clip_bar]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::engine::Engine engine;
@@ -285,30 +285,21 @@ TEST_CASE("shortcut: the CLIP BAR's undo key and its UNDO / REDO labels on both 
     for (const KeyPlatform platform : {KeyPlatform::other, KeyPlatform::mac}) {
         const ScopedKeyPlatform scoped(platform);
         CAPTURE(platform == KeyPlatform::mac);
-        const bool mac = platform == KeyPlatform::mac;
         const juce::ModifierKeys shortcut(pun::app::shortcut_flag());
-        // An edit to undo: ×2.
+        // An edit to undo: x2, a step of the set's; the undo line names it.
+        const auto steps = model.history().size();
         bar.perform(pun::ui::ClipBarAction::double_len, true);
         frame(~0u);
-        REQUIRE(model.clip_bar().undo == 1);
-        // The labels.
-        CHECK(bar.part(Kind::undo)->look().startsWith(mac ? "Cmd+Z|" : "Ctrl+Z|"));
-        CHECK(bar.part(Kind::redo)->look().startsWith(mac ? "Cmd+Y|" : "Ctrl+Y|"));
-        // The other key with Z undoes nothing; the shortcut key does.
+        REQUIRE(model.history().size() == steps + 1);
+        CHECK(bar.part(Kind::undo_line)->look().startsWith(juce::String::fromUTF8("UNDO \xe2\x86\x92 ")));
+        // The bar takes neither key: the frame gives them to the set's stack.
+        CHECK_FALSE(bar.key_pressed(juce::KeyPress('Z', shortcut, 0)));
+        CHECK_FALSE(bar.key_pressed(juce::KeyPress('Y', shortcut, 0)));
         CHECK_FALSE(bar.key_pressed(juce::KeyPress('Z', not_the_shortcut(platform), 0)));
         frame(0);
-        CHECK(model.clip_bar().undo == 1);
-        CHECK(bar.key_pressed(juce::KeyPress('Z', shortcut, 0)));
+        CHECK(model.history().size() == steps + 1);
+        CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done);
         frame(0);
-        CHECK(model.clip_bar().undo == 0);
-        CHECK(model.clip_bar().redo == 1);
-        // Shift+the shortcut key+Z redoes; undo again for the next round.
-        CHECK(bar.key_pressed(
-            juce::KeyPress('Z', juce::ModifierKeys(pun::app::shortcut_flag() | juce::ModifierKeys::shiftModifier), 0)));
-        frame(0);
-        CHECK(model.clip_bar().undo == 1);
-        CHECK(bar.key_pressed(juce::KeyPress('Z', shortcut, 0)));
-        frame(0);
-        CHECK(model.clip_bar().undo == 0);
+        CHECK(model.clip_bar().shown->beats() == 4);
     }
 }

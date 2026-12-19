@@ -60,7 +60,6 @@ inline constexpr int triplet_cell_max = 88;
 inline constexpr int undo_line_height = 16;
 inline constexpr std::size_t max_rows = 6;
 inline constexpr std::size_t max_cells = 16;
-inline constexpr std::uint32_t max_undo_labels = 50; // the engine's history depth (0072)
 // The clip's TEXT (issue #354).
 inline constexpr int text_info_h = 14;      // the info lines' least, over its tile
 inline constexpr int text_line_h = 44;      // what the line takes at 400
@@ -149,16 +148,15 @@ struct ClipBarLayout {
     int cell_w = 0;
     int row_y = 0;                      // y of the first row
     Rect lane;                          // the velocity lane (400 with the lane on); its cells line up with the grid's
-    // The right panel: ● REC and + ADD LAST, the undo line, ODUB / REPL and
-    // INPUT Q, UNDO and REDO, and at 400 the LANE tile. At 64: REC, + ADD
+    // The right panel: ● REC and + ADD LAST, the undo line (the set's next
+    // UNDO, issue #459), ODUB / REPL and INPUT Q, and at 400 the LANE tile.
+    // No UNDO / REDO tiles (ADR 0481: Ctrl+Z / Ctrl+Y). At 64: REC, + ADD
     // LAST and HEIGHT beside the overview lane.
     Rect rec;
     Rect add_last;
     Rect undo_line;
     Rect mode;
     Rect input_q;
-    Rect undo;
-    Rect redo;
     Rect lane_toggle;
     Rect height_tile;                   // at 64 (at 220 / 400 it is a header tile)
     Rect overview;                      // at 64: every step of the clip in one lane
@@ -392,6 +390,9 @@ inline constexpr std::array<engine::LaunchQuantize, 4> quantize_cycle{
 // What a gesture is called on the undo line: "TAP G3 1.3", "×2", "SHIFT ▶".
 [[nodiscard]] std::string edit_label(const engine::ClipEdit& edit, engine::StepLength step,
                                      std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
+// The undo line (issue #459): the set's next UNDO, "UNDO → TAP G3 1.3
+// CLIP_001" (Ctrl+Z takes it back), or "NOTHING TO UNDO" (an empty label).
+[[nodiscard]] std::string clip_undo_line(std::string_view undo_label);
 // The REC tile's state line: "STARTS AT BAR LINE", "ARMED · 3 TO GO",
 // "REC · ODUB", "STOPPING · 2 TO GO".
 [[nodiscard]] std::string rec_state_text(bool armed, bool recording, bool stopping, std::uint32_t beats_left,
@@ -522,24 +523,15 @@ public:
     [[nodiscard]] std::optional<std::uint8_t> lane_pitch() const noexcept { return lane_pitch_; }
     void touch_row(std::uint8_t pitch) noexcept { lane_pitch_ = pitch; }
 
-    // The undo line: what each undo step of a clip was, newest last. The
-    // engine's history (0072) is the truth: `undo_count` / `redo_count` are
-    // its counts; a step the bar didn't make shows as EDIT.
-    void pushed(engine::ClipId clip, std::string label);   // a new step (redo cleared); a drag's later edits fold in
-    void undone(engine::ClipId clip);
-    void redone(engine::ClipId clip);
-    // A copy's first step (0075): its label and the copy's names.
-    void copied(engine::ClipId copy, std::string label, std::string original, std::vector<std::string> kept_by);
-    // "UNDO → TAP G3 1.3 · 4 STEPS", "NOTHING TO UNDO".
-    [[nodiscard]] std::string undo_line(engine::ClipId clip, std::size_t undo_count) const;
+    // A copy an edit made (0075): the copy's names.
+    void copied(engine::ClipId copy, std::string original, std::vector<std::string> kept_by);
     // The copy a clip is (0075): "COPY OF CLIP_012 · T04 KEEPS CLIP_012".
     [[nodiscard]] std::string copy_line(engine::ClipId clip) const;
     void forget_copy(engine::ClipId clip);
-    // Issue #140: another set was opened: the undo names and copies go (its
-    // history is gone), CLEAR ALL and + ROW disarm.
+    // Issue #140: another set was opened: the copies' names go, CLEAR ALL
+    // and + ROW disarm.
     void forget_set() noexcept
     {
-        labels_.clear();
         copies_.clear();
         clear_armed_ = false;
         plus_row_armed_ = false;
@@ -571,11 +563,6 @@ private:
     bool input_q_ = true;
     bool lane_ = true;
     std::optional<std::uint8_t> lane_pitch_;
-    struct Labels {
-        std::vector<std::string> undo;
-        std::vector<std::string> redo;
-    };
-    std::map<engine::ClipId, Labels> labels_;
     struct CopyInfo {
         std::string original;
         std::vector<std::string> kept_by;
@@ -623,17 +610,18 @@ private:
 
 // ---------------------------------------------------------------------------
 // MIDI learn: every tile is an app action that follows the selected track
-// (clip_rec, clip_add_last, clip_undo, ...). Pressed: acts.
+// (clip_rec, clip_add_last, clip_launch, ...). Pressed: acts. clip_undo and
+// clip_redo are gone (issue #459, ADR 0481): the set's undo / redo.
 
 enum class ClipBarAction : std::uint8_t {
-    rec, add_last, undo, redo, launch, new_clip, keep, recent, share, launch_q,
+    rec, add_last, launch, new_clip, keep, recent, share, launch_q,
     rows, rows_up, rows_down, page_prev, page_next, follow, step, length,
     double_len, shift_left, shift_right, trans_down, trans_up, clear_all,
     mode, input_q, height, lane, recent_prev, recent_next, recent_load,
     hum, // issue #360: opens and closes the HUM panel (ADR 0385)
     text, // issue #354: the cursor in the clip's TEXT, and out of it
 };
-inline constexpr std::size_t clip_bar_action_count = 33;
+inline constexpr std::size_t clip_bar_action_count = 31;
 [[nodiscard]] std::string_view clip_bar_action_name(ClipBarAction action) noexcept;
 [[nodiscard]] std::optional<ClipBarAction> parse_clip_bar_action(std::string_view name) noexcept;
 // The action of a header tile.

@@ -41,6 +41,31 @@ TEST_CASE("spsc queue is first in, first out", "[spsc]")
     }
 }
 
+TEST_CASE("spsc queue counts what was pushed and taken: a fence (issue 459)", "[spsc]")
+{
+    SpscQueue<int> queue(3);
+    CHECK(queue.pushed() == 0);
+    CHECK(queue.taken() == 0);
+    int out = 0;
+    for (int round = 0; round < 5; ++round) { // around the ring a few times
+        REQUIRE(queue.try_push(1));
+        REQUIRE(queue.try_push(2));
+        const auto fence = queue.pushed();
+        CHECK(queue.taken() < fence);
+        REQUIRE(queue.try_pop(out));
+        CHECK(queue.taken() == fence - 1);
+        REQUIRE(queue.try_pop(out));
+        CHECK(queue.taken() == fence);
+    }
+    CHECK(queue.pushed() == 10);
+    REQUIRE(queue.try_push(1));
+    REQUIRE(queue.try_push(2));
+    REQUIRE(queue.try_push(3));
+    CHECK_FALSE(queue.try_push(4)); // refused: not counted
+    CHECK(queue.pushed() == 13);
+    CHECK(queue.taken() == 10);
+}
+
 TEST_CASE("spsc queue reports full and leaves its contents alone", "[spsc]")
 {
     SpscQueue<int> queue(3);

@@ -19,8 +19,9 @@
 //   with the playhead, the notes sounding now, heard notes dashed, and at
 //   400 the velocity lane.
 // - The right panel: ● REC (the armed look, the double frame while
-//   recording), + ADD LAST (dashed, with what it would add), the undo line,
-//   ODUB / REPL, INPUT Q, UNDO, REDO, and at 400 the LANE switch.
+//   recording), + ADD LAST (dashed, with what it would add), the undo line
+//   (the set's next UNDO: Ctrl+Z, issue #459; no UNDO / REDO tiles, ADR
+//   0481), ODUB / REPL, INPUT Q, and at 400 the LANE switch.
 // - 64: the name, one overview lane of the whole clip (a tap unfolds to
 //   220), HUM, ● REC, + ADD LAST and HEIGHT.
 // - TEXT (issue #354, ADR 0374), on a track with a SPEECH sound: the clip's
@@ -60,7 +61,7 @@ class ClipPart final : public Control {
 public:
     enum class Kind {
         name, info, share, launch_q, hum, new_clip, keep, recent, header, ruler, rec, add_last, undo_line, mode, input_q,
-        undo, redo, lane_toggle, height, overview,
+        lane_toggle, height, overview,
         text, text_line, // issue #354
         add_last_len, // + ADD LAST's length picker (issue #372)
         grid, lane, // the rows and the lane: one part each, painting their elements
@@ -171,6 +172,9 @@ public:
     [[nodiscard]] bool text_open() const noexcept { return text_open_; }
     void open_text();
     void close_text(bool keep = true); // `keep`: what was typed last too
+    // Issue #459: what is typed in TEXT, published now: the last step before
+    // the set's UNDO / REDO (the frame calls it first).
+    void flush_text() { publish_text(); }
     // What the note in a cell of the grid sings, and where that stands in the
     // grid; empty: nothing.
     struct CellSyllable {
@@ -187,7 +191,8 @@ public:
     void tick(std::uint32_t dirty, double now_ms);
     // A learned MIDI control: acts on the press.
     void perform(ui::ClipBarAction action, bool pressed);
-    // Keys while the bar shows: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo.
+    // Keys while the bar shows (Esc for its pickers). Ctrl+Z / Ctrl+Y are the
+    // set's UNDO / REDO, the frame's (issue #459).
     bool key_pressed(const juce::KeyPress& key);
 
     [[nodiscard]] RecentClipsOverlay& recent() noexcept { return recent_; }
@@ -206,7 +211,7 @@ public:
     // Debug (--demo-clip-bar): the demo's own pieces (heard notes, RECENT
     // CLIPS rows) and a few edits to undo.
     void show_demo(const ui::ClipBarDemo& demo);
-    // Issue #140: another set was opened (RECENT CLIPS closes, the undo
+    // Issue #140: another set was opened (RECENT CLIPS closes, the copies'
     // names go).
     void set_opened();
 

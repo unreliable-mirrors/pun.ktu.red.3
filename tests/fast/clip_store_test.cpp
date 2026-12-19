@@ -77,6 +77,39 @@ TEST_CASE("the clip store holds clips by id and makes a version per edit", "[cli
     CHECK(set->find(no_clip) == nullptr);
 }
 
+TEST_CASE("the clip store brings a clip taken out back under its id, with its meta (issue 459)", "[clip]")
+{
+    ClipStore store;
+    const ClipId a = store.create(version_contents(2));
+    const ClipId copy = store.duplicate(a, version_contents(5));
+    REQUIRE(copy != no_clip);
+    CHECK(store.meta(copy).origin == a); // a copy knows its original
+    CHECK(store.meta(a) == ClipMeta{});
+    CHECK(store.meta(99) == ClipMeta{});
+
+    ClipMeta m = store.meta(a);
+    m.linked = true;
+    CHECK(store.set_meta(a, m));
+    CHECK(store.linked(a));
+    CHECK_FALSE(store.set_meta(99, m));
+    CHECK(store.set_print(copy, 2, 0b101));
+    CHECK(store.meta(copy).print_track == 2);
+    CHECK(store.meta(copy).print_slots == 0b101);
+
+    const std::shared_ptr<const Clip> kept = store.get(copy);
+    const ClipMeta kept_meta = store.meta(copy);
+    REQUIRE(store.remove(copy));
+    CHECK_FALSE(store.restore(nullptr, kept_meta));
+    CHECK(store.restore(kept, kept_meta));
+    CHECK(store.get(copy) == kept); // that very version
+    CHECK(store.meta(copy) == kept_meta);
+    CHECK_FALSE(store.restore(kept, kept_meta)); // held already
+    const ClipSet* set = store.acquire();
+    REQUIRE(set != nullptr);
+    CHECK(set->find(copy) == kept.get());
+    CHECK(store.create() > copy); // ids are never reused
+}
+
 TEST_CASE("old clip versions are freed by housekeeping, not by the audio thread", "[clip][rt-guard]")
 {
     ClipStore store;

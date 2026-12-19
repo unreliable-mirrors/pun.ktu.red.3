@@ -433,7 +433,11 @@ TEST_CASE("shape undo: undo and redo of SHAPE steps stop nothing that plays (iss
     n.length = contents.length_ticks();
     n.velocity = 127;
     contents.notes = {n};
-    const auto clip = r.engine.clip_store().create(contents);
+    e::ClipId clip = e::no_clip;
+    {
+        SetHistory::NotAStep setup(h); // the rig's clip, not a step
+        clip = r.engine.clip_store().create(contents);
+    }
     REQUIRE(r.model.play());
     REQUIRE(r.engine.play_clip(0, clip));
     for (int i = 0; i < 30; ++i) {
@@ -469,18 +473,18 @@ TEST_CASE("shape undo: undo and redo of SHAPE steps stop nothing that plays (iss
     CHECK(r.violations.empty());
 }
 
-TEST_CASE("shape undo: SLICE TO CLIP's transaction holds no step until clips have a scope (issue 455)",
+TEST_CASE("shape undo: SLICE TO CLIP is one step of the set's, the clip and its notes (issue 455, 459)",
           "[ui][undo][shape]")
 {
     Rig r;
     auto& h = r.history();
     e::ClipContents contents;
     contents.beats = 4;
-    {
-        SetHistory::Transaction step(h, u::track_undo_label("SLICE TO CLIP", 0), UndoScope{});
-        CHECK(r.model.add_clip_as_edit(contents) != e::no_clip);
-    }
-    CHECK(h.size() == 0); // #459 makes it a step
+    contents.notes = {e::ClipNote{60, 0, 240, 100, false}};
+    const auto id = r.model.add_clip_as_edit(contents, u::track_undo_label("SLICE TO CLIP", 0));
+    CHECK(id != e::no_clip);
+    CHECK(h.size() == 1);
+    CHECK(h.undo_label() == "SLICE TO CLIP 01");
     CHECK(r.violations.empty());
 }
 

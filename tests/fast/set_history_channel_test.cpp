@@ -281,7 +281,11 @@ TEST_CASE("set history: undoing TRACK FX and the channel stops nothing that play
     n.length = contents.length_ticks();
     n.velocity = 127;
     contents.notes = {n};
-    const auto clip = r.engine.clip_store().create(contents);
+    e::ClipId clip = e::no_clip;
+    {
+        SetHistory::NotAStep setup(r.history()); // the rig's clip, not a step
+        clip = r.engine.clip_store().create(contents);
+    }
     REQUIRE(r.model.play());
     REQUIRE(r.engine.play_clip(0, clip));
     for (int i = 0; i < 30; ++i) {

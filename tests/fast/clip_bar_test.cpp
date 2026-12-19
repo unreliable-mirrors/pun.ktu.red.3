@@ -94,7 +94,7 @@ TEST_CASE("clip bar: the layout keeps 44 px targets at 1280 and 1920 at every he
                 CHECK(inside(t, width, 220));
             }
             for (const auto& r : {l.name, l.share, l.launch_q, l.hum, l.new_clip, l.keep, l.recent, l.rec, l.add_last, l.mode,
-                                  l.input_q, l.undo, l.redo}) {
+                                  l.input_q}) {
                 CHECK(inside(r, width, 220));
                 CHECK(r.w >= pun::ui::min_target_px);
                 CHECK(r.h >= pun::ui::min_target_px);
@@ -108,7 +108,15 @@ TEST_CASE("clip bar: the layout keeps 44 px targets at 1280 and 1920 at every he
             CHECK(l.hum.bottom() <= l.recent.y);
             CHECK(l.info.bottom() <= l.hum.y);
             CHECK_FALSE(overlaps(l.rec, l.undo_line));
-            CHECK_FALSE(overlaps(l.mode, l.undo));
+            CHECK_FALSE(overlaps(l.undo_line, l.mode));
+            // Issue #459 (ADR 0481): no UNDO / REDO tiles; REC and + ADD LAST
+            // take their row up to square, the undo line the rest.
+            CHECK(l.rec.h >= 96);
+            CHECK((l.rec.h <= l.rec.w || l.rec.h == 96));
+            CHECK(l.add_last.h == l.rec.h);
+            CHECK(l.undo_line.y == l.rec.bottom() + pun::ui::clip_bar::tile_gap);
+            CHECK(l.undo_line.bottom() + pun::ui::clip_bar::tile_gap == l.mode.y);
+            CHECK(l.undo_line.h >= pun::ui::clip_bar::undo_line_height);
             CHECK(l.cell(2, 0).bottom() <= 220 - pun::ui::clip_bar::pad);
             // Cells never overlap; a beat's gap is wider than a step's.
             for (std::size_t i = 1; i < cells; ++i) {
@@ -385,25 +393,13 @@ TEST_CASE("clip bar: text, pages, CLEAR ALL, the undo line and a copy's line", "
     ui.continue_with(7); // a copy: nothing starts over
     CHECK(ui.clip() == 7);
 
-    // The undo line names the newest step; steps it didn't make are EDIT.
-    CHECK(ui.undo_line(5, 0) == "NOTHING TO UNDO");
-    ui.pushed(5, "TAP G3 1.3.1");
-    ui.pushed(5, "\xc3\x97" "2");
-    CHECK(ui.undo_line(5, 2) == "UNDO \xe2\x86\x92 \xc3\x97" "2 \xc2\xb7 2 STEPS");
-    ui.undone(5);
-    CHECK(ui.undo_line(5, 1) == "UNDO \xe2\x86\x92 TAP G3 1.3.1 \xc2\xb7 1 STEP");
-    ui.redone(5);
-    CHECK(ui.undo_line(5, 2) == "UNDO \xe2\x86\x92 \xc3\x97" "2 \xc2\xb7 2 STEPS");
-    CHECK(ui.undo_line(5, 3) == "UNDO \xe2\x86\x92 EDIT \xc2\xb7 3 STEPS");
-    ui.copied(9, "TAP A#3 1.2.2", "CLIP_012", {"T04"});
+    // The undo line names the set's next UNDO (issue #459).
+    CHECK(pun::ui::clip_undo_line("") == "NOTHING TO UNDO");
+    CHECK(pun::ui::clip_undo_line("TAP G3 1.3.1 CLIP_001") == "UNDO \xe2\x86\x92 TAP G3 1.3.1 CLIP_001");
+    ui.copied(9, "CLIP_012", {"T04"});
     CHECK(ui.copy_line(9) == "COPY OF CLIP_012 \xc2\xb7 T04 KEEPS CLIP_012");
-    CHECK(ui.undo_line(9, 1) == "UNDO \xe2\x86\x92 TAP A#3 1.2.2 \xc2\xb7 1 STEP");
     ui.forget_copy(9);
     CHECK(ui.copy_line(9).empty());
-    for (int i = 0; i < 60; ++i) {
-        ui.pushed(11, "STEP " + std::to_string(i));
-    }
-    CHECK(ui.undo_line(11, 50) == "UNDO \xe2\x86\x92 STEP 59 \xc2\xb7 50 STEPS");
 
     // The learn names round-trip; header tiles have theirs.
     std::set<std::string> names;
@@ -524,21 +520,25 @@ TEST_CASE("clip bar: the view model launches, edits, undoes, keeps, copies and r
     REQUIRE(model.clip_bar().shown);
     CHECK(model.clip_bar().shown->notes().size() == 2);
 
-    // Edits, undo, redo: one step each.
+    // Edits, undo, redo: one step each, on the set's stack (issue #459).
+    auto& history = model.history();
+    const auto steps = history.size();
     auto r = model.edit_clip(ClipEdit::toggle(67, 2));
     CHECK(r);
     CHECK(model.clip_bar().shown->notes().size() == 3);
-    CHECK(model.clip_bar().undo == 1);
+    CHECK(history.size() == steps + 1);
     // A drag is one step.
     r = model.edit_clip(ClipEdit::length(67, 2, 2));
     r = model.edit_clip(ClipEdit::length(67, 2, 4), true);
-    CHECK(model.clip_bar().undo == 2);
+    CHECK(history.size() == steps + 2);
     CHECK(pun::ui::note_start_step(model.clip_bar().shown->contents(), 67, 5) == std::optional<std::uint32_t>(2));
-    CHECK(model.undo_clip());
-    CHECK(model.clip_bar().undo == 1);
-    CHECK(model.clip_bar().redo == 1);
-    CHECK(model.redo_clip());
-    CHECK(model.clip_bar().undo == 2);
+    CHECK(history.undo() == pun::ui::SetHistory::Outcome::done);
+    CHECK(history.size() == steps + 1);
+    CHECK(history.redo_size() == 1);
+    CHECK_FALSE(pun::ui::note_start_step(model.clip_bar().shown->contents(), 67, 5));
+    CHECK(history.redo() == pun::ui::SetHistory::Outcome::done);
+    CHECK(history.size() == steps + 2);
+    CHECK(pun::ui::note_start_step(model.clip_bar().shown->contents(), 67, 5) == std::optional<std::uint32_t>(2));
     // Contents (STEP, LENGTH, LAUNCH Q) as one edit.
     auto contents = model.clip_bar().shown->contents();
     contents.quantize = pun::engine::LaunchQuantize::beat;
@@ -571,12 +571,14 @@ TEST_CASE("clip bar: the view model launches, edits, undoes, keeps, copies and r
     CHECK(model.clip_bar().clip == copy);
     CHECK(engine.current_track_clip(0).current() == id);
     CHECK(model.clip_bar().usage.tracks == std::vector<std::uint32_t>{1});
-    // Undo of the copy step: back to the shared clip.
-    r = model.undo_clip();
-    REQUIRE(r);
-    CHECK(r.relinked);
+    // Undo of the copy step: back to the shared clip (the copy goes once the
+    // track lets go of it).
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
     CHECK(model.clip_bar().clip == id);
     frame();
+    frame();
+    frame();
+    CHECK(engine.clip_store().get(copy) == nullptr);
     CHECK(model.clip_bar().clip == id);
     CHECK(model.clip_bar().usage.tracks == std::vector<std::uint32_t>{0, 1});
 
@@ -634,7 +636,6 @@ TEST_CASE("clip bar: a new track and a track with no clip show no clip; a launch
         CHECK(model.clip_bar().track == 2);
         CHECK(model.clip_bar().clip == pun::engine::no_clip);
         CHECK_FALSE(model.clip_bar().shown);
-        CHECK(model.clip_bar().undo == 0);
         // Nothing to edit or launch.
         CHECK_FALSE(model.edit_clip(ClipEdit::toggle(64, 0)));
         CHECK_FALSE(model.launch_clip());
@@ -745,6 +746,21 @@ TEST_CASE("clip bar: heard notes, + ADD LAST and REC through the view model", "[
     CHECK(model.clip_bar().rec.phase == pun::engine::RecPhase::idle);
     CHECK_FALSE(model.clip_bar().locked);
     CHECK(model.state().cpu.dropped_events == 0);
+
+    // Issue #459: the pass, one step of the set's UNDO when it landed; its
+    // undo puts the clip back as it was before the pass.
+    const auto pass = engine.last_record(0);
+    REQUIRE(pass.changed);
+    REQUIRE(pass.previous);
+    const auto recorded = engine.clip_store().get(pass.clip);
+    CHECK(model.history().undo_label() == "REC REPL " + recorded->name());
+    REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+    CHECK(engine.clip_store().get(pass.clip)->contents() == pass.previous->contents());
+    CHECK(model.history().undo_label().starts_with("+ ADD LAST"));
+    REQUIRE(model.history().redo() == pun::ui::SetHistory::Outcome::done);
+    CHECK(engine.clip_store().get(pass.clip)->contents() == recorded->contents());
+    run(24000);
+    CHECK(engine.current_track_clip(0).current() == added.clip); // nothing stopped
 }
 
 TEST_CASE("clip bar: STEP of 1/4, 1/2 and 1 BAR (pages, cells, the cycle, text)", "[ui][clip_bar]")
@@ -1328,11 +1344,12 @@ TEST_CASE("clip bar: CLEAR ROW through the view model is one undo step", "[ui][c
     REQUIRE(id != pun::engine::no_clip);
     frame();
     REQUIRE(model.clip_bar().shown);
-    const auto undo_before = model.clip_bar().undo;
-    CHECK(model.edit_clip(ClipEdit::row_clear(63)));
+    const auto undo_before = model.history().size();
+    CHECK(model.edit_clip(ClipEdit::row_clear(63), false, "CLEAR ROW G3"));
     CHECK(model.clip_bar().shown->notes().size() == 1);
-    CHECK(model.clip_bar().undo == undo_before + 1);
-    CHECK(model.undo_clip());
+    CHECK(model.history().size() == undo_before + 1);
+    CHECK(model.history().undo_label().starts_with("CLEAR ROW G3 "));
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done);
     CHECK(model.clip_bar().shown->notes().size() == 3);
 }
 

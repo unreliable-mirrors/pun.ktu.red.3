@@ -646,11 +646,8 @@ engine::ClipId ShapeControls::slice_to_clip()
         return engine::no_clip;
     }
     const auto text = ui::slice_to_clip_text(*contents, meter);
-    // Issue #455: one step of the set's UNDO once clips have a scope (#459);
-    // until then the transaction holds nothing (the new clip and its notes
-    // keep the clip's own UNDO, and Ctrl+Z goes there, as before).
-    ui::SetHistory::Transaction step(model_.history(), ui::track_undo_label("SLICE TO CLIP", track_), ui::UndoScope{});
-    const engine::ClipId id = model_.add_clip_as_edit(std::move(*contents));
+    // Issue #455, #459: one step of the set's UNDO, the clip and its notes.
+    const engine::ClipId id = model_.add_clip_as_edit(std::move(*contents), ui::track_undo_label("SLICE TO CLIP", track_));
     if (post_message) {
         if (id != engine::no_clip) {
             post_message(juce::String::fromUTF8(text.c_str()), ui::MessageKind::info);

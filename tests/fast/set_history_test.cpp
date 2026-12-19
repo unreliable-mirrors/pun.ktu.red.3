@@ -476,7 +476,11 @@ TEST_CASE("set history: undo and redo stop nothing that plays (issue 451)", "[ui
     n.length = contents.length_ticks();
     n.velocity = 127;
     contents.notes = {n};
-    const auto clip = r.engine.clip_store().create(contents);
+    e::ClipId clip = e::no_clip;
+    {
+        SetHistory::NotAStep setup(h); // the rig's clip, not a step
+        clip = r.engine.clip_store().create(contents);
+    }
     REQUIRE(r.model.play());
     REQUIRE(r.engine.play_clip(0, clip));
     for (int i = 0; i < 30; ++i) {
@@ -532,10 +536,16 @@ TEST_CASE("set history: the guard catches a change outside a step or outside its
     CHECK(r.violations[1].changes == u::set_change_spectrum);
 
     // Parts on the exemption list aren't caught yet (their issues move them).
-    (void)r.engine.clip_store().create({}); // (channels left the list with #453)
+    (void)r.engine.create_scene(); // (channels left the list with #453)
     r.row.rename(0, "LEAD");
     r.frame();
     CHECK(r.violations.size() == 2);
+
+    // Clips are steps now (issue #459): a clip made behind its back is caught.
+    (void)r.engine.clip_store().create({});
+    r.frame();
+    REQUIRE(r.violations.size() == 3);
+    CHECK(r.violations[2].changes == e::set_change_clips);
 
     // A transaction changing more than its scope says.
     {
@@ -543,10 +553,10 @@ TEST_CASE("set history: the guard catches a change outside a step or outside its
         REQUIRE(r.model.set_tempo(110.0));
         (void)r.engine.set_master_level_db(-5.0f);
     }
-    REQUIRE(r.violations.size() == 3);
-    CHECK(r.violations[2].outside_scope);
-    CHECK(r.violations[2].label == "TEMPO ONLY");
-    CHECK(r.violations[2].changes == e::set_change_master);
+    REQUIRE(r.violations.size() == 4);
+    CHECK(r.violations[3].outside_scope);
+    CHECK(r.violations[3].label == "TEMPO ONLY");
+    CHECK(r.violations[3].changes == e::set_change_master);
 
     // Not armed before a set opens: nothing is caught.
     e::Engine engine(config());
@@ -568,8 +578,8 @@ TEST_CASE("set history: Ctrl+Z goes to the stack unless a part with its own undo
     REQUIRE(r.model.set_master_limit_on(false));
     CHECK(h.owns_undo());
     CHECK_FALSE(h.owns_redo());
-    // A clip edited (the CLIP BAR's own Ctrl+Z) after it: the old route.
-    (void)r.engine.clip_store().create({});
+    // A scene made (SCENES' own Ctrl+Z) after it: the old route.
+    (void)r.engine.create_scene();
     CHECK_FALSE(h.owns_undo());
     // A channel change outside a step (played live; the channels part is off
     // the exemption list since #453) has no Ctrl+Z of its own: the stack
@@ -583,7 +593,7 @@ TEST_CASE("set history: Ctrl+Z goes to the stack unless a part with its own undo
     CHECK(h.owns_undo());
     CHECK(h.undo() == SetHistory::Outcome::done);
     CHECK(h.owns_redo());
-    (void)r.engine.clip_store().create({});
+    (void)r.engine.create_scene();
     CHECK_FALSE(h.owns_redo());
     CHECK(r.violations.empty());
 }

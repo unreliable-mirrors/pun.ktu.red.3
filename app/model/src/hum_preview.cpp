@@ -422,7 +422,7 @@ engine::ClipId keep_hum_clip(ViewModel& model, HumPreview& preview)
         taken.push_back(c.name);
     }
     contents.name = free_clip_name(contents.name, taken);
-    const auto id = model.add_clip_as_edit(std::move(contents));
+    const auto id = model.add_clip_as_edit(std::move(contents), track_undo_label("HUM TO CLIP", model.state().selected));
     if (id != engine::no_clip) {
         preview.close();
     }

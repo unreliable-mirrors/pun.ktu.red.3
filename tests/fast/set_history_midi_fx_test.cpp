@@ -269,7 +269,7 @@ TEST_CASE("set history: a MIDI FX PASTE is one step with its assignments (issue 
     CHECK(r.violations.empty());
 }
 
-TEST_CASE("set history: PRINT FX is the clip history's, its UNDO puts the effects back ON (issue 453)",
+TEST_CASE("set history: PRINT FX is one step of the set's, the clip and the effects together (issue 453, 459)",
           "[ui][undo][midi_fx][print-fx]")
 {
     MidiFxRig r;
@@ -283,8 +283,7 @@ TEST_CASE("set history: PRINT FX is the clip history's, its UNDO puts the effect
     }
     REQUIRE(m.clip_bar().clip == original);
     const std::size_t steps = h.size();
-    // Stopped: the print lands at once, the ARP goes OFF; not a step of the
-    // set's (the clips part is the CLIP BAR's, #459), no violation.
+    // Stopped: the print lands at once, the ARP goes OFF; one step.
     const auto printed = m.print_midi_fx();
     REQUIRE(printed);
     for (int i = 0; i < 4; ++i) {
@@ -292,21 +291,71 @@ TEST_CASE("set history: PRINT FX is the clip history's, its UNDO puts the effect
     }
     CHECK_FALSE(r.mfx().slots[0].on);
     CHECK(m.clip_bar().clip == printed.printed);
-    CHECK(h.size() == steps);
+    CHECK(h.size() == steps + 1);
+    CHECK(r.label().starts_with("PRINT FX "));
     CHECK(r.violations.empty());
-    // Ctrl+Z goes to the clip bar (its clips changed last): the original
-    // back and the ARP ON, together, without a violation.
-    CHECK_FALSE(h.owns_undo(u::set_changes_with_own_undo_key));
-    REQUIRE(m.undo_clip());
+    // UNDO: the original back and the ARP ON, together.
+    REQUIRE(h.undo() == SetHistory::Outcome::done);
     for (int i = 0; i < 4; ++i) {
         (void)r.block();
     }
     CHECK(m.clip_bar().clip == original);
     CHECK(r.mfx().slots[0].on);
+    // REDO: the print back under its id, the ARP OFF.
+    REQUIRE(h.redo() == SetHistory::Outcome::done);
+    for (int i = 0; i < 4; ++i) {
+        (void)r.block();
+    }
+    CHECK(m.clip_bar().clip == printed.printed);
+    CHECK_FALSE(r.mfx().slots[0].on);
+    REQUIRE(h.undo() == SetHistory::Outcome::done);
+    for (int i = 0; i < 4; ++i) {
+        (void)r.block();
+    }
+    CHECK(r.mfx().slots[0].on);
+    CHECK(r.engine.clip_store().get(printed.printed) == nullptr); // the print went
     CHECK(r.violations.empty());
-    // The set's UNDO still takes back the ADD.
+    // The set's UNDO goes on: the RECENT load, then the ADD.
+    REQUIRE(h.undo() == SetHistory::Outcome::done);
     REQUIRE(h.undo() == SetHistory::Outcome::done);
     CHECK(r.mfx().slots[0].type == MidiFxType::none);
+    CHECK(r.violations.empty());
+}
+
+TEST_CASE("set history: PRINT FX of a clip that plays lands at its loop start; its undo puts the effects back ON "
+          "(issue 459)",
+          "[ui][undo][midi_fx][print-fx]")
+{
+    MidiFxRig r;
+    auto& h = r.history();
+    auto& m = r.model;
+    REQUIRE(m.add_midi_fx(0, MidiFxType::arp));
+    REQUIRE(m.play());
+    const auto original = m.add_clip(chord_riff());
+    REQUIRE(original != e::no_clip);
+    for (int i = 0; i < 20; ++i) {
+        (void)r.block();
+    }
+    REQUIRE(r.engine.track_clip(0).playing == original);
+    for (const bool before_it_lands : {true, false}) {
+        CAPTURE(before_it_lands);
+        const auto printed = m.print_midi_fx();
+        REQUIRE(printed);
+        CHECK(r.mfx().slots[0].on); // until the loop start
+        const int blocks = before_it_lands ? 2 : 400; // a 4-beat loop: 188 blocks
+        for (int i = 0; i < blocks; ++i) {
+            (void)r.block();
+        }
+        CHECK(r.mfx().slots[0].on != !before_it_lands);
+        REQUIRE(h.undo() == SetHistory::Outcome::done);
+        for (int i = 0; i < 400; ++i) {
+            (void)r.block();
+            REQUIRE(r.engine.track_clip(0).playing != e::no_clip); // nothing stops
+        }
+        CHECK(r.engine.track_clip(0).playing == original);
+        CHECK(r.mfx().slots[0].on);
+        CHECK(r.engine.clip_store().get(printed.printed) == nullptr);
+    }
     CHECK(r.violations.empty());
 }
 
@@ -316,7 +365,11 @@ TEST_CASE("set history: undoing MIDI FX stops nothing that plays (issue 453)", "
     auto& h = r.history();
     r.engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.3f, 480000), 60,
                                                     pun::test::instant_envelope()));
-    const auto clip = r.engine.clip_store().create(chord_riff());
+    e::ClipId clip = e::no_clip;
+    {
+        SetHistory::NotAStep setup(r.history()); // the rig's clip, not a step
+        clip = r.engine.clip_store().create(chord_riff());
+    }
     REQUIRE(r.model.play());
     REQUIRE(r.engine.play_clip(0, clip));
     for (int i = 0; i < 30; ++i) {

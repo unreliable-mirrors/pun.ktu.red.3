@@ -137,7 +137,59 @@ ClipId ClipStore::duplicate(ClipId of, ClipContents contents)
     if (!renamed) {
         meta_[id].copy_base = base;
     }
+    meta_[id].origin = of; // issue #459: an undo points a use back to it
     return id;
+}
+
+ClipMeta ClipStore::meta(ClipId id) const
+{
+    const auto it = meta_.find(id);
+    return it != meta_.end() ? it->second : ClipMeta{};
+}
+
+bool ClipStore::set_meta(ClipId id, const ClipMeta& meta)
+{
+    if (clips_.find(id) == clips_.end()) {
+        return false;
+    }
+    if (linked(id) != meta.linked) {
+        changed();
+    }
+    if (meta == ClipMeta{}) {
+        meta_.erase(id);
+    } else {
+        meta_[id] = meta;
+    }
+    return true;
+}
+
+bool ClipStore::set_print(ClipId id, std::uint32_t track, std::uint32_t slots)
+{
+    if (clips_.find(id) == clips_.end()) {
+        return false;
+    }
+    ClipMeta& m = meta_[id];
+    m.print_track = track;
+    m.print_slots = slots;
+    return true;
+}
+
+bool ClipStore::restore(std::shared_ptr<const Clip> clip, const ClipMeta& meta)
+{
+    if (clip == nullptr || clip->id() == no_clip || clips_.count(clip->id()) != 0) {
+        return false;
+    }
+    const ClipId id = clip->id();
+    clips_.emplace(id, std::move(clip));
+    if (meta == ClipMeta{}) {
+        meta_.erase(id);
+    } else {
+        meta_[id] = meta;
+    }
+    next_id_ = std::max(next_id_, id + 1); // ids are never reused
+    changed();
+    publish();
+    return true;
 }
 
 bool ClipStore::set_linked(ClipId id, bool linked)

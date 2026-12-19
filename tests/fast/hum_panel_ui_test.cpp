@@ -253,7 +253,7 @@ TEST_CASE("hum panel ui: HUM on the CLIP BAR, FROM, the choices, AGAIN, KEEP, le
     REQUIRE(engine.clip_store().size() == 1);
     REQUIRE(model.clip(model.clip_bar().clip));
     CHECK(model.clip(model.clip_bar().clip)->name() == "T01 TAKE");
-    CHECK(model.clip_bar().undo == 1);
+    CHECK(model.history().undo_label() == "HUM TO CLIP 01"); // one step of the set's (issue #459)
     REQUIRE(messages.size() == 1);
     CHECK(messages[0].startsWith("HUM TO CLIP: "));
 

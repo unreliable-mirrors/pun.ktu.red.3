@@ -41,14 +41,15 @@
 //
 // Ctrl+Z while areas move (owns_undo / owns_redo): the set's stack answers
 // when its last step (made, undone or redone) is newer than the last change
-// to a part that keeps its own Ctrl+Z (the CLIP BAR's clips, SCENES, the
-// SONG CHAIN); otherwise the old route does, as before.
+// to a part that keeps its own Ctrl+Z (SCENES, the SONG CHAIN); otherwise
+// the old route does, as before. The CLIP BAR's clips are steps (#459).
 //
 // The saved marker: mark() at a save's capture, mark_saved() when it is
 // written; at_saved() is true while the stack is back at that step and no
 // change outside a step (a MUTE, an area not yet moved) came since. Opening
 // a set clears the stack (opened()); saving doesn't.
 
+#include <pun/engine/clips_part.hpp>
 #include <pun/engine/set_state.hpp>
 
 #include <array>
@@ -80,15 +81,13 @@ inline constexpr std::uint32_t set_change_spectrum = 1u << 9; // MASTER's spectr
 inline constexpr std::uint32_t set_changes_not_yet_steps =
     engine::set_change_tracks |     // #455 SHAPE, #456 SOUND IN and takes, #457 the keymap editor
     set_change_row |                // #458 TRACKS
-    engine::set_change_clips |      // #459 the CLIP BAR
     engine::set_change_scenes |     // #460 SCENES and the SONG CHAIN
     engine::set_change_chain;       // #460
 
-// Parts with a Ctrl+Z of their own today (the CLIP BAR, SCENES, the SONG
-// CHAIN): a change to one takes Ctrl+Z back to its old route. Their issues
-// (#459, #460) take them off.
-inline constexpr std::uint32_t set_changes_with_own_undo_key =
-    engine::set_change_clips | engine::set_change_scenes | engine::set_change_chain;
+// Parts with a Ctrl+Z of their own today (SCENES, the SONG CHAIN): a change
+// to one takes Ctrl+Z back to its old route. #460 takes them off (the CLIP
+// BAR's clips came off with #459).
+inline constexpr std::uint32_t set_changes_with_own_undo_key = engine::set_change_scenes | engine::set_change_chain;
 
 // Which parts a step holds. Area issues add theirs: a flag here, its bits in
 // changes(), its state in SetParts, its capture and its restore in
@@ -105,6 +104,9 @@ struct UndoScope {
     // TRACK FX, MIDI FX; MUTE / SOLO are held but never put back: played
     // live, ADR 0477 item 6).
     std::uint32_t channels = 0;
+    // Issue #459: the clips (every clip, the scene slots and tracks pointing
+    // at them: engine::ClipsPart; a step keeps only what it changed).
+    bool clips = false;
 
     static constexpr std::size_t max_tracks = 32; // the bits of `tracks` and `channels`
 
@@ -130,6 +132,7 @@ struct UndoScope {
     {
         return {.modulators = true, .channels = track < max_tracks ? std::uint32_t{1} << track : 0u};
     }
+    [[nodiscard]] static UndoScope of_clips() noexcept { return {.clips = true}; }
     // The set_change_* bits it covers.
     [[nodiscard]] std::uint32_t changes() const noexcept;
     [[nodiscard]] bool empty() const noexcept { return changes() == 0; }
@@ -152,6 +155,8 @@ struct SetParts {
     std::optional<engine::SetModulators> modulators;
     // Issue #455: the scope's tracks' instruments, by track, in order.
     std::vector<std::pair<std::size_t, engine::SetTrack>> tracks;
+    // Issue #459: the clips this step changed (engine::keep_changes).
+    std::optional<engine::ClipsPart> clips;
     friend bool operator==(const SetParts&, const SetParts&) = default;
 };
 
@@ -250,6 +255,13 @@ public:
     void begin(std::string label, UndoScope scope, std::uint64_t merge = 0);
     void end();
     [[nodiscard]] bool in_transaction() const noexcept { return depth_ > 0; }
+    // Issue #459: a step made of a before and an after the caller built (a
+    // ● REC pass when it lands: its clip before the pass and after it), not
+    // by a transaction. Not inside a transaction (ignored there); never
+    // merges; nothing changed, no step.
+    void add_step(std::string label, UndoScope scope, SetParts before, SetParts after);
+    // Issue #459: the part's state now (for a step built by add_step).
+    [[nodiscard]] SetParts capture_now(const UndoScope& scope) const { return capture(scope); }
 
     // A change that is set state but not a step (ADR 0477 item 6: MUTE /
     // SOLO, MACRO values, TAP tempo; or a change that follows another, as the
@@ -269,6 +281,10 @@ public:
     // ---- Gestures
     // A pointer came up: a step it held open closes.
     void pointer_released() noexcept;
+    // Issue #459: the open step (if its key is `merge`) stays open until
+    // another step, an undo or a redo, not only for 500 ms: a gesture the
+    // caller knows goes on (a visit's typing in a clip's TEXT).
+    void keep_open(std::uint64_t merge) noexcept;
     // Once a frame: closes a run idle for merge_idle_ms, tries a waiting
     // undo or redo again, and runs the guard over what changed.
     void tick();
@@ -313,6 +329,9 @@ public:
     [[nodiscard]] const UndoStep* top() const noexcept { return done_.empty() ? nullptr : &done_.back(); }
     [[nodiscard]] bool step_open() const noexcept { return open_; }
     [[nodiscard]] bool armed() const noexcept { return armed_; }
+    // Issue #459: clips an undo took back that a track still plays (or waits
+    // for): removed once nothing uses them (tick).
+    [[nodiscard]] std::size_t letting_go() const noexcept { return letting_go_.size(); }
     [[nodiscard]] std::size_t violations() const noexcept { return violations_; }
     [[nodiscard]] const std::optional<Violation>& last_violation() const noexcept { return last_violation_; }
 
@@ -328,7 +347,13 @@ private:
     void observe_outside();
     void violation(Violation v);
     void push(UndoStep step);
+    // A step made (end, add_step): merged into the open one, pushed, or
+    // nothing (it changed nothing).
+    void land(UndoStep step);
     void trim();
+    // Issue #459: the clips letting go: removed once unused.
+    void let_go();
+    void keep_clips(const SetParts& parts);
     Outcome run(bool undo);
     void drop_changes(); // what changed is the restore's own
 
@@ -359,9 +384,16 @@ private:
     // The top step's merging.
     bool open_ = false;
     bool open_held_ = false;
+    bool open_kept_ = false; // keep_open (issue #459)
     double open_ms_ = 0.0;
 
     std::optional<bool> pending_; // a waiting undo (true) or redo (false)
+    struct LettingGo {
+        engine::ClipId clip = engine::no_clip;
+        std::uint64_t fence = 0; // the commands sent before: taken first (a launch shows)
+        bool fenced = false;     // taken: look on the next tick
+    };
+    std::vector<LettingGo> letting_go_;
     std::optional<Landed> landed_;
 
     // Routing: one counter for this stack's moves and the parts' changes.

@@ -32,6 +32,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <type_traits>
 
@@ -81,7 +82,21 @@ public:
         }
         slots_[write] = value;
         write_index_.store(next, std::memory_order_release);
+        ++pushed_;
         return true;
+    }
+
+    // Producer only (issue #459): every item pushed so far, and how many of
+    // them the consumer has taken (exact from the producer's side: it only
+    // grows). A fence: once taken() reaches pushed() as it was, everything
+    // pushed before has been taken.
+    [[nodiscard]] std::uint64_t pushed() const noexcept { return pushed_; }
+    [[nodiscard]] std::uint64_t taken() noexcept
+    {
+        const std::size_t read = read_index_.load(std::memory_order_acquire);
+        const std::size_t write = write_index_.load(std::memory_order_relaxed);
+        const std::size_t used = write >= read ? write - read : write + slot_count_ - read;
+        return pushed_ - used;
     }
 
     // Producer only. True if a try_push right now would succeed. Exact from
@@ -144,6 +159,7 @@ private:
     // Producer's line.
     alignas(cache_line_size) std::atomic<std::size_t> write_index_{0};
     std::size_t cached_read_index_ = 0;
+    std::uint64_t pushed_ = 0; // issue #459
 
     // Consumer's line. (alignas on the class pads the tail to a full line.)
     alignas(cache_line_size) std::atomic<std::size_t> read_index_{0};

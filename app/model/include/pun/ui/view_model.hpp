@@ -503,8 +503,7 @@ public:
         engine::ClipId clip = engine::no_clip; // the clip shown
         std::shared_ptr<const engine::Clip> shown;
         engine::ClipUsage usage;
-        std::size_t undo = 0;                 // steps in the clip's history (0072)
-        std::size_t redo = 0;
+        std::string undo_label;               // the set's next UNDO (issue #459; empty: nothing to undo)
         bool locked = false;                  // a REC pass is armed or recording into it: edits refused
         engine::RecStatus rec;                // the track's REC phase
         std::vector<engine::ClipNote> heard;  // played in the last clip length, not in the clip (clip ticks)
@@ -513,20 +512,23 @@ public:
     [[nodiscard]] const std::vector<engine::RecordResult>& finished_passes() const noexcept { return passes_; }
     // Edits of the shown clip from the selected track (a copy when it is
     // used elsewhere and not LINKED; the bar follows the result's clip).
-    engine::ClipEditResult edit_clip(const engine::ClipEdit& edit, bool continues_gesture = false);
-    engine::ClipEditResult edit_clip_contents(engine::ClipContents contents, bool continues_gesture = false);
+    // Issue #459: each is a step of the set's UNDO, named "<what> <CLIP>"
+    // ("TAP G3 1.3 CLIP_001"); a gesture (continues_gesture: a drag) is one.
+    engine::ClipEditResult edit_clip(const engine::ClipEdit& edit, bool continues_gesture = false,
+                                     std::string_view what = {});
+    engine::ClipEditResult edit_clip_contents(engine::ClipContents contents, bool continues_gesture = false,
+                                              std::string_view what = {});
     // Issue #354: a clip's TEXT, as edited from `track`. The bar follows when
     // it shows that clip; another track or clip may be there by now.
     engine::ClipEditResult set_clip_text(std::size_t track, engine::ClipId clip, std::string text,
                                          bool continues_gesture = false);
-    engine::ClipEditResult undo_clip();
-    engine::ClipEditResult redo_clip();
     // PRINT FX (issue #446, ADR 0469): the shown clip through the selected
     // track's MIDI FX into a new clip in its place (Engine::print_midi_fx);
-    // the bar follows the print. The clip bar's UNDO takes it back.
+    // the bar follows the print. A step of the set's UNDO (issue #459): its
+    // undo puts the original back and the effects ON.
     engine::PrintFxResult print_midi_fx();
     // + ADD LAST on the selected track; a clip it makes is launched there
-    // (at the project's quantize).
+    // (at the project's quantize). A step (issue #459).
     engine::AddLastResult add_last();
     // + ADD LAST's length for a new clip (issue #372, ADR 0404): the set's,
     // kept by the engine (1, 2, 4 or 8 bars; a change marks the set changed).
@@ -540,15 +542,17 @@ public:
     bool stop_clip();
     // NEW: an empty clip (1 bar, 1/16) launched on the selected track; a
     // RECENT CLIPS load: `contents` as a new clip, launched. The id (no_clip:
-    // refused).
+    // refused). Issue #459: a step each ("NEW CLIP", `label` or "RECENT
+    // <NAME>"); its undo takes the clip out once nothing plays it (ADR 0477
+    // item 7: a clip playing plays on), its redo brings it back under its id.
     engine::ClipId new_clip();
-    engine::ClipId add_clip(engine::ClipContents contents);
+    engine::ClipId add_clip(engine::ClipContents contents, std::string label = {});
     // Issue #186 (SLICE TO CLIP): `contents` as a new clip launched on the
     // selected track, the CLIP BAR's clip, written as one edit of an empty
-    // clip of its bars, STEP and quantize (launched as NEW's), so the clip's
-    // history has it: UNDO takes the notes back out, REDO puts them back.
-    engine::ClipId add_clip_as_edit(engine::ClipContents contents);
-    bool set_clip_linked(bool linked);
+    // clip of its bars, STEP and quantize (launched as NEW's). Issue #459:
+    // one step, `label` (HUM TO CLIP's, SLICE TO CLIP's).
+    engine::ClipId add_clip_as_edit(engine::ClipContents contents, std::string label = "NEW CLIP");
+    bool set_clip_linked(bool linked); // a step (issue #459): "SHARE LINKED <CLIP>"
     // A clip launched on any track at its quantize (a second use: the
     // CLIP BAR's demo; scenes later).
     bool launch_clip_on(std::size_t track, engine::ClipId clip);
@@ -812,6 +816,13 @@ private:
     std::uint32_t poll_clip_bar(double now_ms, bool force);
     void after_clip_edit(const engine::ClipEditResult& result);
     void launched(engine::ClipId clip, double now_ms);
+    // Issue #459: a clip step's label ("TAP G3 1.3 CLIP_001") and merge key
+    // (a gesture's edits share one: a drag is one step).
+    [[nodiscard]] std::string clip_step_label(std::string_view what, engine::ClipId clip) const;
+    std::uint64_t clip_gesture_key(bool continues_gesture) noexcept;
+    // Issue #459: a ● REC pass that changed its clip, a step when it lands.
+    void pass_landed(const engine::RecordResult& pass);
+    std::uint64_t clip_gesture_ = 0;
     ClipBarView clip_bar_;
     ClipBarOverlay clip_bar_overlay_;
     std::vector<engine::RecordResult> passes_;

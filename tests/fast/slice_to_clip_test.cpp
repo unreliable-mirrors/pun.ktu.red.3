@@ -348,17 +348,18 @@ TEST_CASE("slice to clip: the view model's new clip is the CLIP BAR's, with the 
     CHECK(bar.shown->beats() == 16);
     CHECK(bar.shown->step() == pun::engine::StepLength::sixteenth);
     CHECK(bar.shown->name().rfind("CLIP_", 0) == 0);
-    CHECK(bar.undo == 1);
+    // Issue #459: the clip and its notes, one step of the set's UNDO.
+    CHECK(model.history().size() == 1);
+    CHECK(model.history().undo_label() == "NEW CLIP"); // SLICE TO CLIP passes its own
 
-    // UNDO: the notes back out (the clip, its bars and STEP stay); REDO.
-    (void)model.undo_clip();
+    // UNDO takes the clip back (once nothing plays it); REDO brings it back
+    // under its id, its notes in it.
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done);
     (void)model.update(40.0);
+    CHECK(model.history().redo() == pun::ui::SetHistory::Outcome::done);
     REQUIRE(model.clip(id));
-    CHECK(model.clip(id)->notes().empty());
-    CHECK(model.clip(id)->beats() == 16);
-    CHECK(model.clip(id)->name() == bar.shown->name());
-    (void)model.redo_clip();
     CHECK(model.clip(id)->notes().size() == 8);
+    CHECK(model.clip(id)->beats() == 16);
 }
 
 TEST_CASE("slice to clip: TO CLIP in its fixed SOURCE cell, its state and learn name", "[ui][slices][clip]")

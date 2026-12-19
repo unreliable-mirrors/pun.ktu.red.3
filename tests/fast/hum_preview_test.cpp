@@ -304,15 +304,18 @@ TEST_CASE("hum preview: KEEP is a new clip on the selected track, one undo step,
     CHECK_FALSE(p.is_open());
     (void)model.update(20.0);
     CHECK(model.clip_bar().clip == id); // the selected track's
-    CHECK(model.clip_bar().undo == 1);
+    CHECK(model.history().size() == 1); // the clip and its notes: one step of the set's (issue #459)
+    CHECK(model.history().undo_label() == "HUM TO CLIP 01");
     REQUIRE(model.clip(id));
     CHECK(model.clip(id)->name() == "VOX");
     CHECK(pitches(model.clip(id)->contents()) == std::vector<int>{62, 65, 68, 64});
     CHECK(model.clip(id)->beats() == 8);
-    (void)model.undo_clip();
+    // UNDO takes the clip back (once nothing plays it), REDO brings it back
+    // under its id.
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done);
     (void)model.update(40.0);
-    CHECK(model.clip(id)->notes().empty());
-    (void)model.redo_clip();
+    CHECK(model.history().redo() == pun::ui::SetHistory::Outcome::done);
+    REQUIRE(model.clip(id));
     CHECK(model.clip(id)->notes().size() == 4);
 
     open_melody(p);

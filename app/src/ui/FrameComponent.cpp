@@ -1792,9 +1792,10 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     }
     // Set-wide UNDO / REDO (issue #451, ADR 0477): Ctrl+Z / Ctrl+Y (Cmd on a
     // Mac) undo and redo the set's last step, unless a part that keeps its
-    // own Ctrl+Z (the CLIP BAR's clips, SCENES, the SONG CHAIN) changed since
-    // that step (SetHistory::owns_undo): then its old route below answers,
-    // as before, until its area moves to the set's stack (#459, #460).
+    // own Ctrl+Z (SCENES, the SONG CHAIN) changed since that step
+    // (SetHistory::owns_undo): then its old route below answers, as before,
+    // until its area moves to the set's stack (#460). The CLIP BAR's clips
+    // are the set's steps (#459).
     if (shortcut_down(mods) && !mods.isShiftDown() && !mods.isAltDown()) {
         const int code = key.getKeyCode();
         if ((code == 'Z' || code == 'z') && set_undo(false)) {
@@ -1862,8 +1863,8 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     if (!learn_esc && tracks_row_.key_pressed(key)) {
         return true;
     }
-    // The CLIP BAR (issue #85): Ctrl+Z / Ctrl+Y undo and redo the clip; Esc
-    // closes RECENT CLIPS.
+    // The CLIP BAR (issue #85): Esc closes RECENT CLIPS (Ctrl+Z / Ctrl+Y are
+    // the set's, above; issue #459).
     if (clip_bar_.isVisible()) {
         if (!learn_esc && key.getKeyCode() == juce::KeyPress::escapeKey && clip_bar_.recent_open()) {
             clip_bar_.open_recent(false);
@@ -2992,6 +2993,7 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
 bool FrameComponent::set_undo(bool redo)
 {
     auto& history = model_.history();
+    clip_bar_.flush_text(); // what is typed in a clip's TEXT is the last step (issue #459)
     if (redo ? !history.owns_redo() : !history.owns_undo()) {
         return false; // an old route's (issue #451: the areas not moved yet)
     }

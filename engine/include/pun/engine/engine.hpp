@@ -357,6 +357,7 @@
 #include <pun/engine/clip_edit.hpp>
 #include <pun/engine/clip_history.hpp>
 #include <pun/engine/clip_store.hpp>
+#include <pun/engine/clips_part.hpp>
 #include <pun/engine/clock.hpp>
 #include <pun/engine/command.hpp>
 #include <pun/engine/event.hpp>
@@ -732,6 +733,40 @@ public:
     bool restore_master(const SetMaster& want);
     [[nodiscard]] SetTransport capture_transport() const noexcept;
     bool restore_transport(const SetTransport& want);
+    // Issue #459 (ADR 0477, set-wide UNDO): the clips (clips_part.hpp).
+    // Control thread; nothing that plays stops or relaunches.
+    //   capture_clips: every clip (its version and meta), every scene slot
+    //     holding one, every track's clip (current_track_clip).
+    //   restore_clips: from `from` to `to`, only what differs between them:
+    //     a clip's contents republished as a new version (as undo_clip), its
+    //     LINKED and meta; a clip `to` has and the store hasn't brought back
+    //     under its id (that version). A use `from` holds of one clip and
+    //     `to` of its copy, or of its original (copy-on-edit, a print) is
+    //     pointed across, if it still holds it: a track by a seamless repoint,
+    //     a scene slot by a new scene version. A print taken back switches
+    //     the MIDI FX it printed ON again (OFF for one put back). A clip
+    //     `from` has and `to` hasn't goes into `let_go`: the caller removes
+    //     it once nothing uses it (let_go_clip). All or nothing: false, and
+    //     nothing changed, when the command queue hasn't room for the
+    //     repoints, or when a clip to change has a ● REC pass armed or
+    //     recording into it (ADR 0072: it waits for the pass).
+    //   let_go_clip: a clip an undo took back, removed when nothing uses it:
+    //     no track plays it or waits for it with another clip playing (a
+    //     launch waiting on a track with nothing playing is cancelled first:
+    //     nothing stops), no repoint in flight, no scene slot, no REC pass.
+    //   command_fence / commands_taken: the commands pushed so far, and
+    //     whether the audio thread has taken every one up to a fence (so a
+    //     launch sent before shows in track_clip()).
+    [[nodiscard]] ClipsPart capture_clips() const;
+    bool restore_clips(const ClipsPart& from, const ClipsPart& to, std::vector<ClipId>& let_go);
+    enum class ClipLetGo : std::uint8_t {
+        gone,      // removed now, or not in the store
+        cancelled, // a waiting launch of it cancelled: try again once that is taken
+        used,      // still used: try again later
+    };
+    ClipLetGo let_go_clip(ClipId clip);
+    [[nodiscard]] std::uint64_t command_fence() const noexcept { return commands_.pushed(); }
+    [[nodiscard]] bool commands_taken(std::uint64_t fence) noexcept { return commands_.taken() >= fence; }
     // Issue #451 (ADR 0477): which parts of the set changed since the last
     // call (set_change_* bits, set_state.hpp), for the set's undo history
     // and its guard; the call clears them. Every place that bumps

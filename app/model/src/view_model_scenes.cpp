@@ -360,6 +360,9 @@ engine::SceneEditResult ViewModel::redo_scene(engine::SceneId scene)
 
 bool ViewModel::set_clip_linked_of(engine::ClipId clip, bool linked)
 {
+    // Issue #459: a step of the set's UNDO, as the CLIP BAR's SHARE.
+    SetHistory::Transaction step(history_, clip_step_label(linked ? "SHARE LINKED" : "SHARE COPY", clip),
+                                 UndoScope::of_clips());
     const bool ok = engine_.set_clip_linked(clip, linked);
     refresh_scene_clips();
     pending_dirty_ |= dirty_scenes | dirty_clip_bar;
@@ -377,6 +380,9 @@ engine::ClipEditResult ViewModel::set_cell_quantize(engine::SceneId scene, std::
     }
     auto contents = clip->contents();
     contents.quantize = quantize;
+    // Issue #459: a clip edit, a step of the set's UNDO (a copy for the slot
+    // points the slot back when undone).
+    SetHistory::Transaction step(history_, clip_step_label("LAUNCH Q", id), UndoScope::of_clips());
     const auto r = engine_.edit_scene_clip_contents(scene, track, std::move(contents));
     refresh_scenes();
     refresh_scene_clips();
@@ -386,6 +392,9 @@ engine::ClipEditResult ViewModel::set_cell_quantize(engine::SceneId scene, std::
 
 engine::ClipId ViewModel::create_clip(engine::ClipContents contents)
 {
+    // SCENES' clip list and FROM SET make clips with their own UNDO until
+    // #460 and #461 make them steps.
+    SetHistory::NotAStep not_yet(history_);
     const auto id = engine_.clip_store().create(std::move(contents));
     pending_dirty_ |= dirty_scenes;
     return id;

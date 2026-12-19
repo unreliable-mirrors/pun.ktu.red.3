@@ -89,10 +89,17 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
         frame();
     };
 
-    // A tap on G3's step 3 adds a one-step note there.
+    // A tap on G3's step 3 adds a one-step note there: a step of the set's
+    // UNDO (issue #459; Ctrl+Z, no UNDO tile).
+    auto& history = model.history();
+    const auto steps = history.size();
+    const auto undo_last = [&] {
+        CHECK(history.undo() == pun::ui::SetHistory::Outcome::done);
+        frame();
+    };
     tap_at(cell(0, 2));
     CHECK(notes().size() == 3);
-    CHECK(model.clip_bar().undo == 1);
+    CHECK(history.size() == steps + 1);
     // A sideways drag from G3 at step 5: three steps long (one undo step).
     const int step_w = bar.bar_layout().cell_x(1) - bar.bar_layout().cell_x(0);
     drag(cell(0, 4), {step_w * 2, 0});
@@ -102,7 +109,7 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
         REQUIRE(g != n.end());
         CHECK(g->length == 3 * 240);
     }
-    CHECK(model.clip_bar().undo == 2);
+    CHECK(history.size() == steps + 2);
     // A vertical drag up on C3: louder.
     drag(cell(1, 0), {0, -60});
     {
@@ -111,10 +118,10 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
         REQUIRE(c3 != n.end());
         CHECK(c3->velocity == 127); // 100 + 60 px of 150 for the range, clamped
     }
-    CHECK(model.clip_bar().undo == 3);
+    CHECK(history.size() == steps + 3);
     // UNDO takes the velocity back.
-    tap(*bar.part(ClipPart::Kind::undo));
-    CHECK(model.clip_bar().undo == 2);
+    undo_last();
+    CHECK(history.size() == steps + 2);
     CHECK(std::find_if(notes().begin(), notes().end(), [](const ClipNote& x) { return x.pitch == 60; })->velocity == 100);
 
     // ADR 0365: while a velocity drag lasts, a VEL tag over the cell shows
@@ -149,7 +156,7 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
         mouse(from + juce::Point<int>(0, 400), juce::ModifierKeys());
         frame();
         CHECK_FALSE(bar.velocity_tag());
-        tap(*bar.part(ClipPart::Kind::undo)); // one undo step
+        undo_last(); // one undo step
         CHECK(c3_velocity() == 100);
 
         // The top row (G3): below its cell.
@@ -162,7 +169,7 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
         mouse(g3 + juce::Point<int>(0, -20), juce::ModifierKeys());
         frame();
         CHECK_FALSE(bar.velocity_tag());
-        tap(*bar.part(ClipPart::Kind::undo));
+        undo_last();
 
         // A length drag: no tag.
         mouse(g3, held);
@@ -190,7 +197,7 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
         mouse(lane_at + juce::Point<int>(0, -12), juce::ModifierKeys());
         frame();
         CHECK_FALSE(bar.velocity_tag());
-        tap(*bar.part(ClipPart::Kind::undo));
+        undo_last();
         CHECK(g3_velocity() == 100);
         window.setSize(1096, 220);
         bar.setBounds(0, 0, 1096, 220);
@@ -218,14 +225,14 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
     // MIDI learn: a tap picks a tile; the cells are not targets.
     pun::ui::LearnSession learn;
     bar.set_learn(&learn);
-    const auto undo_before = model.clip_bar().undo;
+    const auto undo_before = history.size();
     learn.start();
     frame();
     tap(*bar.part(ClipPart::Kind::rec));
     CHECK(learn.target() == "clip_rec");
     tap(*bar.part(ClipPart::Kind::header, static_cast<int>(pun::ui::ClipHeaderTile::trans_up)));
     CHECK(learn.target() == "clip_trans_up");
-    CHECK(model.clip_bar().undo == undo_before); // nothing acted
+    CHECK(history.size() == undo_before); // nothing acted
     // A learned press acts.
     learn.stop();
     frame();
@@ -300,7 +307,7 @@ TEST_CASE("clip bar ui: the arrow moves half a page; a length drag held at the e
     CHECK(first() == 0);
 
     // Drag G3's length from step 5 to the last column and hold there.
-    const int undo_before = static_cast<int>(model.clip_bar().undo);
+    const auto undo_before = model.history().size();
     const juce::ModifierKeys held(juce::ModifierKeys::leftButtonModifier);
     const auto from = cell(4);
     const auto to = cell(15);
@@ -331,7 +338,7 @@ TEST_CASE("clip bar ui: the arrow moves half a page; a length drag held at the e
     mouse(cell(13), juce::ModifierKeys());
     frame();
     CHECK(g3_length() == 26);
-    CHECK(static_cast<int>(model.clip_bar().undo) == undo_before + 1); // one gesture, one undo step
+    CHECK(model.history().size() == undo_before + 1); // one gesture, one undo step
     for (int i = 0; i < 40; ++i) { // released: no more moves
         frame();
     }

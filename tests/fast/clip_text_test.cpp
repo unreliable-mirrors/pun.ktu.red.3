@@ -284,12 +284,14 @@ TEST_CASE("clip text: the text stays with its clip: edits, copies, LINKED, undo;
     frame();
     const auto text_of = [&](pun::engine::ClipId clip) { return model.clip(clip)->contents().text; };
 
+    const auto steps = model.history().size();
     auto r = model.set_clip_text(0, id, "one two");
     REQUIRE(r);
     CHECK(model.clip_bar().shown->contents().text == "one two");
     r = model.set_clip_text(0, id, "one two three", true);
     REQUIRE(r);
-    CHECK(model.clip_bar().undo == 1); // a visit's
+    CHECK(model.history().size() == steps + 1); // a visit's, one step of the set's (issue #459)
+    CHECK(model.history().undo_label() == "TEXT " + model.clip(id)->name());
     (void)model.edit_clip(pun::engine::ClipEdit::toggle(64, 8));
     (void)model.edit_clip(pun::engine::ClipEdit::times_two());
     CHECK(text_of(id) == "one two three");
@@ -310,7 +312,7 @@ TEST_CASE("clip text: the text stays with its clip: edits, copies, LINKED, undo;
     CHECK_FALSE(r.copied);
     CHECK(text_of(id) == "linked");
     CHECK(text_of(copy) == "mine");
-    (void)model.undo_clip();
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done);
     CHECK(text_of(copy) == "linked");
 
     // From the other track, not selected: it gets a copy, the bar stays.

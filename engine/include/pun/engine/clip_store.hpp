@@ -50,6 +50,22 @@ inline constexpr std::size_t clip_copy_name_max = 16;
 // trailing space) to fit clip_copy_name_max.
 [[nodiscard]] std::string copy_name(const std::string& base, std::size_t number);
 
+// What the store keeps beside a clip's contents (not in the snapshot: the
+// audio thread never needs it).
+struct ClipMeta {
+    bool linked = false;     // LINKED (issue #39)
+    std::string copy_base;   // a copy: the name its copies are named after (ADR 0362)
+    // Issue #459 (set-wide UNDO): a copy's original (duplicate()), so an undo
+    // can point a use back to it.
+    ClipId origin = no_clip;
+    // PRINT FX (issue #446, #459): the MIDI FX slots of `print_track` a print
+    // printed (0: not a print), switched back ON when it is undone.
+    std::uint32_t print_slots = 0;
+    std::uint32_t print_track = 0;
+
+    friend bool operator==(const ClipMeta&, const ClipMeta&) = default;
+};
+
 // What the audio thread sees: the current version of every clip, sorted by
 // id. Immutable.
 class ClipSet {
@@ -107,6 +123,17 @@ public:
     // the audio thread never needs it). False if there is no such clip.
     bool set_linked(ClipId id, bool linked);
     [[nodiscard]] bool linked(ClipId id) const;
+    // Issue #459 (set-wide UNDO). The clip's meta (a default one for a clip
+    // with nothing set, or no such clip); set_meta replaces it (false: no
+    // such clip; LINKED switched counts as a change).
+    [[nodiscard]] ClipMeta meta(ClipId id) const;
+    bool set_meta(ClipId id, const ClipMeta& meta);
+    // PRINT FX: what `id` printed (ClipMeta::print_slots).
+    bool set_print(ClipId id, std::uint32_t track, std::uint32_t slots);
+    // A clip taken out brought back under its id: `clip` itself (that
+    // version) and its meta, in one publish. False (nothing changed) for a
+    // null clip, id 0, or an id the store holds.
+    bool restore(std::shared_ptr<const Clip> clip, const ClipMeta& meta);
 
     // SETS (issue #138, ADR 0166). Every clip's id, ascending.
     [[nodiscard]] std::vector<ClipId> ids() const;
@@ -139,13 +166,8 @@ private:
     void publish();
     void changed() noexcept { changes_.fetch_add(1, std::memory_order_acq_rel); }
 
-    struct Meta {
-        bool linked = false;
-        std::string copy_base; // a copy: the name its copies are named after
-    };
-
     std::map<ClipId, std::shared_ptr<const Clip>> clips_;
-    std::map<ClipId, Meta> meta_; // only clips with something set
+    std::map<ClipId, ClipMeta> meta_; // only clips with something set
     ClipId next_id_ = 1;
     std::atomic<std::uint64_t> changes_{0};
     SnapshotExchange<ClipSet> exchange_;

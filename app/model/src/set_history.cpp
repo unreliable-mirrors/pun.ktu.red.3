@@ -45,6 +45,9 @@ void fill(SetParts& into, const SetParts& from)
             into.tracks.insert(at, t);
         }
     }
+    if (!into.clips && from.clips) { // issue #459
+        into.clips = from.clips;
+    }
 }
 
 // Issue #455: the fields of a track's instrument the step changed (from
@@ -207,7 +210,8 @@ std::uint32_t UndoScope::changes() const noexcept
 {
     return (transport ? engine::set_change_transport : 0u) | (master ? engine::set_change_master : 0u) |
            (spectrum ? set_change_spectrum : 0u) | (modulators ? engine::set_change_modulators : 0u) |
-           (tracks != 0 ? engine::set_change_tracks : 0u) | (channels != 0 ? engine::set_change_channels : 0u);
+           (tracks != 0 ? engine::set_change_tracks : 0u) | (channels != 0 ? engine::set_change_channels : 0u) |
+           (clips ? engine::set_change_clips : 0u);
 }
 
 UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
@@ -218,6 +222,7 @@ UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
     channels |= other.channels;
     modulators = modulators || other.modulators;
     tracks |= other.tracks;
+    clips = clips || other.clips;
     return *this;
 }
 
@@ -281,6 +286,9 @@ SetParts SetHistory::capture(const UndoScope& scope) const
             p.tracks.emplace_back(t, engine_.capture_track(t));
         }
     }
+    if (scope.clips) { // issue #459: whole here; a step keeps what it changed (end)
+        p.clips = engine_.capture_clips();
+    }
     return p;
 }
 
@@ -342,6 +350,22 @@ bool SetHistory::apply(const UndoStep& step, bool undo)
         }
         if (!engine_.restore_transport(want)) {
             return false;
+        }
+    }
+    if (to.clips && from.clips) {
+        // Issue #459: the clips this step changed, through the engine (all
+        // or nothing; it waits while a REC pass holds one). A clip the step
+        // made goes once nothing uses it (let_go); one it brings back stays.
+        std::vector<engine::ClipId> later;
+        if (!engine_.restore_clips(*from.clips, *to.clips, later)) {
+            return false;
+        }
+        keep_clips(to);
+        const std::uint64_t fence = engine_.command_fence();
+        for (const engine::ClipId c : later) {
+            if (std::ranges::find(letting_go_, c, &LettingGo::clip) == letting_go_.end()) {
+                letting_go_.push_back({c, fence, false});
+            }
         }
     }
     if (to.master) {
@@ -483,6 +507,7 @@ void SetHistory::begin(std::string label, UndoScope scope, std::uint64_t merge)
         added.channels = scope.channels & ~txn_.scope.channels;
         added.modulators = scope.modulators && !txn_.scope.modulators;
         added.tracks = scope.tracks & ~txn_.scope.tracks;
+        added.clips = scope.clips && !txn_.scope.clips;
         fill(txn_.before, capture(added));
         txn_.scope |= scope;
         ++depth_;
@@ -525,12 +550,56 @@ void SetHistory::end()
             violation({outside & ~set_changes_not_yet_steps, true, step.label});
         }
     }
+    land(std::move(step));
+}
+
+void SetHistory::add_step(std::string label, UndoScope scope, SetParts before, SetParts after)
+{
+    if (depth_ > 0) {
+        return;
+    }
+    observe_outside();
+    pending_.reset(); // a landing instead of the undo waiting
+    UndoStep step;
+    step.label = std::move(label);
+    step.scope = scope;
+    step.before = std::move(before);
+    step.after = std::move(after);
+    step.bytes = kept_audio(step.before, step.after);
+    land(std::move(step));
+}
+
+void SetHistory::keep_clips(const SetParts& parts)
+{
+    if (!parts.clips || letting_go_.empty()) {
+        return;
+    }
+    for (const engine::ClipsPartClip& c : parts.clips->clips) {
+        if (c.clip != nullptr) {
+            std::erase_if(letting_go_, [&c](const LettingGo& g) { return g.clip == c.id; });
+        }
+    }
+}
+
+void SetHistory::land(UndoStep step)
+{
+    if (step.before.clips && step.after.clips) {
+        // Issue #459: only the clips and slots this step changed.
+        engine::keep_changes(*step.before.clips, *step.after.clips);
+        keep_clips(step.after); // a clip letting go that is edited again stays
+    }
     const bool changed = !(step.before == step.after);
     const double t = now();
     UndoStep* top = done_.empty() ? nullptr : &done_.back();
     const bool merges = step.merge != 0 && open_ && top != nullptr && top->merge == step.merge &&
-                        top->scope == step.scope && (open_held_ || t - open_ms_ <= merge_idle_ms);
+                        top->scope == step.scope && (open_kept_ || open_held_ || t - open_ms_ <= merge_idle_ms);
     if (merges) {
+        if (top->before.clips && top->after.clips && step.before.clips && step.after.clips) {
+            // Issue #459: the clips this step changed fold into the open
+            // step's (a drag that copied the clip and went on in the copy).
+            engine::fold_changes(*top->before.clips, *top->after.clips, *step.before.clips, *step.after.clips);
+            step.after.clips = top->after.clips;
+        }
         if (changed || !(top->after == step.after)) {
             top->after = std::move(step.after);
             top->label = std::move(step.label);
@@ -566,8 +635,46 @@ void SetHistory::end()
     own_seq_ = ++seq_;
     open_ = mergeable;
     open_held_ = mergeable && pointer_ && pointer_();
+    open_kept_ = false;
     open_ms_ = t;
     trim();
+}
+
+void SetHistory::keep_open(std::uint64_t merge) noexcept
+{
+    if (open_ && merge != 0 && !done_.empty() && done_.back().merge == merge) {
+        open_kept_ = true;
+    }
+}
+
+void SetHistory::let_go()
+{
+    // Issue #459: a clip an undo took back goes once nothing uses it. The
+    // commands sent before (a launch of it) are taken first and looked at a
+    // tick later, so a launch that landed shows; nothing that plays stops.
+    bool removed = false;
+    for (std::size_t i = letting_go_.size(); i-- > 0;) {
+        LettingGo& g = letting_go_[i];
+        if (!g.fenced) {
+            g.fenced = engine_.commands_taken(g.fence);
+            continue;
+        }
+        switch (engine_.let_go_clip(g.clip)) {
+        case engine::Engine::ClipLetGo::gone:
+            letting_go_.erase(letting_go_.begin() + static_cast<std::ptrdiff_t>(i));
+            removed = true;
+            break;
+        case engine::Engine::ClipLetGo::cancelled: // its launch waiting, cancelled: once that is taken
+            g.fence = engine_.command_fence();
+            g.fenced = false;
+            break;
+        case engine::Engine::ClipLetGo::used:
+            break;
+        }
+    }
+    if (removed) {
+        drop_changes(); // the undo's own
+    }
 }
 
 void SetHistory::trim()
@@ -584,7 +691,7 @@ void SetHistory::trim()
 
 void SetHistory::pointer_released() noexcept
 {
-    if (open_ && open_held_) {
+    if (open_ && open_held_ && !open_kept_) {
         open_ = false;
     }
 }
@@ -595,7 +702,8 @@ void SetHistory::tick()
         return;
     }
     observe_outside();
-    if (open_) {
+    let_go();
+    if (open_ && !open_kept_) {
         if (open_held_) {
             if (!pointer_ || !pointer_()) {
                 open_ = false; // the pointer came up unseen
@@ -715,6 +823,7 @@ void SetHistory::opened(bool saved)
     open_ = false;
     pending_.reset();
     landed_.reset();
+    letting_go_.clear(); // issue #459: the old set's
     seq_ = 0;
     own_seq_ = 0;
     part_seq_.fill(0);

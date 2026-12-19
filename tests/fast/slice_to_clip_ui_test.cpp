@@ -169,12 +169,16 @@ TEST_CASE("slice to clip ui: SLICES, EQUAL 8, SLICE, SLICE TO CLIP; the CLIP BAR
     REQUIRE(messages.size() == 1);
     CHECK(messages[0] == juce::String::fromUTF8("SLICE TO CLIP: 8 NOTES \xc2\xb7 4 BARS"));
 
-    // The CLIP BAR's undo: the notes out, the clip stays.
-    (void)model.undo_clip();
+    // One step of the set's UNDO (issue #459): its undo takes the clip back
+    // once nothing plays it, its redo brings it back under its id.
+    CHECK(model.history().undo_label() == "SLICE TO CLIP 01");
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+    frame();
+    CHECK(model.history().redo() == pun::ui::SetHistory::Outcome::done);
     frame();
     CHECK(model.clip_bar().clip == id);
     REQUIRE(shown() != nullptr);
-    CHECK(shown()->notes.empty());
+    CHECK(shown()->notes.size() == 8);
 
     CHECK_FALSE(shape.hasKeyboardFocus(true));
     window.removeFromDesktop();

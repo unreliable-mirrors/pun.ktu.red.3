@@ -338,4 +338,244 @@ ClipEditResult Engine::redo_clip(ClipId clip)
     return result(ClipEditStatus::done, clip_store_.get(clip));
 }
 
+// ---- Set-wide UNDO's clips part (issue #459) -----------------------------------
+
+ClipsPart Engine::capture_clips() const
+{
+    ClipsPart p;
+    const std::vector<ClipId> ids = clip_store_.ids();
+    p.clips.reserve(ids.size());
+    for (const ClipId id : ids) {
+        p.clips.push_back({id, clip_store_.get(id), clip_store_.meta(id)});
+    }
+    std::vector<SceneId> scenes = scene_store_.order();
+    std::sort(scenes.begin(), scenes.end());
+    for (const SceneId id : scenes) {
+        const std::shared_ptr<const Scene> s = scene_store_.get(id);
+        for (std::size_t t = 0; s != nullptr && t < s->slot_count(); ++t) {
+            if (s->slot(t) != no_clip) {
+                p.slots.push_back({id, static_cast<std::uint32_t>(t), s->slot(t)});
+            }
+        }
+    }
+    p.tracks.reserve(players_.size());
+    for (std::size_t t = 0; t < players_.size(); ++t) {
+        const TrackClip tc = current_track_clip(t);
+        p.tracks.push_back({tc.playing, tc.pending});
+    }
+    return p;
+}
+
+namespace {
+
+const ClipsPartClip* find_clip(const ClipsPart& p, ClipId id) noexcept
+{
+    const auto it = std::lower_bound(p.clips.begin(), p.clips.end(), id,
+                                     [](const ClipsPartClip& c, ClipId x) { return c.id < x; });
+    return it != p.clips.end() && it->id == id ? &*it : nullptr;
+}
+
+const ClipsPartSlot* find_slot(const ClipsPart& p, SceneId scene, std::uint32_t track) noexcept
+{
+    for (const ClipsPartSlot& s : p.slots) {
+        if (s.scene == scene && s.track == track) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+bool has_clip(const ClipsPartClip* c) noexcept { return c != nullptr && c->clip != nullptr; }
+
+} // namespace
+
+bool Engine::restore_clips(const ClipsPart& from_given, const ClipsPart& to_given, std::vector<ClipId>& let_go)
+{
+    prune_repoints();
+    ClipsPart from = from_given;
+    ClipsPart to = to_given;
+    const auto by_id = [](const ClipsPartClip& a, const ClipsPartClip& b) { return a.id < b.id; };
+    std::sort(from.clips.begin(), from.clips.end(), by_id);
+    std::sort(to.clips.begin(), to.clips.end(), by_id);
+
+    // The clips this step changed (a clip on one side only: none on the other).
+    std::vector<ClipId> ids;
+    for (const ClipsPart* p : {&from, &to}) {
+        for (const ClipsPartClip& c : p->clips) {
+            ids.push_back(c.id);
+        }
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    std::erase_if(ids, [&](ClipId id) {
+        const ClipsPartClip* f = find_clip(from, id);
+        const ClipsPartClip* t = find_clip(to, id);
+        if (!has_clip(f) && !has_clip(t)) {
+            return true;
+        }
+        return has_clip(f) && has_clip(t) && *f == *t;
+    });
+    for (const ClipId id : ids) {
+        if (clip_recording(id)) {
+            return false; // ADR 0072: a pass into it is armed or recording; it waits
+        }
+    }
+
+    // A clip and its copy (or print) are related: a use goes across.
+    const auto origin_of = [&](ClipId id) {
+        if (const ClipsPartClip* t = find_clip(to, id); has_clip(t)) {
+            return t->meta.origin;
+        }
+        if (const ClipsPartClip* f = find_clip(from, id); has_clip(f)) {
+            return f->meta.origin;
+        }
+        return clip_store_.meta(id).origin;
+    };
+    const auto related = [&](ClipId a, ClipId b) {
+        return a != no_clip && b != no_clip && a != b && (origin_of(a) == b || origin_of(b) == a);
+    };
+    const auto there_after = [&](ClipId id) {
+        if (const ClipsPartClip* t = find_clip(to, id); t != nullptr) {
+            return t->clip != nullptr;
+        }
+        return clip_store_.get(id) != nullptr;
+    };
+
+    // The tracks to point across (a track that still holds the clip).
+    struct Move {
+        std::size_t track = 0;
+        ClipId was = no_clip;
+        ClipId now = no_clip;
+    };
+    std::vector<Move> moves;
+    const std::size_t n = std::min({from.tracks.size(), to.tracks.size(), players_.size()});
+    for (std::size_t t = 0; t < n && t <= 0xFF; ++t) {
+        const TrackClip held = current_track_clip(t);
+        const std::pair<ClipId, ClipId> pairs[] = {{from.tracks[t].playing, to.tracks[t].playing},
+                                                   {from.tracks[t].pending, to.tracks[t].pending}};
+        for (const auto& [a, b] : pairs) {
+            if (!related(a, b) || !there_after(b) || b > 0xFFFFFFu || (held.playing != a && held.pending != a)) {
+                continue;
+            }
+            const bool dup = std::any_of(moves.begin(), moves.end(),
+                                         [&](const Move& m) { return m.track == t && m.was == a; });
+            if (!dup) {
+                moves.push_back({t, a, b});
+            }
+        }
+    }
+    // All or nothing: room for every repoint first (one producer, this
+    // thread: the room only grows until it pushes).
+    if (!moves.empty() && commands_.free_slots() < moves.size()) {
+        return false;
+    }
+
+    // The clips `to` has: back under their ids, their contents, their meta.
+    for (const ClipId id : ids) {
+        const ClipsPartClip* t = find_clip(to, id);
+        if (!has_clip(t)) {
+            continue;
+        }
+        const std::shared_ptr<const Clip> now = clip_store_.get(id);
+        if (now == nullptr) {
+            (void)clip_store_.restore(t->clip, t->meta);
+            continue;
+        }
+        if (now != t->clip && !(now->contents() == t->clip->contents())) {
+            (void)clip_store_.update(id, t->clip->contents());
+        }
+        if (!(clip_store_.meta(id) == t->meta)) {
+            (void)clip_store_.set_meta(id, t->meta);
+        }
+    }
+    for (const Move& m : moves) {
+        (void)repoint(m.track, m.was, m.now);
+    }
+    // The scene slots: a slot that held one and holds the other now.
+    std::vector<std::pair<SceneId, std::uint32_t>> slot_list;
+    for (const ClipsPart* p : {&from, &to}) {
+        for (const ClipsPartSlot& s : p->slots) {
+            slot_list.emplace_back(s.scene, s.track);
+        }
+    }
+    std::sort(slot_list.begin(), slot_list.end());
+    slot_list.erase(std::unique(slot_list.begin(), slot_list.end()), slot_list.end());
+    for (const auto& [scene, track] : slot_list) {
+        const ClipsPartSlot* f = find_slot(from, scene, track);
+        const ClipsPartSlot* t = find_slot(to, scene, track);
+        const ClipId a = f != nullptr ? f->clip : no_clip;
+        const ClipId b = t != nullptr ? t->clip : no_clip;
+        if (related(a, b) && there_after(b)) {
+            (void)repoint_slot(scene, track, a, b);
+        }
+    }
+    // PRINT FX (issue #446): a print taken back switches what it printed ON
+    // again; one put back switches it OFF.
+    for (const ClipId id : ids) {
+        const ClipsPartClip* f = find_clip(from, id);
+        const ClipsPartClip* t = find_clip(to, id);
+        const bool was = has_clip(f);
+        const bool will = has_clip(t);
+        const ClipMeta& m = was ? f->meta : t->meta;
+        if (was == will || m.print_slots == 0) {
+            continue;
+        }
+        for (std::size_t s = 0; s < midi_fx_slot_count; ++s) {
+            if ((m.print_slots >> s & 1u) != 0) {
+                (void)set_track_midi_fx_on(m.print_track, s, was);
+            }
+        }
+    }
+    // The clips `from` has and `to` hasn't: the caller lets them go once
+    // nothing uses them.
+    for (const ClipId id : ids) {
+        if (!has_clip(find_clip(to, id)) && clip_store_.get(id) != nullptr) {
+            let_go.push_back(id);
+        }
+    }
+    plan_scene_tempos(); // issue #339: their keys
+    return true;
+}
+
+Engine::ClipLetGo Engine::let_go_clip(ClipId clip)
+{
+    prune_repoints();
+    if (clip == no_clip || clip_store_.get(clip) == nullptr) {
+        return ClipLetGo::gone;
+    }
+    if (clip_recording(clip) || !clip_scene_slots(clip).empty()) {
+        return ClipLetGo::used;
+    }
+    std::vector<std::size_t> waiting; // tracks only waiting for it, with nothing playing
+    for (std::size_t t = 0; t < players_.size(); ++t) {
+        for (const RepointSent& r : repoint_controls_[t].in_flight) {
+            if (r.from == clip || r.to == clip) {
+                return ClipLetGo::used; // the audio thread may still play it
+            }
+        }
+        const TrackClip raw = track_clip(t);
+        const TrackClip held = current_track_clip(t);
+        if (raw.playing == clip || held.playing == clip) {
+            return ClipLetGo::used; // it plays: nothing stops (ADR 0477 item 7)
+        }
+        if (raw.pending == clip || held.pending == clip) {
+            if (held.playing != no_clip) {
+                return ClipLetGo::used; // cancelling would stop what plays: it waits its turn
+            }
+            waiting.push_back(t);
+        }
+    }
+    if (!waiting.empty()) {
+        for (const std::size_t t : waiting) {
+            (void)launch_stop(t); // nothing plays on it: the launch is cancelled
+        }
+        return ClipLetGo::cancelled;
+    }
+    (void)clip_store_.remove(clip);
+    clip_history_.forget(clip);
+    std::erase(dropping_, clip);
+    plan_scene_tempos();
+    return ClipLetGo::gone;
+}
+
 } // namespace pun::engine

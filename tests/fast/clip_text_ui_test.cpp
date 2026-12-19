@@ -239,7 +239,7 @@ TEST_CASE("clip text ui: TEXT comes and goes with a SPEECH sound, at the heights
             CHECK(rig.tile().isShowing());
             CHECK(rig.bar.part(ClipPart::Kind::text_line)->isVisible() == (h == BottomHeight::grown));
             for (const auto kind : {ClipPart::Kind::share, ClipPart::Kind::hum, ClipPart::Kind::keep, ClipPart::Kind::recent,
-                                    ClipPart::Kind::undo}) {
+                                    ClipPart::Kind::undo_line}) {
                 CHECK(rig.bar.part(kind)->isShowing());
                 CHECK_FALSE(rig.bar.part(kind)->getBounds().intersects(rig.tile().getBounds()));
             }
@@ -293,7 +293,7 @@ TEST_CASE("clip text ui: typed: no note, no shortcut; published after a pause; a
     REQUIRE(rig.field().hasKeyboardFocus(true));
     CHECK(rig.field().isEmpty());
     CHECK(rig.field().getTextToShowWhenEmpty() == "wxyz");
-    const auto undo = rig.model.clip_bar().undo;
+    const auto steps = rig.model.history().size();
     rig.type("ad ");
     for (const auto& k : {juce::KeyPress(juce::KeyPress::F2Key), juce::KeyPress('s', juce::ModifierKeys::ctrlModifier, 0),
                           juce::KeyPress('y', juce::ModifierKeys::ctrlModifier, 0), juce::KeyPress(juce::KeyPress::spaceKey)}) {
@@ -320,24 +320,24 @@ TEST_CASE("clip text ui: typed: no note, no shortcut; published after a pause; a
     CHECK(rig.text() == "adgjk");
     CHECK_FALSE(rig.bar.text_open());
     CHECK(rig.host.hasKeyboardFocus(false));
-    CHECK(rig.model.clip_bar().undo == undo + 1);
+    CHECK(rig.model.history().size() == steps + 1);
     REQUIRE(rig.made());
     CHECK(rig.view().line.line.text == "5 SYLLABLES, 4 NOTES: THE LAST ONE ISN'T SUNG");
     rig.key(juce::KeyPress('A', {}, 'a')); // the keys play again
     CHECK_FALSE(rig.played.empty());
 
-    rig.bar.perform(pun::ui::ClipBarAction::undo, true);
+    REQUIRE(rig.model.history().undo() == pun::ui::SetHistory::Outcome::done);
     rig.frame();
     CHECK(rig.text().empty());
     CHECK_FALSE(rig.view().own);
-    rig.bar.perform(pun::ui::ClipBarAction::redo, true);
+    REQUIRE(rig.model.history().redo() == pun::ui::SetHistory::Outcome::done);
     rig.frame();
     CHECK(rig.text() == "adgjk");
 
     // Notes edited with the field open: a step of their own, the words after
     // them another; UNDO while typing takes the last of them back.
     rig.click(rig.tile());
-    const auto before = rig.model.clip_bar().undo;
+    const auto before = rig.model.history().size();
     rig.field().moveCaretToEnd();
     rig.type("l");
     rig.wait(800.0);
@@ -346,11 +346,13 @@ TEST_CASE("clip text ui: typed: no note, no shortcut; published after a pause; a
     CHECK(rig.model.clip_bar().shown->notes().size() == 5);
     rig.type("m");
     CHECK(rig.field().getText() == "adgjklm");
-    rig.click(*rig.bar.part(ClipPart::Kind::undo));
+    rig.bar.flush_text(); // the frame's Ctrl+Z (issue #459)
+    REQUIRE(rig.model.history().undo() == pun::ui::SetHistory::Outcome::done);
+    rig.frame();
     CHECK(rig.text() == "adgjkl");
     CHECK(rig.field().getText() == "adgjkl");
     CHECK(rig.model.clip_bar().shown->notes().size() == 5);
-    CHECK(rig.model.clip_bar().undo == before + 2);
+    CHECK(rig.model.history().size() == before + 2);
     rig.key(juce::KeyPress(juce::KeyPress::escapeKey));
     CHECK_FALSE(rig.bar.text_open());
     CHECK(rig.text() == "adgjkl");
@@ -446,7 +448,7 @@ TEST_CASE("clip text ui: words go to the clip they were typed for: another track
     CHECK(rig.model.clip_bar().clip == copy);
     CHECK(text_of(copy) == "xy");
     CHECK(text_of(c).empty());
-    rig.bar.perform(pun::ui::ClipBarAction::undo, true); // one step: back to the original
+    REQUIRE(rig.model.history().undo() == pun::ui::SetHistory::Outcome::done); // one step: back to the original
     rig.frame();
     CHECK(rig.model.clip_bar().clip == c);
 
