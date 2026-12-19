@@ -1,0 +1,22 @@
+WINDOW MANAGER WINDOWS (dumpsys window windows)
+  Window #0 Window{2c4b8f0 u0 pip-dismiss-overlay}:
+    mDisplayId=0 rootTaskId=1 mSession=Session{f3a2d61 1021:u0a10146} mClient=android.os.BinderProxy@6f1e0a2
+  Window #1 Window{7d31a55 u0 NavigationBar0}:
+    mDisplayId=0 rootTaskId=1 mSession=Session{f3a2d61 1021:u0a10146} mClient=android.os.BinderProxy@b0c4e17
+  Window #2 Window{e09b3c8 u0 StatusBar}:
+    mDisplayId=0 rootTaskId=1 mSession=Session{f3a2d61 1021:u0a10146} mClient=android.os.BinderProxy@1d6a7f3
+  Window #3 Window{8f1c2a4 u0 red.ktu.pun3/android.app.Activity}:
+    mDisplayId=0 rootTaskId=14 mSession=Session{4e5d0b9 5127:u0a189} mClient=android.os.BinderProxy@93a01c6
+    mOwnerUid=10189 showForAllUsers=false package=red.ktu.pun3 appop=NONE
+  Window #4 Window{5aa0e6b u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}:
+    mDisplayId=0 rootTaskId=1 mSession=Session{a71c4d2 1385:u0a10155} mClient=android.os.BinderProxy@c2f9e10
+
+  mGlobalConfiguration={1.0 310mcc260mnc [en_US] ldltr sw800dp w1280dp h752dp 320dpi xlrg land finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 2560, 1600) mAppBounds=Rect(0, 0 - 2560, 1600) mMaxBounds=Rect(0, 0 - 2560, 1600) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} s.6 fontWeightAdjustment=0}
+  mHasPermanentDpad=false
+  mTopFocusedDisplayId=0
+  imeLayeringTarget in display# 0 Window{8f1c2a4 u0 red.ktu.pun3/android.app.Activity}
+  imeInputTarget in display# 0 Window{8f1c2a4 u0 red.ktu.pun3/android.app.Activity}
+  imeControlTarget in display# 0 Window{8f1c2a4 u0 red.ktu.pun3/android.app.Activity}
+  Minimum task size of display#0 220  mBlurEnabled=true
+  mCurrentFocus=Window{8f1c2a4 u0 red.ktu.pun3/android.app.Activity}
+  mFocusedApp=ActivityRecord{3b2e1d7 u0 red.ktu.pun3/android.app.Activity t14}

@@ -495,6 +495,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Issue #316: the smoke test's handling of Android's own "isn't
+      # responding" dialogs, against saved screen dumps (no device).
+      - name: Smoke test's self-test
+        run: sh scripts/android-smoke.sh --self-test
+
       - uses: ./.github/actions/start-android-emulator
 
       - name: Download the debug APKs

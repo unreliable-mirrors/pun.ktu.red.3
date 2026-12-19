@@ -25,20 +25,110 @@
 # defaults afterwards. Last it quits the app with the back button, which
 # must end it without a crash (issue #314).
 #
+# Android's own "<app> isn't responding" or "<app> keeps stopping" dialog
+# about another process (the launcher or System UI on a slow emulator boot,
+# issue #316) takes the focus from the app: the test presses its "Wait"
+# ("Close app" for a crash dialog) and looks again; its screen dump is saved
+# as system-dialog-<n>.xml. A dialog about the app itself is never dismissed:
+# the test fails.
+#
 # Exit 0 when the app started and quit cleanly. Needs adb on PATH and, for the
 # screenshots' checks, ImageMagick's identify and convert on the host.
+#
+#   sh scripts/android-smoke.sh --self-test
+#
+# checks the dialog handling against saved dumps
+# (scripts/android-smoke-samples/), without a device.
 
 set -eu
 
-apk=${1:?usage: android-smoke.sh <apk> [<out-dir>]}
-out=${2:-build/android-smoke}
 package=red.ktu.pun3
+
+# Issue #316. Android's error dialog that has the focus, from `dumpsys
+# window` on stdin: "anr <process>" (isn't responding) or "error <process>"
+# (keeps stopping); nothing when none has it. The system titles the dialog's
+# window "Application Not Responding: <process>" or "Application Error:
+# <process>".
+system_dialog() {
+    tr -d '\r' \
+        | sed -n -E 's/.*mCurrentFocus=Window\{[^ ]+ [^ ]+ Application (Not Responding|Error): ([^ }]+).*/\1 \2/p' \
+        | sed -e 's/^Not Responding /anr /' -e 's/^Error /error /' | tail -n 1
+}
+
+# What to do about a dialog (system_dialog's output): "fail" when it is
+# about the app (its process, or one of its own named processes), otherwise
+# "tap <button's resource id>": "Wait" for an ANR, "Close app" for a crash.
+dialog_action() {
+    case "${1#* }" in
+        "$package" | "$package":*) echo fail ;;
+        *) case "$1" in
+               anr\ *) echo "tap android:id/aerr_wait" ;;
+               *) echo "tap android:id/aerr_close" ;;
+           esac ;;
+    esac
+}
+
+# The centre ("x y") of the node with resource id $1 in a uiautomator dump on
+# stdin; nothing when it has none.
+button_centre() {
+    tr '>' '\n' | grep -F "resource-id=\"$1\"" | head -n 1 \
+        | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' \
+        | awk '{ print int(($1 + $3) / 2), int(($2 + $4) / 2) }'
+}
+
+# The app's window has the focus, from `dumpsys window` on stdin (an error
+# dialog about the app has its name in the title too).
+app_focused() {
+    tr -d '\r' | grep "mCurrentFocus=" | grep -vE "Application (Not Responding|Error):" | grep -q "mCurrentFocus=.*$package"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+    samples=$(dirname "$0")/android-smoke-samples
+    errors=0
+    expect() { # <what> <got> <expected>
+        if [ "$2" = "$3" ]; then
+            echo "ok: $1: \"$2\""
+        else
+            echo "FAIL: $1: \"$2\", expected \"$3\""
+            errors=$((errors + 1))
+        fi
+    }
+    check_window() { # <sample> <dialog> <action> <focused: yes|no>
+        d=$(system_dialog < "$samples/$1")
+        expect "$1 dialog" "$d" "$2"
+        expect "$1 dialog (CRLF)" "$(sed 's/$/\r/' "$samples/$1" | system_dialog)" "$2"
+        if [ -n "$d" ]; then expect "$1 action" "$(dialog_action "$d")" "$3"; fi
+        if app_focused < "$samples/$1"; then f=yes; else f=no; fi
+        expect "$1 app focused" "$f" "$4"
+    }
+    check_window window-no-dialog.txt "" "" yes
+    check_window window-launcher-anr.txt "anr com.google.android.apps.nexuslauncher" "tap android:id/aerr_wait" no
+    check_window window-systemui-anr.txt "anr com.android.systemui" "tap android:id/aerr_wait" no
+    check_window window-launcher-error.txt "error com.google.android.apps.nexuslauncher" "tap android:id/aerr_close" no
+    check_window window-app-anr.txt "anr $package" fail no
+    expect "a process of the app" "$(dialog_action "anr $package:audio")" fail
+    expect "a package that starts like the app's" "$(dialog_action "anr ${package}x")" "tap android:id/aerr_wait"
+    expect "ui-launcher-anr.xml Wait" "$(button_centre android:id/aerr_wait < "$samples/ui-launcher-anr.xml")" "1280 884"
+    expect "ui-systemui-anr.xml Wait" "$(button_centre android:id/aerr_wait < "$samples/ui-systemui-anr.xml")" "1280 884"
+    expect "ui-launcher-error.xml Close app" "$(button_centre android:id/aerr_close < "$samples/ui-launcher-error.xml")" "1280 884"
+    expect "ui-launcher-error.xml has no Wait" "$(button_centre android:id/aerr_wait < "$samples/ui-launcher-error.xml")" ""
+    expect "ui-app-anr.xml Close app" "$(button_centre android:id/aerr_close < "$samples/ui-app-anr.xml")" "1280 788"
+    if [ $errors -ne 0 ]; then
+        echo "The self-test failed: $errors check(s)."
+        exit 1
+    fi
+    echo "The self-test passed."
+    exit 0
+fi
+
+apk=${1:?usage: android-smoke.sh <apk> [<out-dir>] | --self-test}
+out=${2:-build/android-smoke}
 # How long the app keeps running after its first frame before the second
 # look: its audio and housekeeping threads, the frame's timers.
 run_seconds=${PUN_SMOKE_RUN_SECONDS:-20}
 
 mkdir -p "$out"
-rm -f "$out/screenshot.png" "$out/screenshot-later.png" "$out/logcat.txt" "$out/crash.txt"
+rm -f "$out/screenshot.png" "$out/screenshot-later.png" "$out/logcat.txt" "$out/crash.txt" "$out"/system-dialog-*.xml "$out/app-dialog.xml"
 
 failed=0
 fail() {
@@ -83,8 +173,49 @@ bottom_brightness() {
         2>/dev/null || echo 1
 }
 
+# Issue #316. Android's error dialog about another process in front: press
+# its button and look again (three times at most). One about the app is
+# reported as a failure, once, and left alone.
+dialogs_seen=0
+own_dialog_reported=0
+clear_system_dialogs() {
+    sd_try=0
+    while [ $sd_try -lt 3 ]; do
+        sd_dialog=$(adb shell dumpsys window | system_dialog)
+        [ -n "$sd_dialog" ] || return 0
+        sd_action=$(dialog_action "$sd_dialog")
+        if [ "$sd_action" = fail ]; then
+            if [ $own_dialog_reported -eq 0 ]; then
+                own_dialog_reported=1
+                fail "Android's dialog about the app itself is in front ($sd_dialog): the app isn't responding or crashed"
+                adb shell uiautomator dump /sdcard/pun-smoke-ui.xml >/dev/null 2>&1 \
+                    && adb exec-out cat /sdcard/pun-smoke-ui.xml > "$out/app-dialog.xml" || true
+            fi
+            return 0
+        fi
+        dialogs_seen=$((dialogs_seen + 1))
+        sd_dump="$out/system-dialog-$dialogs_seen.xml"
+        adb shell uiautomator dump /sdcard/pun-smoke-ui.xml >/dev/null 2>&1 \
+            && adb exec-out cat /sdcard/pun-smoke-ui.xml > "$sd_dump" || : > "$sd_dump"
+        sd_xy=$(button_centre "${sd_action#tap }" < "$sd_dump")
+        case $sd_action in *aerr_wait) sd_button=Wait ;; *) sd_button="Close app" ;; esac
+        if [ -n "$sd_xy" ]; then
+            echo "Android's own dialog is in front ($sd_dialog), not the app's: pressing \"$sd_button\" at $sd_xy"
+            # shellcheck disable=SC2086 # "x y": two arguments
+            adb shell input tap $sd_xy
+        else
+            echo "Android's own dialog is in front ($sd_dialog), not the app's; no \"$sd_button\" button in the screen dump: closing the system dialogs"
+            adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
+        fi
+        sleep 2
+        sd_try=$((sd_try + 1))
+    done
+    echo "Android's dialog ($sd_dialog) is still in front after 3 tries"
+}
+
 has_focus() {
-    adb shell dumpsys window | tr -d '\r' | grep -q "mCurrentFocus=.*$package"
+    clear_system_dialogs
+    adb shell dumpsys window | app_focused
 }
 
 # crash_lines <log>. A crash: a Java exception that ends the process, a
@@ -212,6 +343,7 @@ while [ $i -lt 30 ]; do
 done
 # One more after the frame has settled (fonts, the visuals' first frames).
 sleep 3
+clear_system_dialogs
 screenshot "$out/screenshot.png"
 echo "screenshot: $(colours "$out/screenshot.png") colours, $(identify -format '%wx%h' "$out/screenshot.png" 2>/dev/null)"
 [ $drawn -eq 1 ] || fail "the app didn't draw its frame in 60 s (not in front, or fewer than 256 colours)"
@@ -231,6 +363,7 @@ adb shell dumpsys window | tr -d '\r' | grep -E "InsetsSource.*(statusBars|navig
 
 echo "== Running for $run_seconds s"
 sleep "$run_seconds"
+clear_system_dialogs
 screenshot "$out/screenshot-later.png"
 echo "screenshot later: $(colours "$out/screenshot-later.png") colours"
 
@@ -241,9 +374,10 @@ else
     fail "$package isn't running"
 fi
 
+clear_system_dialogs
 focus=$(adb shell dumpsys window | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' || true)
 echo "$focus"
-echo "$focus" | grep -q "mCurrentFocus=.*$package" || fail "the app's window doesn't have the focus (a dialog, or another app, is in front)"
+echo "$focus" | app_focused || fail "the app's window doesn't have the focus (a dialog, or another app, is in front)"
 
 # Issue #310: a change the manifest's configChanges doesn't list makes the
 # system recreate the activity, and JUCE ends the process when its activity
@@ -257,6 +391,7 @@ change "text size" "settings put system font_scale 1.3"
 change "bold text" "settings put secure font_weight_adjustment 300"
 change "display size" "wm density 280"
 change "language (right to left)" "cmd locale set-app-locales $package --locales ar-EG"
+clear_system_dialogs
 screenshot "$out/screenshot-changed.png"
 n=$(colours "$out/screenshot-changed.png")
 echo "screenshot after the changes: $n colours"
