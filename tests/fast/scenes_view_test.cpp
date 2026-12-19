@@ -397,7 +397,7 @@ TEST_CASE("scenes: the strips fit 44 px targets on one row at 1280, 1920 and 256
         const std::vector<Rect> parts{s.name,       s.len_minus, s.len,        s.len_plus,  s.auto_len,  s.tempo_minus,
                                       s.tempo,      s.tempo_plus, s.tempo_now, s.tempo_off, s.ramp_minus, s.ramp,
                                       s.ramp_plus,  s.quantize,  s.chain,      s.dup,       s.move_up,   s.move_down,
-                                      s.undo,       s.redo,      s.del,        s.done,      s.in_chain};
+                                      s.del,        s.done,      s.in_chain};
         CHECK(s.name.w >= 100);
         CHECK(s.ramp_plus.y == s.name.y);
         CHECK(s.quantize.y > s.name.y);
@@ -534,12 +534,10 @@ TEST_CASE("scenes: the view model polls scenes and clips, launches scenes and ce
     // Edits: PUT with undo, the uses follow.
     REQUIRE(model.set_scene_slot(drop, 2, lead));
     CHECK(v.find(drop)->contents.slots[2] == lead);
-    CHECK(v.find(drop)->undo == 1);
     CHECK(v.clip(lead)->uses == 2);
-    REQUIRE(model.undo_scene(drop));
+    REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done); // the set's UNDO (issue #460)
     CHECK(v.find(drop)->contents.slots[2] == no_clip);
-    CHECK(v.find(drop)->redo == 1);
-    REQUIRE(model.redo_scene(drop));
+    REQUIRE(model.history().redo() == pun::ui::SetHistory::Outcome::done);
     CHECK(v.find(drop)->contents.slots[2] == lead);
     // Length and quantize through edit_scene.
     REQUIRE(model.edit_scene(drop, pun::ui::with_next_quantize(pun::ui::with_length(v.find(drop)->contents, 1, 3))));
@@ -557,8 +555,8 @@ TEST_CASE("scenes: the view model polls scenes and clips, launches scenes and ce
     CHECK_FALSE(model.move_scene(copy, +1)); // the last
     CHECK(model.delete_scene(copy));
     CHECK(v.scenes.size() == 2);
-    CHECK(v.deleted == 1);
-    CHECK(model.undo_delete_scene() == copy);
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+    CHECK(v.scenes[2].id == copy); // back under its id, at its place
     CHECK(v.scenes.size() == 3);
     // CAPTURE: what plays now (VERSE's cells launched again).
     CHECK(model.launch_scene(verse));

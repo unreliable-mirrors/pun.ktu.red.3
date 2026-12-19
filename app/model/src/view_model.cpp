@@ -86,6 +86,9 @@ void ViewModel::applied(const UndoScope& scope)
         pending_dirty_ |= dirty_clip_bar | dirty_scenes;
         (void)poll_clip_bar(last_ms_ < 0.0 ? 0.0 : last_ms_, true);
     }
+    if (scope.scenes || scope.chain) { // issue #460
+        reread_scenes();
+    }
 }
 
 void ViewModel::use_demo_spectrum()
@@ -2490,6 +2493,7 @@ engine::PrintFxResult ViewModel::print_midi_fx()
     // back ON with the original), the clips and the track's channel (#452).
     UndoScope scope = UndoScope::of_clips();
     scope |= UndoScope::of_channel(sel);
+    scope |= UndoScope::of_scenes(); // the scene slot it repoints (issue #460)
     SetHistory::Transaction step(history_, clip_step_label("PRINT FX", clip_bar_.clip), scope);
     auto r = engine_.print_midi_fx(sel, clip_bar_.clip);
     if (r) {

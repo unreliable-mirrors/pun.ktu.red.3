@@ -233,10 +233,10 @@ ScenesComponent::ScenesComponent(ui::ViewModel& model)
             if (model_.delete_scene(id)) {
                 message("DELETED " + str(title) +
                         (uses > 0 ? juce::String::fromUTF8(" \xc2\xb7 ") + str(ui::in_chain_text(uses)) : juce::String()) +
-                        juce::String::fromUTF8(" \xc2\xb7 ") + shortcut_label("SHIFT+Z") + " BRINGS IT BACK");
+                        juce::String::fromUTF8(" \xc2\xb7 ") + shortcut_label("Z") + " BRINGS IT BACK");
             }
         } else if (strip_ == StripKind::cell) {
-            // REMOVE (issue #329, was CLEAR): the cell empties; one scene undo step.
+            // REMOVE (issue #329, was CLEAR): the cell empties; one UNDO step.
             const auto look = ui::cell_strip_look(view(), strip_scene_, strip_track_);
             const auto* gone = view().clip(look.clip);
             const juce::String name = gone != nullptr ? str(gone->name) : juce::String("THE CLIP");
@@ -651,9 +651,9 @@ TapButton* ScenesComponent::strip_button(const std::string& name) noexcept
 }
 
 namespace {
-const std::array<const char*, 27> strip_names{"tempo-", "tempo", "tempo+", "now", "off", "ramp-", "ramp", "ramp+", // issue #340
+const std::array<const char*, 25> strip_names{"tempo-", "tempo", "tempo+", "now", "off", "ramp-", "ramp", "ramp+", // issue #340
                                               "name", "len-", "len",  "len+", "auto", "q",    "chain", "dup", "up",
-                                              "down", "undo", "redo", "done", "put",  "share", "copy", "paste",
+                                              "down", "done", "put",  "share", "copy", "paste",
                                               "in_chain", "change"};
 } // namespace
 
@@ -699,9 +699,6 @@ void ScenesComponent::open_strip(StripKind kind, engine::SceneId scene, std::siz
     delete_.toFront(false);
     if (auto* b = strip_button("in_chain")) {
         b->set_colour(theme::lavender);
-    }
-    if (undo_focus_ != nullptr) { // opening a strip: Ctrl+Z is the scenes' (issue #147)
-        undo_focus_->touched(ui::UndoSide::scene);
     }
     strip_text_->toFront(false);
     pin_top_->toFront(false);
@@ -777,8 +774,6 @@ void ScenesComponent::layout_strip()
         place("dup", l.dup);
         place("up", l.move_up);
         place("down", l.move_down);
-        place("undo", l.undo);
-        place("redo", l.redo);
         place("done", l.done);
         place("in_chain", ui::chain_uses(model_.chain(), strip_scene_) > 0 ? l.in_chain : ui::Rect{});
         delete_.setBounds(at(l.del));
@@ -838,8 +833,6 @@ void ScenesComponent::refresh_strip()
         set("dup", "DUP");
         set("up", "MOVE UP");
         set("down", "MOVE DN");
-        set("undo", "UNDO");
-        set("redo", "REDO");
         set("done", "DONE");
         const auto i = v.index_of(strip_scene_);
         if (auto* b = strip_button("up")) {
@@ -847,12 +840,6 @@ void ScenesComponent::refresh_strip()
         }
         if (auto* b = strip_button("down")) {
             b->set_unavailable(i + 1 >= v.scenes.size() ? "LAST" : "");
-        }
-        if (auto* b = strip_button("undo")) {
-            b->set_unavailable(scene->undo == 0 ? "NONE" : "");
-        }
-        if (auto* b = strip_button("redo")) {
-            b->set_unavailable(scene->redo == 0 ? "NONE" : "");
         }
         // Issue #147: + CHAIN (unavailable at 256 steps), and the delete's
         // IN CHAIN ×N beside it while the scene is in the chain.
@@ -981,9 +968,6 @@ void ScenesComponent::strip_action(const std::string& name)
             // frame grows the chain to 400 with it selected.
             const auto r = model_.append_chain_step(id);
             if (r) {
-                if (undo_focus_ != nullptr) {
-                    undo_focus_->touched(ui::UndoSide::chain);
-                }
                 message(str(ui::scene_title(v, id)) + juce::String::fromUTF8(" \xc2\xb7 STEP ") +
                         str(ui::chain_step_number(r.index)) + " OF THE CHAIN");
                 if (on_added_to_chain) {
@@ -995,17 +979,6 @@ void ScenesComponent::strip_action(const std::string& name)
         } else if (name == "up" || name == "down") {
             (void)model_.move_scene(id, name == "up" ? -1 : 1);
             bring_into_view(view().index_of(id));
-        } else if (name == "undo" || name == "redo") {
-            const auto r = name == "undo" ? model_.undo_scene(id) : model_.redo_scene(id);
-            edited(id);
-            if (!r) {
-                message(name == "undo" ? "NOTHING TO UNDO" : "NOTHING TO REDO");
-            } else if (const auto* now = view().find(id); now != nullptr) {
-                if (const auto what = ui::scene_tempo_change(c, now->contents); !what.empty()) { // issue #340
-                    message((name == "undo" ? "UNDO " : "REDO ") + str(ui::scene_title(view(), id)) +
-                            juce::String::fromUTF8(" \xc2\xb7 ") + str(what));
-                }
-            }
         }
     } else {
         const auto track = strip_track_;
@@ -1241,6 +1214,8 @@ void ScenesComponent::put_into(std::size_t scene_index, std::size_t engine_track
     }
     const auto clip = put_clip();
     const auto* c = v.clip(clip);
+    // Its name read now: the edit below rereads the view's clips.
+    const auto name = c != nullptr ? str(c->name) : juce::String("CLIP");
     if (clip == engine::no_clip) {
         message("PUT: THE CLIP BAR HAS NO CLIP", ui::MessageKind::failure);
         return;
@@ -1248,7 +1223,7 @@ void ScenesComponent::put_into(std::size_t scene_index, std::size_t engine_track
     const auto id = v.scenes[scene_index].id;
     if (model_.set_scene_slot(id, engine_track, clip)) {
         edited(id);
-        message("PUT " + (c != nullptr ? str(c->name) : juce::String("CLIP")) + " INTO " + str(ui::scene_title(view(), id)) +
+        message("PUT " + name + " INTO " + str(ui::scene_title(view(), id)) +
                 juce::String::fromUTF8(" \xc2\xb7 ") + shortcut_label("Z") + " UNDOES");
     }
     refresh_looks();
@@ -1575,26 +1550,6 @@ void ScenesComponent::add_scene(bool capture)
 void ScenesComponent::edited(engine::SceneId scene)
 {
     last_edited_ = scene;
-    if (undo_focus_ != nullptr) {
-        undo_focus_->touched(ui::UndoSide::scene);
-    }
-}
-
-void ScenesComponent::undo_last(bool redo)
-{
-    if (last_edited_ == engine::no_scene || view().find(last_edited_) == nullptr) {
-        message(redo ? "NOTHING TO REDO" : "NOTHING TO UNDO");
-        return;
-    }
-    const auto before = view().find(last_edited_)->contents;
-    const auto r = redo ? model_.redo_scene(last_edited_) : model_.undo_scene(last_edited_);
-    // Issue #340: "UNDO 04 DROP · TEMPO OFF".
-    const auto* now = view().find(last_edited_);
-    const auto what = now != nullptr ? ui::scene_tempo_change(before, now->contents) : std::string();
-    message(r ? (redo ? "REDO " : "UNDO ") + str(ui::scene_title(view(), last_edited_)) +
-                    (what.empty() ? juce::String() : juce::String::fromUTF8(" \xc2\xb7 ") + str(what))
-              : juce::String(redo ? "NOTHING TO REDO" : "NOTHING TO UNDO"));
-    refresh_looks();
 }
 
 void ScenesComponent::perform(const ui::SceneAction& action, bool pressed)
@@ -1684,23 +1639,8 @@ bool ScenesComponent::key_pressed(const juce::KeyPress& key)
         if ((code == 'R' || code == 'r') && strip_ == StripKind::scene) {
             return once([&] { begin_typing(); });
         }
-        if (code == 'Z' || code == 'z') {
-            if (mods.isShiftDown()) {
-                return once([&] {
-                    const auto id = model_.undo_delete_scene();
-                    if (id != engine::no_scene) {
-                        bring_into_view(view().index_of(id));
-                        message("BACK: " + str(ui::scene_title(view(), id)));
-                    } else {
-                        message("NO DELETED SCENE");
-                    }
-                });
-            }
-            return once([&] { undo_last(false); });
-        }
-        if (code == 'Y' || code == 'y') {
-            return once([&] { undo_last(true); });
-        }
+        // Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) are the set's UNDO / REDO, the
+        // frame's (issue #460, ADR 0477): SCENES has no undo of its own.
         if ((code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) && strip_ != StripKind::none) {
             return once([&] {
                 if (!delete_.unavailable()) { // an empty cell has nothing to REMOVE

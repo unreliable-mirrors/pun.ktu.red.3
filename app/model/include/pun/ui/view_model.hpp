@@ -578,8 +578,6 @@ public:
         std::uint64_t version = 0;
         engine::SceneContents contents;
         std::uint32_t length_bars = 1; // AUTO: the longest clip in its slots (1 if none)
-        std::size_t undo = 0;          // steps in its history (0098)
-        std::size_t redo = 0;
         friend bool operator==(const SceneRow&, const SceneRow&) = default;
     };
     struct SceneClip {
@@ -606,7 +604,6 @@ public:
         engine::SceneLaunchState launch;
         std::array<engine::TrackClip, max_tracks> tracks{};
         std::vector<SceneClip> clips;      // by id
-        std::size_t deleted = 0;           // deletes that can be undone
         [[nodiscard]] const SceneClip* clip(engine::ClipId id) const noexcept;
         [[nodiscard]] const SceneRow* find(engine::SceneId id) const noexcept;
         // Its position in the order (scenes.size() if none).
@@ -632,24 +629,28 @@ public:
     bool stop_track(std::size_t track);
     // The scene store (0098): + SCENE (empty, at `at`: past the end last),
     // CAPTURE (a new scene from what every track plays now, last), DUP,
-    // the two-step delete and its undo, MOVE ▲ ▼ (direction -1 / +1).
+    // the two-step delete, MOVE ▲ ▼ (direction -1 / +1). Issue #460: each
+    // is a step of the set's UNDO ("NEW SCENE_005", "DELETE SCENE_002"...;
+    // a delete holds its SONG CHAIN steps and SCENE modulator values, DUP
+    // the values it copies); undone, a new scene is taken out, and redone
+    // comes back under its id. Nothing that plays stops.
     engine::SceneId create_scene(engine::SceneContents contents = {}, std::size_t at = engine::no_index);
     engine::SceneId capture_scene();
     engine::SceneId duplicate_scene(engine::SceneId scene);
     bool delete_scene(engine::SceneId scene);
-    engine::SceneId undo_delete_scene();
     bool move_scene(engine::SceneId scene, int direction);
+    // A step named by what changed ("LENGTH SCENE_002", "TEMPO SCENE_002"):
+    // a run of LENGTH, TEMPO or RAMP - / + on a scene folds into one.
     engine::SceneEditResult edit_scene(engine::SceneId scene, engine::SceneContents contents,
                                        bool continues_gesture = false);
-    // PUT, PASTE and CLEAR (no_clip): one undo step of the scene each.
+    // PUT, PASTE and CLEAR (no_clip): one step each ("PUT T03 SCENE_002").
     engine::SceneEditResult set_scene_slot(engine::SceneId scene, std::size_t track, engine::ClipId clip);
-    engine::SceneEditResult undo_scene(engine::SceneId scene);
-    engine::SceneEditResult redo_scene(engine::SceneId scene);
     // The cell strip's clip options: SHARE COPY / LINKED and the clip's
     // launch quantize (an edit from the cell: copy-on-edit, 0098).
     bool set_clip_linked_of(engine::ClipId clip, bool linked);
     engine::ClipEditResult set_cell_quantize(engine::SceneId scene, std::size_t track, engine::LaunchQuantize quantize);
-    // A clip in the store, not launched (the scenes demo, tests).
+    // A clip in the store, not launched (SCENES' clip list, the scenes demo,
+    // tests): a step of the set's UNDO ("NEW CLIP_004", issue #460).
     engine::ClipId create_clip(engine::ClipContents contents);
     // Debug (--demo-scenes): changes the polled scenes view (track clips and
     // the launch state without an audio device taking the launches).
@@ -698,9 +699,10 @@ public:
     engine::ChainEditResult append_chain_step(engine::SceneId scene,
                                               std::uint32_t length = engine::ChainStep::default_length,
                                               std::uint32_t repeat = 1);
-    // Issue #147 (editing at 400): the engine's chain edits, each one chain
-    // undo step (continues_gesture folds a drag into the last one), the
-    // view's chain copied again at once.
+    // Issue #147 (editing at 400): the engine's chain edits, the view's
+    // chain copied again at once. Issue #460: each a step of the set's UNDO
+    // ("+ STEP 03 SCENE_002", "STEP 03 LENGTH", "CHAIN LOOP ON"); a drag of
+    // a step's length or repeat, or a run of moves, folds into one.
     engine::ChainEditResult insert_chain_step(std::size_t at, engine::SceneId scene);
     engine::ChainEditResult move_chain_step(std::size_t index, std::size_t to);
     engine::ChainEditResult set_chain_step_scene(std::size_t index, engine::SceneId scene);
@@ -710,8 +712,6 @@ public:
                                                   bool continues_gesture = false);
     engine::ChainEditResult duplicate_chain_step(std::size_t index);
     engine::ChainEditResult delete_chain_step(std::size_t index);
-    engine::ChainEditResult undo_chain();
-    engine::ChainEditResult redo_chain();
 
     // Debug (--demo-tracks): runs after every update() on the state, to show
     // the row's states without a set to play.
@@ -800,6 +800,7 @@ private:
     // The SCENES view (issue #88).
     std::uint32_t poll_scenes(double now_ms);
     void refresh_scenes();
+    void reread_scenes(); // issue #460: the scenes, their clips and the chain read again
     void refresh_scene_clips();
     [[nodiscard]] SceneClip scene_clip_of(engine::ClipId id, const engine::Clip& clip, std::size_t uses) const;
     ScenesView scenes_;

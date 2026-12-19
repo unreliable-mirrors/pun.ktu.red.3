@@ -82,6 +82,18 @@ private:
 [[nodiscard]] std::uint32_t scene_bars(const SceneContents& scene, const ClipSet* clips,
                                        std::uint32_t beats_per_bar) noexcept;
 
+// Issue #460 (ADR 0477): every scene, in order, as the set's UNDO holds them
+// (Engine::capture_scenes / restore_scenes): the immutable versions, so a
+// step holds pointers only. Equal when they hold the same scenes (ids) in
+// the same order with the same contents (a new version of the same contents
+// is the same).
+struct ScenesPart {
+    std::vector<std::shared_ptr<const Scene>> scenes; // in order, never null
+    // The scene with this id (nullptr if none).
+    [[nodiscard]] const std::shared_ptr<const Scene>* find(SceneId id) const noexcept;
+    friend bool operator==(const ScenesPart& a, const ScenesPart& b) noexcept;
+};
+
 class SceneStore {
 public:
     // `retire_capacity`: as SnapshotExchange.

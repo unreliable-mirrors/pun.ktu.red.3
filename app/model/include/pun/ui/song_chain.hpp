@@ -371,23 +371,6 @@ enum class ChainHeightCause : std::uint8_t { add_chain, add_step, long_press, pl
 [[nodiscard]] std::size_t chain_uses(const ViewModel::ChainView& chain, engine::SceneId scene) noexcept;
 [[nodiscard]] std::string in_chain_text(std::size_t uses);
 
-// Undo in SCENES (issue #147): Ctrl+Z / Ctrl+Y go to the side touched last.
-// A scene or cell edit, or opening a scene or cell strip, touches the scene
-// side (the last edited scene's undo, as 0119); a chain edit, + CHAIN, or
-// selecting a step at 400 touches the chain (its one history). Nothing
-// touched yet: the scene side ("NOTHING TO UNDO"). Ctrl+Shift+Z stays the
-// scene delete's undo.
-enum class UndoSide : std::uint8_t { scene, chain };
-class ScenesUndoFocus {
-public:
-    void touched(UndoSide side) noexcept { side_ = side; }
-    void reset() noexcept { side_ = UndoSide::scene; }
-    [[nodiscard]] UndoSide target() const noexcept { return side_; }
-
-private:
-    UndoSide side_ = UndoSide::scene;
-};
-
 // ---------------------------------------------------------------------------
 // MIDI learn and the mapping (issue #149; ADR 0170)
 //

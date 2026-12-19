@@ -421,7 +421,7 @@ TEST_CASE("scene clip list: a pick shares a set clip, makes a NEW one or loads a
     (void)m.update(100.0);
     CHECK(slot() == set.bass_b);
     CHECK(m.scenes().clip(set.bass_b)->uses == 2); // INTRO's and this
-    CHECK(m.undo_scene(set.s3));
+    CHECK(m.history().undo() == pun::ui::SetHistory::Outcome::done); // the set's UNDO (issue #460)
     (void)m.update(200.0);
     CHECK(slot() == no_clip);
 
@@ -437,7 +437,7 @@ TEST_CASE("scene clip list: a pick shares a set clip, makes a NEW one or loads a
     CHECK(made->notes().empty());
     CHECK(made->name().starts_with("CLIP_"));
     CHECK(slot() == r.clip);
-    CHECK(m.undo_scene(set.s3));
+    CHECK(m.history().undo() == pun::ui::SetHistory::Outcome::done); // the set's UNDO (issue #460)
     (void)m.update(400.0);
     CHECK(slot() == no_clip);
 
@@ -517,7 +517,7 @@ TEST_CASE("scene clip list: the cell strip's CHANGE CLIP replaces a full cell's 
     (void)m.update(200.0);
     CHECK(slot(set.s2, 1) == set.bass_b);
     CHECK(slot(set.s2, 0) == set.kick); // the rest of the scene stays
-    CHECK(m.undo_scene(set.s2));
+    CHECK(m.history().undo() == pun::ui::SetHistory::Outcome::done);
     (void)m.update(300.0);
     CHECK(slot(set.s2, 1) == set.bass_a);
 
@@ -526,7 +526,7 @@ TEST_CASE("scene clip list: the cell strip's CHANGE CLIP replaces a full cell's 
     (void)m.update(400.0);
     CHECK(slot(set.s2, 1) == no_clip);
     CHECK(pun::ui::cell_strip_look(m.scenes(), set.s2, 1).change == "PICK CLIP");
-    CHECK(m.undo_scene(set.s2));
+    CHECK(m.history().undo() == pun::ui::SetHistory::Outcome::done);
     (void)m.update(500.0);
     CHECK(slot(set.s2, 1) == set.bass_a);
 }

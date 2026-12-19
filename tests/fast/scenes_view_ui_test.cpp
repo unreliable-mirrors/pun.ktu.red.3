@@ -201,7 +201,8 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     CHECK(grid.put_mode().latched());
     tap(grid.cell(0, 1));
     CHECK(model.scenes().find(drop)->contents.slots[1] == kick);
-    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK_FALSE(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0))); // the frame's (issue #460)
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done); // the set's UNDO, as Ctrl+Z
     CHECK(model.scenes().find(drop)->contents.slots[1] == no_clip);
     tap(grid.put_part());
     CHECK_FALSE(grid.put_mode().active());
@@ -242,20 +243,24 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
         CHECK(grid.strip_button("in_chain")->getX() > grid.strip_delete().getRight());
         grid.on_added_to_chain = nullptr;
     }
-    tap(*grid.strip_button("undo"));
+    CHECK(grid.strip_button("undo") == nullptr); // no UNDO / REDO buttons (ADR 0481)
+    for (int i = 0; i < 3; ++i) { // the two chain steps, then the quantize
+        CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+    }
+    CHECK(model.chain().steps.empty());
     CHECK(model.scenes().find(drop)->contents.quantize == q);
     CHECK(model.scenes().find(drop)->contents.beats == 8);
     tap(*grid.strip_button("dup"));
     REQUIRE(model.scenes().scenes.size() == 4);
     const auto copy = model.scenes().scenes[2].id;
     CHECK(grid.strip_scene() == copy); // the strip follows the copy
-    // The two-step delete; Ctrl+Shift+Z brings it back.
+    // The two-step delete; Ctrl+Z (the set's UNDO) brings it back.
     click_at(grid.strip_delete(), {22, 21}, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)); // the bin
     CHECK(grid.strip_delete().state() == pun::ui::TwoStepDelete::State::armed);
     CHECK(grid.key_pressed(juce::KeyPress(juce::KeyPress::returnKey)));
     CHECK(model.scenes().scenes.size() == 3);
     CHECK(grid.strip_kind() == ScenesComponent::StripKind::none);
-    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys(juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::shiftModifier), 0)));
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done);
     CHECK(model.scenes().scenes.size() == 4);
 
     // The cell strip (right-click a cell): CHANGE CLIP, COPY, PASTE into
@@ -291,7 +296,7 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     CHECK_FALSE(grid.clip_list_open());
     CHECK(model.scenes().find(verse)->contents.slots[0] == bass);
     grid.key_state_changed(); // no key held: Ctrl+Z is not a repeat
-    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done); // Ctrl+Z, the frame's
     CHECK(model.scenes().find(verse)->contents.slots[0] == kick);
     // An empty cell's strip: PICK CLIP opens the list, REMOVE is dimmed
     // (Delete doesn't arm it).
@@ -314,7 +319,7 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     CHECK(messages.back().startsWith("REMOVED KICK_4F FROM "));
     CHECK(grid.strip_button("change")->text() == "PICK CLIP");
     grid.key_state_changed();
-    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done); // Ctrl+Z, the frame's
     CHECK(model.scenes().find(verse)->contents.slots[2] == kick);
     tap(*grid.strip_button("change")); // now CHANGE CLIP: Esc closes the list
     CHECK(grid.clip_list_open());

@@ -613,17 +613,6 @@ TEST_CASE("song chain at 400: selection, the picker, values, the edit strip's te
     CHECK(pun::ui::in_chain_text(2) == "IN CHAIN " + times + "2");
     CHECK(pun::ui::in_chain_text(0).empty());
 
-    // The undo focus: the side touched last; the scenes' to begin with.
-    pun::ui::ScenesUndoFocus focus;
-    CHECK(focus.target() == pun::ui::UndoSide::scene);
-    focus.touched(pun::ui::UndoSide::chain);
-    CHECK(focus.target() == pun::ui::UndoSide::chain);
-    focus.touched(pun::ui::UndoSide::scene);
-    CHECK(focus.target() == pun::ui::UndoSide::scene);
-    focus.touched(pun::ui::UndoSide::chain);
-    focus.reset();
-    CHECK(focus.target() == pun::ui::UndoSide::scene);
-
     // The edit demo selects step 6.
     const auto demo = pun::ui::parse_chain_demo("edit");
     REQUIRE(demo);
@@ -668,25 +657,31 @@ TEST_CASE("song chain at 400: the view model's edits, a drag as one undo step, u
     REQUIRE(model.delete_chain_step(2));
     CHECK(model.chain().steps.size() == 3);
 
-    // A drag: three changes, one undo step.
-    const auto steps_before = engine.chain_history().undo_count();
+    // A drag: three changes, one step of the set's UNDO (issue #460).
+    auto& history = model.history();
+    double clock_ms = 0.0;
+    history.set_clock([&] { return clock_ms; });
+    const auto steps_before = history.size();
     REQUIRE(model.set_chain_step_length(1, 5, false));
     REQUIRE(model.set_chain_step_length(1, 6, true));
     REQUIRE(model.set_chain_step_length(1, 7, true));
-    CHECK(engine.chain_history().undo_count() == steps_before + 1);
+    CHECK(history.size() == steps_before + 1);
+    CHECK(history.undo_label() == "STEP 02 LENGTH");
     CHECK(model.chain().steps[1].bars == 7);
-    REQUIRE(model.undo_chain());
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
     CHECK(model.chain().steps[1].step.scene_length()); // back to DEFAULT, as before the drag
     CHECK(model.chain().steps[1].bars == 4);
-    REQUIRE(model.redo_chain());
+    REQUIRE(history.redo() == pun::ui::SetHistory::Outcome::done);
     CHECK(model.chain().steps[1].bars == 7);
+    clock_ms += 1000.0;
     REQUIRE(model.set_chain_step_length(1, ChainStep::default_length));
     CHECK(model.chain().steps[1].step.scene_length());
-    // Undo all the way; then nothing.
-    while (model.undo_chain()) {
+    // Undo all the way: the chain empty, then the two scenes gone; then nothing.
+    while (history.undo() == pun::ui::SetHistory::Outcome::done) {
     }
     CHECK(model.chain().empty());
-    CHECK(model.undo_chain().status == pun::engine::ChainEditStatus::nothing);
+    CHECK(model.scenes().scenes.empty());
+    CHECK_FALSE(history.can_undo());
 }
 
 TEST_CASE("song chain: the learn actions' names, the mapping file, the learn targets (issue #149)", "[ui][chain]")

@@ -150,7 +150,7 @@ TEST_CASE("scene clip list ui: an empty cell opens the list; picks, keys, the co
     REQUIRE_FALSE(messages.empty());
     CHECK(messages.back().contains("BASS_B INTO 01 VERSE"));
     grid.key_state_changed(); // no key is down: the next Ctrl+Z is a new press
-    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done); // Ctrl+Z, the frame's (issue #460)
     CHECK(slot() == no_clip);
 
     // The mapped cell opens it; keys move the cursor (Shift: by sections),
@@ -180,7 +180,7 @@ TEST_CASE("scene clip list ui: an empty cell opens the list; picks, keys, the co
     CHECK_FALSE(grid.clip_list_open());
     CHECK(slot() == bass_a);
     grid.key_state_changed(); // no key is down: the next Ctrl+Z is a new press
-    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done); // Ctrl+Z, the frame's (issue #460)
     CHECK(slot() == no_clip);
 
     // Closing: a tap outside the list, CLOSE, Esc, the controller's CLOSE.
@@ -218,7 +218,7 @@ TEST_CASE("scene clip list ui: an empty cell opens the list; picks, keys, the co
 
     // MIDI learn: a tap on a part names it; the list stays open.
     grid.key_state_changed(); // no key is down: the next Ctrl+Z is a new press
-    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done); // Ctrl+Z, the frame's (issue #460)
     tap(grid.cell(0, 2));
     REQUIRE(grid.clip_list_open());
     pun::ui::LearnSession learn;
@@ -382,7 +382,7 @@ TEST_CASE("scene clip list ui: HEAR on a row, one at a time; a pick, closing, ST
     CHECK(heard().state == pun::engine::HearState::off);
     CHECK_FALSE(hear.active());
     grid.key_state_changed();
-    CHECK(grid.key_pressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)));
+    CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done); // Ctrl+Z, the frame's (issue #460)
     CHECK(slot() == no_clip);
 
     // Closing the list ends it (Esc, CLOSE).

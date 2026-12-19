@@ -407,7 +407,8 @@ FromSetResult copy_from_set(ViewModel& model, TrackList& row, const engine::SetS
     // Issue #461: the copy is one step of the set's UNDO, holding what it
     // touches: the track's instrument, its channel and the modulators (a
     // replaced chain's modulation), the clips and the scene slots holding
-    // them (the clips scope). The TRACKS row (a track put on it, its name and
+    // them (the clips scope; the scenes scope since #460, the slots being
+    // scene edits). The TRACKS row (a track put on it, its name and
     // colour) joins when the row has a scope (#458).
     UndoScope scope;
     switch (request.part) {
@@ -415,6 +416,7 @@ FromSetResult copy_from_set(ViewModel& model, TrackList& row, const engine::SetS
         scope = UndoScope::of_track(dst);
         scope |= UndoScope::of_channel_fx(dst);
         scope |= UndoScope::of_clips();
+        scope |= UndoScope::of_scenes();
         break;
     case FromSetPart::sound:
         scope = UndoScope::of_track(dst);
@@ -423,7 +425,10 @@ FromSetResult copy_from_set(ViewModel& model, TrackList& row, const engine::SetS
     case FromSetPart::track_fx:
     case FromSetPart::midi_fx: scope = UndoScope::of_channel_fx(dst); break;
     case FromSetPart::clip:
-    case FromSetPart::clips: scope = UndoScope::of_clips(); break;
+    case FromSetPart::clips:
+        scope = UndoScope::of_clips();
+        scope |= UndoScope::of_scenes();
+        break;
     }
     const bool over = request.part == FromSetPart::track && !added && !from_set_track_empty(model, dst);
     SetHistory::Transaction step(model.history(), from_set_step_label(request.part, dst, over), scope);

@@ -331,3 +331,67 @@ TEST_CASE("set undo engine: a channel restored for undo doesn't allocate or lock
         SUCCEED("the guard is compiled out of release builds");
     }
 }
+
+TEST_CASE("set undo engine: scenes and the SONG CHAIN restored while a scene and the chain play, the audio thread "
+          "never allocates or locks (issue 460)",
+          "[engine][sets][undo][realtime][rt-guard]")
+{
+    if constexpr (pun::engine::audio_thread_guard_enabled) {
+        pun::test::ViolationLog log;
+        EngineConfig config = manual_config();
+        config.violation_handler = &pun::test::ViolationLog::record;
+        config.violation_context = &log;
+        Engine engine(config);
+        engine.prepare(48000.0, 512);
+        engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.1f, 96000), 60,
+                                                      pun::test::instant_envelope()));
+        ClipContents notes;
+        notes.beats = 4;
+        ClipNote n;
+        n.pitch = 60;
+        n.length = 240;
+        notes.notes.push_back(n);
+        const auto kick = engine.clip_store().create(notes);
+        pun::engine::SceneContents s;
+        s.slots.assign(engine.track_count(), pun::engine::no_clip);
+        s.slots[0] = kick;
+        const auto verse = engine.create_scene(s);
+        const auto fill = engine.create_scene();
+        REQUIRE(engine.append_chain_step(verse));
+        REQUIRE(engine.append_chain_step(fill));
+        REQUIRE(engine.push_command(Command::make_transport(pun::engine::TransportAction::start)));
+        REQUIRE(engine.play_chain(0));
+        std::vector<float> left(512), right(512);
+        for (int k = 0; k < 20; ++k) {
+            (void)render_block(engine, left, right);
+        }
+        // A: as now; B: FILL gone (with its step), VERSE moved, renamed,
+        // a slot emptied, the chain's LOOP on. Both ways, while it plays.
+        const auto scenes_a = engine.capture_scenes();
+        const auto chain_a = engine.chain();
+        REQUIRE(engine.delete_scene(fill));
+        auto v = engine.scene_store().get(verse)->contents();
+        v.name = "VERSE 2";
+        v.slots[0] = pun::engine::no_clip;
+        REQUIRE(engine.edit_scene(verse, v));
+        REQUIRE(engine.set_chain_loop(true));
+        const auto scenes_b = engine.capture_scenes();
+        const auto chain_b = engine.chain();
+        for (int round = 0; round < 40; ++round) {
+            const bool b = round % 2 == 0;
+            (void)engine.restore_scenes(b ? scenes_b : scenes_a);
+            (void)engine.restore_chain_contents(b ? chain_b : chain_a);
+            for (int k = 0; k < 3; ++k) {
+                (void)render_block(engine, left, right);
+            }
+        }
+        CHECK(engine.capture_scenes() == scenes_a);
+        CHECK(engine.chain() == chain_a);
+        CHECK(log.total() == 0);
+        for (const float x : left) {
+            REQUIRE(std::isfinite(x));
+        }
+    } else {
+        SUCCEED("the guard is compiled out of release builds");
+    }
+}

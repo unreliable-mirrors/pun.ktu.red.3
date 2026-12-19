@@ -233,8 +233,8 @@ TEST_CASE("song chain ui at 400: select, the edit strip, the picker, FROM SEL, t
     };
     std::vector<juce::String> messages;
     chain.post_message = [&](const juce::String& text, pun::ui::MessageKind) { messages.push_back(text); };
-    pun::ui::ScenesUndoFocus focus;
-    chain.set_undo_focus(&focus);
+    double history_ms = 0.0; // the set's UNDO merges by its clock (issue #460)
+    model.history().set_clock([&] { return history_ms; });
     chain.set_height(pun::ui::BottomHeight::normal);
     const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
     window.setBounds(area.getX(), area.getY(), 960, 220);
@@ -306,7 +306,6 @@ TEST_CASE("song chain ui at 400: select, the edit strip, the picker, FROM SEL, t
     click_at(strip, tile_point(1), left);
     CHECK(chain.selected() == 1u);
     CHECK(strip.looks()[1].selected);
-    CHECK(focus.target() == pun::ui::UndoSide::chain);
     CHECK_FALSE(model.state().chain.is_playing());
     click_at(strip, tile_point(1), left);
     CHECK_FALSE(chain.selected());
@@ -339,9 +338,10 @@ TEST_CASE("song chain ui at 400: select, the edit strip, the picker, FROM SEL, t
     CHECK(model.chain().steps[2].step.scene_length());
     CHECK(chain.edit_button("rep-")->isShowing());
 
-    // A drag on LEN: three bars more, one undo step.
+    // A drag on LEN: three bars more, one step of the set's UNDO.
     {
-        const auto before = engine.chain_history().undo_count();
+        history_ms += 1000.0; // the taps before are a step of their own
+        const auto before = model.history().size();
         auto& v = chain.len_value();
         const auto from = window.getLocalPoint(&v, v.getLocalBounds().getCentre());
         time += 1000;
@@ -353,11 +353,11 @@ TEST_CASE("song chain ui at 400: select, the edit strip, the picker, FROM SEL, t
         mouse(from + juce::Point<int>(80, 0), juce::ModifierKeys());
         frame();
         CHECK(model.chain().steps[2].step.length == 4); // 1 + 80 / 24
-        CHECK(engine.chain_history().undo_count() == before + 1);
+        CHECK(model.history().size() == before + 1);
         // Ctrl+Z (the frame's key, here the call) undoes the whole drag.
-        CHECK(chain.undo(false));
+        CHECK(model.history().undo() == pun::ui::SetHistory::Outcome::done);
         CHECK(model.chain().steps[2].step.scene_length());
-        CHECK(chain.undo(true));
+        CHECK(model.history().redo() == pun::ui::SetHistory::Outcome::done);
         CHECK(model.chain().steps[2].step.length == 4);
     }
 

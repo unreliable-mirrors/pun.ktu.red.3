@@ -26,12 +26,12 @@
 //   #340), a status line (bars counted,
 //   WAIT, the SONG CHAIN's STEP n, CHAIN NEXT and IN CHAIN ×N: issue #148).
 // - Strips (a long press, 0052): the scene strip (name, length / AUTO,
-//   TEMPO and RAMP (issue #340), quantize, + CHAIN, DUP, MOVE, undo / redo, the two-step
+//   TEMPO and RAMP (issue #340), quantize, + CHAIN, DUP, MOVE, the two-step
 //   delete) and the cell strip (CHANGE CLIP / PICK CLIP, PUT, SHARE, the
 //   clip's launch quantize, COPY, PASTE, the two-step REMOVE: issue #329),
 //   each across the scene's row.
 // - PUT mode: P held, or latched (a double tap, the tile): a tap on a cell points
-//   it at the CLIP BAR's clip (one scene undo step).
+//   it at the CLIP BAR's clip (one step of the set's UNDO, issue #460).
 // - Actions (MIDI learn, the mapping): scene_launch_<n> (1-based in the
 //   order), scene_slot_<n> (the rows on screen), scene_cell_<row>_<col>,
 //   scene_stop_<n> (a track's ■ by position), scene_stop_all, scene_put,
@@ -307,7 +307,7 @@ struct SceneStripLayout {
     Rect name, len_minus, len, len_plus, auto_len;
     Rect tempo_minus, tempo, tempo_plus, tempo_now, tempo_off, ramp_minus, ramp, ramp_plus;
     // Line 2
-    Rect quantize, chain, dup, move_up, move_down, undo, redo, del, done;
+    Rect quantize, chain, dup, move_up, move_down, del, done; // no UNDO / REDO (ADR 0481)
     Rect in_chain; // issue #147: "IN CHAIN ×3" beside the delete (when the scene is in the chain)
 };
 [[nodiscard]] SceneStripLayout layout_scene_strip(int width) noexcept;

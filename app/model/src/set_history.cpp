@@ -48,6 +48,93 @@ void fill(SetParts& into, const SetParts& from)
     if (!into.clips && from.clips) { // issue #459
         into.clips = from.clips;
     }
+    if (!into.scenes && from.scenes) { // issue #460
+        into.scenes = from.scenes;
+    }
+    if (!into.chain && from.chain) {
+        into.chain = from.chain;
+    }
+}
+
+// Issue #460: the scenes as they should be after a step is applied: those
+// it changed (from `from` to `to`) as in `to`, the others as they are now.
+// A scene `to` hasn't is taken out; one only `to` has comes back at its
+// place in `to`; the order is `to`'s when the step changed it.
+engine::ScenesPart wanted_scenes(engine::ScenesPart want, const engine::ScenesPart& to, const engine::ScenesPart& from)
+{
+    const auto same_version = [](const std::shared_ptr<const engine::Scene>* a, const std::shared_ptr<const engine::Scene>* b) {
+        if (a == nullptr || b == nullptr) {
+            return a == b;
+        }
+        return a->get() == b->get() || (*a)->contents() == (*b)->contents();
+    };
+    const auto place_in = [](const engine::ScenesPart& p, engine::SceneId id) {
+        for (std::size_t i = 0; i < p.scenes.size(); ++i) {
+            if (p.scenes[i]->id() == id) {
+                return i;
+            }
+        }
+        return p.scenes.size();
+    };
+    std::vector<engine::SceneId> ids;
+    for (const auto& s : from.scenes) {
+        ids.push_back(s->id());
+    }
+    for (const auto& s : to.scenes) {
+        ids.push_back(s->id());
+    }
+    std::ranges::sort(ids);
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    for (const engine::SceneId id : ids) {
+        const auto* t = to.find(id);
+        const auto* f = from.find(id);
+        if (same_version(t, f)) {
+            continue; // not this step's
+        }
+        const std::size_t at = place_in(want, id);
+        if (t == nullptr) {
+            if (at < want.scenes.size()) {
+                want.scenes.erase(want.scenes.begin() + static_cast<std::ptrdiff_t>(at));
+            }
+        } else if (at < want.scenes.size()) {
+            want.scenes[at] = *t;
+        } else {
+            const std::size_t place = std::min(place_in(to, id), want.scenes.size());
+            want.scenes.insert(want.scenes.begin() + static_cast<std::ptrdiff_t>(place), *t);
+        }
+    }
+    // The order, when the step changed it: the scenes both sides hold in
+    // another order (a MOVE).
+    std::vector<engine::SceneId> common_to;
+    std::vector<engine::SceneId> common_from;
+    for (const auto& s : to.scenes) {
+        if (from.find(s->id()) != nullptr) {
+            common_to.push_back(s->id());
+        }
+    }
+    for (const auto& s : from.scenes) {
+        if (to.find(s->id()) != nullptr) {
+            common_from.push_back(s->id());
+        }
+    }
+    if (common_to != common_from) {
+        // The places of `to`'s scenes, filled in `to`'s order.
+        std::vector<std::size_t> places;
+        std::vector<std::shared_ptr<const engine::Scene>> in_order;
+        for (std::size_t i = 0; i < want.scenes.size(); ++i) {
+            if (to.find(want.scenes[i]->id()) != nullptr) {
+                places.push_back(i);
+                in_order.push_back(want.scenes[i]);
+            }
+        }
+        std::ranges::stable_sort(in_order, {}, [&](const std::shared_ptr<const engine::Scene>& s) {
+            return place_in(to, s->id());
+        });
+        for (std::size_t k = 0; k < places.size(); ++k) {
+            want.scenes[places[k]] = in_order[k];
+        }
+    }
+    return want;
 }
 
 // Issue #455: the fields of a track's instrument the step changed (from
@@ -211,7 +298,8 @@ std::uint32_t UndoScope::changes() const noexcept
     return (transport ? engine::set_change_transport : 0u) | (master ? engine::set_change_master : 0u) |
            (spectrum ? set_change_spectrum : 0u) | (modulators ? engine::set_change_modulators : 0u) |
            (tracks != 0 ? engine::set_change_tracks : 0u) | (channels != 0 ? engine::set_change_channels : 0u) |
-           (clips ? engine::set_change_clips : 0u);
+           (clips ? engine::set_change_clips : 0u) | (scenes ? engine::set_change_scenes : 0u) |
+           (chain ? engine::set_change_chain : 0u);
 }
 
 UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
@@ -223,6 +311,8 @@ UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
     modulators = modulators || other.modulators;
     tracks |= other.tracks;
     clips = clips || other.clips;
+    scenes = scenes || other.scenes;
+    chain = chain || other.chain;
     return *this;
 }
 
@@ -289,6 +379,12 @@ SetParts SetHistory::capture(const UndoScope& scope) const
     if (scope.clips) { // issue #459: whole here; a step keeps what it changed (end)
         p.clips = engine_.capture_clips();
     }
+    if (scope.scenes) { // issue #460
+        p.scenes = engine_.capture_scenes();
+    }
+    if (scope.chain) {
+        p.chain = engine_.chain();
+    }
     return p;
 }
 
@@ -298,6 +394,7 @@ bool SetHistory::apply(const UndoStep& step, bool undo)
     const SetParts& from = undo ? step.after : step.before;
     // The parts that go through a queue first: a full one stops the whole
     // step before anything changed (all or nothing).
+    std::optional<engine::SetModulators> mods_want; // issue #460: again once the scenes are back
     if (to.modulators && from.modulators) {
         // Only what this step changed (a modulator, a SCENE's values, the
         // assignments); the rest stays as it is now. A MACRO's value is
@@ -330,6 +427,7 @@ bool SetHistory::apply(const UndoStep& step, bool undo)
         if (!engine_.restore_modulator_bank(want)) {
             return false;
         }
+        mods_want = std::move(want);
     }
     if (to.transport && from.transport) {
         // Only the fields this step changed: a tempo TAPped since stays.
@@ -400,6 +498,21 @@ bool SetHistory::apply(const UndoStep& step, bool undo)
         if (!(want == now)) {
             (void)engine_.restore_track(t, want);
         }
+    }
+    // Issue #460: the scenes the step changed (made, taken out, moved, their
+    // contents), then the SONG CHAIN (its steps name them). No queue: never
+    // refused; what plays changes in place, nothing stops or launches.
+    if (to.scenes && from.scenes && !(*to.scenes == *from.scenes)) {
+        (void)engine_.restore_scenes(wanted_scenes(engine_.capture_scenes(), *to.scenes, *from.scenes));
+        if (mods_want) {
+            // A SCENE modulator's values for a scene brought back: the bank
+            // kept only the scenes it had (its slots are as wanted already,
+            // so nothing goes through the queue now).
+            (void)engine_.restore_modulator_bank(*mods_want);
+        }
+    }
+    if (to.chain && from.chain && !(*to.chain == *from.chain)) {
+        (void)engine_.restore_chain_contents(*to.chain);
     }
     return true;
 }
@@ -508,6 +621,8 @@ void SetHistory::begin(std::string label, UndoScope scope, std::uint64_t merge)
         added.modulators = scope.modulators && !txn_.scope.modulators;
         added.tracks = scope.tracks & ~txn_.scope.tracks;
         added.clips = scope.clips && !txn_.scope.clips;
+        added.scenes = scope.scenes && !txn_.scope.scenes; // issue #460
+        added.chain = scope.chain && !txn_.scope.chain;
         fill(txn_.before, capture(added));
         txn_.scope |= scope;
         ++depth_;

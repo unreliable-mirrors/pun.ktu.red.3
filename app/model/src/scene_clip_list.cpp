@@ -563,6 +563,14 @@ ClipPickResult pick_clip_into(ViewModel& model, engine::SceneId scene, std::size
     if (model.scenes().find(scene) == nullptr || row.current) {
         return r;
     }
+    // Issue #460: one step of the set's UNDO, a clip made with the slot it
+    // fills ("PUT T02 VERSE"); undone, the slot as it was and the new clip
+    // gone once nothing uses it.
+    const std::size_t n = track + 1;
+    SetHistory::Transaction step(model.history(),
+                                 (n < 10 ? "PUT T0" : "PUT T") + std::to_string(n) + " " +
+                                     model.scenes().find(scene)->contents.name,
+                                 UndoScope{.clips = true, .scenes = true});
     engine::ClipId clip = engine::no_clip;
     switch (row.kind) {
     case ClipPickKind::set_clip: clip = row.clip; break;

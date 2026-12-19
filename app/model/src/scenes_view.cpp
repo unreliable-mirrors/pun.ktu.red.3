@@ -577,7 +577,7 @@ SceneStripLayout layout_scene_strip(int width) noexcept
     x = lay({{&l.tempo_minus, 44}, {&l.tempo, 108}, {&l.tempo_plus, 44}, {&l.tempo_now, 88}, {&l.tempo_off, 52}},
             x + group, 0, h);
     lay({{&l.ramp_minus, 44}, {&l.ramp, 108}, {&l.ramp_plus, 44}}, x + group, 0, h);
-    lay({{&l.quantize, 72}, {&l.chain, 96}, {&l.dup, 64}, {&l.move_up, 64}, {&l.move_down, 64}, {&l.undo, 64}, {&l.redo, 64}, {&l.del, 88},
+    lay({{&l.quantize, 72}, {&l.chain, 96}, {&l.dup, 64}, {&l.move_up, 64}, {&l.move_down, 64}, {&l.del, 88},
          {&l.in_chain, 136}},
         0, y2, h);
     l.done = {std::max(0, width - 76), y2, 76, h};

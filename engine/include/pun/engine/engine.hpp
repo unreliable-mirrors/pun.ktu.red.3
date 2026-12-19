@@ -1974,6 +1974,19 @@ public:
     SceneEditResult set_scene_slot(SceneId scene, std::size_t track, ClipId clip, bool continues_gesture = false);
     SceneEditResult undo_scene(SceneId scene);
     SceneEditResult redo_scene(SceneId scene);
+    // The set's UNDO (issue #460, ADR 0477): every scene in order, as
+    // immutable versions (pointers), and a restore that makes the store hold
+    // exactly `want` (the app works out which scenes a step changed): a scene
+    // the store hasn't comes back under its id at its place (that very
+    // version, or its contents without the clips gone since), one `want`
+    // hasn't is taken out (its SONG CHAIN steps with it), one with other
+    // contents gets them as a new version, then the order. Nothing that
+    // plays stops or launches (a scene's slots change in place, as an
+    // edit); a scene launch still waiting for a scene taken out is
+    // cancelled, as by delete_scene. No queue: never refused. The engine's
+    // own scene histories are left as they are. True if anything changed.
+    [[nodiscard]] ScenesPart capture_scenes() const;
+    bool restore_scenes(const ScenesPart& want);
     // The scene's length in beats (ADR 0323; AUTO: its longest clip's; 0:
     // AUTO with no clips, or no such scene).
     [[nodiscard]] std::uint32_t scene_length_beats(SceneId scene) const;
@@ -2029,6 +2042,11 @@ public:
     ChainEditResult set_chain_loop(bool loop);
     ChainEditResult undo_chain();
     ChainEditResult redo_chain();
+    // The set's UNDO (issue #460): the chain becomes `want` (its steps keep
+    // their ids; a step whose scene has gone is left out), as an edit does:
+    // a playing step follows its id, nothing stops. Not a step of the
+    // chain's own history. True if it changed.
+    bool restore_chain_contents(const ChainContents& want);
     // How many steps name the scene (IN CHAIN xN).
     [[nodiscard]] std::size_t chain_steps_of(SceneId scene) const noexcept { return chain_store_.steps_of(scene); }
     // A step's length in bars now, one pass: its own, or its scene's in bars

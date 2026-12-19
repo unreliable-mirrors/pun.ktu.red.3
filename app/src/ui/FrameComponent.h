@@ -551,8 +551,6 @@ private:
     bool demo_hum_opened_ = false;
     bool export_open_ = false;
     bool demo_export_started_ = false;
-    ui::ScenesUndoFocus undo_focus_; // Ctrl+Z in SCENES: the scenes or the chain (issue #147)
-    int chain_undo_key_ = 0;         // the chain's undo key held (once per press)
     BlockPlaceholder bottom_content_;
     SwitcherTiles switcher_tiles_;
 

@@ -753,7 +753,6 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         apply_layout();
     };
     chain_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
-    chain_.set_undo_focus(&undo_focus_);
     // EXPORT (issue #160): EXPORT on the line opens the panel; a learned
     // EXPORT or RENDER acts whether or not the chain shows.
     chain_.on_export = [this] { set_export_open(!export_open_); };
@@ -798,7 +797,6 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             export_panel_.set_base_folder(options_.export_folder);
         }
     }
-    scenes_.set_undo_focus(&undo_focus_);
     scenes_.on_added_to_chain = [this](std::size_t index) {
         if (switcher_.shown() != ui::Tab::context) {
             const double now = now_ms();
@@ -1791,18 +1789,19 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
         return top_bar_.key_pressed(key);
     }
     // Set-wide UNDO / REDO (issue #451, ADR 0477): Ctrl+Z / Ctrl+Y (Cmd on a
-    // Mac) undo and redo the set's last step, unless a part that keeps its
-    // own Ctrl+Z (SCENES, the SONG CHAIN) changed since that step
-    // (SetHistory::owns_undo): then its old route below answers, as before,
-    // until its area moves to the set's stack (#460). The CLIP BAR's clips
-    // are the set's steps (#459).
-    if (shortcut_down(mods) && !mods.isShiftDown() && !mods.isAltDown()) {
+    // Mac) undo and redo the set's last step: every area's (the CLIP BAR's
+    // clips since #459, SCENES and the SONG CHAIN since #460). Ctrl+Shift+Z
+    // is REDO too (it was SCENES' undo of a delete, now Ctrl+Z's).
+    if (shortcut_down(mods) && !mods.isAltDown()) {
         const int code = key.getKeyCode();
-        if ((code == 'Z' || code == 'z') && set_undo(false)) {
+        const bool z = code == 'Z' || code == 'z';
+        if (z && !mods.isShiftDown() && set_undo(false)) {
             return true;
         }
-        if ((code == 'Y' || code == 'y') && set_undo(true)) {
-            return true;
+        if (((code == 'Y' || code == 'y') && !mods.isShiftDown()) || (z && mods.isShiftDown())) {
+            if (set_undo(true)) {
+                return true;
+            }
         }
     }
     // Esc ends assign mode first (issue #125).
@@ -1842,21 +1841,8 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     if (!learn_esc && keymap_editor_.isVisible() && keymap_editor_.key_pressed(key)) {
         return true;
     }
-    // SCENES (issue #88): Shift+1-8, P, Ctrl+. / I / D / R / Z / Y, PageUp /
-    // PageDown and the strip's Esc / Enter, before the TRACKS row's.
-    // Ctrl+Z / Ctrl+Y on the SONG CHAIN when it was touched last (issue #147:
-    // ui::ScenesUndoFocus); once per press.
-    if (options_.view == ui::View::scenes && !options_.fullscreen && shortcut_down(mods) && !mods.isShiftDown() &&
-        !mods.isAltDown() && undo_focus_.target() == ui::UndoSide::chain) {
-        const int code = key.getKeyCode();
-        if (code == 'Z' || code == 'z' || code == 'Y' || code == 'y') {
-            if (chain_undo_key_ != code) {
-                chain_undo_key_ = code;
-                (void)chain_.undo(code == 'Y' || code == 'y');
-            }
-            return true;
-        }
-    }
+    // SCENES (issue #88): Shift+1-8, P, Ctrl+. / I / D / R, PageUp / PageDown
+    // and the strip's Esc / Enter, before the TRACKS row's.
     if (!learn_esc && options_.view == ui::View::scenes && !options_.fullscreen && scenes_.key_pressed(key)) {
         return true;
     }
@@ -1897,9 +1883,6 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
 bool FrameComponent::keyStateChanged(bool)
 {
     check_tab_release(now_ms());
-    if (chain_undo_key_ != 0 && !juce::KeyPress::isKeyCurrentlyDown(chain_undo_key_)) {
-        chain_undo_key_ = 0;
-    }
     top_bar_.key_state_changed();
     tracks_row_.key_state_changed();
     scenes_.key_state_changed();
@@ -3439,7 +3422,6 @@ void FrameComponent::set_opened(ui::TrackList row)
     from_set_.close();          // issue #450: a new set, the panel closes
     sound_in_.shape().speech().set_opened(); // issue #353: nor are words typed into the old one
     speech_work_.forget();
-    undo_focus_.reset();
     tracks_row_.set_row(std::move(row));
     update_blocks(~0u, now_ms());
     apply_layout();

@@ -159,16 +159,12 @@ public:
     void set_export_look(bool open, bool running, float fill);
 
     void set_height(ui::BottomHeight height);
-    // The undo focus shared with the scene grid (not owned; may be null).
-    void set_undo_focus(ui::ScenesUndoFocus* focus) noexcept { undo_focus_ = focus; }
     // Once per frame, after the view model's update (while shown).
     void tick(std::uint32_t dirty, double now_ms);
     // Debug (--demo-chain): the strip scrolled by hand, a step selected.
     void show_demo(const ui::ChainDemo& demo);
     // Selects a step (+ CHAIN: the new one) and scrolls it into view.
     void select_step(std::optional<std::size_t> index);
-    // Ctrl+Z / Ctrl+Y on the chain: true if a step was undone or redone.
-    bool undo(bool redo);
     // Another set was opened: no selection, the picker back to + SCENE.
     void set_opened();
     // MIDI learn (issue #149): the bar's session and the mapping (not owned).
@@ -220,7 +216,6 @@ private:
     void refresh_edit();
     void place(juce::Component& c, const ui::Rect& r);
     void ask_height(ui::ChainHeightCause cause);
-    void touched_chain() noexcept;
     void edit_action(const std::string& name);
     void value_dragged(bool length, int steps, bool first);
     void picked(std::size_t tile);
@@ -255,7 +250,6 @@ private:
     std::size_t picker_page_ = 0;
     std::size_t picker_scenes_ = ~std::size_t{0}; // the scene count the picker was laid out for
     ui::ChainEditLook edit_look_;
-    ui::ScenesUndoFocus* undo_focus_ = nullptr;
     std::uint32_t drag_base_ = 0;
     bool drag_done_ = false; // the drag made its undo step (the rest fold into it)
     engine::ChainStepId edit_selected_ = engine::no_chain_step;

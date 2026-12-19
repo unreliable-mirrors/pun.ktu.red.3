@@ -21,8 +21,8 @@
 //   (on ▶ or the name) or the cell strip (on a cell), across the row.
 // - Keys (from the frame, SCENES only): Shift+1-8 launch the rows on screen,
 //   P PUT, Ctrl+. STOP ALL, Ctrl+I + SCENE, Ctrl+D DUP, Ctrl+R rename (the
-//   strip's scene), Ctrl+Z / Ctrl+Y the last edited scene's undo / redo,
-//   Ctrl+Shift+Z undo a delete, PageUp / PageDown, Esc / Enter for the strip.
+//   strip's scene), PageUp / PageDown, Esc / Enter for the strip (Ctrl+Z /
+//   Ctrl+Y are the set's UNDO / REDO, the frame's: issue #460).
 // - MIDI learn: every part is an app action (ui::SceneAction); while
 //   learning a tap picks it and the tags show.
 //
@@ -94,8 +94,6 @@ public:
     // Issue #147: + CHAIN appended the strip's scene as step `index` (the
     // frame shows the chain at 400 with it selected).
     std::function<void(std::size_t index)> on_added_to_chain;
-    // The undo focus shared with the SONG CHAIN (not owned; may be null).
-    void set_undo_focus(ui::ScenesUndoFocus* focus) noexcept { undo_focus_ = focus; }
 
     // The TRACKS row's list and scroll (not owned): the columns.
     void set_row(const ui::TrackList* list, const ui::RowScroll* scroll) noexcept;
@@ -222,8 +220,7 @@ private:
     void scroll_rows(int rows);
     void bring_into_view(std::size_t index);
     void add_scene(bool capture);
-    void undo_last(bool redo);
-    void edited(engine::SceneId scene); // the last edited scene; the undo focus on the scenes
+    void edited(engine::SceneId scene); // the last edited scene
     void begin_typing();
     // Issue #340: a scene's TEMPO typed, as the top bar's; TEMPO and RAMP of
     // the open scene strip's scene, else the playing one (learned controls).
@@ -285,7 +282,6 @@ private:
     std::unique_ptr<KeyCapture> capture_key_;
     engine::ClipId clipboard_ = engine::no_clip;
     engine::SceneId last_edited_ = engine::no_scene;
-    ui::ScenesUndoFocus* undo_focus_ = nullptr;
 
     std::vector<Hit> hits_;
     juce::String learn_key_;

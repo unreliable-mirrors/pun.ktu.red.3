@@ -584,6 +584,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/set_history_channel_test.cpp
         fast/sound_undo_test.cpp
         fast/set_history_midi_fx_test.cpp
+        fast/set_history_scenes_test.cpp
         fast/view_model_test.cpp
         fast/visuals_test.cpp
         fast/visuals_ui_test.cpp

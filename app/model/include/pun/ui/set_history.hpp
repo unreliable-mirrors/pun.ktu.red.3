@@ -41,8 +41,8 @@
 //
 // Ctrl+Z while areas move (owns_undo / owns_redo): the set's stack answers
 // when its last step (made, undone or redone) is newer than the last change
-// to a part that keeps its own Ctrl+Z (SCENES, the SONG CHAIN); otherwise
-// the old route does, as before. The CLIP BAR's clips are steps (#459).
+// to a part that keeps its own Ctrl+Z (set_changes_with_own_undo_key);
+// otherwise the old route does, as before.
 //
 // The saved marker: mark() at a save's capture, mark_saved() when it is
 // written; at_saved() is true while the stack is back at that step and no
@@ -50,6 +50,8 @@
 // a set clears the stack (opened()); saving doesn't.
 
 #include <pun/engine/clips_part.hpp>
+#include <pun/engine/chain.hpp>
+#include <pun/engine/scene_store.hpp>
 #include <pun/engine/set_state.hpp>
 
 #include <array>
@@ -79,14 +81,11 @@ inline constexpr std::uint32_t set_change_spectrum = 1u << 9; // MASTER's spectr
 // The exemption list: parts whose edits aren't steps yet. Each area issue
 // takes its part off when its edits are transactions; issue #462 empties it.
 inline constexpr std::uint32_t set_changes_not_yet_steps =
-    set_change_row |                // #458 TRACKS
-    engine::set_change_scenes |     // #460 SCENES and the SONG CHAIN
-    engine::set_change_chain;       // #460
+    set_change_row; // #458 TRACKS
 
-// Parts with a Ctrl+Z of their own today (SCENES, the SONG CHAIN): a change
-// to one takes Ctrl+Z back to its old route. #460 takes them off (the CLIP
-// BAR's clips came off with #459).
-inline constexpr std::uint32_t set_changes_with_own_undo_key = engine::set_change_scenes | engine::set_change_chain;
+// Parts with a Ctrl+Z of their own: none since the CLIP BAR (#459), SCENES
+// and the SONG CHAIN (#460) moved to the set's stack.
+inline constexpr std::uint32_t set_changes_with_own_undo_key = 0;
 
 // Which parts a step holds. Area issues add theirs: a flag here, its bits in
 // changes(), its state in SetParts, its capture and its restore in
@@ -106,6 +105,10 @@ struct UndoScope {
     // Issue #459: the clips (every clip, the scene slots and tracks pointing
     // at them: engine::ClipsPart; a step keeps only what it changed).
     bool clips = false;
+    // Issue #460: every scene (made, removed, moved, its contents) and the
+    // SONG CHAIN.
+    bool scenes = false;
+    bool chain = false;
 
     static constexpr std::size_t max_tracks = 32; // the bits of `tracks` and `channels`
 
@@ -132,6 +135,9 @@ struct UndoScope {
         return {.modulators = true, .channels = track < max_tracks ? std::uint32_t{1} << track : 0u};
     }
     [[nodiscard]] static UndoScope of_clips() noexcept { return {.clips = true}; }
+    // Issue #460: the scenes; the SONG CHAIN.
+    [[nodiscard]] static UndoScope of_scenes() noexcept { return {.scenes = true}; }
+    [[nodiscard]] static UndoScope of_chain() noexcept { return {.chain = true}; }
     // The set_change_* bits it covers.
     [[nodiscard]] std::uint32_t changes() const noexcept;
     [[nodiscard]] bool empty() const noexcept { return changes() == 0; }
@@ -156,6 +162,9 @@ struct SetParts {
     std::vector<std::pair<std::size_t, engine::SetTrack>> tracks;
     // Issue #459: the clips this step changed (engine::keep_changes).
     std::optional<engine::ClipsPart> clips;
+    // Issue #460: every scene in order (pointers to its versions), the chain.
+    std::optional<engine::ScenesPart> scenes;
+    std::optional<engine::ChainContents> chain;
     friend bool operator==(const SetParts&, const SetParts&) = default;
 };
 

@@ -180,6 +180,65 @@ SceneId Engine::undo_delete_scene()
     return id;
 }
 
+ScenesPart Engine::capture_scenes() const
+{
+    ScenesPart p;
+    p.scenes.reserve(scene_store_.size());
+    for (const SceneId id : scene_store_.order()) {
+        if (std::shared_ptr<const Scene> s = scene_store_.get(id)) {
+            p.scenes.push_back(std::move(s));
+        }
+    }
+    return p;
+}
+
+bool Engine::restore_scenes(const ScenesPart& want)
+{
+    bool changed = false;
+    // Taken out: the scenes `want` hasn't (a creation undone, a delete redone).
+    bool removed = false;
+    for (const SceneId id : std::vector<SceneId>(scene_store_.order())) {
+        if (want.find(id) == nullptr && scene_store_.remove(id)) {
+            removed = true;
+        }
+    }
+    // Brought back under their ids, or their contents put back.
+    for (std::size_t i = 0; i < want.scenes.size(); ++i) {
+        const std::shared_ptr<const Scene>& w = want.scenes[i];
+        if (w == nullptr) {
+            continue;
+        }
+        const SceneContents contents = scene_contents_for_store(w->contents());
+        const std::shared_ptr<const Scene> now = scene_store_.get(w->id());
+        if (now == nullptr) {
+            std::shared_ptr<const Scene> back = w;
+            if (!(contents == w->contents())) {
+                // A slot's clip went meanwhile: back with that slot empty.
+                back = std::make_shared<const Scene>(w->id(), w->version() + 1, contents);
+            }
+            changed = scene_store_.restore(std::move(back), i) || changed;
+        } else if (!(now->contents() == contents)) {
+            changed = scene_store_.update(w->id(), contents) || changed;
+        }
+    }
+    // The order.
+    for (std::size_t i = 0; i < want.scenes.size(); ++i) {
+        const SceneId id = want.scenes[i] != nullptr ? want.scenes[i]->id() : no_scene;
+        if (id != no_scene && scene_store_.index_of(id) != i && scene_store_.index_of(id) != no_index) {
+            changed = scene_store_.move(id, i) || changed;
+        }
+    }
+    if (removed) {
+        // Their SONG CHAIN steps go with them, as with a delete.
+        (void)chain_store_.set(chain_contents_for_store(chain_store_.contents()));
+    }
+    changed = changed || removed;
+    if (changed) {
+        plan_scene_tempos(); // issue #339
+    }
+    return changed;
+}
+
 bool Engine::move_scene(SceneId scene, std::size_t to)
 {
     return scene_store_.move(scene, to);

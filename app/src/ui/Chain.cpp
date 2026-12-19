@@ -443,7 +443,6 @@ ChainComponent::ChainComponent(ui::ViewModel& model) : model_(model)
         }
         const auto number = ui::chain_step_number(*sel);
         if (model_.delete_chain_step(*sel)) {
-            touched_chain();
             message("DELETED STEP " + str(number) + utf8(" \xc2\xb7 ") + shortcut_label("Z") + " UNDOES");
         }
         refresh(true);
@@ -576,15 +575,6 @@ void ChainComponent::set_opened()
     delete_.reset();
     layout_edit();
     refresh(true);
-}
-
-bool ChainComponent::undo(bool redo)
-{
-    const auto r = redo ? model_.redo_chain() : model_.undo_chain();
-    message(r ? utf8(redo ? "REDO \xc2\xb7 SONG CHAIN" : "UNDO \xc2\xb7 SONG CHAIN")
-              : juce::String(redo ? "NOTHING TO REDO IN THE CHAIN" : "NOTHING TO UNDO IN THE CHAIN"));
-    refresh(true);
-    return static_cast<bool>(r);
 }
 
 void ChainComponent::tick(std::uint32_t, double)
@@ -918,13 +908,6 @@ void ChainComponent::message(const juce::String& text, ui::MessageKind kind)
     }
 }
 
-void ChainComponent::touched_chain() noexcept
-{
-    if (undo_focus_ != nullptr) {
-        undo_focus_->touched(ui::UndoSide::chain);
-    }
-}
-
 void ChainComponent::ask_height(ui::ChainHeightCause cause)
 {
     if (on_set_height) {
@@ -950,7 +933,6 @@ void ChainComponent::step_tapped(std::size_t index)
     // #147).
     if (editing()) {
         selection_.tap(chain(), index);
-        touched_chain();
         refresh(true);
         return;
     }
@@ -967,7 +949,6 @@ void ChainComponent::step_long_pressed(std::size_t index)
 {
     // A long press: the step selected, the chain grown to 400 (0074).
     selection_.select(chain(), index);
-    touched_chain();
     if (!editing()) {
         ask_height(ui::ChainHeightCause::long_press);
     }
@@ -1016,7 +997,6 @@ void ChainComponent::edit_action(const std::string& name)
         message(utf8("THE CHAIN IS FULL \xc2\xb7 256 STEPS"), ui::MessageKind::failure);
     }
     if (r) {
-        touched_chain();
         if (name == "move<" || name == "move>") {
             reveal(r.index);
         }
@@ -1043,7 +1023,6 @@ void ChainComponent::value_dragged(bool length, int steps, bool first)
                           : model_.set_chain_step_repeat(*sel, value, drag_done_);
     if (r) {
         drag_done_ = true;
-        touched_chain();
     }
     refresh(true);
 }
@@ -1071,9 +1050,6 @@ void ChainComponent::picked(std::size_t tile)
             message(utf8("THE CHAIN IS FULL \xc2\xb7 256 STEPS"), ui::MessageKind::failure);
         }
     }
-    if (r) {
-        touched_chain();
-    }
     refresh(true);
 }
 
@@ -1093,7 +1069,6 @@ void ChainComponent::part_tapped(const ChainPart& part, juce::Point<int> at)
             if (editing()) { // 400: selects it, and shows its tile
                 selection_.select(chain(), *i);
                 reveal(*i);
-                touched_chain();
             } else {
                 step_tapped(*i);
             }

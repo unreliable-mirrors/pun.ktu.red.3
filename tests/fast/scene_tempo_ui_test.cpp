@@ -304,6 +304,7 @@ TEST_CASE("scene tempo: the strip's TEMPO and RAMP, undo, typing and learn at 12
 
         Rig rig;
         auto& model = rig.model;
+        model.history().set_clock([] { return 0.0; }); // runs fold however long the test takes (issue #460)
         const auto verse = model.create_scene(scene("VERSE"));
         const auto drop = model.create_scene(scene("DROP"));
         (void)model.update(rig.now);
@@ -354,7 +355,7 @@ TEST_CASE("scene tempo: the strip's TEMPO and RAMP, undo, typing and learn at 12
             click_at(*b, b->getLocalBounds().getCentre(), left);
         };
         const auto contents = [&](pun::engine::SceneId id) { return model.scenes().find(id)->contents; };
-        const auto undo_depth = [&](pun::engine::SceneId id) { return model.scenes().find(id)->undo; };
+        const auto steps0 = model.history().size(); // the set's UNDO (issue #460)
         const auto text = [&](const char* name) { return grid.strip_button(name)->text(); };
         tick();
 
@@ -369,8 +370,8 @@ TEST_CASE("scene tempo: the strip's TEMPO and RAMP, undo, typing and learn at 12
         }
         tap("ramp+");
         CHECK(contents(drop).ramp_bars == 0);
-        tap("off"); // already: no undo step
-        CHECK(undo_depth(drop) == 0);
+        tap("off"); // already: no step
+        CHECK(model.history().size() == steps0);
 
         // USE NOW takes the tempo playing; + a BPM; RAMP then works.
         REQUIRE(model.set_tempo(133.25));
@@ -389,25 +390,24 @@ TEST_CASE("scene tempo: the strip's TEMPO and RAMP, undo, typing and learn at 12
         tap("ramp"); // the next of 1, 2, 4, 8, 16
         CHECK(contents(drop).ramp_bars == 2);
         CHECK(text("ramp") == "RAMP 2 BARS");
-        // One undo step each, named.
-        const auto depth = undo_depth(drop);
-        CHECK(depth == 6);
-        messages.clear();
-        tap("undo");
-        CHECK(contents(drop).ramp_bars == 1);
-        REQUIRE(messages.size() == 1);
-        CHECK(messages.back() == juce::String::fromUTF8("UNDO 02 DROP \xc2\xb7 RAMP 1 BAR"));
-        CHECK(grid.key_pressed(juce::KeyPress('y', juce::ModifierKeys::ctrlModifier, 0)));
-        CHECK(messages.back() == juce::String::fromUTF8("REDO 02 DROP \xc2\xb7 RAMP 2 BARS"));
+        // Steps of the set's UNDO (issue #460): the set's tempo typed, USE NOW,
+        // the TEMPO - / + run, the RAMP run (its clock stands still: runs fold).
+        auto& history = model.history();
+        CHECK(history.size() == steps0 + 4);
+        CHECK(history.undo_label() == "RAMP DROP");
+        REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
+        CHECK(contents(drop).ramp_bars == 0);
+        CHECK(contents(drop).tempo_bpm == 132.25);
+        REQUIRE(history.redo() == pun::ui::SetHistory::Outcome::done);
         CHECK(contents(drop).ramp_bars == 2);
         // OFF: RAMP kept, dimmed; undo brings the tempo back.
         tap("off");
         CHECK_FALSE(contents(drop).has_tempo());
         CHECK(contents(drop).ramp_bars == 2);
         CHECK(grid.strip_button("ramp")->unavailable());
-        tap("undo");
+        REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
+        tick();
         CHECK(contents(drop).tempo_bpm == 132.25);
-        CHECK(messages.back() == juce::String::fromUTF8("UNDO 02 DROP \xc2\xb7 TEMPO 132.25"));
 
         // Typed, as the top bar's: Enter sets, Esc keeps; the keys go back.
         const auto type = [&](const char* digits) {

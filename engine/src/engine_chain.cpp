@@ -168,6 +168,11 @@ ChainEditResult Engine::redo_chain()
     return chain_result(ChainEditStatus::done, no_index, chain_store_.version());
 }
 
+bool Engine::restore_chain_contents(const ChainContents& want)
+{
+    return chain_store_.set(chain_contents_for_store(want));
+}
+
 std::uint32_t Engine::chain_step_bars(std::size_t index) const
 {
     const ChainContents& c = chain_store_.contents();

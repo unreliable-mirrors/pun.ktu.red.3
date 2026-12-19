@@ -109,6 +109,33 @@ void name_scene(SceneContents& contents, SceneId id)
 
 } // namespace
 
+// --- the set's UNDO (issue #460) ---------------------------------------------
+
+const std::shared_ptr<const Scene>* ScenesPart::find(SceneId id) const noexcept
+{
+    for (const auto& s : scenes) {
+        if (s->id() == id) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+bool operator==(const ScenesPart& a, const ScenesPart& b) noexcept
+{
+    if (a.scenes.size() != b.scenes.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.scenes.size(); ++i) {
+        const Scene& x = *a.scenes[i];
+        const Scene& y = *b.scenes[i];
+        if (&x != &y && (x.id() != y.id() || !(x.contents() == y.contents()))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 SceneStore::SceneStore(std::size_t retire_capacity) : exchange_(retire_capacity) {}
 
 void SceneStore::insert(SceneId id, std::size_t at)
