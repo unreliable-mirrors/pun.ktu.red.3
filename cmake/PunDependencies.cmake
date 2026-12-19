@@ -67,11 +67,13 @@ endif()
 # 0374). Only its sources are used: speech/CMakeLists.txt compiles them.
 # SOURCE_SUBDIR names a folder that doesn't exist, so its own CMakeLists, which
 # would git-clone libsonic, never runs. cmake/patches/espeak-ng/ makes the same
-# text give the same audio every time, and fixes reads and writes past its
-# buffers that some typed texts caused.
+# text give the same audio every time, the same sources the same compiled
+# dictionaries (issue #429), and fixes reads and writes past its buffers that
+# some typed texts caused.
 if(PUN_BUILD_SPEECH)
     pun_patch_list("${CMAKE_CURRENT_LIST_DIR}/patches/espeak-ng" pun_espeak_patch_list pun_espeak_patch_hash)
     string(CONCAT pun_espeak_patched_files
+        "src/libespeak-ng/compiledict.c|"
         "src/libespeak-ng/dictionary.c|"
         "src/libespeak-ng/dictionary.h|"
         "src/libespeak-ng/numbers.c|"

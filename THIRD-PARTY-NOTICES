@@ -691,7 +691,8 @@ The GPLv3 allows combining it with software under the AGPLv3 (its section 13).
 Its source is the 1.52.0 release at the address above
 (cmake/PunDependencies.cmake in pun.ktu.red/3's source repository names the
 exact archive). It is built with small changes (cmake/patches/espeak-ng/: the
-same text gives the same audio every time, and memory-safety fixes, most of
+same text gives the same audio every time, the same sources compile to the
+same dictionaries, and memory-safety fixes, most of
 them eSpeak NG's own later ones), without its optional parts (Klatt,
 SpeechPlayer, MBROLA, Sonic, PCAudio) and without the Mandarin and Cantonese
 dictionaries, the emoji names and the extra Russian word list.

@@ -1,0 +1,39 @@
+eSpeak NG 1.52.0: the same rules file compiles to the same dictionary (issue #429).
+
+compile_dictrules sorted the rule groups by name and put groups of the same
+name (a .group the rules file opens twice or more) in the order of their
+compiled rules' heap addresses, so a dictionary such as fa_dict came out with
+its rules in another order from one run to the next. They now keep the order
+the rules file has them in. Our change, under eSpeak NG's licence
+(GPL-3.0-or-later).
+
+--- a/src/libespeak-ng/compiledict.c
++++ b/src/libespeak-ng/compiledict.c
+@@ -148,6 +148,7 @@ typedef struct {
+ 	void *start;
+ 	size_t length;
+ 	int group3_ix;
++	int order; // pun.ktu.red.3: its place in the rules file
+ } RGROUP;
+ 
+ typedef enum
+@@ -1191,7 +1192,10 @@ static int __cdecl rgroup_sorter(RGROUP *a, RGROUP *b)
+ 	if (ix != 0) return ix;
+ 	ix = strcmp(a->name, b->name);
+ 	if (ix != 0) return ix;
+-	return (uintptr_t)a->start - (uintptr_t)b->start;
++	// pun.ktu.red.3 (2026): groups of the same name in the order the rules
++	// file has them, not by where malloc put them (which changed from run to
++	// run, and so did the compiled dictionary).
++	return a->order - b->order;
+ }
+ 
+ static void* output_rule_group(int n_rules, char **rules, char *name, size_t *outsize)
+@@ -1374,6 +1378,7 @@ static espeak_ng_STATUS compile_dictrules(CompileContext *ctx, FILE *f_in, FILE
+ 			if (n_rules > 0) {
+ 				strcpy(rgroup[n_rgroups].name, ctx->group_name);
+ 				rgroup[n_rgroups].group3_ix = ctx->group3_ix;
++				rgroup[n_rgroups].order = n_rgroups;
+ 				rgroup[n_rgroups].start = output_rule_group(n_rules, rules, ctx->group_name, &rgroup[n_rgroups].length);
+ 				n_rgroups++;
+ 

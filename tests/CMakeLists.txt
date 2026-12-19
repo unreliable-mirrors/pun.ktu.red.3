@@ -388,6 +388,7 @@ if(TARGET speech)
         fast/speech_world_test.cpp # issue #419: WORLD analysis and resynthesis
         fast/speech_world_classic_test.cpp # issue #420: MODE WORLD with a CLASSIC voice
         fast/speech_pack_languages_test.cpp # issue #427: eSpeak NG dictionaries from VOICES packs
+        fast/speech_dictionary_bytes_test.cpp # issue #429: the same dictionary bytes every run
         fast/speech_voice_pitch_test.cpp) # issue #407: the voices' speaking pitch
     # The allocation hook: the WORLD voice's guard test (issue #419).
     target_link_libraries(tests_speech_fast PRIVATE speech speech_render pun_world engine_alloc_hook Catch2::Catch2WithMain)
@@ -413,7 +414,10 @@ if(TARGET speech)
     list(JOIN pack_dictionaries "," pack_dictionaries)
     add_dependencies(tests_speech_fast speech_pack_dictionaries)
     target_compile_definitions(tests_speech_fast PRIVATE "PUN_TEST_ESPEAK_PACKS=\"${pack_folder}\""
-        "PUN_TEST_ESPEAK_PACK_CODES=\"${pack_dictionaries}\"")
+        "PUN_TEST_ESPEAK_PACK_CODES=\"${pack_dictionaries}\""
+        # The tool itself and its sources, run again by the test (issue #429).
+        "PUN_TEST_MAKE_SPEECH_DATA=\"$<TARGET_FILE:make_speech_data>\""
+        "PUN_TEST_ESPEAK_SOURCE=\"${espeak-ng_SOURCE_DIR}\"")
     # syllables.hpp, the split without the voice.
     target_include_directories(tests_speech_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/speech/src")
     pun_target_defaults(tests_speech_fast)
