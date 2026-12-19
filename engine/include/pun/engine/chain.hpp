@@ -23,8 +23,8 @@
 // the playing step by id. A set doesn't keep them: opening one numbers its
 // steps afresh.
 //
-// Undo (ChainHistory) is the chain's own: one history for the one chain,
-// the last 50 edits, as the scene history is one per scene.
+// Undo is the set's (ADR 0477): the app keeps the chain's contents in its
+// steps and puts them back with Engine::restore_chain_contents.
 
 #include <pun/engine/scene_store.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
@@ -32,8 +32,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
-#include <optional>
 #include <span>
 #include <vector>
 
@@ -176,50 +174,13 @@ private:
     SnapshotExchange<Chain> exchange_;
 };
 
-// Undo / redo of chain edits: the last 50, for the session only. Control
-// thread. A step holds the chain before the edit and the one it made;
-// undo puts `before` back (the engine drops the steps whose scene has gone
-// since), redo `after`. A new edit clears the redo list; past the depth the
-// oldest step is dropped. A drag (extend) folds into the last step while
-// that step made the current chain and nothing was undone since.
-struct ChainHistoryStep {
-    ChainContents before;
-    ChainContents after;
-};
-
-class ChainHistory {
-public:
-    static constexpr std::size_t default_depth = 50;
-
-    explicit ChainHistory(std::size_t depth = default_depth) : depth_(depth < 1 ? 1 : depth) {}
-
-    void push(ChainContents before, ChainContents after);
-    void extend(ChainContents before, ChainContents after);
-    std::optional<ChainHistoryStep> take_undo();
-    std::optional<ChainHistoryStep> take_redo();
-    [[nodiscard]] std::size_t undo_count() const noexcept { return undo_.size(); }
-    [[nodiscard]] std::size_t redo_count() const noexcept { return redo_.size(); }
-    void clear() noexcept
-    {
-        undo_.clear();
-        redo_.clear();
-    }
-    [[nodiscard]] std::size_t depth() const noexcept { return depth_; }
-
-private:
-    std::deque<ChainHistoryStep> undo_; // oldest first
-    std::vector<ChainHistoryStep> redo_; // the next redo last
-    std::size_t depth_;
-};
-
-// The result of a chain edit, undo or redo (Engine::append_chain_step ...).
+// The result of a chain edit (Engine::append_chain_step ...).
 enum class ChainEditStatus : std::uint8_t {
-    done,      // a new version published, one undo step
-    unchanged, // the edit changes nothing: no version, no undo step
+    done,      // a new version published
+    unchanged, // the edit changes nothing: no version
     no_such_scene, // the step would name a scene that doesn't exist: refused
     no_step,   // no step at that index
     full,      // the chain holds 256 steps already
-    nothing,   // undo / redo: no step to take
 };
 
 struct ChainEditResult {

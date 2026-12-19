@@ -218,7 +218,7 @@ TEST_CASE("clip library: a kept clip is at the top, survives a restart, and load
     REQUIRE(loaded->ok);
     CHECK(loaded->contents == c);
 
-    // Into the engine: a new clip with a new id, fresh undo history.
+    // Into the engine: a new clip with a new id, version 1.
     Engine engine;
     const auto first = engine.clip_store().create(sample_clip("EXISTING"));
     REQUIRE(engine.edit_clip(first, pun::engine::ClipEdit::transpose_by(1)).status ==
@@ -229,8 +229,6 @@ TEST_CASE("clip library: a kept clip is at the top, survives a restart, and load
     REQUIRE(engine.clip_store().get(id) != nullptr);
     CHECK(engine.clip_store().get(id)->contents() == c);
     CHECK(engine.clip_store().get(id)->version() == 1);
-    CHECK(engine.clip_history().undo_count(id) == 0);
-    CHECK(engine.clip_history().redo_count(id) == 0);
     const auto again = pun::platform::add_kept_clip(engine, *loaded);
     CHECK(again != id); // loading twice: two clips
 

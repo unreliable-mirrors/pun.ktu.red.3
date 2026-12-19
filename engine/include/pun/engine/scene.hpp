@@ -90,13 +90,12 @@ struct SceneLaunchState {
     [[nodiscard]] bool waiting() const noexcept { return pending != no_scene || stop_pending; }
 };
 
-// The result of a scene edit, undo or redo (Engine::edit_scene ...).
+// The result of a scene edit (Engine::edit_scene ...).
 enum class SceneEditStatus : std::uint8_t {
     done,      // a new version published
-    unchanged, // the edit changes nothing: no version, no undo step
+    unchanged, // the edit changes nothing: no version
     no_such_scene, // no such scene
     no_such_clip, // a slot names a clip that doesn't exist, or no such track: refused
-    nothing,   // undo / redo: no step to take
 };
 
 struct SceneEditResult {

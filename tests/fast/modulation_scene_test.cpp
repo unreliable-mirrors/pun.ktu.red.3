@@ -521,12 +521,16 @@ TEST_CASE("scene modulator: values follow scene edits", "[modulation][scene][eng
     REQUIRE(e.edit_scene(rig.a, scene_of({no_clip, no_clip})).status == SceneEditStatus::done);
     CHECK(e.modulator_scene_value(0, rig.a) == val_a);
 
-    // Deleted: gone (from both); undo brings it back.
+    // Deleted: gone (from both); the set's UNDO (its scenes and modulators
+    // parts) brings it back.
+    const auto scenes = e.capture_scenes();
+    const auto modulators = e.capture_modulators();
     REQUIRE(e.delete_scene(rig.b));
     CHECK(e.modulator_scene_value(0, rig.b) == std::nullopt);
     CHECK(e.modulator_scene_value(3, rig.b) == std::nullopt);
     CHECK(e.modulator_scene_values(0).size() == 2); // A and the copy
-    REQUIRE(e.undo_delete_scene() == rig.b);
+    REQUIRE(e.restore_scenes(scenes));
+    REQUIRE(e.restore_modulator_bank(modulators));
     CHECK(e.modulator_scene_value(0, rig.b) == val_b);
     CHECK(e.modulator_scene_value(3, rig.b) == 0.25f);
 

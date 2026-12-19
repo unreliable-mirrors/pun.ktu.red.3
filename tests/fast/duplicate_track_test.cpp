@@ -284,7 +284,7 @@ TEST_CASE("duplicate_track: every scene's clip becomes an independent clip", "[d
     CHECK(slot(id1, src) == a);
     CHECK(slot(id3, src) == b);
     CHECK(slot(id1, 0) == other);
-    // The same notes, a copy's name, not LINKED, no undo history of its own.
+    // The same notes, a copy's name, not LINKED.
     const auto copy_a = store.get(a2);
     const auto copy_b = store.get(b2);
     CHECK(copy_a->notes().size() == store.get(a)->notes().size());
@@ -295,7 +295,6 @@ TEST_CASE("duplicate_track: every scene's clip becomes an independent clip", "[d
     CHECK(copy_b->name() == store.get(b)->name() + " 2");
     CHECK_FALSE(engine.clip_linked(a2));
     CHECK(engine.clip_linked(a));
-    CHECK(engine.clip_history().undo_count(a2) == 0);
 
     // Editing one never changes the other, either way round.
     ClipContents edited = copy_a->contents();

@@ -188,10 +188,6 @@ TEST_CASE("a set holds every clip and scene, and restores them under their own i
     CHECK(restored.clip_store().get(intro->slot(0))->contents() == original.clip_store().get(c.kicks)->contents());
     CHECK(restored.clip_store().get(intro->slot(2))->contents() == original.clip_store().get(c.bass)->contents());
     CHECK(restored.clip_usage(c.kicks).scenes.size() == 2);
-    // The undo history went with the old set.
-    CHECK(restored.clip_history().undo_count(2) == 0);
-    CHECK(restored.deleted_scenes() == 0);
-    CHECK(restored.undo_delete_scene() == pun::engine::no_scene);
 
     // The audio thread sees them.
     render_seconds(restored, 0.05);
@@ -373,8 +369,6 @@ TEST_CASE("edits to clips and scenes bump the set revision; the same value again
     contents.step = StepLength::eighth; // the STEP view
     REQUIRE(engine.edit_clip_contents(clip, contents));
     CHECK(bumped());
-    REQUIRE(engine.undo_clip(clip));
-    CHECK(bumped());
     REQUIRE(engine.set_clip_linked(clip, true));
     CHECK(bumped());
     REQUIRE(engine.set_clip_linked(clip, true));
@@ -402,9 +396,10 @@ TEST_CASE("edits to clips and scenes bump the set revision; the same value again
     CHECK_FALSE(bumped());
     REQUIRE(engine.duplicate_scene(a) != pun::engine::no_scene);
     CHECK(bumped());
+    const auto with_b = engine.capture_scenes();
     REQUIRE(engine.delete_scene(b));
     CHECK(bumped());
-    REQUIRE(engine.undo_delete_scene() == b);
+    REQUIRE(engine.restore_scenes(with_b)); // the set's UNDO brings it back
     CHECK(bumped());
 
     // Playing them changes nothing.

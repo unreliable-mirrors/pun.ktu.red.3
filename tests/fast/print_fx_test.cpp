@@ -31,7 +31,6 @@
 using pun::engine::ArpMidiEffect;
 using pun::engine::ChorderMidiEffect;
 using pun::engine::ClipContents;
-using pun::engine::ClipEditStatus;
 using pun::engine::ClipId;
 using pun::engine::ClipNote;
 using pun::engine::Command;
@@ -339,6 +338,7 @@ TEST_CASE("print fx: the print takes the clip's place on its track and scene slo
     rig.run(bar + beat); // into the second pass
     REQUIRE(engine.track_clip(0).playing == clip);
 
+    const pun::engine::ClipsPart before = engine.capture_clips();
     const auto r = engine.print_midi_fx(0);
     REQUIRE(r.status == PrintFxStatus::done);
     CHECK(r.original == clip);
@@ -370,16 +370,16 @@ TEST_CASE("print fx: the print takes the clip's place on its track and scene slo
     CHECK(engine.track_midi_fx(0).slots[1].type == MidiFxType::glide);
     CHECK(engine.clip_store().get(clip) != nullptr);   // the original is kept
 
-    // UNDO: the original back in both places, the ARP ON.
-    const auto u = engine.undo_clip(r.printed);
-    CHECK(u.status == ClipEditStatus::done);
-    CHECK(u.relinked);
-    CHECK(u.clip == clip);
+    // UNDO (the set's clips part): the original back in both places, the
+    // ARP ON.
+    std::vector<ClipId> let_go;
+    REQUIRE(engine.restore_clips(engine.capture_clips(), before, let_go));
+    CHECK(let_go == std::vector<ClipId>{r.printed});
     CHECK(engine.scene_store().get(one)->slot(0) == clip);
     CHECK(engine.track_midi_fx(0).slots[0].on);
     rig.run(512);
     CHECK(engine.track_clip(0).playing == clip);
-    (void)engine.drop_unused_copies();
+    CHECK(engine.let_go_clip(r.printed) == Engine::ClipLetGo::gone);
     CHECK(engine.clip_store().get(r.printed) == nullptr); // the print let go
 }
 
@@ -393,27 +393,33 @@ TEST_CASE("print fx: stopped, the print lands at once; undone before it lands, i
     rig.run(512);
     REQUIRE(engine.track_clip(0).pending == clip); // waits for the transport
 
+    const pun::engine::ClipsPart unprinted = engine.capture_clips();
+    std::vector<ClipId> let_go;
     auto r = engine.print_midi_fx(0);
     REQUIRE(r);
     CHECK_FALSE(r.waits);
     rig.run(512);
     CHECK(engine.track_clip(0).pending == r.printed);
     CHECK_FALSE(engine.track_midi_fx(0).slots[0].on);
-    REQUIRE(engine.undo_clip(r.printed));
+    REQUIRE(engine.restore_clips(engine.capture_clips(), unprinted, let_go)); // the set's UNDO
     rig.run(512);
     CHECK(engine.track_clip(0).pending == clip);
     CHECK(engine.track_midi_fx(0).slots[0].on);
+    CHECK(let_go == std::vector<ClipId>{r.printed});
+    CHECK(engine.let_go_clip(r.printed) == Engine::ClipLetGo::gone);
+    let_go.clear();
 
     // Playing: undone before the loop start, the print never lands.
     rig.to_bar();
     REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
     rig.run(beat);
     REQUIRE(engine.track_clip(0).playing == clip);
+    const pun::engine::ClipsPart playing = engine.capture_clips();
     r = engine.print_midi_fx(0);
     REQUIRE(r);
     CHECK(r.waits);
     rig.run(beat);
-    REQUIRE(engine.undo_clip(r.printed));
+    REQUIRE(engine.restore_clips(engine.capture_clips(), playing, let_go));
     rig.run(3 * beat);
     CHECK(engine.track_clip(0).playing == clip);
     CHECK(engine.track_midi_fx(0).slots[0].on);
@@ -498,16 +504,24 @@ TEST_CASE("print fx: a print landing, waiting and undone on the audio thread doe
         REQUIRE(engine.launch_scene(scene, pun::engine::LaunchQuantize::immediate));
         REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
         render(engine, bar / 2);
+        // The set's UNDO (its clips part) takes the prints back.
+        const pun::engine::ClipsPart unprinted = engine.capture_clips();
+        std::vector<ClipId> let_go;
         for (std::size_t t = 0; t < 4; ++t) {
+            const pun::engine::ClipsPart before = engine.capture_clips();
             const auto r = engine.print_midi_fx(t);
             REQUIRE(r);
             render(engine, beat / 2);
             if (t == 3) {
-                REQUIRE(engine.undo_clip(r.printed)); // before it lands
+                REQUIRE(engine.restore_clips(engine.capture_clips(), before, let_go)); // before it lands
             }
         }
         render(engine, 2 * bar); // the others land at the loop start
-        REQUIRE(engine.undo_clip(engine.track_clip(0).playing));
+        REQUIRE(engine.restore_clips(engine.capture_clips(), unprinted, let_go)); // the rest
+        render(engine, bar);
+        for (const ClipId id : let_go) {
+            CHECK(engine.let_go_clip(id) == Engine::ClipLetGo::gone);
+        }
         render(engine, bar);
         CHECK(log.total() == 0);
     } else {

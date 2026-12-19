@@ -275,8 +275,8 @@
 // the grid's bar line (rec_started) and stops it on a bar line or at once
 // (rec_stopped); it publishes the track's REC phase and pass through a
 // seqlock. update_recording(), on the control thread, reads the pass from
-// the played notes and publishes clip versions as it goes; a pass is one
-// undo step (RecordResult::previous).
+// the played notes and publishes clip versions as it goes; the version
+// before the pass is RecordResult::previous.
 //
 // Shared clips (issue #39, ADR 0056): a track points at a clip by id, and
 // one clip may be used by several tracks (clip_usage(): the tracks whose
@@ -289,10 +289,10 @@
 // block it is taken (or as soon as the copy is in the snapshot). Position,
 // phase and sounding notes stay; the sounding notes are checked against
 // the copy as after an edit, so the swap is seamless. The original is
-// untouched for its other uses. The copy step is the copy's first undo
-// step: undoing it repoints the track back to the original, and the copy
-// is removed once nothing uses it (no redo). A LINKED clip is edited in
-// place for every use.
+// untouched for its other uses. The set's UNDO (ADR 0477) takes the copy
+// back with restore_clips: the track is repointed to the original, and the
+// copy removed once nothing uses it. A LINKED clip is edited in place for
+// every use.
 //
 // Scene launch (issue #59, ADR 0074, 0098; the next ADR as built):
 // launch_scene() sets every track at one quantize point (the scene's own,
@@ -355,7 +355,6 @@
 #include <pun/engine/audition.hpp>
 #include <pun/engine/preview.hpp>
 #include <pun/engine/clip_edit.hpp>
-#include <pun/engine/clip_history.hpp>
 #include <pun/engine/clip_store.hpp>
 #include <pun/engine/clips_part.hpp>
 #include <pun/engine/clock.hpp>
@@ -381,7 +380,6 @@
 #include <pun/engine/midi_fx.hpp>
 #include <pun/engine/midi_fx_print.hpp>
 #include <pun/engine/chain.hpp>
-#include <pun/engine/scene_history.hpp>
 #include <pun/engine/scene_store.hpp>
 #include <pun/engine/set_state.hpp>
 #include <pun/engine/track_compressor.hpp>
@@ -677,14 +675,13 @@ public:
     //     differs (a TRACK FX or MIDI FX slot of another type gets a new
     //     effect); a channel the set leaves out goes back to its defaults.
     //     Clips and scenes (issue #138): what plays stops (a STOP ALL at
-    //     once, and every track's clip stopped), the clip and scene undo
-    //     history and the deleted scenes are forgotten, then each store
-    //     holds exactly the set's clips and scenes under their own ids, in
-    //     one publish each (a clip or scene already holding the same
+    //     once, and every track's clip stopped), then each store holds
+    //     exactly the set's clips and scenes under their own ids, in one
+    //     publish each (a clip or scene already holding the same
     //     contents keeps its version). Slots are fitted to the track count.
     //     Recording into a clip is not stopped here: the caller stops it.
-    //     The SONG CHAIN (issue #144) after the scenes: its undo history
-    //     is forgotten and the store holds the set's steps, numbered
+    //     The SONG CHAIN (issue #144) after the scenes: the store holds
+    //     the set's steps, numbered
     //     afresh (nothing published if the steps and LOOP are the same).
     //     The modulators (issue #139) last, through the side queue as from
     //     the controls: a modulator whose settings differ gets them whole
@@ -738,7 +735,7 @@ public:
     //   capture_clips: every clip (its version and meta), every scene slot
     //     holding one, every track's clip (current_track_clip).
     //   restore_clips: from `from` to `to`, only what differs between them:
-    //     a clip's contents republished as a new version (as undo_clip), its
+    //     a clip's contents republished as a new version (as an edit), its
     //     LINKED and meta; a clip `to` has and the store hasn't brought back
     //     under its id (that version). A use `from` holds of one clip and
     //     `to` of its copy, or of its original (copy-on-edit, a print) is
@@ -1521,8 +1518,8 @@ public:
     // - modulator_scene_value: the value, or nullopt when unset (or not a
     //   SCENE modulator).
     // - modulator_scene_values: the set values of a modulator, by scene id.
-    // The table follows the scenes: a deleted scene's values go (and come
-    // back with undo_delete_scene), a duplicated scene's copy takes the
+    // The table follows the scenes: a deleted scene's values go, a
+    // duplicated scene's copy takes the
     // original's, a moved or edited scene keeps them. A modulator cleared,
     // or set to another type, loses its values. The set holds them
     // (SetModulators::scene_values).
@@ -1877,29 +1874,26 @@ public:
     // Control thread: the track's last finished pass (pass 0: none yet).
     [[nodiscard]] RecordResult last_record(std::size_t track) const;
 
-    // Clip editing (issue #37; clip_edit.hpp, clip_history.hpp). Control
-    // thread. An edit gesture on the clip, published as one new version
-    // (playback takes it at the next block). Each gesture that changes the
-    // clip is one undo step; `continues_gesture` (a drag) folds it into the
-    // last step if that step made the current version. Refused while a
-    // ● REC pass is armed or recording into the clip (the pass would
-    // overwrite the edit; ADR 0072). Undo / redo republish the version from
-    // before / after the step as a new version. + ADD LAST and a REC pass
-    // are one step each (taken from their `previous`).
+    // Clip editing (issue #37; clip_edit.hpp). Control thread. An edit
+    // gesture on the clip, published as one new version (playback takes it
+    // at the next block). Refused while a ● REC pass is armed or recording
+    // into the clip (the pass would overwrite the edit; ADR 0072). Undo is
+    // the set's (ADR 0477): the app keeps the versions in its steps and puts
+    // them back with restore_clips. `continues_gesture` is the app's (a
+    // drag); the engine's own clip history is gone (issue #466), so it
+    // changes nothing here.
     //
     // Shared clips (issue #39; see the top of this file): `track` names the
     // use the edit comes from (no_track: the clip itself, every use, as a
     // LINKED clip). When the clip has a use other than `track` and is not
     // LINKED, the edit goes into a copy (result.clip, copied, kept_by) and
     // `track`, if it uses the clip, is repointed to the copy; the original
-    // is untouched. Undo of that first step goes back to the original.
+    // is untouched.
     ClipEditResult edit_clip(ClipId clip, const ClipEdit& edit, bool continues_gesture = false,
                              std::size_t track = no_track);
     // Any change to the contents, as one gesture.
     ClipEditResult edit_clip_contents(ClipId clip, ClipContents contents, bool continues_gesture = false,
                                       std::size_t track = no_track);
-    ClipEditResult undo_clip(ClipId clip);
-    ClipEditResult redo_clip(ClipId clip);
     // PRINT FX (issue #446, ADR 0469). Control thread. `clip` (no_clip: the
     // track's current clip) through the track's printable MIDI FX that are
     // ON (midi_fx_print.hpp: offline, with the set's tempo and meter and the
@@ -1908,12 +1902,11 @@ public:
     // next loop start; else at once) and in its slot of the scene it plays
     // from (else the playing scene), if that slot holds the clip. The
     // printed effects switch OFF where the print lands (GLIDE stays as it
-    // is). Every other use keeps the original. One undo step on the print:
-    // undo_clip() puts the original back in both places and the effects ON.
+    // is). Every other use keeps the original. The set's UNDO puts the
+    // original back in both places and the effects ON (ADR 0477).
     PrintFxResult print_midi_fx(std::size_t track, ClipId clip = no_clip);
     // A REC pass is armed or recording into the clip.
     [[nodiscard]] bool clip_recording(ClipId clip) const;
-    [[nodiscard]] const ClipHistory& clip_history() const noexcept { return clip_history_; }
 
     // Shared clips (issue #39). Control thread. Who uses the clip now: the
     // tracks whose current clip (playing or pending) it is, counting
@@ -1925,8 +1918,9 @@ public:
     // The track's clip as the control thread will see it: track_clip() with
     // the repoints sent but not yet taken applied.
     [[nodiscard]] TrackClip current_track_clip(std::size_t track) const;
-    // Removes the copies an undo let go of once the audio thread no longer
-    // plays them (also done by update_recording(), edits, undo and redo).
+    // Removes the copies let go of (a REC pass that recorded nothing into
+    // its copy) once the audio thread no longer plays them (also done by
+    // update_recording() and edits).
     // Returns how many it removed.
     std::size_t drop_unused_copies();
 
@@ -1937,43 +1931,32 @@ public:
     // them, and the SONG CHAIN (#145) will.
     //   - create_scene: a new scene at `at` (past the end: last), its slots
     //     made one per track.
-    //   - duplicate_scene: a copy right after its source (SCENE_002B), with
-    //     no undo steps of its own.
-    //   - delete_scene / undo_delete_scene: a delete can be undone (the last
-    //     50, newest first): the scene comes back under its id, at its
-    //     position, with its undo steps; slots whose clip has gone since are
-    //     emptied.
-    //   - move_scene: reorders (not an undo step).
-    //   - edit_scene, set_scene_slot (PUT): one undo step per gesture, per
-    //     scene (continues_gesture folds a drag); slots must name existing
-    //     clips (else no_clip, nothing changed). undo_scene / redo_scene
-    //     republish the step's before / after contents as a new version.
+    //   - duplicate_scene: a copy right after its source (SCENE_002B).
+    //   - delete_scene: the scene goes, with its SONG CHAIN steps and its
+    //     SCENE modulator values.
+    //   - move_scene: reorders.
+    //   - edit_scene, set_scene_slot (PUT): a new version; slots must name
+    //     existing clips (else no_clip, nothing changed).
+    // Undo is the set's (ADR 0477: capture_scenes / restore_scenes below);
+    // `continues_gesture` is the app's and changes nothing here (issue #466).
     // Slots count as uses of their clips (clip_usage().scenes): an edit
     // from a track (edit_clip with a track, + ADD LAST, ● REC) into a clip
     // a scene slot points at goes into a copy for that track; the slot
     // keeps the original. An edit started from a scene cell
     // (edit_scene_clip) goes into a copy for that slot when the clip has
     // any other use (another slot, or a track): the slot is repointed to
-    // the copy (a new scene version, not a scene undo step), every other
-    // use keeps the original; undoing the copy step points the slot back.
+    // the copy (a new scene version), every other use keeps the original.
     // A track playing the clip from that scene's launch (or waiting to) is
-    // not another use: it is repointed with the slot, seamlessly, and back
-    // on undo (issue #59).
+    // not another use: it is repointed with the slot, seamlessly (issue #59).
     [[nodiscard]] SceneStore& scene_store() noexcept { return scene_store_; }
     [[nodiscard]] const SceneStore& scene_store() const noexcept { return scene_store_; }
-    [[nodiscard]] const SceneHistory& scene_history() const noexcept { return scene_history_; }
     SceneId create_scene(SceneContents contents = {}, std::size_t at = no_index);
     SceneId duplicate_scene(SceneId scene);
     bool delete_scene(SceneId scene);
-    // The scene brought back (no_scene: nothing to undo).
-    SceneId undo_delete_scene();
-    [[nodiscard]] std::size_t deleted_scenes() const noexcept { return deleted_scenes_.size(); }
     bool move_scene(SceneId scene, std::size_t to);
     SceneEditResult edit_scene(SceneId scene, SceneContents contents, bool continues_gesture = false);
     // PUT: the slot points at `clip` (no_clip empties it).
     SceneEditResult set_scene_slot(SceneId scene, std::size_t track, ClipId clip, bool continues_gesture = false);
-    SceneEditResult undo_scene(SceneId scene);
-    SceneEditResult redo_scene(SceneId scene);
     // The set's UNDO (issue #460, ADR 0477): every scene in order, as
     // immutable versions (pointers), and a restore that makes the store hold
     // exactly `want` (the app works out which scenes a step changed): a scene
@@ -1983,8 +1966,8 @@ public:
     // contents gets them as a new version, then the order. Nothing that
     // plays stops or launches (a scene's slots change in place, as an
     // edit); a scene launch still waiting for a scene taken out is
-    // cancelled, as by delete_scene. No queue: never refused. The engine's
-    // own scene histories are left as they are. True if anything changed.
+    // cancelled, as by delete_scene. No queue: never refused. True if
+    // anything changed.
     [[nodiscard]] ScenesPart capture_scenes() const;
     bool restore_scenes(const ScenesPart& want);
     // The scene's length in beats (ADR 0323; AUTO: its longest clip's; 0:
@@ -2013,21 +1996,15 @@ public:
     //   - move (`to` past the end: last), set scene, set length
     //     (ChainStep::default_length: back to the scene's), set repeat,
     //     duplicate (the copy right after it), delete, set LOOP.
-    //   - Each edit that changes something is one undo step in the chain's
-    //     own history (ChainHistory: the scene history is one per scene,
-    //     the chain's one for the one chain), and bumps set_revision(); an
-    //     edit that changes nothing is `unchanged` (no step, no bump).
-    //     continues_gesture folds a drag of the length or repeat into the
-    //     last step. undo_chain / redo_chain put back the chain before /
-    //     after the step, without the steps whose scene has gone since.
+    //   - Each edit that changes something bumps set_revision(); an edit
+    //     that changes nothing is `unchanged` (no bump). Undo is the set's
+    //     (ADR 0477: restore_chain_contents below); continues_gesture is
+    //     the app's and changes nothing here (issue #466).
     //   - Deleting a scene (delete_scene) removes its steps as part of that
-    //     delete: undo_delete_scene puts them back at their places (no
-    //     chain undo step either way).
-    // Opening a set (restore_set) assigns the set's chain and clears its
-    // history.
+    //     delete.
+    // Opening a set (restore_set) assigns the set's chain.
     [[nodiscard]] ChainStore& chain_store() noexcept { return chain_store_; }
     [[nodiscard]] const ChainStore& chain_store() const noexcept { return chain_store_; }
-    [[nodiscard]] const ChainHistory& chain_history() const noexcept { return chain_history_; }
     [[nodiscard]] const ChainContents& chain() const noexcept { return chain_store_.contents(); }
     ChainEditResult append_chain_step(SceneId scene, std::uint32_t length = ChainStep::default_length,
                                       std::uint32_t repeat = 1);
@@ -2040,12 +2017,9 @@ public:
     ChainEditResult duplicate_chain_step(std::size_t index);
     ChainEditResult delete_chain_step(std::size_t index);
     ChainEditResult set_chain_loop(bool loop);
-    ChainEditResult undo_chain();
-    ChainEditResult redo_chain();
     // The set's UNDO (issue #460): the chain becomes `want` (its steps keep
     // their ids; a step whose scene has gone is left out), as an edit does:
-    // a playing step follows its id, nothing stops. Not a step of the
-    // chain's own history. True if it changed.
+    // a playing step follows its id, nothing stops. True if it changed.
     bool restore_chain_contents(const ChainContents& want);
     // How many steps name the scene (IN CHAIN xN).
     [[nodiscard]] std::size_t chain_steps_of(SceneId scene) const noexcept { return chain_store_.steps_of(scene); }
@@ -2547,10 +2521,9 @@ private:
     // flight). False if the queue is full or an id is too large.
     bool repoint(std::size_t track, ClipId from, ClipId to);
     // Copy on edit: `contents` into a copy of `original` for `track`
-    // (repointed if it holds the original); with `step`, one copy step.
-    // no_clip if the repoint could not be sent (nothing changed).
-    ClipId copy_for(std::size_t track, const std::shared_ptr<const Clip>& original, ClipContents contents,
-                    bool step);
+    // (repointed if it holds the original). no_clip if the repoint could not
+    // be sent (nothing changed).
+    ClipId copy_for(std::size_t track, const std::shared_ptr<const Clip>& original, ClipContents contents);
     // Goes back from `copy` to `original` on the track (if it holds the
     // copy) and drops the copy once unused. False if the repoint could not
     // be sent.
@@ -2559,7 +2532,7 @@ private:
     // Scenes (issue #58). The scene slots pointing at the clip.
     [[nodiscard]] std::vector<SceneSlot> clip_scene_slots(ClipId clip) const;
     // Points slot `track` of `scene` from `from` to `to` (a new scene
-    // version, no undo step). False if the slot doesn't hold `from`.
+    // version). False if the slot doesn't hold `from`.
     bool repoint_slot(SceneId scene, std::size_t track, ClipId from, ClipId to);
     // Scene launch (issue #59): the track plays `clip` from `scene`'s launch, or
     // waits to (with repoints in flight).
@@ -2786,24 +2759,11 @@ private:
 
     // Clips (issue #32).
     ClipStore clip_store_;
-    ClipHistory clip_history_; // control thread (issue #37)
     // Scenes (issue #58).
     SceneStore scene_store_;
-    SceneHistory scene_history_; // control thread
-    struct DeletedScene {
-        std::shared_ptr<const Scene> scene;
-        std::size_t index = 0;
-        SceneHistory::Steps steps;
-        // Its chain steps (issue #144), with their places, first first.
-        std::vector<std::pair<std::size_t, ChainStep>> chain_steps;
-        // Its SCENE modulators' values (issue #258): modulator, value.
-        std::vector<std::pair<std::uint8_t, float>> mod_values;
-    };
-    std::vector<DeletedScene> deleted_scenes_; // control thread, the newest last
-    const SceneSet* scenes_now_ = nullptr;     // this block's (audio thread)
+    const SceneSet* scenes_now_ = nullptr; // this block's (audio thread)
     // The SONG CHAIN (issue #144).
     ChainStore chain_store_;
-    ChainHistory chain_history_; // control thread
     // Shared clips (issue #39), control thread: per track, the repoints sent
     // (numbered from 1) that the audio thread may not have resolved yet.
     struct RepointSent {
@@ -2816,7 +2776,7 @@ private:
         std::vector<RepointSent> in_flight; // oldest first
     };
     std::vector<RepointControl> repoint_controls_;
-    std::vector<ClipId> dropping_; // copies an undo let go of, removed once unused
+    std::vector<ClipId> dropping_; // copies let go of, removed once unused
     std::vector<ClipPlayer> players_; // one per track, made at construction (audio thread)
     // SPEECH (issue #350; audio thread): what the last note that went into the
     // track's MIDI FX says. The notes they make of it say it too.
@@ -3351,9 +3311,8 @@ private:
     void restore_chain(const SetState& state);
     // The chain without the steps naming scenes the store doesn't hold.
     [[nodiscard]] ChainContents chain_contents_for_store(ChainContents contents) const;
-    // An edit: `after` becomes the chain, one undo step (or folded into the
-    // last), `index` the step the result names.
-    ChainEditResult edit_chain(ChainContents after, std::size_t index, bool continues_gesture = false);
+    // An edit: `after` becomes the chain, `index` the step the result names.
+    ChainEditResult edit_chain(ChainContents after, std::size_t index);
     // The modulators (issue #139): from the control thread's bank, and back
     // through the side queue.
     [[nodiscard]] SetModulators modulators_set() const;

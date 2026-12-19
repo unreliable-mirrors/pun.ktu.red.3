@@ -4,8 +4,8 @@
 // Scenes: model and store (issue #58, ADR 0004, 0074). A scene is a row of
 // slots (one per track, a clip id or empty) with a name, a length (bars or
 // AUTO) and a launch quantize (ADR 0170: no THEN, GO TO or repeat). The store publishes them by
-// snapshot like the clip store; edits have per-scene undo; slots count as
-// uses of their clips (copy on edit, ADR 0075).
+// snapshot like the clip store; the set's UNDO (ADR 0477) puts them back;
+// slots count as uses of their clips (copy on edit, ADR 0075).
 
 #include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
@@ -246,7 +246,7 @@ TEST_CASE("scene store: old versions are freed by housekeeping; a reader never s
     CHECK(alive == 0);
 }
 
-TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene", "[scene][engine]")
+TEST_CASE("scene: create, edit, duplicate, delete, reorder; the set's UNDO puts scenes back", "[scene][engine]")
 {
     Engine engine(manual_config());
     const std::size_t tracks = engine.track_count();
@@ -257,8 +257,9 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     const SceneId b = engine.create_scene();
     REQUIRE(engine.scene_store().get(a)->slot_count() == tracks);
     CHECK(engine.scene_length_bars(a) == 1); // AUTO, empty
+    const ScenesPart empty = engine.capture_scenes();
 
-    // PUT, and edits of every field: one step each, per scene.
+    // PUT, and edits of every field: a new version each.
     REQUIRE(engine.set_scene_slot(a, 0, x));
     REQUIRE(engine.set_scene_slot(a, 3, y));
     CHECK(engine.scene_length_bars(a) == 4);
@@ -269,77 +270,67 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     REQUIRE(engine.edit_scene(a, c));
     CHECK(engine.scene_length_bars(a) == 8);
     REQUIRE(engine.set_scene_slot(b, 1, x));
-    CHECK(engine.scene_history().undo_count(a) == 3);
-    CHECK(engine.scene_history().undo_count(b) == 1);
+    const ScenesPart edited = engine.capture_scenes();
+    const std::uint64_t edited_version = engine.scene_store().get(a)->version();
 
-    // Refused or unchanged: no step.
+    // Refused or unchanged: no version.
     CHECK(engine.set_scene_slot(a, 0, 999).status == SceneEditStatus::no_such_clip);
     CHECK(engine.set_scene_slot(a, tracks, x).status == SceneEditStatus::no_such_clip);
     CHECK(engine.edit_scene(a, c).status == SceneEditStatus::unchanged);
     CHECK(engine.edit_scene(99, c).status == SceneEditStatus::no_such_scene);
-    CHECK(engine.scene_history().undo_count(a) == 3);
+    CHECK(engine.scene_store().get(a)->version() == edited_version);
 
-    // A drag folds into one step.
+    // A drag: a version per move (folding them is the app's, issue #466).
     REQUIRE(engine.edit_scene(a, [&] { auto d = c; d.beats = 12; return d; }()));
     REQUIRE(engine.edit_scene(a, [&] { auto d = c; d.beats = 16; return d; }(), true));
-    CHECK(engine.scene_history().undo_count(a) == 4);
     CHECK(engine.scene_store().get(a)->contents().beats == 16);
+    CHECK(engine.scene_store().get(a)->version() == edited_version + 2);
+    const ScenesPart dragged = engine.capture_scenes();
 
-    // Undo is per scene: b's step stays.
-    REQUIRE(engine.undo_scene(a));
-    CHECK(engine.scene_store().get(a)->contents().beats == 32);
-    REQUIRE(engine.undo_scene(a));
+    // The set's UNDO (its scenes part): back, back again, and on again.
+    REQUIRE(engine.restore_scenes(edited));
+    CHECK(engine.scene_store().get(a)->contents() == c);
+    REQUIRE(engine.restore_scenes(empty));
     CHECK(engine.scene_store().get(a)->contents().name == "SCENE_001");
     CHECK(engine.scene_store().get(a)->contents().is_auto());
-    CHECK(engine.scene_store().get(b)->slot(1) == x);
-    REQUIRE(engine.redo_scene(a));
-    CHECK(engine.scene_store().get(a)->contents() == c);
-    REQUIRE(engine.undo_scene(a));
-    REQUIRE(engine.undo_scene(a));
-    REQUIRE(engine.undo_scene(a));
     CHECK(engine.scene_store().get(a)->slot(0) == no_clip);
-    CHECK(engine.undo_scene(a).status == SceneEditStatus::nothing);
-    for (int i = 0; i < 4; ++i) {
-        REQUIRE(engine.redo_scene(a));
-    }
-    CHECK(engine.redo_scene(a).status == SceneEditStatus::nothing);
+    CHECK(engine.scene_store().get(b)->slot(1) == no_clip);
+    CHECK_FALSE(engine.restore_scenes(empty)); // nothing to change
+    REQUIRE(engine.restore_scenes(dragged));
     CHECK(engine.scene_store().get(a)->contents().beats == 16);
+    CHECK(engine.scene_store().get(b)->slot(1) == x);
     const std::uint64_t version = engine.scene_store().get(a)->version();
-    CHECK(version == 16); // versions only go up
+    CHECK(version == edited_version + 5); // versions only go up
 
-    // Duplicate: right after, same contents, no history of its own.
+    // Duplicate: right after, same contents.
     const SceneId d = engine.duplicate_scene(a);
     CHECK(engine.scene_store().order() == std::vector<SceneId>{a, d, b});
     CHECK(engine.scene_store().get(d)->slot(3) == y);
     CHECK(engine.scene_store().get(d)->contents().beats == 16);
-    CHECK(engine.scene_history().undo_count(d) == 0);
 
     // Reorder.
     REQUIRE(engine.move_scene(b, 0));
     CHECK(engine.scene_store().order() == std::vector<SceneId>{b, a, d});
 
-    // Delete and undo it: back at its place, under its id, with its steps.
+    // Delete, and the set's UNDO: back at their places, under their ids.
+    const ScenesPart kept = engine.capture_scenes();
     REQUIRE(engine.delete_scene(a));
     CHECK(engine.scene_store().get(a) == nullptr);
     CHECK(engine.scene_store().order() == std::vector<SceneId>{b, d});
     REQUIRE(engine.delete_scene(b));
-    CHECK(engine.deleted_scenes() == 2);
-    CHECK(engine.undo_delete_scene() == b);
-    CHECK(engine.undo_delete_scene() == a);
-    CHECK(engine.undo_delete_scene() == no_scene);
+    CHECK_FALSE(engine.delete_scene(b));
+    REQUIRE(engine.restore_scenes(kept));
     CHECK(engine.scene_store().order() == std::vector<SceneId>{b, a, d});
-    CHECK(engine.scene_store().get(a)->version() == version);
-    CHECK(engine.scene_history().undo_count(a) == 4);
-    REQUIRE(engine.undo_scene(a));
-    CHECK(engine.scene_store().get(a)->contents().beats == 32);
+    CHECK(engine.scene_store().get(a)->version() == version); // that very version
 
     SECTION("a slot whose clip went while the scene was deleted comes back empty")
     {
         const ClipId z = engine.clip_store().create(clip_of(1));
         REQUIRE(engine.set_scene_slot(d, 5, z));
+        const ScenesPart with_z = engine.capture_scenes();
         REQUIRE(engine.delete_scene(d));
         REQUIRE(engine.clip_store().remove(z));
-        CHECK(engine.undo_delete_scene() == d);
+        REQUIRE(engine.restore_scenes(with_z));
         CHECK(engine.scene_store().get(d)->slot(5) == no_clip);
         CHECK(engine.scene_store().get(d)->slot(3) == y);
     }
@@ -398,7 +389,7 @@ TEST_CASE("scene: an edit from a scene cell copies for that slot and repoints it
     const SceneId b = engine.create_scene();
     REQUIRE(engine.set_scene_slot(a, 0, x));
     REQUIRE(engine.set_scene_slot(b, 0, x));
-    const std::uint64_t a_steps = engine.scene_history().undo_count(a);
+    const ClipsPart before = engine.capture_clips();
 
     ClipEditResult r = engine.edit_scene_clip(a, 0, ClipEdit::transpose_by(5));
     REQUIRE(r);
@@ -412,21 +403,20 @@ TEST_CASE("scene: an edit from a scene cell copies for that slot and repoints it
     CHECK(r.kept_in == std::vector<SceneSlot>{{b, 0}});
     CHECK(engine.scene_store().get(a)->slot(0) == copy);
     CHECK(engine.scene_store().get(b)->slot(0) == x);
-    CHECK(engine.scene_history().undo_count(a) == a_steps); // the repoint is the clip's step, not the scene's
 
     // The drag goes on in the copy (now used by the slot alone).
     r = engine.edit_scene_clip(a, 0, ClipEdit::transpose_by(1), true);
     REQUIRE(r);
     CHECK_FALSE(r.copied);
     CHECK(r.clip == copy);
-    CHECK(engine.clip_history().undo_count(copy) == 1);
 
-    // Undo: the slot points back at the original; the copy goes.
-    r = engine.undo_clip(copy);
-    REQUIRE(r);
-    CHECK(r.relinked);
-    CHECK(r.clip == x);
+    // The set's UNDO (its clips part): the slot points back at the
+    // original; the copy goes.
+    std::vector<ClipId> let_go;
+    REQUIRE(engine.restore_clips(engine.capture_clips(), before, let_go));
+    CHECK(let_go == std::vector<ClipId>{copy});
     CHECK(engine.scene_store().get(a)->slot(0) == x);
+    CHECK(engine.let_go_clip(copy) == Engine::ClipLetGo::gone);
     CHECK(engine.clip_store().get(copy) == nullptr);
     CHECK(engine.clip_usage(x).scenes.size() == 2);
 
@@ -441,12 +431,18 @@ TEST_CASE("scene: an edit from a scene cell copies for that slot and repoints it
     }
     SECTION("a copy another slot took up stays")
     {
+        const ClipsPart unedited = engine.capture_clips();
         r = engine.edit_scene_clip(a, 0, ClipEdit::transpose_by(3));
         REQUIRE(r.copied);
         const ClipId c2 = r.clip;
+        const ClipsPart edited = engine.capture_clips();
         REQUIRE(engine.set_scene_slot(b, 1, c2));
-        REQUIRE(engine.undo_clip(c2));
+        let_go.clear();
+        REQUIRE(engine.restore_clips(edited, unedited, let_go));
         CHECK(engine.scene_store().get(a)->slot(0) == x);
+        CHECK(engine.scene_store().get(b)->slot(1) == c2);
+        CHECK(let_go == std::vector<ClipId>{c2});
+        CHECK(engine.let_go_clip(c2) == Engine::ClipLetGo::used);
         CHECK(engine.clip_store().get(c2) != nullptr);
     }
 }

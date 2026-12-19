@@ -1,32 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// Clip editing with undo / redo (issue #37, ADR 0056, 0072): the edit
-// gestures (toggle, length, velocity, accent, + ROW, clear row, ×2, SHIFT,
-// TRANS, CLEAR ALL) as pure functions and as Engine::edit_clip; undo / redo
-// per clip, the last 50 gestures, restoring exact contents; + ADD LAST and a
-// REC pass are one step each; edits while the clip plays take effect at once.
+// Clip editing (issue #37, ADR 0056, 0072): the edit gestures (toggle,
+// length, velocity, accent, + ROW, clear row, ×2, SHIFT, TRANS, CLEAR ALL)
+// as pure functions and as Engine::edit_clip, each a new version; the set's
+// UNDO (ADR 0477, its clips part) restores exact contents; + ADD LAST and a
+// REC pass name the version before them; edits while the clip plays take
+// effect at once. The engine keeps no history of its own (issue #466).
 
 #include "support/offline_render.hpp"
 #include "support/test_samples.hpp"
 
 #include <pun/engine/clip.hpp>
 #include <pun/engine/clip_edit.hpp>
-#include <pun/engine/clip_history.hpp>
 #include <pun/engine/engine.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <memory>
+#include <thread>
 #include <vector>
 
 using pun::engine::ClipContents;
 using pun::engine::ClipEdit;
 using pun::engine::ClipEditStatus;
-using pun::engine::ClipHistory;
 using pun::engine::ClipId;
 using pun::engine::ClipNote;
+using pun::engine::ClipsPart;
 using pun::engine::ClipTick;
 using pun::engine::Command;
 using pun::engine::Engine;
@@ -224,12 +227,13 @@ TEST_CASE("clip edit: CLEAR ALL removes every note and row and keeps the rest", 
     CHECK(cleared.name == "CLIP_009");
 }
 
-TEST_CASE("clip edit: every edit is a new version; undo and redo restore exact contents", "[clip-edit][engine]")
+TEST_CASE("clip edit: every edit is a new version; the set's UNDO restores exact contents", "[clip-edit][engine]")
 {
     Engine engine(manual_config());
     const ClipId id = engine.clip_store().create(one_bar({note(60, 0, step)}));
     const ClipId other = engine.clip_store().create(one_bar({note(48, 0, step)}));
     std::vector<ClipContents> seen{engine.clip_store().get(id)->contents()};
+    std::vector<ClipsPart> parts{engine.capture_clips()};
     const std::vector<ClipEdit> edits = {ClipEdit::toggle(64, 4),   ClipEdit::length(64, 4, 2),
                                          ClipEdit::velocity_of(60, 0, 30), ClipEdit::accent_of(60, 0, true),
                                          ClipEdit::row_add(72),     ClipEdit::times_two(),
@@ -242,87 +246,77 @@ TEST_CASE("clip edit: every edit is a new version; undo and redo restore exact c
         CHECK(r.version == ++version);
         CHECK(engine.clip_store().get(id)->version() == version);
         seen.push_back(engine.clip_store().get(id)->contents());
+        parts.push_back(engine.capture_clips());
     }
     CHECK(seen.back().notes.empty());
-    CHECK(engine.clip_history().undo_count(id) == edits.size());
-    CHECK(engine.clip_history().undo_count(other) == 0);
 
-    // An edit that changes nothing: no version, no step.
+    // An edit that changes nothing: no version.
     CHECK(engine.edit_clip(id, ClipEdit::clear()).status == ClipEditStatus::unchanged);
     CHECK(engine.clip_store().get(id)->version() == version);
 
-    // Undo all the way back, each step exact; then redo all the way.
+    // Back all the way, each step exact and a new version; then on again.
+    std::vector<ClipId> let_go;
     for (std::size_t i = edits.size(); i-- > 0;) {
-        const auto r = engine.undo_clip(id);
-        REQUIRE(r.status == ClipEditStatus::done);
-        CHECK(r.version == ++version); // republished as a new version
+        REQUIRE(engine.restore_clips(parts[i + 1], parts[i], let_go));
+        CHECK(engine.clip_store().get(id)->version() == ++version); // republished as a new version
         CHECK(engine.clip_store().get(id)->contents() == seen[i]);
     }
-    CHECK(engine.undo_clip(id).status == ClipEditStatus::nothing);
-    CHECK(engine.clip_history().redo_count(id) == edits.size());
     for (std::size_t i = 1; i <= edits.size(); ++i) {
-        REQUIRE(engine.redo_clip(id).status == ClipEditStatus::done);
+        REQUIRE(engine.restore_clips(parts[i - 1], parts[i], let_go));
         CHECK(engine.clip_store().get(id)->contents() == seen[i]);
     }
-    CHECK(engine.redo_clip(id).status == ClipEditStatus::nothing);
-
-    // A new edit after an undo clears redo.
-    REQUIRE(engine.undo_clip(id));
-    REQUIRE(engine.undo_clip(id));
-    CHECK(engine.clip_history().redo_count(id) == 2);
-    REQUIRE(engine.edit_clip(id, ClipEdit::toggle(50, 1)));
-    CHECK(engine.clip_history().redo_count(id) == 0);
-    CHECK(engine.redo_clip(id).status == ClipEditStatus::nothing);
+    CHECK(let_go.empty());
 
     // The other clip is untouched; a missing clip is refused.
     CHECK(engine.clip_store().get(other)->version() == 1);
     CHECK(engine.edit_clip(999, ClipEdit::clear()).status == ClipEditStatus::no_such_clip);
-    CHECK(engine.undo_clip(999).status == ClipEditStatus::no_such_clip);
 }
 
-TEST_CASE("clip edit: undo keeps the last 50 gestures, dropping the oldest", "[clip-edit][engine]")
-{
-    Engine engine(manual_config());
-    const ClipId id = engine.clip_store().create(one_bar({}));
-    std::vector<ClipContents> seen{engine.clip_store().get(id)->contents()};
-    for (std::uint32_t i = 0; i < 60; ++i) {
-        REQUIRE(engine.edit_clip(id, ClipEdit::toggle(static_cast<std::uint8_t>(40 + i), i % 16)));
-        seen.push_back(engine.clip_store().get(id)->contents());
-    }
-    CHECK(engine.clip_history().undo_count(id) == ClipHistory::default_depth);
-    for (int i = 0; i < 50; ++i) {
-        REQUIRE(engine.undo_clip(id));
-    }
-    CHECK(engine.undo_clip(id).status == ClipEditStatus::nothing);
-    CHECK(engine.clip_store().get(id)->contents() == seen[10]); // the 10 oldest are gone
-    CHECK(engine.clip_store().get(id)->notes().size() == 10);
-}
-
-TEST_CASE("clip edit: a drag is one gesture; the history shares versions, not copies", "[clip-edit][engine]")
+TEST_CASE("clip edit: a drag publishes each move; the engine keeps no versions of its own", "[clip-edit][engine]")
 {
     Engine engine(manual_config());
     const ClipId id = engine.clip_store().create(one_bar({note(60, 0, step)}));
-    const auto v1 = engine.clip_store().get(id);
+    const std::weak_ptr<const pun::engine::Clip> v1 = engine.clip_store().get(id);
+    const ClipsPart before = engine.capture_clips();
     REQUIRE(engine.edit_clip(id, ClipEdit::velocity_of(60, 0, 90)));
     for (std::uint8_t v = 80; v >= 40; v = static_cast<std::uint8_t>(v - 10)) {
         REQUIRE(engine.edit_clip(id, ClipEdit::velocity_of(60, 0, v), true));
     }
     CHECK(engine.clip_store().get(id)->version() == 7);
-    CHECK(engine.clip_history().undo_count(id) == 1);
-    const auto* step_back = engine.clip_history().next_undo(id);
-    REQUIRE(step_back != nullptr);
-    CHECK(step_back->before == v1); // the very version, shared
-    CHECK(step_back->after == engine.clip_store().get(id));
-    REQUIRE(engine.undo_clip(id));
-    CHECK(engine.clip_store().get(id)->contents() == v1->contents());
-
-    // After an undo a continued gesture starts a new step.
-    REQUIRE(engine.edit_clip(id, ClipEdit::velocity_of(60, 0, 20), true));
-    CHECK(engine.clip_history().undo_count(id) == 1);
-    CHECK(engine.clip_history().redo_count(id) == 0);
+    CHECK(engine.clip_store().get(id)->notes()[0].velocity == 40);
+    // The version before the drag lives on only in the set's UNDO (issue #466).
+    CHECK_FALSE(v1.expired());
+    std::vector<ClipId> let_go;
+    REQUIRE(engine.restore_clips(engine.capture_clips(), before, let_go));
+    CHECK(engine.clip_store().get(id)->notes()[0].velocity == 100);
+    CHECK(let_go.empty());
 }
 
-TEST_CASE("clip edit: + ADD LAST is one undo step", "[clip-edit][engine]")
+TEST_CASE("clip edit: the old versions an edit replaces are freed", "[clip-edit][engine]")
+{
+    // Issue #466: no clip history keeps them; the store collects them once
+    // the audio thread has moved on.
+    Engine engine(manual_config());
+    engine.prepare(rate, 128);
+    const ClipId id = engine.clip_store().create(one_bar({note(60, 0, step)}));
+    std::vector<std::weak_ptr<const pun::engine::Clip>> old;
+    for (std::uint8_t v = 90; v >= 40; v = static_cast<std::uint8_t>(v - 10)) {
+        old.emplace_back(engine.clip_store().get(id));
+        REQUIRE(engine.edit_clip(id, ClipEdit::velocity_of(60, 0, v)));
+    }
+    render_to(engine, 0.1); // the audio thread takes the last version
+    const auto alive = [&] {
+        return std::count_if(old.begin(), old.end(), [](const auto& w) { return !w.expired(); });
+    };
+    // The housekeeping thread frees them within a period or so.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (alive() > 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    CHECK(alive() == 0);
+}
+
+TEST_CASE("clip edit: + ADD LAST publishes one version; its previous is the version before", "[clip-edit][engine]")
 {
     Engine engine(manual_config());
     engine.prepare(rate, 256);
@@ -336,18 +330,22 @@ TEST_CASE("clip edit: + ADD LAST is one undo step", "[clip-edit][engine]")
     render_to(engine, 4.2, script);
     REQUIRE(engine.track_clip(0).current() == id);
     const auto before = engine.clip_store().get(id);
+    const ClipsPart unadded = engine.capture_clips();
     const auto r = engine.add_last(0);
     REQUIRE(r.clip == id);
     REQUIRE(r.added == 2);
-    CHECK(engine.clip_history().undo_count(id) == 1);
-    CHECK(engine.clip_history().next_undo(id)->before == r.previous);
-    REQUIRE(engine.undo_clip(id));
+    CHECK(r.previous == before);
+    CHECK(engine.clip_store().get(id)->version() == before->version() + 1);
+    const ClipsPart added = engine.capture_clips();
+    std::vector<ClipId> let_go;
+    REQUIRE(engine.restore_clips(added, unadded, let_go)); // the set's UNDO
     CHECK(engine.clip_store().get(id)->contents() == before->contents());
-    REQUIRE(engine.redo_clip(id));
+    REQUIRE(engine.restore_clips(unadded, added, let_go)); // and REDO
     CHECK(engine.clip_store().get(id)->notes().size() == 3);
 }
 
-TEST_CASE("clip edit: a REC pass is one undo step; edits are refused while it is armed or recording",
+TEST_CASE("clip edit: a REC pass's previous is the version before it; edits and undo wait while it is armed or "
+          "recording",
           "[clip-edit][engine]")
 {
     Engine engine(manual_config());
@@ -358,6 +356,7 @@ TEST_CASE("clip edit: a REC pass is one undo step; edits are refused while it is
     REQUIRE(engine.play_clip(0, id));
     render_to(engine, 2.0);
     (void)engine.update_recording();
+    const ClipsPart unrecorded = engine.capture_clips();
     REQUIRE(engine.press_rec(0)); // starts at 4
     CHECK(engine.clip_recording(id));
     CHECK(engine.edit_clip(id, ClipEdit::toggle(70, 3)).status == ClipEditStatus::recording);
@@ -389,7 +388,8 @@ TEST_CASE("clip edit: a REC pass is one undo step; edits are refused while it is
     run_to(6.0);
     CHECK(engine.clip_recording(id));
     CHECK(engine.edit_clip(id, ClipEdit::toggle(70, 3)).status == ClipEditStatus::recording);
-    CHECK(engine.undo_clip(id).status == ClipEditStatus::recording);
+    std::vector<ClipId> let_go;
+    CHECK_FALSE(engine.restore_clips(engine.capture_clips(), unrecorded, let_go)); // the set's UNDO waits
     CHECK(engine.clip_store().get(id)->version() > 1); // the pass publishes as it goes
     run_to(11.0);
     REQUIRE(engine.press_rec(0)); // stops at 12
@@ -398,12 +398,12 @@ TEST_CASE("clip edit: a REC pass is one undo step; edits are refused while it is
     CHECK_FALSE(engine.clip_recording(id));
     CHECK(engine.clip_store().get(id)->notes().size() == 3);
 
-    // The whole pass is one step.
-    CHECK(engine.clip_history().undo_count(id) == 1);
-    CHECK(engine.clip_history().next_undo(id)->before == done[0].previous);
-    REQUIRE(engine.undo_clip(id));
+    // The whole pass, as one step of the set's UNDO.
+    CHECK(done[0].previous == before);
+    const ClipsPart recorded = engine.capture_clips();
+    REQUIRE(engine.restore_clips(recorded, unrecorded, let_go));
     CHECK(engine.clip_store().get(id)->contents() == before->contents());
-    REQUIRE(engine.redo_clip(id));
+    REQUIRE(engine.restore_clips(unrecorded, recorded, let_go));
     CHECK(engine.clip_store().get(id)->notes().size() == 3);
     CHECK(engine.edit_clip(id, ClipEdit::toggle(70, 3)).status == ClipEditStatus::done);
 }
@@ -420,9 +420,11 @@ TEST_CASE("clip edit: an edit while the clip plays takes effect at once, undo to
     std::vector<Event> events;
     render_to(engine, 1.0, {}, &events);
     // On beat 1: a note a step ahead (beat 2, step 8) plays this loop.
+    const ClipsPart before = engine.capture_clips();
     REQUIRE(engine.edit_clip(id, ClipEdit::toggle(64, 8)));
     render_to(engine, 3.0, {}, &events);
-    REQUIRE(engine.undo_clip(id)); // 64 goes before the next loop
+    std::vector<ClipId> let_go;
+    REQUIRE(engine.restore_clips(engine.capture_clips(), before, let_go)); // 64 goes before the next loop
     render_to(engine, 4.0 + 2.5, {}, &events);
     std::vector<std::pair<std::int64_t, std::uint8_t>> ons;
     for (const Event& e : events) {

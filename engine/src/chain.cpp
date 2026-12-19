@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// The SONG CHAIN: the model, the store and the history (issue #144, ADR 0170).
+// The SONG CHAIN: the model and the store (issue #144, ADR 0170).
 
 #include <pun/engine/chain.hpp>
 
@@ -117,48 +117,6 @@ bool ChainStore::assign(ChainContents contents)
 void ChainStore::publish()
 {
     exchange_.publish(std::make_unique<const Chain>(version_, contents_));
-}
-
-// --- history -----------------------------------------------------------------
-
-void ChainHistory::push(ChainContents before, ChainContents after)
-{
-    redo_.clear();
-    undo_.push_back({std::move(before), std::move(after)});
-    while (undo_.size() > depth_) {
-        undo_.pop_front();
-    }
-}
-
-void ChainHistory::extend(ChainContents before, ChainContents after)
-{
-    if (redo_.empty() && !undo_.empty() && undo_.back().after == before) {
-        undo_.back().after = std::move(after);
-        return;
-    }
-    push(std::move(before), std::move(after));
-}
-
-std::optional<ChainHistoryStep> ChainHistory::take_undo()
-{
-    if (undo_.empty()) {
-        return std::nullopt;
-    }
-    ChainHistoryStep step = std::move(undo_.back());
-    undo_.pop_back();
-    redo_.push_back(step);
-    return step;
-}
-
-std::optional<ChainHistoryStep> ChainHistory::take_redo()
-{
-    if (redo_.empty()) {
-        return std::nullopt;
-    }
-    ChainHistoryStep step = std::move(redo_.back());
-    redo_.pop_back();
-    undo_.push_back(step);
-    return step;
 }
 
 } // namespace pun::engine

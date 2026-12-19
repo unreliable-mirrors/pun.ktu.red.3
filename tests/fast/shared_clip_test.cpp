@@ -12,7 +12,6 @@
 
 #include <pun/engine/clip.hpp>
 #include <pun/engine/clip_edit.hpp>
-#include <pun/engine/clip_history.hpp>
 #include <pun/engine/clip_store.hpp>
 #include <pun/engine/engine.hpp>
 
@@ -28,6 +27,7 @@ using pun::engine::ClipEdit;
 using pun::engine::ClipEditStatus;
 using pun::engine::ClipId;
 using pun::engine::ClipNote;
+using pun::engine::ClipsPart;
 using pun::engine::ClipStore;
 using pun::engine::ClipTick;
 using pun::engine::Command;
@@ -119,6 +119,15 @@ struct Shared {
         REQUIRE(engine.play_clip(2, id));
     }
 };
+
+// The set's UNDO (ADR 0477), its clips part: the engine's clips back to
+// `to`. Returns the clips to let go of (Engine::let_go_clip).
+std::vector<ClipId> undo_to(Engine& engine, const ClipsPart& to)
+{
+    std::vector<ClipId> let_go;
+    REQUIRE(engine.restore_clips(engine.capture_clips(), to, let_go));
+    return let_go;
+}
 
 } // namespace
 
@@ -213,6 +222,7 @@ TEST_CASE("shared clip: editing on track 3 copies; track 1 is unchanged; undo re
     CHECK_FALSE(usage.linked);
 
     // On beat 1: a note at beat 2 (step 8), from track 2's use.
+    const ClipsPart before = engine.capture_clips();
     const auto r = engine.edit_clip(s.id, ClipEdit::toggle(64, 8), false, 2);
     REQUIRE(r);
     REQUIRE(r.copied);
@@ -226,27 +236,19 @@ TEST_CASE("shared clip: editing on track 3 copies; track 1 is unchanged; undo re
     CHECK(engine.clip_usage(s.id).tracks == std::vector<std::uint32_t>{0});
     CHECK(engine.clip_usage(r.clip).tracks == std::vector<std::uint32_t>{2});
     CHECK(engine.current_track_clip(2).playing == r.clip);
-    // The copy's first undo step is the copy step.
-    REQUIRE(engine.clip_history().next_undo(r.clip) != nullptr);
-    CHECK(engine.clip_history().next_undo(r.clip)->copied_from == s.id);
-    CHECK(engine.clip_history().undo_count(s.id) == 0);
 
     render_to(engine, 3.0, {}, &events);
     CHECK(engine.track_clip(2).playing == r.clip);
     CHECK(engine.track_clip(0).playing == s.id);
 
-    // Undo: track 2 goes back to the shared clip; the copy goes once unused.
-    const auto u = engine.undo_clip(r.clip);
-    REQUIRE(u);
-    CHECK(u.relinked);
-    CHECK(u.clip == s.id);
+    // Undo (the set's): track 2 goes back to the shared clip; the copy goes
+    // once unused.
+    CHECK(undo_to(engine, before) == std::vector<ClipId>{r.clip});
     CHECK(engine.clip_usage(s.id).tracks == std::vector<std::uint32_t>{0, 2});
-    CHECK(engine.redo_clip(r.clip).status != ClipEditStatus::done); // no redo of a copy step
     render_to(engine, 4.0 + 3.0, {}, &events);
     CHECK(engine.track_clip(2).playing == s.id);
-    CHECK(engine.drop_unused_copies() == 1);
+    CHECK(engine.let_go_clip(r.clip) == Engine::ClipLetGo::gone);
     CHECK(engine.clip_store().get(r.clip) == nullptr);
-    CHECK(engine.clip_history().undo_count(r.clip) == 0);
 
     // Track 0 never heard 64; track 2 heard it once, on beat 2, from the copy.
     const auto ons = [&](std::uint8_t track) {
@@ -272,6 +274,7 @@ TEST_CASE("shared clip: edits to a LINKED clip reach both tracks", "[shared-clip
     CHECK(engine.clip_linked(s.id));
     std::vector<Event> events;
     render_to(engine, 1.0, {}, &events);
+    const ClipsPart before = engine.capture_clips();
     const auto r = engine.edit_clip(s.id, ClipEdit::toggle(64, 8), false, 2);
     REQUIRE(r);
     CHECK_FALSE(r.copied);
@@ -287,8 +290,9 @@ TEST_CASE("shared clip: edits to a LINKED clip reach both tracks", "[shared-clip
               }) == 1);
     }
     // Undo is in place too, for both.
-    REQUIRE(engine.undo_clip(s.id));
+    CHECK(undo_to(engine, before).empty());
     CHECK(engine.clip_store().get(s.id)->notes().size() == 1);
+    CHECK(engine.clip_usage(s.id).tracks == std::vector<std::uint32_t>{0, 2});
 }
 
 TEST_CASE("shared clip: a clip with one use (or no track named) is edited in place", "[shared-clip][engine]")
@@ -351,12 +355,13 @@ TEST_CASE("shared clip: the repoint is seamless: a sounding note keeps sounding,
     }
 }
 
-TEST_CASE("shared clip: a drag that copied is one step; undo goes back to the shared clip",
+TEST_CASE("shared clip: a drag that copied goes on in the copy; undo goes back to the shared clip",
           "[shared-clip][engine]")
 {
     Shared s({note(60, 0, step)});
     Engine& engine = s.engine;
     render_to(engine, 0.5);
+    const ClipsPart before = engine.capture_clips();
     auto r = engine.edit_clip(s.id, ClipEdit::toggle(64, 8), false, 2);
     REQUIRE(r.copied);
     const ClipId copy = r.clip;
@@ -367,18 +372,17 @@ TEST_CASE("shared clip: a drag that copied is one step; undo goes back to the sh
         CHECK_FALSE(r.copied);
         CHECK(r.clip == copy);
     }
-    CHECK(engine.clip_history().undo_count(copy) == 1);
     CHECK(engine.clip_store().size() == 2);
-    // A second gesture stacks on the copy step.
+    const ClipsPart dragged = engine.capture_clips();
+    // A second gesture, in the copy.
     REQUIRE(engine.edit_clip(copy, ClipEdit::toggle(70, 3), false, 2));
-    CHECK(engine.clip_history().undo_count(copy) == 2);
-    REQUIRE(engine.undo_clip(copy)); // the second gesture
+    CHECK(engine.clip_store().get(copy)->notes().size() == 6);
+    CHECK(undo_to(engine, dragged).empty()); // the second gesture
     CHECK(engine.clip_store().get(copy)->notes().size() == 5);
-    const auto u = engine.undo_clip(copy); // the drag, with the copy
-    REQUIRE(u.relinked);
+    CHECK(undo_to(engine, before) == std::vector<ClipId>{copy}); // the drag, with the copy
     CHECK(engine.current_track_clip(2).current() == s.id);
     render_to(engine, 1.0);
-    CHECK(engine.drop_unused_copies() == 1);
+    CHECK(engine.let_go_clip(copy) == Engine::ClipLetGo::gone);
     CHECK(engine.clip_store().size() == 1);
     CHECK(engine.clip_store().get(s.id)->notes().size() == 1);
 }
@@ -389,16 +393,17 @@ TEST_CASE("shared clip: undo of an edit and the copy right after it, before the 
     Shared s({note(60, 0, step)});
     Engine& engine = s.engine;
     render_to(engine, 0.5);
+    const ClipsPart before = engine.capture_clips();
     const auto r = engine.edit_clip(s.id, ClipEdit::toggle(64, 8), false, 2);
     REQUIRE(r.copied);
-    REQUIRE(engine.undo_clip(r.clip).relinked);
-    CHECK(engine.drop_unused_copies() == 0); // the audio thread may still play it
+    CHECK(undo_to(engine, before) == std::vector<ClipId>{r.clip});
+    CHECK(engine.let_go_clip(r.clip) == Engine::ClipLetGo::used); // the audio thread may still play it
     CHECK(engine.clip_store().get(r.clip) != nullptr);
     std::vector<Event> events;
     render_to(engine, 3.0, {}, &events);
     CHECK(engine.track_clip(2).playing == s.id);
     CHECK(engine.track_clip(2).repoints == 2);
-    CHECK(engine.drop_unused_copies() == 1);
+    CHECK(engine.let_go_clip(r.clip) == Engine::ClipLetGo::gone);
     for (const NoteSeen& n : clip_notes(events, 2)) {
         CHECK(n.pitch != 64);
     }
@@ -444,6 +449,7 @@ TEST_CASE("shared clip: + ADD LAST into a shared clip goes into a copy", "[share
     script.push_back({frame(0.5), Command::make_note_on(60, 1.0f)}); // selected track: 0
     script.push_back({frame(0.75), Command::make_note_off(60)});
     render_to(engine, 4.2, script);
+    const ClipsPart before = engine.capture_clips();
     const auto r = engine.add_last(0);
     REQUIRE(r.clip != pun::engine::no_clip);
     CHECK(r.copied_from == id);
@@ -452,7 +458,7 @@ TEST_CASE("shared clip: + ADD LAST into a shared clip goes into a copy", "[share
     CHECK(engine.clip_store().get(id)->notes().size() == 1);
     CHECK(engine.clip_store().get(r.clip)->notes().size() == 2);
     CHECK(engine.clip_usage(r.clip).tracks == std::vector<std::uint32_t>{0});
-    REQUIRE(engine.undo_clip(r.clip).relinked);
+    CHECK(undo_to(engine, before) == std::vector<ClipId>{r.clip});
     CHECK(engine.clip_usage(id).tracks == std::vector<std::uint32_t>{0, 1});
 }
 
@@ -489,6 +495,7 @@ TEST_CASE("shared clip: REC into a shared clip records into a copy; a pass with 
     };
 
     // A pass that records a note: into a copy.
+    const ClipsPart before = engine.capture_clips();
     REQUIRE(engine.press_rec(0)); // starts at 4
     CHECK(engine.clip_usage(id).tracks == std::vector<std::uint32_t>{1});
     CHECK_FALSE(engine.clip_recording(id)); // the original stays free for its other use
@@ -507,9 +514,10 @@ TEST_CASE("shared clip: REC into a shared clip records into a copy; a pass with 
     CHECK(engine.clip_store().get(id)->notes().size() == 1);
     CHECK(engine.track_clip(0).playing == copy);
     CHECK(engine.track_clip(1).playing == id);
-    REQUIRE(engine.undo_clip(copy).relinked);
+    CHECK(undo_to(engine, before) == std::vector<ClipId>{copy}); // the set's UNDO
     run_to(9.0, {});
     CHECK(engine.track_clip(0).playing == id);
+    CHECK(engine.let_go_clip(copy) == Engine::ClipLetGo::gone);
     CHECK(engine.clip_store().get(copy) == nullptr);
 
     // A pass that records nothing: back to the shared clip, no copy left.

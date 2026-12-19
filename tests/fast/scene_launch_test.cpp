@@ -571,6 +571,7 @@ TEST_CASE("scene launch: a cell edit of the scene playing moves its track to the
 
     SECTION("used by another slot: copy; the slot and the track playing it from the scene move")
     {
+        const ClipsPart before = engine.capture_clips();
         const ClipEditResult r = engine.edit_scene_clip(s, 0, ClipEdit::transpose_by(5));
         REQUIRE(r);
         CHECK(r.copied);
@@ -593,14 +594,15 @@ TEST_CASE("scene launch: a cell edit of the scene playing moves its track to the
         }
         check_balanced(clip_notes(events), false);
 
-        // Undo: the slot and the track go back, the copy goes.
-        const ClipEditResult u = engine.undo_clip(copy);
-        REQUIRE(u);
-        CHECK(u.relinked);
+        // The set's UNDO (its clips part): the slot and the track go back,
+        // the copy goes.
+        std::vector<ClipId> let_go;
+        REQUIRE(engine.restore_clips(engine.capture_clips(), before, let_go));
+        CHECK(let_go == std::vector<ClipId>{copy});
         CHECK(engine.scene_store().get(s)->slot(0) == x);
         run(48'000);
         CHECK(engine.track_clip(0).playing == x);
-        (void)engine.drop_unused_copies();
+        CHECK(engine.let_go_clip(copy) == Engine::ClipLetGo::gone);
         CHECK(engine.clip_store().get(copy) == nullptr);
     }
     SECTION("used by this slot and its track alone: edited in place")
@@ -672,6 +674,7 @@ TEST_CASE("scene launch: a launched cell carries its scene, so an edit from the 
     SECTION("an edit from the cell: the slot and the track move to the copy seamlessly; undo moves both back")
     {
         run(10'000); // past the beat's note: nothing sounding at the edit
+        const ClipsPart before = engine.capture_clips();
         const ClipEditResult r = engine.edit_scene_clip(s, 0, ClipEdit::transpose_by(5));
         REQUIRE(r);
         REQUIRE(r.copied);
@@ -693,12 +696,13 @@ TEST_CASE("scene launch: a launched cell carries its scene, so an edit from the 
         CHECK(heard);
         check_balanced(clip_notes(events), false);
 
-        const ClipEditResult u = engine.undo_clip(copy);
-        REQUIRE(u);
+        // The set's UNDO (its clips part) moves both back.
+        std::vector<ClipId> let_go;
+        REQUIRE(engine.restore_clips(engine.capture_clips(), before, let_go));
         CHECK(engine.scene_store().get(s)->slot(0) == x);
         run(48'000);
         CHECK(engine.track_clip(0).playing == x);
-        (void)engine.drop_unused_copies();
+        CHECK(engine.let_go_clip(copy) == Engine::ClipLetGo::gone);
         CHECK(engine.clip_store().get(copy) == nullptr);
     }
     SECTION("the tag survives the transport's stop and start")

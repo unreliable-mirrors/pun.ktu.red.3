@@ -3553,8 +3553,8 @@ AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
         if (!clip_store_.linked(clip->id())) {
             std::vector<std::uint32_t> tracks = clip_tracks(clip->id());
             if (clip_usage(clip->id()).used_besides(track)) {
-                // Used elsewhere (issue #39): into a copy for this track, one copy step.
-                const ClipId copy = copy_for(track, clip, normalize(std::move(contents)), true);
+                // Used elsewhere (issue #39): into a copy for this track.
+                const ClipId copy = copy_for(track, clip, normalize(std::move(contents)));
                 if (copy == no_clip) {
                     return AddLastResult{};
                 }
@@ -3574,7 +3574,6 @@ AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
             return AddLastResult{};
         }
         result.clip = clip->id();
-        clip_history_.push(clip, clip_store_.get(clip->id())); // one press, one undo step (issue #37)
         result.previous_version = clip->version();
         result.previous = std::move(clip);
     } else {

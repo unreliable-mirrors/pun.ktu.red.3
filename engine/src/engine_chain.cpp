@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// The SONG CHAIN (issue #144, ADR 0170): the chain's edits and undo, and the
+// The SONG CHAIN (issue #144, ADR 0170): the chain's edits, and the
 // chain in a set. Control thread only: the audio thread sees the chain as
 // the Chain version it acquires (#145).
 
@@ -33,16 +33,10 @@ ChainContents Engine::chain_contents_for_store(ChainContents contents) const
     return normalize(std::move(contents));
 }
 
-ChainEditResult Engine::edit_chain(ChainContents after, std::size_t index, bool continues_gesture)
+ChainEditResult Engine::edit_chain(ChainContents after, std::size_t index)
 {
-    ChainContents before = chain_store_.contents();
     if (!chain_store_.set(std::move(after))) {
         return chain_result(ChainEditStatus::unchanged, index, chain_store_.version());
-    }
-    if (continues_gesture) {
-        chain_history_.extend(std::move(before), chain_store_.contents());
-    } else {
-        chain_history_.push(std::move(before), chain_store_.contents());
     }
     return chain_result(ChainEditStatus::done, index, chain_store_.version());
 }
@@ -96,24 +90,24 @@ ChainEditResult Engine::set_chain_step_scene(std::size_t index, SceneId scene)
     return edit_chain(std::move(c), index);
 }
 
-ChainEditResult Engine::set_chain_step_length(std::size_t index, std::uint32_t length, bool continues_gesture)
+ChainEditResult Engine::set_chain_step_length(std::size_t index, std::uint32_t length, bool /*continues_gesture*/)
 {
     ChainContents c = chain_store_.contents();
     if (index >= c.steps.size()) {
         return chain_result(ChainEditStatus::no_step, no_index, chain_store_.version());
     }
     c.steps[index].length = length;
-    return edit_chain(std::move(c), index, continues_gesture);
+    return edit_chain(std::move(c), index);
 }
 
-ChainEditResult Engine::set_chain_step_repeat(std::size_t index, std::uint32_t repeat, bool continues_gesture)
+ChainEditResult Engine::set_chain_step_repeat(std::size_t index, std::uint32_t repeat, bool /*continues_gesture*/)
 {
     ChainContents c = chain_store_.contents();
     if (index >= c.steps.size()) {
         return chain_result(ChainEditStatus::no_step, no_index, chain_store_.version());
     }
     c.steps[index].repeat = repeat;
-    return edit_chain(std::move(c), index, continues_gesture);
+    return edit_chain(std::move(c), index);
 }
 
 ChainEditResult Engine::duplicate_chain_step(std::size_t index)
@@ -148,26 +142,6 @@ ChainEditResult Engine::set_chain_loop(bool loop)
     return edit_chain(std::move(c), no_index);
 }
 
-ChainEditResult Engine::undo_chain()
-{
-    std::optional<ChainHistoryStep> step = chain_history_.take_undo();
-    if (!step) {
-        return chain_result(ChainEditStatus::nothing, no_index, chain_store_.version());
-    }
-    (void)chain_store_.set(chain_contents_for_store(std::move(step->before)));
-    return chain_result(ChainEditStatus::done, no_index, chain_store_.version());
-}
-
-ChainEditResult Engine::redo_chain()
-{
-    std::optional<ChainHistoryStep> step = chain_history_.take_redo();
-    if (!step) {
-        return chain_result(ChainEditStatus::nothing, no_index, chain_store_.version());
-    }
-    (void)chain_store_.set(chain_contents_for_store(std::move(step->after)));
-    return chain_result(ChainEditStatus::done, no_index, chain_store_.version());
-}
-
 bool Engine::restore_chain_contents(const ChainContents& want)
 {
     return chain_store_.set(chain_contents_for_store(want));
@@ -198,8 +172,6 @@ void Engine::capture_chain(SetState& state) const
 
 void Engine::restore_chain(const SetState& state)
 {
-    // The undo history belongs to the set it was made in.
-    chain_history_.clear();
     ChainContents c;
     c.loop = state.chain.loop;
     c.steps.reserve(state.chain.steps.size());

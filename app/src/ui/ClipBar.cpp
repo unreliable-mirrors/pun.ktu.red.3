@@ -2480,7 +2480,6 @@ void ClipBarComponent::report(const engine::ClipEditResult& r, const std::string
     case engine::ClipEditStatus::done: break;
     case engine::ClipEditStatus::recording: message("REC PASS INTO THIS CLIP: EDITS WAIT", true); return;
     case engine::ClipEditStatus::busy: message("BUSY: TRY AGAIN", true); return;
-    case engine::ClipEditStatus::nothing:
     case engine::ClipEditStatus::no_such_clip:
     case engine::ClipEditStatus::unchanged: return;
     }

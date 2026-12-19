@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// Clip editing with undo / redo (issue #37, ADR 0056, 0072), and shared
+// Clip editing (issue #37, ADR 0056, 0072), and shared
 // clips: copy on edit, LINKED, the uses of a clip (issue #39). Control
 // thread only: the audio thread sees the results as new clip versions in
 // the ClipSet it acquires each block, and as repoint commands.
@@ -125,8 +125,7 @@ void Engine::prune_repoints()
     }
 }
 
-ClipId Engine::copy_for(std::size_t track, const std::shared_ptr<const Clip>& original, ClipContents contents,
-                        bool step)
+ClipId Engine::copy_for(std::size_t track, const std::shared_ptr<const Clip>& original, ClipContents contents)
 {
     const bool repointed = holds(current_track_clip(track), original->id());
     const ClipId copy = clip_store_.duplicate(original->id(), std::move(contents));
@@ -138,9 +137,6 @@ ClipId Engine::copy_for(std::size_t track, const std::shared_ptr<const Clip>& or
     if (repointed && !repoint(track, original->id(), copy)) {
         (void)clip_store_.remove(copy);
         return no_clip;
-    }
-    if (step) {
-        clip_history_.push_copy(original, clip_store_.get(copy), track);
     }
     return copy;
 }
@@ -182,7 +178,6 @@ std::size_t Engine::drop_unused_copies()
         }
         if (!used) {
             (void)clip_store_.remove(id);
-            clip_history_.forget(id);
             ++removed;
         }
         // (Used: another track took it up since; it stays a clip of its own.)
@@ -191,22 +186,22 @@ std::size_t Engine::drop_unused_copies()
     return removed;
 }
 
-// ---- Edits, undo, redo ---------------------------------------------------------
+// ---- Edits --------------------------------------------------------------------
 
-ClipEditResult Engine::edit_clip(ClipId clip, const ClipEdit& edit, bool continues_gesture, std::size_t track)
+ClipEditResult Engine::edit_clip(ClipId clip, const ClipEdit& edit, bool /*continues_gesture*/, std::size_t track)
 {
     const std::shared_ptr<const Clip> before = clip_store_.get(clip);
     if (before == nullptr) {
         return {};
     }
-    return edit_clip_contents(clip, apply_edit(before->contents(), edit), continues_gesture, track);
+    return edit_clip_contents(clip, apply_edit(before->contents(), edit), false, track);
 }
 
-ClipEditResult Engine::edit_clip_contents(ClipId clip, ClipContents contents, bool continues_gesture,
+ClipEditResult Engine::edit_clip_contents(ClipId clip, ClipContents contents, bool /*continues_gesture*/,
                                           std::size_t track)
 {
     (void)drop_unused_copies();
-    std::shared_ptr<const Clip> before = clip_store_.get(clip);
+    const std::shared_ptr<const Clip> before = clip_store_.get(clip);
     if (before == nullptr) {
         return {};
     }
@@ -221,7 +216,7 @@ ClipEditResult Engine::edit_clip_contents(ClipId clip, ClipContents contents, bo
         ClipUsage usage = clip_usage(clip);
         if (usage.used_besides(track)) {
             // Copy on edit (ADR 0056): this use gets a copy, the others keep the original.
-            const ClipId copy = copy_for(track, before, std::move(contents), true);
+            const ClipId copy = copy_for(track, before, std::move(contents));
             if (copy == no_clip) {
                 return result(ClipEditStatus::busy, before);
             }
@@ -237,104 +232,6 @@ ClipEditResult Engine::edit_clip_contents(ClipId clip, ClipContents contents, bo
         return {};
     }
     plan_scene_tempos(); // issue #339: its keys
-    std::shared_ptr<const Clip> after = clip_store_.get(clip);
-    const ClipEditResult r = result(ClipEditStatus::done, after);
-    if (continues_gesture) {
-        clip_history_.extend(std::move(before), std::move(after));
-    } else {
-        clip_history_.push(std::move(before), std::move(after));
-    }
-    return r;
-}
-
-ClipEditResult Engine::undo_clip(ClipId clip)
-{
-    (void)drop_unused_copies();
-    const std::shared_ptr<const Clip> now = clip_store_.get(clip);
-    if (now == nullptr) {
-        clip_history_.forget(clip);
-        return {};
-    }
-    if (clip_recording(clip)) {
-        return result(ClipEditStatus::recording, now);
-    }
-    if (const ClipHistoryStep* next = clip_history_.next_undo(clip); next != nullptr && next->copied_from != no_clip) {
-        // The step that copied a shared clip (issue #39): back to the
-        // original. The copy is dropped once nothing uses it; no redo.
-        const std::shared_ptr<const Clip> original = clip_store_.get(next->copied_from);
-        if (original != nullptr) {
-            std::optional<ClipHistoryStep> step = clip_history_.take_undo(clip);
-            if (step->print) {
-                // PRINT FX (issue #446): the original back on the track (at
-                // once, or the print waiting lets go) and in its scene slot,
-                // and the printed effects ON.
-                if (holds(current_track_clip(step->track), clip) && !repoint(step->track, clip, original->id())) {
-                    clip_history_.untake_undo(clip, std::move(*step));
-                    return result(ClipEditStatus::busy, now);
-                }
-                if (step->scene != no_scene) {
-                    (void)repoint_slot(step->scene, step->track, clip, original->id());
-                }
-                for (std::size_t s = 0; s < midi_fx_slot_count; ++s) {
-                    if ((step->printed >> s & 1u) != 0) {
-                        (void)set_track_midi_fx_on(step->track, s, true);
-                    }
-                }
-                dropping_.push_back(clip);
-                (void)drop_unused_copies();
-            } else if (step->scene != no_scene) {
-                // Copied for a scene slot (issue #58): the slot points back, and
-                // the track playing the copy from that scene with it (issue #59).
-                if (plays_from_scene(step->track, step->scene, clip) &&
-                    !repoint(step->track, clip, original->id())) {
-                    clip_history_.untake_undo(clip, std::move(*step));
-                    return result(ClipEditStatus::busy, now);
-                }
-                (void)repoint_slot(step->scene, step->track, clip, original->id());
-                dropping_.push_back(clip);
-                (void)drop_unused_copies();
-            } else if (!back_to_original(step->track, clip, original->id())) {
-                clip_history_.untake_undo(clip, std::move(*step));
-                return result(ClipEditStatus::busy, now);
-            }
-            clip_history_.discard_redo(clip);
-            ClipEditResult r = result(ClipEditStatus::done, original);
-            r.original = original->id();
-            r.relinked = true;
-            return r;
-        }
-        // The original is gone: undone as any step, in the copy.
-    }
-    std::optional<ClipHistoryStep> step = clip_history_.take_undo(clip);
-    if (!step) {
-        return result(ClipEditStatus::nothing, now);
-    }
-    if (!clip_store_.update(clip, step->before->contents())) {
-        clip_history_.untake_undo(clip, std::move(*step));
-        return {};
-    }
-    return result(ClipEditStatus::done, clip_store_.get(clip));
-}
-
-ClipEditResult Engine::redo_clip(ClipId clip)
-{
-    (void)drop_unused_copies();
-    const std::shared_ptr<const Clip> now = clip_store_.get(clip);
-    if (now == nullptr) {
-        clip_history_.forget(clip);
-        return {};
-    }
-    if (clip_recording(clip)) {
-        return result(ClipEditStatus::recording, now);
-    }
-    std::optional<ClipHistoryStep> step = clip_history_.take_redo(clip);
-    if (!step) {
-        return result(ClipEditStatus::nothing, now);
-    }
-    if (!clip_store_.update(clip, step->after->contents())) {
-        clip_history_.untake_redo(clip, std::move(*step));
-        return {};
-    }
     return result(ClipEditStatus::done, clip_store_.get(clip));
 }
 
@@ -574,7 +471,6 @@ Engine::ClipLetGo Engine::let_go_clip(ClipId clip)
         return ClipLetGo::cancelled;
     }
     (void)clip_store_.remove(clip);
-    clip_history_.forget(clip);
     std::erase(dropping_, clip);
     plan_scene_tempos();
     return ClipLetGo::gone;

@@ -3,8 +3,8 @@
 
 // The SONG CHAIN's model (issue #144, ADR 0170): the chain's steps (a scene,
 // a length or the scene's, a repeat) and LOOP; the store publishing
-// immutable versions; the edits with their own undo; a scene's delete taking
-// its steps with it; the counts and lengths; the set revision; the chain in
+// immutable versions; the edits, put back by the set's UNDO; a scene's delete
+// taking its steps with it; the counts and lengths; the set revision; the chain in
 // a set and its clamp.
 
 #include "support/realtime_stress.hpp"
@@ -125,10 +125,11 @@ TEST_CASE("chain store: a change publishes a new version with fresh step ids; th
     CHECK(store.changes() == 2);
 }
 
-TEST_CASE("chain: every edit, each one undo step; undo and redo", "[chain]")
+TEST_CASE("chain: every edit, each one version; the set's UNDO puts any chain back", "[chain]")
 {
     Engine e(manual_config());
     const Setup s = three_scenes(e);
+    const auto v0 = e.chain_store().version();
     const std::vector<SceneId> none;
 
     // append, insert
@@ -144,10 +145,11 @@ TEST_CASE("chain: every edit, each one undo step; undo and redo", "[chain]")
     CHECK(e.chain().steps[2].length == 8);
     CHECK(e.chain().steps[2].repeat == 2);
     CHECK(e.chain().steps[3].repeat == 3);
-    CHECK(e.chain_history().undo_count() == 4);
+    CHECK(e.chain_store().version() == v0 + 4);
+    const ChainContents appended = e.chain();
     CHECK(e.append_chain_step(999).status == ChainEditStatus::no_such_scene);
     CHECK(e.append_chain_step(no_scene).status == ChainEditStatus::no_such_scene);
-    CHECK(e.chain_history().undo_count() == 4);
+    CHECK(e.chain_store().version() == v0 + 4);
 
     // move
     const ChainStepId moved = e.chain().steps[0].id;
@@ -205,53 +207,37 @@ TEST_CASE("chain: every edit, each one undo step; undo and redo", "[chain]")
     CHECK(e.chain().loop);
     CHECK(e.set_chain_loop(true).status == ChainEditStatus::unchanged);
 
-    // Undo walks every step back, redo forward again.
-    const ChainContents last = e.chain();
-    const std::size_t steps = e.chain_history().undo_count();
-    CHECK(steps == 16);
-    std::vector<ChainContents> seen{last};
-    while (e.chain_history().undo_count() > 0) {
-        REQUIRE(e.undo_chain());
-        seen.push_back(e.chain());
-    }
-    CHECK(e.undo_chain().status == ChainEditStatus::nothing);
-    CHECK(e.chain().steps.empty());
-    CHECK_FALSE(e.chain().loop);
-    CHECK(e.chain_history().redo_count() == steps);
-    // Undone: the chain as it was after the edit before it.
-    CHECK(seen[1].steps == last.steps);
-    CHECK_FALSE(seen[1].loop);
-    CHECK(scenes_of(e) == none);
-    for (std::size_t i = seen.size() - 1; i-- > 0;) {
-        REQUIRE(e.redo_chain());
-        CHECK(e.chain() == seen[i]); // the same steps, ids and all
-    }
-    CHECK(e.redo_chain().status == ChainEditStatus::nothing);
-    CHECK(e.chain() == last);
+    // Each change is one version.
+    CHECK(e.chain_store().version() == v0 + 16);
 
-    // A new edit after an undo clears the redo list.
-    REQUIRE(e.undo_chain());
-    REQUIRE(e.delete_chain_step(0));
-    CHECK(e.chain_history().redo_count() == 0);
+    // The set's UNDO (restore_chain_contents) puts any chain back, ids and
+    // all.
+    const ChainContents last = e.chain();
+    REQUIRE(e.restore_chain_contents(appended));
+    CHECK(e.chain() == appended);
+    CHECK_FALSE(e.chain().loop);
+    REQUIRE(e.restore_chain_contents(ChainContents{}));
+    CHECK(scenes_of(e) == none);
+    REQUIRE(e.restore_chain_contents(last));
+    CHECK(e.chain() == last);
+    CHECK_FALSE(e.restore_chain_contents(last)); // the same: nothing changes
 }
 
-TEST_CASE("chain: a drag of the length or repeat folds into one undo step", "[chain]")
+TEST_CASE("chain: a drag of the length or repeat publishes each move", "[chain]")
 {
     Engine e(manual_config());
     const SceneId a = e.create_scene();
     REQUIRE(e.append_chain_step(a));
     REQUIRE(e.set_chain_step_repeat(0, 2));
+    const auto version = e.chain_store().version();
+    // continues_gesture is the app's (its UNDO folds the drag); the engine
+    // publishes every move (issue #466).
     REQUIRE(e.set_chain_step_repeat(0, 3, true));
     REQUIRE(e.set_chain_step_repeat(0, 4, true));
-    CHECK(e.chain_history().undo_count() == 2);
-    REQUIRE(e.set_chain_step_length(0, 2, true)); // goes on folding: it made the chain now
-    CHECK(e.chain_history().undo_count() == 2);
-    REQUIRE(e.undo_chain());
-    CHECK(e.chain().steps[0].repeat == 1);
-    CHECK(e.chain().steps[0].scene_length());
-    // After an undo, a "continued" gesture is a new step.
-    REQUIRE(e.set_chain_step_repeat(0, 5, true));
-    CHECK(e.chain_history().undo_count() == 2);
+    REQUIRE(e.set_chain_step_length(0, 2, true));
+    CHECK(e.chain_store().version() == version + 3);
+    CHECK(e.chain().steps[0].repeat == 4);
+    CHECK(e.chain().steps[0].length == 2);
 }
 
 TEST_CASE("chain: a 257th step is refused", "[chain]")
@@ -268,7 +254,7 @@ TEST_CASE("chain: a 257th step is refused", "[chain]")
     CHECK(e.chain_steps_of(a) == chain_steps_max);
 }
 
-TEST_CASE("chain: deleting a scene removes its steps in the same undo step", "[chain]")
+TEST_CASE("chain: deleting a scene removes its steps; the set's UNDO puts them back", "[chain]")
 {
     Engine e(manual_config());
     const Setup s = three_scenes(e);
@@ -278,37 +264,29 @@ TEST_CASE("chain: deleting a scene removes its steps in the same undo step", "[c
     REQUIRE(e.append_chain_step(s.c));
     REQUIRE(e.append_chain_step(s.b));
     const ChainContents before = e.chain();
-    const std::size_t undo_steps = e.chain_history().undo_count();
+    const ScenesPart scenes = e.capture_scenes();
+    const auto version_before = e.chain_store().version();
     CHECK(e.chain_steps_of(s.b) == 2);
 
     REQUIRE(e.delete_scene(s.b));
     CHECK(scenes_of(e) == std::vector<SceneId>{s.a, s.a, s.c});
     CHECK(e.chain_steps_of(s.b) == 0);
-    CHECK(e.chain_history().undo_count() == undo_steps); // not a chain undo step
+    CHECK(e.chain_store().version() == version_before + 1); // one change
 
-    // Undoing the delete brings the scene and its steps back, at their places.
-    REQUIRE(e.undo_delete_scene() == s.b);
+    // The set's UNDO: the scene, then its steps at their places.
+    REQUIRE(e.restore_scenes(scenes));
+    REQUIRE(e.restore_chain_contents(before));
     CHECK(e.chain() == before); // ids, lengths and repeats too
     CHECK(e.chain_steps_of(s.b) == 2);
-
-    // A chain undo after the delete leaves the deleted scene's steps out,
-    // and undoing the delete puts them back once.
-    REQUIRE(e.delete_scene(s.b));
-    REQUIRE(e.undo_chain()); // the last append (of b) undone: b's gone anyway
-    CHECK(scenes_of(e) == std::vector<SceneId>{s.a, s.a, s.c});
-    REQUIRE(e.undo_chain()); // the append of c
-    CHECK(scenes_of(e) == std::vector<SceneId>{s.a, s.a});
-    REQUIRE(e.undo_delete_scene() == s.b);
-    CHECK(scenes_of(e) == std::vector<SceneId>{s.a, s.b, s.a, s.b});
-    REQUIRE(e.redo_chain()); // the append of c again
-    CHECK(scenes_of(e) == std::vector<SceneId>{s.a, s.b, s.a, s.c});
 
     // A scene not in the chain: the chain doesn't change.
     const auto version = e.chain_store().version();
     REQUIRE(e.delete_scene(s.c));
-    REQUIRE(e.delete_scene(e.create_scene()));
+    const SceneId fresh = e.create_scene();
+    const ScenesPart with_fresh = e.capture_scenes();
+    REQUIRE(e.delete_scene(fresh));
     CHECK(e.chain_store().version() == version + 1); // c's step only
-    REQUIRE(e.undo_delete_scene() != no_scene);
+    REQUIRE(e.restore_scenes(with_fresh));
     CHECK(e.chain_store().version() == version + 1);
 }
 
@@ -417,19 +395,21 @@ TEST_CASE("chain: every change bumps the set revision; a no-op doesn't", "[chain
     CHECK(bumped());
     (void)e.delete_chain_step(9);
     CHECK_FALSE(bumped());
+    const ChainContents unlooped = e.chain();
     REQUIRE(e.set_chain_loop(true));
     CHECK(bumped());
     (void)e.set_chain_loop(true);
     CHECK_FALSE(bumped());
-    REQUIRE(e.undo_chain());
+    const ChainContents looped = e.chain();
+    REQUIRE(e.restore_chain_contents(unlooped)); // the set's UNDO
     CHECK(bumped());
-    REQUIRE(e.redo_chain());
+    REQUIRE(e.restore_chain_contents(looped));
     CHECK(bumped());
-    (void)e.redo_chain(); // nothing to redo
+    (void)e.restore_chain_contents(looped); // nothing to change
     CHECK_FALSE(bumped());
 }
 
-TEST_CASE("chain: a set holds the chain; restoring it assigns it and clears its undo", "[chain][sets]")
+TEST_CASE("chain: a set holds the chain; restoring it assigns it", "[chain][sets]")
 {
     Engine original(manual_config());
     original.prepare(48000.0, 64);
@@ -452,13 +432,10 @@ TEST_CASE("chain: a set holds the chain; restoring it assigns it and clears its 
     opened.prepare(48000.0, 64);
     const SceneId other = opened.create_scene();
     REQUIRE(opened.append_chain_step(other));
-    REQUIRE(opened.chain_history().undo_count() == 1);
     const auto rev = opened.set_revision();
     REQUIRE(opened.restore_set(set));
     CHECK(opened.set_revision() != rev);
     CHECK(opened.capture_set() == set);
-    CHECK(opened.chain_history().undo_count() == 0);
-    CHECK(opened.undo_chain().status == ChainEditStatus::nothing);
     CHECK(opened.chain_steps_of(s.b) == 2);
     CHECK(opened.chain_step_bars(0) == 8);
     REQUIRE(opened.chain_store().acquire() != nullptr);

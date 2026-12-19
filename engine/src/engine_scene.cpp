@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// Scenes (issue #58, ADR 0074): create, edit, duplicate, delete, reorder,
-// undo; scene slots as uses of clips (ADR 0075). Control thread only: the
+// Scenes (issue #58, ADR 0074): create, edit, duplicate, delete, reorder;
+// scene slots as uses of clips (ADR 0075). Control thread only: the
 // audio thread sees scenes as the SceneSet it acquires each block.
 
 #include <pun/engine/engine.hpp>
@@ -13,8 +13,6 @@
 namespace pun::engine {
 
 namespace {
-
-constexpr std::size_t deleted_scenes_depth = 50;
 
 SceneEditResult scene_result(SceneEditStatus status, const std::shared_ptr<const Scene>& scene)
 {
@@ -97,87 +95,25 @@ SceneId Engine::duplicate_scene(SceneId scene)
 
 bool Engine::delete_scene(SceneId scene)
 {
-    const std::shared_ptr<const Scene> s = scene_store_.get(scene);
-    if (s == nullptr) {
+    if (scene_store_.get(scene) == nullptr || !scene_store_.remove(scene)) {
         return false;
     }
-    DeletedScene d;
-    d.scene = s;
-    d.index = scene_store_.index_of(scene);
-    d.steps = scene_history_.extract(scene);
-    if (!scene_store_.remove(scene)) {
-        scene_history_.put_back(scene, std::move(d.steps));
-        return false;
-    }
-    // Its chain steps go with it, in the same undo step (ADR 0170).
+    // Its chain steps go with it (ADR 0170).
     ChainContents chain = chain_store_.contents();
-    for (std::size_t i = 0; i < chain.steps.size(); ++i) {
-        if (chain.steps[i].scene == scene) {
-            d.chain_steps.emplace_back(i, chain.steps[i]);
-        }
-    }
-    if (!d.chain_steps.empty()) {
-        std::erase_if(chain.steps, [scene](const ChainStep& step) { return step.scene == scene; });
+    if (std::erase_if(chain.steps, [scene](const ChainStep& step) { return step.scene == scene; }) > 0) {
         (void)chain_store_.set(std::move(chain));
     }
-    // Its SCENE modulator values go too (issue #258, ADR 0303), kept for undo.
+    // Its SCENE modulator values go too (issue #258, ADR 0303).
+    bool mod_values = false;
     for (std::size_t m = 0; m < modulator_count; ++m) {
-        std::vector<ModSceneValue>& list = mod_scene_values_[m];
-        const auto it = std::find_if(list.begin(), list.end(), [scene](const ModSceneValue& v) { return v.scene == scene; });
-        if (it != list.end()) {
-            d.mod_values.emplace_back(static_cast<std::uint8_t>(m), it->value);
-            list.erase(it);
-        }
+        const auto of_scene = [scene](const ModSceneValue& v) { return v.scene == scene; };
+        mod_values = std::erase_if(mod_scene_values_[m], of_scene) > 0 || mod_values;
     }
-    if (!d.mod_values.empty()) {
+    if (mod_values) {
         publish_mod_scene_values();
     }
     plan_scene_tempos(); // issue #339
-    deleted_scenes_.push_back(std::move(d));
-    if (deleted_scenes_.size() > deleted_scenes_depth) {
-        deleted_scenes_.erase(deleted_scenes_.begin());
-    }
     return true;
-}
-
-SceneId Engine::undo_delete_scene()
-{
-    if (deleted_scenes_.empty()) {
-        return no_scene;
-    }
-    DeletedScene d = std::move(deleted_scenes_.back());
-    deleted_scenes_.pop_back();
-    const SceneId id = d.scene->id();
-    std::shared_ptr<const Scene> back = d.scene;
-    if (const SceneContents now = scene_contents_for_store(d.scene->contents()); !(now == d.scene->contents())) {
-        // A slot's clip went meanwhile: back with that slot empty (a new version).
-        back = std::make_shared<const Scene>(id, d.scene->version() + 1, now);
-    }
-    if (!scene_store_.restore(std::move(back), d.index)) {
-        return no_scene;
-    }
-    scene_history_.put_back(id, std::move(d.steps));
-    plan_scene_tempos(); // issue #339
-    // Its chain steps come back at their places (first first, so each
-    // lands where it was; past the end if the chain has shrunk since).
-    if (!d.chain_steps.empty()) {
-        ChainContents chain = chain_store_.contents();
-        for (const auto& [index, step] : d.chain_steps) {
-            const bool taken = std::any_of(chain.steps.begin(), chain.steps.end(),
-                                           [&](const ChainStep& s) { return s.id == step.id; });
-            if (taken || chain.steps.size() >= chain_steps_max) {
-                continue;
-            }
-            const std::size_t at = std::min(index, chain.steps.size());
-            chain.steps.insert(chain.steps.begin() + static_cast<std::ptrdiff_t>(at), step);
-        }
-        (void)chain_store_.set(std::move(chain));
-    }
-    // Its SCENE modulator values (issue #258), where the modulator is SCENE still.
-    for (const auto& [m, value] : d.mod_values) {
-        (void)set_modulator_scene_value(m, id, value);
-    }
-    return id;
 }
 
 ScenesPart Engine::capture_scenes() const
@@ -244,9 +180,9 @@ bool Engine::move_scene(SceneId scene, std::size_t to)
     return scene_store_.move(scene, to);
 }
 
-SceneEditResult Engine::edit_scene(SceneId scene, SceneContents contents, bool continues_gesture)
+SceneEditResult Engine::edit_scene(SceneId scene, SceneContents contents, bool /*continues_gesture*/)
 {
-    std::shared_ptr<const Scene> before = scene_store_.get(scene);
+    const std::shared_ptr<const Scene> before = scene_store_.get(scene);
     if (before == nullptr) {
         return {};
     }
@@ -266,17 +202,10 @@ SceneEditResult Engine::edit_scene(SceneId scene, SceneContents contents, bool c
         return {};
     }
     plan_scene_tempos(); // issue #339
-    std::shared_ptr<const Scene> after = scene_store_.get(scene);
-    const SceneEditResult r = scene_result(SceneEditStatus::done, after);
-    if (continues_gesture) {
-        scene_history_.extend(std::move(before), std::move(after));
-    } else {
-        scene_history_.push(std::move(before), std::move(after));
-    }
-    return r;
+    return scene_result(SceneEditStatus::done, scene_store_.get(scene));
 }
 
-SceneEditResult Engine::set_scene_slot(SceneId scene, std::size_t track, ClipId clip, bool continues_gesture)
+SceneEditResult Engine::set_scene_slot(SceneId scene, std::size_t track, ClipId clip, bool /*continues_gesture*/)
 {
     const std::shared_ptr<const Scene> s = scene_store_.get(scene);
     if (s == nullptr) {
@@ -287,43 +216,7 @@ SceneEditResult Engine::set_scene_slot(SceneId scene, std::size_t track, ClipId 
     }
     SceneContents contents = s->contents();
     contents.slots[track] = clip;
-    return edit_scene(scene, std::move(contents), continues_gesture);
-}
-
-SceneEditResult Engine::undo_scene(SceneId scene)
-{
-    const std::shared_ptr<const Scene> now = scene_store_.get(scene);
-    if (now == nullptr) {
-        return {};
-    }
-    std::optional<SceneHistoryStep> step = scene_history_.take_undo(scene);
-    if (!step) {
-        return scene_result(SceneEditStatus::nothing, now);
-    }
-    if (!scene_store_.update(scene, scene_contents_for_store(step->before->contents()))) {
-        scene_history_.untake_undo(scene, std::move(*step));
-        return {};
-    }
-    plan_scene_tempos(); // issue #339
-    return scene_result(SceneEditStatus::done, scene_store_.get(scene));
-}
-
-SceneEditResult Engine::redo_scene(SceneId scene)
-{
-    const std::shared_ptr<const Scene> now = scene_store_.get(scene);
-    if (now == nullptr) {
-        return {};
-    }
-    std::optional<SceneHistoryStep> step = scene_history_.take_redo(scene);
-    if (!step) {
-        return scene_result(SceneEditStatus::nothing, now);
-    }
-    if (!scene_store_.update(scene, scene_contents_for_store(step->after->contents()))) {
-        scene_history_.untake_redo(scene, std::move(*step));
-        return {};
-    }
-    plan_scene_tempos(); // issue #339
-    return scene_result(SceneEditStatus::done, scene_store_.get(scene));
+    return edit_scene(scene, std::move(contents));
 }
 
 std::uint32_t Engine::scene_length_beats(SceneId scene) const
@@ -353,18 +246,18 @@ std::uint32_t Engine::scene_length_bars(SceneId scene) const
 }
 
 ClipEditResult Engine::edit_scene_clip(SceneId scene, std::size_t track, const ClipEdit& edit,
-                                       bool continues_gesture)
+                                       bool /*continues_gesture*/)
 {
     const std::shared_ptr<const Scene> s = scene_store_.get(scene);
     const std::shared_ptr<const Clip> clip = s != nullptr ? clip_store_.get(s->slot(track)) : nullptr;
     if (clip == nullptr) {
         return {};
     }
-    return edit_scene_clip_contents(scene, track, apply_edit(clip->contents(), edit), continues_gesture);
+    return edit_scene_clip_contents(scene, track, apply_edit(clip->contents(), edit));
 }
 
 ClipEditResult Engine::edit_scene_clip_contents(SceneId scene, std::size_t track, ClipContents contents,
-                                                bool continues_gesture)
+                                                bool /*continues_gesture*/)
 {
     (void)drop_unused_copies();
     const std::shared_ptr<const Scene> s = scene_store_.get(scene);
@@ -386,7 +279,7 @@ ClipEditResult Engine::edit_scene_clip_contents(SceneId scene, std::size_t track
         other = other || !(u == slot);
     }
     if (clip_store_.linked(id) || !other) {
-        return edit_clip_contents(id, std::move(contents), continues_gesture); // in place
+        return edit_clip_contents(id, std::move(contents), false); // in place
     }
     if (clip_recording(id)) {
         ClipEditResult r;
@@ -420,7 +313,6 @@ ClipEditResult Engine::edit_scene_clip_contents(SceneId scene, std::size_t track
     }
     (void)repoint_slot(scene, track, id, copy);
     const std::shared_ptr<const Clip> made = clip_store_.get(copy);
-    clip_history_.push_copy(before, made, track, scene);
     ClipEditResult r;
     r.status = ClipEditStatus::done;
     r.version = made->version();

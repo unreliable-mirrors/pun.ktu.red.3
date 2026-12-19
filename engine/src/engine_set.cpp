@@ -1047,11 +1047,6 @@ bool Engine::restore_clips_and_scenes(const SetState& s)
     for (std::size_t t = 0; t < players_.size(); ++t) {
         ok = play_clip(t, no_clip) && ok;
     }
-    // The undo history belongs to the set it was made in.
-    clip_history_.clear();
-    scene_history_.clear();
-    deleted_scenes_.clear();
-
     std::vector<std::pair<ClipId, ClipContents>> clips;
     clips.reserve(s.clips.size());
     for (const SetClip& c : s.clips) {

@@ -284,7 +284,7 @@ bool Engine::press_rec(std::size_t track, const RecordOptions& options)
             clip_usage(clip).used_besides(track)) {
             // Used elsewhere (issue #39): the pass records into a copy for
             // this track; the others keep the original.
-            const ClipId copy = copy_for(track, shared, shared->contents(), false);
+            const ClipId copy = copy_for(track, shared, shared->contents());
             if (copy == no_clip) {
                 return false;
             }
@@ -483,7 +483,6 @@ void Engine::rec_collect(std::size_t track, RecControl& c, double end_beat, bool
         if (p.copied_from != nullptr) {
             // Into a copy of a shared clip (issue #39).
             if (changed && now != nullptr) {
-                clip_history_.push_copy(p.copied_from, now, track); // undo goes back to the shared clip
                 r.copied_from = p.copied_from->id();
                 std::vector<std::uint32_t> tracks = clip_tracks(r.copied_from);
                 tracks.erase(std::remove(tracks.begin(), tracks.end(), static_cast<std::uint32_t>(track)),
@@ -496,8 +495,6 @@ void Engine::rec_collect(std::size_t track, RecControl& c, double end_beat, bool
                 const std::shared_ptr<const Clip> original = clip_store_.get(r.clip);
                 r.version = original != nullptr ? original->version() : 0;
             }
-        } else if (changed && now != nullptr) {
-            clip_history_.push(p.base, now); // the whole pass: one undo step (issue #37)
         }
         r.previous = std::move(p.base);
     }

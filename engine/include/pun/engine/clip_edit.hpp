@@ -6,8 +6,7 @@
 // Clip editing (issue #37, ADR 0056, 0072): the CLIP BAR's edit gestures as
 // pure functions on ClipContents (contents in, contents out, normalised),
 // and the same gestures as plain values (ClipEdit) for Engine::edit_clip(),
-// which publishes the result as a new clip version and keeps it for undo
-// (clip_history.hpp). Control thread.
+// which publishes the result as a new clip version. Control thread.
 //
 // The step-view edits (toggle a step, set a note's length, velocity and
 // accent) are clip.hpp's. This file adds the row and clip tools:
@@ -123,13 +122,12 @@ struct ClipEdit {
 // The edit applied to `contents` (normalised).
 [[nodiscard]] ClipContents apply_edit(ClipContents contents, const ClipEdit& edit);
 
-// What Engine::edit_clip / undo_clip / redo_clip did.
+// What Engine::edit_clip did.
 enum class ClipEditStatus : std::uint8_t {
     done,      // a new version published
-    unchanged, // the edit changes nothing: no version, no undo step
+    unchanged, // the edit changes nothing: no version
     no_such_clip, // no such clip
     recording, // a ● REC pass is armed or recording into the clip: refused
-    nothing,   // undo / redo: no step to take
     busy,      // a shared clip's copy could not be pointed at (command queue full): nothing changed
 };
 
@@ -138,14 +136,11 @@ struct ClipEditResult {
     std::uint64_t version = 0; // `clip`'s version now (0: no clip)
     // Shared clips (issue #39). The clip the gesture landed in: the clip
     // asked for, or the copy an edit made (the CLIP BAR shows it from
-    // then), or the original an undo of that copy went back to.
+    // then).
     ClipId clip = no_clip;
     // An edit that copied: the original (`copied` true), kept by `kept_by`.
-    // An undo of the copy step: the original it went back to (`relinked`
-    // true); `clip` is that original.
     ClipId original = no_clip;
     bool copied = false;
-    bool relinked = false;
     std::vector<std::uint32_t> kept_by; // tracks that keep the original (ascending)
     // Scenes (issue #58): the scene slots that keep the original (by scene
     // id, then track).

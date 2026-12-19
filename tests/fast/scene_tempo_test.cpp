@@ -445,11 +445,12 @@ TEST_CASE("scene tempo: edits, copies, undo and the set", "[scene-tempo][engine]
     c.ramp_bars = 2;
     REQUIRE(r.engine.edit_scene(a, c));
     CHECK(of(a).tempo_bpm == 20.0);
+    const auto with_tempo = r.engine.capture_scenes();
     c.tempo_bpm = std::numeric_limits<double>::quiet_NaN();
     REQUIRE(r.engine.edit_scene(a, c));
     CHECK_FALSE(of(a).has_tempo());
     CHECK(of(a).ramp_bars == 2);
-    REQUIRE(r.engine.undo_scene(a));
+    REQUIRE(r.engine.restore_scenes(with_tempo)); // the set's UNDO
     CHECK(of(a).tempo_bpm == 20.0);
     const SceneId copy = r.engine.duplicate_scene(a);
     CHECK(of(copy).tempo_bpm == 20.0);

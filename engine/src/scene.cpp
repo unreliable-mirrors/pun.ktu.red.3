@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// Scenes: the model, the store and the history (issue #58).
+// Scenes: the model and the store (issue #58).
 
 #include <pun/engine/scene.hpp>
-#include <pun/engine/scene_history.hpp>
 #include <pun/engine/scene_store.hpp>
 
 #include <algorithm>
@@ -309,106 +308,6 @@ void SceneStore::publish()
         ordered.push_back(scenes_.at(id));
     }
     exchange_.publish(std::make_unique<const SceneSet>(std::move(ordered), ++generation_));
-}
-
-// --- history -----------------------------------------------------------------
-
-void SceneHistory::push(std::shared_ptr<const Scene> before, std::shared_ptr<const Scene> after)
-{
-    if (before == nullptr || after == nullptr || before->id() != after->id()) {
-        return;
-    }
-    Steps& s = scenes_[before->id()];
-    s.redo.clear();
-    s.undo.push_back({std::move(before), std::move(after)});
-    while (s.undo.size() > depth_) {
-        s.undo.pop_front();
-    }
-}
-
-void SceneHistory::extend(std::shared_ptr<const Scene> before, std::shared_ptr<const Scene> after)
-{
-    if (before != nullptr && after != nullptr && before->id() == after->id()) {
-        const auto it = scenes_.find(before->id());
-        if (it != scenes_.end() && it->second.redo.empty() && !it->second.undo.empty() &&
-            it->second.undo.back().after == before) {
-            it->second.undo.back().after = std::move(after);
-            return;
-        }
-    }
-    push(std::move(before), std::move(after));
-}
-
-std::optional<SceneHistoryStep> SceneHistory::take_undo(SceneId scene)
-{
-    const auto it = scenes_.find(scene);
-    if (it == scenes_.end() || it->second.undo.empty()) {
-        return std::nullopt;
-    }
-    SceneHistoryStep step = std::move(it->second.undo.back());
-    it->second.undo.pop_back();
-    it->second.redo.push_back(step);
-    return step;
-}
-
-std::optional<SceneHistoryStep> SceneHistory::take_redo(SceneId scene)
-{
-    const auto it = scenes_.find(scene);
-    if (it == scenes_.end() || it->second.redo.empty()) {
-        return std::nullopt;
-    }
-    SceneHistoryStep step = std::move(it->second.redo.back());
-    it->second.redo.pop_back();
-    it->second.undo.push_back(step);
-    return step;
-}
-
-void SceneHistory::untake_undo(SceneId scene, SceneHistoryStep step)
-{
-    Steps& s = scenes_[scene];
-    if (!s.redo.empty()) {
-        s.redo.pop_back();
-    }
-    s.undo.push_back(std::move(step));
-}
-
-void SceneHistory::untake_redo(SceneId scene, SceneHistoryStep step)
-{
-    Steps& s = scenes_[scene];
-    if (!s.undo.empty()) {
-        s.undo.pop_back();
-    }
-    s.redo.push_back(std::move(step));
-}
-
-std::size_t SceneHistory::undo_count(SceneId scene) const noexcept
-{
-    const auto it = scenes_.find(scene);
-    return it == scenes_.end() ? 0 : it->second.undo.size();
-}
-
-std::size_t SceneHistory::redo_count(SceneId scene) const noexcept
-{
-    const auto it = scenes_.find(scene);
-    return it == scenes_.end() ? 0 : it->second.redo.size();
-}
-
-SceneHistory::Steps SceneHistory::extract(SceneId scene)
-{
-    const auto it = scenes_.find(scene);
-    if (it == scenes_.end()) {
-        return {};
-    }
-    Steps s = std::move(it->second);
-    scenes_.erase(it);
-    return s;
-}
-
-void SceneHistory::put_back(SceneId scene, Steps steps)
-{
-    if (!steps.undo.empty() || !steps.redo.empty()) {
-        scenes_[scene] = std::move(steps);
-    }
 }
 
 } // namespace pun::engine
