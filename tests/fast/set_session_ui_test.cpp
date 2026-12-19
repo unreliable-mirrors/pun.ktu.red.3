@@ -23,6 +23,7 @@
 #include <pun/platform/set_file.hpp>
 #include <pun/ui/recent_sets.hpp>
 #include <pun/ui/set_session.hpp>
+#include <pun/ui/track_row_edits.hpp>
 #include <pun/ui/shortcut.hpp>
 #include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
@@ -79,7 +80,7 @@ struct Rig {
         engine.prepare(48000.0, 512);
         host.setBounds(0, 0, 1280, 720);
         SetSession::Hooks hooks;
-        hooks.row = [this]() -> const u::TrackList& { return row; };
+        hooks.row = [this]() -> u::TrackList& { return row; };
         hooks.opened = [this](u::TrackList r) {
             row.replace(std::move(r));
             ++opened;
@@ -176,7 +177,7 @@ TEST_CASE("set session: SAVE, SAVE AS and the dot", "[ui][sets]")
     CHECK(pun::platform::SetFile::read(s.path()).state->transport.tempo_bpm == 141.0);
 
     // A TRACKS row change is a change too.
-    r.row.rename(0, "LEAD");
+    u::rename_row_track(r.model, r.row, 0, "LEAD"); // a step (issue #458)
     CHECK(s.dirty());
 
     // SAVE AS... moves the set to a new file; cancelled, nothing happens.
@@ -206,8 +207,8 @@ TEST_CASE("set session: OPEN replaces the set; a bad file changes nothing; NEW",
     Rig r;
     auto& s = *r.session;
     REQUIRE(r.model.set_tempo(97.5));
-    (void)r.row.add();
-    r.row.rename(1, "BASS");
+    (void)u::add_row_track(r.model, r.row); // a step (issue #458)
+    u::rename_row_track(r.model, r.row, 1, "BASS");
     r.next_choice = r.temp.dir / "a.punk3";
     s.command(u::SetCommand::save_as);
     REQUIRE(r.settle());
@@ -265,9 +266,9 @@ TEST_CASE("set session: MASTER's spectrum overlay is saved with the set, marks i
     // Issue #226 (ADR 0249): the tracks over MAIN's spectrum.
     Rig r;
     auto& s = *r.session;
-    (void)r.row.add();
-    (void)r.row.add();
-    (void)r.row.add(); // tracks 1-4 on the row
+    (void)u::add_row_track(r.model, r.row); // a step (issue #458)
+    (void)u::add_row_track(r.model, r.row); // a step (issue #458)
+    (void)u::add_row_track(r.model, r.row); // tracks 1-4 on the row, a step each (issue #458)
     r.next_choice = r.temp.dir / "spec.punk3";
     s.command(u::SetCommand::save_as);
     REQUIRE(r.settle());
@@ -339,10 +340,14 @@ TEST_CASE("set session: undo back to the saved state clears the dot; OPEN clears
     // Undone past the save: unsaved again.
     CHECK(h.undo() == u::SetHistory::Outcome::done);
     REQUIRE(r.frames_until([&s] { return s.dirty(); }));
-    // A change no step holds (a row rename) keeps the dot through undo and redo.
+    // A change no step holds (a row rename outside a step; a row rename is a
+    // step since #458) keeps the dot through undo and redo.
     CHECK(h.redo() == u::SetHistory::Outcome::done);
     REQUIRE(r.frames_until([&s] { return !s.dirty(); }));
-    r.row.rename(0, "LEAD");
+    {
+        u::SetHistory::NotAStep not_a_step(h);
+        r.row.rename(0, "LEAD");
+    }
     REQUIRE(r.model.set_master_level(-3.0f));
     CHECK(h.undo() == u::SetHistory::Outcome::done);
     for (int i = 0; i < 3; ++i) {
@@ -755,7 +760,7 @@ TEST_CASE("set session: OPEN RECENT lists the sets opened and saved, kept in the
     }
     {
         SetSession::Hooks hooks;
-        hooks.row = [&r]() -> const u::TrackList& { return r.row; };
+        hooks.row = [&r]() -> u::TrackList& { return r.row; };
         juce::Component other;
         SetSession again(r.engine, r.model, other, std::move(hooks), r.temp.dir / "sets", recent_file);
         CHECK(again.recent().paths() == s.recent().paths());
@@ -801,7 +806,7 @@ TEST_CASE("set session: OPEN RECENT lists the sets opened and saved, kept in the
     { std::ofstream(recent_file, std::ios::binary) << "\xff\xfe garbage\nC:\\x.punset\n"; }
     {
         SetSession::Hooks hooks;
-        hooks.row = [&r]() -> const u::TrackList& { return r.row; };
+        hooks.row = [&r]() -> u::TrackList& { return r.row; };
         juce::Component other;
         SetSession again(r.engine, r.model, other, std::move(hooks), r.temp.dir / "sets", recent_file);
         CHECK(again.recent().empty());

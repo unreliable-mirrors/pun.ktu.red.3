@@ -394,12 +394,14 @@ TEST_CASE("set history: the modulators' part is off the exemption list; other ar
     REQUIRE(r.violations.size() == 1);
     CHECK(r.violations[0].changes == e::set_change_modulators);
     r.violations.clear();
-    // A track deleted or duplicated drops or copies its assignments: not a
-    // step until TRACKS (#458), and no violation.
+    // A track deleted or duplicated drops or copies its assignments: a step
+    // each since TRACKS (#458), with the modulators in it; no violation.
     REQUIRE(r.model.assign_modulation(level_of(1, 0.5f)));
+    const auto steps = h.size();
     (void)r.model.duplicate_track(1, 2);
     r.frame();
     REQUIRE(r.model.delete_track(1));
     r.frame();
+    CHECK(h.size() == steps + 2);
     CHECK(r.violations.empty());
 }

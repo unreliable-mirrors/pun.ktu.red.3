@@ -487,6 +487,7 @@ TEST_CASE("tracks row: DUPLICATE from the strip, Ctrl+D and a learned control; n
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     auto& row = host.row;
+    model.history().attach(&row.row_for_history(), nullptr); // the set's UNDO holds the row (issue #458)
     struct Note {
         std::string text;
         pun::ui::MessageKind kind;
@@ -603,6 +604,27 @@ TEST_CASE("tracks row: DUPLICATE from the strip, Ctrl+D and a learned control; n
     CHECK(list.count() == 4);
     CHECK_FALSE(list.position_of(4));
     CHECK(engine.track_status(4).source == TrackSource::none());
+
+    // Issue #458: the set's UNDO brings the deleted copy back at its place;
+    // UNDO again takes the DUPLICATE back: the copy leaves the row and the
+    // selection on it goes to its left neighbour (not put back on the row).
+    CHECK(model.history().undo_label() == "DELETE TRACK 05");
+    REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+    frame();
+    REQUIRE(list.count() == 5);
+    CHECK(list.position_of(4) == 3u);
+    CHECK(list.name(3) == "BASS 2 2");
+    click(row.cell(3));
+    REQUIRE(engine.selected_track() == 4);
+    CHECK(model.history().undo_label() == "DUPLICATE TRACK 02");
+    REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+    frame();
+    frame();
+    CHECK(list.count() == 4);
+    CHECK_FALSE(list.position_of(4));
+    CHECK(engine.selected_track() == 1); // BASS 2, its left neighbour
+    CHECK(row.selected_position() == 2u);
+    CHECK_FALSE(model.state().tracks[4].has_sound);
 
     // A learned control acts on the selected track.
     click(row.cell(3)); // engine track 2 (+ ADD's, "TRACK 04")

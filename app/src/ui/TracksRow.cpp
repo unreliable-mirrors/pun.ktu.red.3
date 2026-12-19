@@ -8,6 +8,7 @@
 #include "Theme.h"
 #include "WindowPlacement.h"
 
+#include <pun/ui/track_row_edits.hpp>
 #include <algorithm>
 #include <cmath>
 
@@ -438,11 +439,40 @@ void TracksRowComponent::tick(std::uint32_t, double now)
         last_beat_ = s.transport.beat;
         beat_ms_ = now;
     }
-    // The engine's selected track is always on the row (selected elsewhere:
-    // the utility window, a mapping), and in view when it changes.
+    // Issue #458: the row changed under the view (an UNDO or REDO of the
+    // set's): the strip of a track taken off closes; a selected track taken
+    // off hands the selection to its left neighbour.
     bool layout = false;
-    if (s.selected < s.track_count && s.selected < ui::max_tracks && !tracks_.position_of(s.selected)) {
-        layout = tracks_.enable(s.selected).has_value();
+    if (tracks_.serial() != row_serial_) {
+        row_serial_ = tracks_.serial();
+        layout = true;
+        if (const auto strip_track = strip_.open_for();
+            strip_track && !tracks_.position_of(static_cast<std::size_t>(*strip_track))) {
+            if (typing_.active()) {
+                end_typing(false);
+            }
+            strip_.close();
+            delete_.reset();
+        }
+        if (s.selected < ui::max_tracks && !tracks_.position_of(s.selected) && tracks_.count() > 0) {
+            left_row_ = s.selected;
+            const std::size_t pos = std::min(selected_pos_ > 0 ? selected_pos_ - 1 : 0, tracks_.count() - 1);
+            (void)model_.select_track(tracks_.engine_track(pos));
+        }
+    }
+    if (left_row_ && *left_row_ != s.selected) {
+        left_row_.reset(); // the selection moved on
+    }
+    // The engine's selected track is always on the row (selected elsewhere:
+    // the utility window, a mapping), and in view when it changes. Not a
+    // step: a side effect of the selection (issue #458).
+    if (s.selected < s.track_count && s.selected < ui::max_tracks && !tracks_.position_of(s.selected) &&
+        left_row_ != s.selected) {
+        layout = ui::enable_row_track(model_, tracks_, s.selected).has_value() || layout;
+    }
+    row_serial_ = tracks_.serial();
+    if (const auto p = tracks_.position_of(s.selected)) {
+        selected_pos_ = *p;
     }
     if (s.selected != last_selected_) {
         last_selected_ = s.selected;
@@ -568,14 +598,13 @@ void TracksRowComponent::cycle_mute_solo(std::size_t position)
 
 void TracksRowComponent::add_track()
 {
-    const auto pos = tracks_.add();
+    // A new track starts clean (issue #172) and listens on IN 1-2 (0052),
+    // monitor off, not muted; one step of the set's UNDO (issue #458).
+    const auto pos = ui::add_row_track(model_, tracks_);
     if (!pos) {
         message("16 TRACKS: THE ROW IS FULL", ui::MessageKind::failure);
         return;
     }
-    // A new track starts clean (issue #172) and listens on IN 1-2 (0052),
-    // monitor off, not muted.
-    (void)model_.new_track(tracks_.engine_track(*pos));
     select_position(*pos);
     apply_layout();
 }
@@ -599,21 +628,20 @@ void TracksRowComponent::duplicate_track()
         end_typing(true);
     }
     delete_.reset();
-    const auto src = tracks_.engine_track(*src_pos);
     const std::string original = tracks_.name(*src_pos);
-    const std::string name = ui::duplicate_name(tracks_, *src_pos);
-    const auto result = model_.duplicate_track(src, *dst);
+    // One step of the set's UNDO (issue #458): Ctrl+Z takes the copy away.
+    const auto dup = ui::duplicate_row_track(model_, tracks_, *src_pos, *dst);
+    const auto& result = dup.result;
     if (!result.ok && result.error != engine::Engine::DuplicateError::queue_full) {
         message(str(ui::duplicate_refusal(result.error)), ui::MessageKind::failure); // nothing changed
         return;
     }
-    const auto pos = tracks_.insert_after(*src_pos, *dst);
+    const auto pos = dup.position;
     if (!pos) {
         return; // not reached: dst was free
     }
-    tracks_.rename(*dst, name);
     if (strip_open()) {
-        strip_.open(static_cast<int>(*dst)); // the strip follows onto the copy (its delete is the undo)
+        strip_.open(static_cast<int>(*dst)); // the strip follows onto the copy
     }
     select_position(*pos);
     apply_layout();
@@ -621,7 +649,7 @@ void TracksRowComponent::duplicate_track()
         message(str(ui::duplicate_note(original, result.mod_dropped.size())));
     } else {
         // queue_full: a command didn't get through; the copy may be partial
-        // (it stays on the row: deleting it is the undo).
+        // (it stays on the row: Ctrl+Z takes it away).
         message(str(ui::duplicate_refusal(result.error)), ui::MessageKind::failure);
     }
 }
@@ -653,12 +681,13 @@ void TracksRowComponent::delete_strip_track()
     if (!pos || tracks_.count() <= 1) {
         return;
     }
-    const auto e = tracks_.engine_track(*pos);
     const juce::String gone = str(ui::track_number(*pos)) + " " + str(tracks_.name(*pos));
     // The track goes quiet, stops listening and loses its sound; its engine
-    // track is free for the next + ADD (issue #92).
-    (void)model_.delete_track(e);
-    tracks_.remove(*pos);
+    // track is free for the next + ADD (issue #92). One step of the set's
+    // UNDO (issue #458): Ctrl+Z brings it back with its sound and clips.
+    if (!ui::delete_row_track(model_, tracks_, *pos)) {
+        return;
+    }
     strip_.close();
     select_position(*pos > 0 ? *pos - 1 : 0);
     apply_layout();
@@ -671,7 +700,7 @@ void TracksRowComponent::move_strip_track(int direction)
     if (!pos) {
         return;
     }
-    if (const auto to = tracks_.move(*pos, direction)) {
+    if (const auto to = ui::move_row_track(model_, tracks_, *pos, direction)) {
         scroll_.bring_into_view(*to, tracks_.count(), layout_.visible);
         apply_layout();
     }
@@ -808,11 +837,11 @@ void TracksRowComponent::tile_pressed(const RowTile& tile, juce::Point<float> at
         }
         return;
     case Kind::colour:
-        tracks_.set_colour(e, static_cast<std::uint8_t>((tracks_.colour(e) + 1) % ui::tracks::colours));
+        ui::colour_row_track(model_, tracks_, e, static_cast<std::uint8_t>((tracks_.colour(e) + 1) % ui::tracks::colours));
         apply_layout();
         return;
     case Kind::swatch:
-        tracks_.set_colour(e, static_cast<std::uint8_t>(tile.index()));
+        ui::colour_row_track(model_, tracks_, e, static_cast<std::uint8_t>(tile.index()));
         apply_layout();
         return;
     case Kind::source:
@@ -1037,7 +1066,7 @@ void TracksRowComponent::typing_key(const juce::KeyPress& key)
 
 void TracksRowComponent::rename_track(std::size_t engine_track, std::string name)
 {
-    tracks_.rename(engine_track, std::move(name));
+    ui::rename_row_track(model_, tracks_, engine_track, std::move(name)); // joins the sound's step (issue #458)
     refresh_looks();
 }
 
@@ -1057,7 +1086,8 @@ void TracksRowComponent::end_typing(bool commit)
     }
     const auto pos = strip_position();
     if (commit && pos) {
-        tracks_.rename(tracks_.engine_track(*pos), typing_.commit()); // empty: back to the default
+        // Empty: back to the default. A step of the set's UNDO (issue #458).
+        ui::rename_row_track(model_, tracks_, tracks_.engine_track(*pos), typing_.commit());
     } else {
         typing_.cancel();
     }

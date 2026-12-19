@@ -538,22 +538,25 @@ TEST_CASE("set history: the guard catches a change outside a step or outside its
     REQUIRE(r.violations.size() == 2);
     CHECK(r.violations[1].changes == u::set_change_spectrum);
 
-    // Parts on the exemption list aren't caught yet (their issues move them).
+    // The TRACKS row is a step now too (issue #458): the exemption list is
+    // empty, a rename behind its back is caught.
+    STATIC_CHECK(u::set_changes_not_yet_steps == 0u);
     r.row.rename(0, "LEAD");
     r.frame();
-    CHECK(r.violations.size() == 2);
+    REQUIRE(r.violations.size() == 3);
+    CHECK(r.violations[2].changes == u::set_change_row);
 
     // Scenes are steps now (issue #460): a scene made behind its back is caught.
     (void)r.engine.create_scene();
     r.frame();
-    REQUIRE(r.violations.size() == 3);
-    CHECK(r.violations[2].changes == e::set_change_scenes);
+    REQUIRE(r.violations.size() == 4);
+    CHECK(r.violations[3].changes == e::set_change_scenes);
 
     // Clips are steps now (issue #459): a clip made behind its back is caught.
     (void)r.engine.clip_store().create({});
     r.frame();
-    REQUIRE(r.violations.size() == 4);
-    CHECK(r.violations[3].changes == e::set_change_clips);
+    REQUIRE(r.violations.size() == 5);
+    CHECK(r.violations[4].changes == e::set_change_clips);
 
     // A transaction changing more than its scope says.
     {
@@ -561,10 +564,10 @@ TEST_CASE("set history: the guard catches a change outside a step or outside its
         REQUIRE(r.model.set_tempo(110.0));
         (void)r.engine.set_master_level_db(-5.0f);
     }
-    REQUIRE(r.violations.size() == 5);
-    CHECK(r.violations[4].outside_scope);
-    CHECK(r.violations[4].label == "TEMPO ONLY");
-    CHECK(r.violations[4].changes == e::set_change_master);
+    REQUIRE(r.violations.size() == 6);
+    CHECK(r.violations[5].outside_scope);
+    CHECK(r.violations[5].label == "TEMPO ONLY");
+    CHECK(r.violations[5].changes == e::set_change_master);
 
     // Not armed before a set opens: nothing is caught.
     e::Engine engine(config());

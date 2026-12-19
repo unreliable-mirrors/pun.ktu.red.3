@@ -3190,7 +3190,7 @@ void FrameComponent::attach_sets(engine::Engine& engine, std::filesystem::path f
                                  std::filesystem::path recent_file, SetSession::Recovery recovery)
 {
     SetSession::Hooks hooks;
-    hooks.row = [this]() -> const ui::TrackList& { return tracks_row_.track_list(); };
+    hooks.row = [this]() -> ui::TrackList& { return tracks_row_.row_for_history(); };
     hooks.opened = [this](ui::TrackList row) { set_opened(std::move(row)); };
     hooks.spectrum_overlay = [this]() -> ui::SpectrumOverlay& { return master_tab_.overlay(); }; // issue #226
     hooks.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };

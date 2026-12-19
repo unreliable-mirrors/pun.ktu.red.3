@@ -408,8 +408,8 @@ FromSetResult copy_from_set(ViewModel& model, TrackList& row, const engine::SetS
     // touches: the track's instrument, its channel and the modulators (a
     // replaced chain's modulation), the clips and the scene slots holding
     // them (the clips scope; the scenes scope since #460, the slots being
-    // scene edits). The TRACKS row (a track put on it, its name and
-    // colour) joins when the row has a scope (#458).
+    // scene edits). A whole track holds the TRACKS row too (#458): a track
+    // it put on the row, the name and colour it gave come back off on undo.
     UndoScope scope;
     switch (request.part) {
     case FromSetPart::track:
@@ -417,6 +417,7 @@ FromSetResult copy_from_set(ViewModel& model, TrackList& row, const engine::SetS
         scope |= UndoScope::of_channel_fx(dst);
         scope |= UndoScope::of_clips();
         scope |= UndoScope::of_scenes();
+        scope |= UndoScope::of_row();
         break;
     case FromSetPart::sound:
         scope = UndoScope::of_track(dst);

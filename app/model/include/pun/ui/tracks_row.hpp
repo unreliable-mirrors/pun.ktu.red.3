@@ -101,6 +101,11 @@ public:
     // MOVE ◀ ▶: swaps with the neighbour (-1 / +1). The new position, or
     // nothing at an end.
     std::optional<std::size_t> move(std::size_t position, int direction);
+    // Issue #458: the engine tracks left to right; and the row as an undo
+    // leaves it (tracks past the capacity or repeated are left out; a track
+    // taken off loses its name, as remove).
+    [[nodiscard]] const std::vector<std::size_t>& order() const noexcept { return order_; }
+    void set_order(const std::vector<std::size_t>& order);
 
     // Name: a rename, or "TRACK NN" (its position) until renamed. An empty
     // rename goes back to the default.

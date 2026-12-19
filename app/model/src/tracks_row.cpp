@@ -138,6 +138,26 @@ std::optional<std::size_t> TrackList::move(std::size_t position, int direction)
     return to;
 }
 
+void TrackList::set_order(const std::vector<std::size_t>& order)
+{
+    std::vector<std::size_t> next;
+    for (const std::size_t t : order) {
+        if (t < capacity_ && std::find(next.begin(), next.end(), t) == next.end()) {
+            next.push_back(t);
+        }
+    }
+    if (next == order_) {
+        return;
+    }
+    for (const std::size_t t : order_) {
+        if (std::find(next.begin(), next.end(), t) == next.end()) {
+            names_[t].clear(); // taken off: its name goes (remove)
+        }
+    }
+    order_ = std::move(next);
+    ++serial_;
+}
+
 void TrackList::rename(std::size_t engine_track, std::string name)
 {
     if (engine_track < max_tracks && names_[engine_track] != name) {

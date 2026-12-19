@@ -479,10 +479,11 @@ void MasterTabComponent::tick(std::uint32_t dirty, double now_ms)
         panic_held_fired_ = true;
         (void)model_.panic(true);
     }
-    // Issue #226: a track taken off the TRACKS row leaves the overlay.
+    // Issue #226: a track taken off the TRACKS row leaves the overlay. Since
+    // issue #458 the row's steps do it themselves (SetHistory, in the same
+    // step), so this finds nothing to take off.
     if (track_list && !overlay_.empty()) {
         const auto& list = track_list();
-        ui::SetHistory::NotAStep follows(model_.history()); // issue #451: part of the TRACKS row's change (#458)
         (void)overlay_.retain([&list](std::size_t t) { return list.position_of(t).has_value(); });
     }
     sync_spectrum();

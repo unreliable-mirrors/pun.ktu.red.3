@@ -134,7 +134,8 @@ class SetSession {
 public:
     struct Hooks {
         // The TRACKS row as it is now (its serial is part of the dot).
-        std::function<const ui::TrackList&()> row;
+        // The set's UNDO puts its steps back into it (issue #458).
+        std::function<ui::TrackList&()> row;
         // A new set is in (opened, or NEW): its row. The frame resets what
         // pointed into the old set (open strips and editors, selection).
         std::function<void(ui::TrackList)> opened;

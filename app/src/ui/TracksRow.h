@@ -121,6 +121,9 @@ public:
     [[nodiscard]] std::optional<std::size_t> engine_track_at(juce::Point<int> p) const;
 
     [[nodiscard]] const ui::TrackList& track_list() const noexcept { return tracks_; }
+    // Issue #458: the row the set's UNDO holds and puts back (the view
+    // follows its serial in tick()).
+    [[nodiscard]] ui::TrackList& row_for_history() noexcept { return tracks_; }
     // Issue #182: a factory sound names its track ("": back to the default).
     void rename_track(std::size_t engine_track, std::string name);
     // Issue #450: FROM SET's copies and their UNDO edit the row in place (a
@@ -209,6 +212,12 @@ private:
     std::uint32_t last_bar_ = ~0u;
     std::uint32_t last_beat_ = ~0u;
     std::size_t last_selected_ = ui::max_tracks;
+    // Issue #458: the row's serial as last seen (a change since is an UNDO's
+    // or a REDO's), the selected track's position then, and a selected track
+    // such a change took off (not put back on while the selection moves on).
+    std::uint32_t row_serial_ = 0;
+    std::size_t selected_pos_ = 0;
+    std::optional<std::size_t> left_row_;
     std::size_t drag_offset_ = 0;    // the scroll when a swipe began
     bool dragged_ = false;
     bool on_button_ = false;         // the press began on a cell's MUTE/SOLO button

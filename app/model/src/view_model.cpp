@@ -89,6 +89,9 @@ void ViewModel::applied(const UndoScope& scope)
     if (scope.scenes || scope.chain) { // issue #460
         reread_scenes();
     }
+    if (scope.row) { // issue #458: the row follows its serial; the views redraw
+        pending_dirty_ |= dirty_tracks | dirty_scenes;
+    }
 }
 
 void ViewModel::use_demo_spectrum()
@@ -434,7 +437,9 @@ bool ViewModel::delete_track(std::size_t track)
     }
     // The track goes quiet, stops listening and loses its sound (issue #92),
     // and everything else it held (issue #172): its engine track is free for
-    // the next + ADD, clean.
+    // the next + ADD, clean. Issue #458: one step of the set's UNDO with all
+    // it changes (the row's part when the row's edit wraps it).
+    SetHistory::Transaction step(history_, track_undo_label("DELETE TRACK", track), UndoScope::of_whole_track(track));
     reset_track(track);
     return true;
 }
@@ -446,6 +451,8 @@ bool ViewModel::new_track(std::size_t track)
     }
     // Clean, whatever the engine track held (a set saved before issue #172
     // may keep a deleted track's settings), then listening on IN 1-2 (0052).
+    // Issue #458: a step (what a reset cleared comes back with its undo).
+    SetHistory::Transaction step(history_, track_undo_label("ADD TRACK", track), UndoScope::of_whole_track(track));
     reset_track(track);
     (void)set_track_source(track, engine::TrackSource::stereo(0));
     return true;
@@ -458,9 +465,9 @@ engine::Engine::DuplicateTrackResult ViewModel::duplicate_track(std::size_t src,
         result.error = engine::Engine::DuplicateError::out_of_range;
         return result;
     }
-    // Until TRACKS (#458) makes it a step: the copied assignments are not
-    // one either (the modulators part is off the exemption list, #454).
-    SetHistory::NotAStep not_yet(history_);
+    // Issue #458: one step: the copy's instrument, channel, clips, scene
+    // slots and modulation (and the row's part when the row's edit wraps it).
+    SetHistory::Transaction step(history_, track_undo_label("DUPLICATE TRACK", src), UndoScope::of_whole_track(dst));
     result = engine_.duplicate_track(src, dst);
     if (!result.ok && result.error != engine::Engine::DuplicateError::queue_full) {
         return result; // refused: nothing changed
@@ -488,9 +495,7 @@ engine::Engine::DuplicateTrackResult ViewModel::duplicate_track(std::size_t src,
 
 void ViewModel::reset_track(std::size_t track)
 {
-    // Until TRACKS (#458) makes a delete a step: the assignments it drops
-    // are not one either (the modulators part is off the exemption list, #454).
-    SetHistory::NotAStep not_yet(history_);
+    // Called inside the step of a delete or + ADD (issue #458).
     (void)stop_track_clip(track); // through the sink, as the row's other commands
     (void)engine_.reset_track(track);
     // Shown at once; the polls confirm it.

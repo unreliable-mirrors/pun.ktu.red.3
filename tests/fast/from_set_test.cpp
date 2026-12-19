@@ -166,6 +166,7 @@ struct ThisSet {
             REQUIRE(model->create_scene() != e::no_scene);
         }
         tick();
+        model->history().attach(&row, nullptr); // the row's part of a copy (issue #458)
         model->history().opened(); // the guard on: every copy is a step (issue #461)
     }
     void tick() { (void)model->update(now += 16.0); }
@@ -402,18 +403,19 @@ TEST_CASE("from set: a whole track over a used track needs the confirm", "[ui][f
     CHECK(here.model->track_sound(0).channel.level_db == -6.0f);
 
     // The set's UNDO (issue #461): one step; the track exactly as it was, its
-    // clips gone. The row's name waits for the row's scope (#458).
+    // clips gone, the row's name as it was (issue #458).
     const auto steps = here.model->history().size();
     CHECK(here.model->history().undo_label() == "FROM SET TRACK OVER 01");
     const auto bassline = here.slot(0, 0);
     REQUIRE(here.undo());
     CHECK(here.model->history().size() == steps - 1);
     CHECK(here.model->track_sound(0) == before);
-    CHECK(here.row.name(0) == "BASS");
+    CHECK(here.row.name(0) == "TRACK 01"); // its own name again
     CHECK(here.slot(0, 0) == e::no_clip);
     CHECK(here.model->set_clips().empty());
     // REDO: all of it again, the clips under their ids.
     REQUIRE(here.redo());
+    CHECK(here.row.name(0) == "BASS");
     CHECK(here.model->track_sound(0).channel.level_db == -6.0f);
     CHECK(here.model->track_sound(0).track.a.audio != nullptr);
     CHECK(here.slot(0, 0) == bassline);
@@ -652,10 +654,12 @@ TEST_CASE("from set: the set's UNDO takes a track copied into a free track back,
     CHECK(here.model->set_clips().size() == 2);
     CHECK(here.model->history().undo_label() == "FROM SET TRACK 02");
 
-    // One step: the track's sound, channel and clips back; the row keeps the
-    // track until the row has a scope (#458).
+    // One step: the track's sound, channel and clips back, and the track off
+    // the row again (issue #458).
+    CHECK(here.row.name(1) == "BASS");
     REQUIRE(here.undo());
-    CHECK(here.row.count() == 2);
+    CHECK(here.row.count() == 1);
+    CHECK_FALSE(here.row.position_of(1).has_value());
     CHECK(here.model->track_sound(0) == before_1);
     CHECK(here.model->track_sound(1).track == before_2.track);
     CHECK(here.model->track_sound(1).channel.fx == before_2.channel.fx);
@@ -663,6 +667,12 @@ TEST_CASE("from set: the set's UNDO takes a track copied into a free track back,
         CHECK(here.slot(s, 1) == e::no_clip);
     }
     CHECK(here.model->set_clips().empty());
+    // REDO: back on the row with its name and colour.
+    REQUIRE(here.redo());
+    REQUIRE(here.row.count() == 2);
+    CHECK(here.row.engine_track(1) == 1);
+    CHECK(here.row.name(1) == "BASS");
+    CHECK(here.row.colour(1) == 3);
     CHECK(here.model->history().violations() == 0);
 }
 

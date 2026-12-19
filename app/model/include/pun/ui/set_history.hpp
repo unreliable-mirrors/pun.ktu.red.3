@@ -79,9 +79,9 @@ inline constexpr std::uint32_t set_change_row = 1u << 8;      // the TRACKS row:
 inline constexpr std::uint32_t set_change_spectrum = 1u << 9; // MASTER's spectrum overlay
 
 // The exemption list: parts whose edits aren't steps yet. Each area issue
-// takes its part off when its edits are transactions; issue #462 empties it.
-inline constexpr std::uint32_t set_changes_not_yet_steps =
-    set_change_row; // #458 TRACKS
+// took its part off when its edits became transactions; the TRACKS row
+// (#458) was the last, so it is empty (issue #462 retires it).
+inline constexpr std::uint32_t set_changes_not_yet_steps = 0;
 
 // Parts with a Ctrl+Z of their own: none since the CLIP BAR (#459), SCENES
 // and the SONG CHAIN (#460) moved to the set's stack.
@@ -109,6 +109,9 @@ struct UndoScope {
     // SONG CHAIN.
     bool scenes = false;
     bool chain = false;
+    // Issue #458: the TRACKS row (app-held: which tracks, their order, names
+    // and colours).
+    bool row = false;
 
     static constexpr std::size_t max_tracks = 32; // the bits of `tracks` and `channels`
 
@@ -138,6 +141,24 @@ struct UndoScope {
     // Issue #460: the scenes; the SONG CHAIN.
     [[nodiscard]] static UndoScope of_scenes() noexcept { return {.scenes = true}; }
     [[nodiscard]] static UndoScope of_chain() noexcept { return {.chain = true}; }
+    // Issue #458: the TRACKS row, and the spectrum overlay with it (a track
+    // taken off the row leaves the overlay in the same step).
+    [[nodiscard]] static UndoScope of_row() noexcept { return {.spectrum = true, .row = true}; }
+    // Issue #458: a track as a whole, as + ADD, DUPLICATE and DELETE change
+    // it: the row, its instrument, every channel (a delete sets the other
+    // tracks' COMP / GATE keyed from it back to SELF), the modulators (the
+    // modulation aimed at it, modulators listening to it), the clips and
+    // the scenes (its slots).
+    [[nodiscard]] static UndoScope of_whole_track(std::size_t track) noexcept
+    {
+        return {.spectrum = true,
+                .modulators = true,
+                .tracks = track < max_tracks ? std::uint32_t{1} << track : 0u,
+                .channels = ~std::uint32_t{0},
+                .clips = true,
+                .scenes = true,
+                .row = true};
+    }
     // The set_change_* bits it covers.
     [[nodiscard]] std::uint32_t changes() const noexcept;
     [[nodiscard]] bool empty() const noexcept { return changes() == 0; }
@@ -165,6 +186,8 @@ struct SetParts {
     // Issue #460: every scene in order (pointers to its versions), the chain.
     std::optional<engine::ScenesPart> scenes;
     std::optional<engine::ChainContents> chain;
+    // Issue #458: the TRACKS row, left to right (engine track, name, colour).
+    std::optional<engine::SetRow> row;
     friend bool operator==(const SetParts&, const SetParts&) = default;
 };
 
@@ -236,7 +259,7 @@ public:
     SetHistory& operator=(const SetHistory&) = delete;
 
     // The app-held parts (either may be null). Detach (nulls) before they go.
-    void attach(const TrackList* row, SpectrumOverlay* overlay);
+    void attach(TrackList* row, SpectrumOverlay* overlay);
     void set_clock(Clock clock);
     void set_pointer_probe(PointerProbe probe);
     void set_violation_handler(ViolationHandler handler);
@@ -366,7 +389,7 @@ private:
     void drop_changes(); // what changed is the restore's own
 
     engine::Engine& engine_;
-    const TrackList* row_ = nullptr;
+    TrackList* row_ = nullptr;
     SpectrumOverlay* overlay_ = nullptr;
     std::uint32_t row_serial_ = 0;
     std::uint32_t overlay_serial_ = 0;

@@ -134,6 +134,7 @@ TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, the set's UNDO, CLOS
     }
     (void)model.update(now += 16.0);
     u::TrackList row{u::max_tracks, 1};
+    model.history().attach(&row, nullptr); // the row's part of a copy (issue #458)
     model.history().opened(); // the guard on (issue #461): every copy is a step
     const auto steps = [&] { return model.history().size(); };
     const auto steps0 = steps();
@@ -360,15 +361,16 @@ TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, the set's UNDO, CLOS
     frame();
 
     // The set's UNDO (Ctrl+Z), step by step, back to the first copy (the
-    // CLIP). The TRACKS row's part (T02 put on it, T01's name) waits for the
-    // row's scope (#458).
+    // CLIP), the TRACKS row's part with them (issue #458): T02 off the row
+    // again, T01's name as it was.
     for (int i = 0; i < 4; ++i) {
         CHECK(model.history().undo() == u::SetHistory::Outcome::done);
         frame();
     }
     CHECK(steps() == steps0 + 1);
     CHECK(model.history().violations() == 0);
-    CHECK(row.count() == 2);
+    CHECK(row.count() == 1);
+    CHECK(row.name(0) == "TRACK 01");
     CHECK(model.track_sound(0).track.empty());
     CHECK(model.track_sound(1).track.empty());
     CHECK(model.track_sound(0).channel.fx == e::SetChannel{}.fx);

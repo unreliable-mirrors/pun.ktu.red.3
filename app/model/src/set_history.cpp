@@ -54,6 +54,95 @@ void fill(SetParts& into, const SetParts& from)
     if (!into.chain && from.chain) {
         into.chain = from.chain;
     }
+    if (!into.row && from.row) { // issue #458
+        into.row = from.row;
+    }
+}
+
+// Issue #458: the TRACKS row as it is now.
+engine::SetRow row_now(const TrackList& list)
+{
+    engine::SetRow r;
+    r.present = true;
+    for (std::size_t p = 0; p < list.count(); ++p) {
+        const std::size_t t = list.engine_track(p);
+        r.tracks.push_back({static_cast<std::uint32_t>(t), list.custom_name(t), list.colour(t)});
+    }
+    return r;
+}
+
+// Issue #458: the row (as it is now) takes what a step changed, from `from`
+// to `to`: a track put on or taken off, the order of the tracks both sides
+// hold, a name, a colour; the rest stays as it is now (a track a selection
+// put on the row since stays).
+void restore_row(TrackList& list, const engine::SetRow& to, const engine::SetRow& from)
+{
+    const auto in = [](const engine::SetRow& r, std::size_t t) -> const engine::SetRowTrack* {
+        for (const engine::SetRowTrack& x : r.tracks) {
+            if (x.track == t) {
+                return &x;
+            }
+        }
+        return nullptr;
+    };
+    std::vector<std::size_t> order = list.order();
+    for (const engine::SetRowTrack& f : from.tracks) {
+        if (in(to, f.track) == nullptr) {
+            std::erase(order, std::size_t{f.track}); // taken off
+        }
+    }
+    for (std::size_t i = 0; i < to.tracks.size(); ++i) {
+        const std::size_t t = to.tracks[i].track;
+        if (in(from, t) == nullptr && std::ranges::find(order, t) == order.end()) {
+            order.insert(order.begin() + static_cast<std::ptrdiff_t>(std::min(i, order.size())), t); // put on
+        }
+    }
+    // The order, when the step changed it (a MOVE): the tracks both sides
+    // hold, in another order.
+    std::vector<std::size_t> common_to;
+    std::vector<std::size_t> common_from;
+    for (const engine::SetRowTrack& x : to.tracks) {
+        if (in(from, x.track) != nullptr) {
+            common_to.push_back(x.track);
+        }
+    }
+    for (const engine::SetRowTrack& x : from.tracks) {
+        if (in(to, x.track) != nullptr) {
+            common_from.push_back(x.track);
+        }
+    }
+    if (common_to != common_from) {
+        const auto place_in_to = [&to](std::size_t t) {
+            for (std::size_t i = 0; i < to.tracks.size(); ++i) {
+                if (to.tracks[i].track == t) {
+                    return i;
+                }
+            }
+            return to.tracks.size();
+        };
+        std::vector<std::size_t> places;
+        std::vector<std::size_t> in_order;
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            if (in(to, order[i]) != nullptr) {
+                places.push_back(i);
+                in_order.push_back(order[i]);
+            }
+        }
+        std::ranges::stable_sort(in_order, {}, place_in_to);
+        for (std::size_t k = 0; k < places.size(); ++k) {
+            order[places[k]] = in_order[k];
+        }
+    }
+    list.set_order(order);
+    for (const engine::SetRowTrack& x : to.tracks) {
+        const engine::SetRowTrack* f = in(from, x.track);
+        if (f == nullptr || f->name != x.name) {
+            list.rename(x.track, x.name);
+        }
+        if (f == nullptr || f->colour != x.colour) {
+            list.set_colour(x.track, static_cast<std::uint8_t>(x.colour % tracks::colours));
+        }
+    }
 }
 
 // Issue #460: the scenes as they should be after a step is applied: those
@@ -299,7 +388,7 @@ std::uint32_t UndoScope::changes() const noexcept
            (spectrum ? set_change_spectrum : 0u) | (modulators ? engine::set_change_modulators : 0u) |
            (tracks != 0 ? engine::set_change_tracks : 0u) | (channels != 0 ? engine::set_change_channels : 0u) |
            (clips ? engine::set_change_clips : 0u) | (scenes ? engine::set_change_scenes : 0u) |
-           (chain ? engine::set_change_chain : 0u);
+           (chain ? engine::set_change_chain : 0u) | (row ? set_change_row : 0u);
 }
 
 UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
@@ -313,6 +402,7 @@ UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
     clips = clips || other.clips;
     scenes = scenes || other.scenes;
     chain = chain || other.chain;
+    row = row || other.row;
     return *this;
 }
 
@@ -329,7 +419,7 @@ SetHistory::SetHistory(engine::Engine& engine)
 {
 }
 
-void SetHistory::attach(const TrackList* row, SpectrumOverlay* overlay)
+void SetHistory::attach(TrackList* row, SpectrumOverlay* overlay)
 {
     row_ = row;
     overlay_ = overlay;
@@ -384,6 +474,9 @@ SetParts SetHistory::capture(const UndoScope& scope) const
     }
     if (scope.chain) {
         p.chain = engine_.chain();
+    }
+    if (scope.row && row_ != nullptr) { // issue #458
+        p.row = row_now(*row_);
     }
     return p;
 }
@@ -514,6 +607,11 @@ bool SetHistory::apply(const UndoStep& step, bool undo)
     if (to.chain && from.chain && !(*to.chain == *from.chain)) {
         (void)engine_.restore_chain_contents(*to.chain);
     }
+    // Issue #458: the TRACKS row, only what the step changed (a track put on
+    // or taken off, the order, a name, a colour).
+    if (to.row && from.row && row_ != nullptr && !(*to.row == *from.row)) {
+        restore_row(*row_, *to.row, *from.row);
+    }
     return true;
 }
 
@@ -623,6 +721,7 @@ void SetHistory::begin(std::string label, UndoScope scope, std::uint64_t merge)
         added.clips = scope.clips && !txn_.scope.clips;
         added.scenes = scope.scenes && !txn_.scope.scenes; // issue #460
         added.chain = scope.chain && !txn_.scope.chain;
+        added.row = scope.row && !txn_.scope.row; // issue #458
         fill(txn_.before, capture(added));
         txn_.scope |= scope;
         ++depth_;
@@ -644,6 +743,12 @@ void SetHistory::end()
     assert(depth_ > 0 && "SetHistory::end without begin");
     if (depth_ == 0 || --depth_ > 0) {
         return;
+    }
+    if (txn_.scope.row && txn_.scope.spectrum && row_ != nullptr && overlay_ != nullptr && !overlay_->empty()) {
+        // Issue #458: a track taken off the TRACKS row leaves MASTER's
+        // spectrum overlay in the same step (its undo puts both back).
+        const TrackList& list = *row_;
+        (void)overlay_->retain([&list](std::size_t t) { return list.position_of(t).has_value(); });
     }
     txn_changes_ |= take_changes();
     UndoStep step = std::move(txn_);

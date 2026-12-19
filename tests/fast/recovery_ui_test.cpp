@@ -29,6 +29,7 @@
 #include <pun/platform/set_file.hpp>
 #include <pun/ui/recovery.hpp>
 #include <pun/ui/set_session.hpp>
+#include <pun/ui/track_row_edits.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
@@ -82,7 +83,7 @@ struct Rig {
     void start(double interval_ms = u::autosave_interval_ms)
     {
         SetSession::Hooks hooks;
-        hooks.row = [this]() -> const u::TrackList& { return row; };
+        hooks.row = [this]() -> u::TrackList& { return row; };
         hooks.opened = [this](u::TrackList r) { row.replace(std::move(r)); };
         hooks.post_message = [this](const juce::String& t, u::MessageKind k) {
             messages.emplace_back(t.toStdString(), k);
@@ -175,8 +176,8 @@ TEST_CASE("recovery: autosave, a crash, the offer at the next start, RECOVER", "
     const fs::path gig = r.temp.dir / "Friday Gig.punk3";
     REQUIRE(s.path() == gig);
     REQUIRE(r.model.set_tempo(123.0));
-    (void)r.row.add();
-    r.row.rename(1, "BASS");
+    (void)u::add_row_track(r.model, r.row); // a step (issue #458)
+    u::rename_row_track(r.model, r.row, 1, "BASS");
     REQUIRE(s.dirty());
 
     // Not before 2 minutes; then written on the set thread, quietly.

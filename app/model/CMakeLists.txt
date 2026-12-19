@@ -65,6 +65,7 @@ add_library(ui_model STATIC
     src/sound_in.cpp
     src/top_bar.cpp
     src/track_fx.cpp
+    src/track_row_edits.cpp
     src/tracks_row.cpp
     src/trim_audition.cpp
     src/view_state.cpp
