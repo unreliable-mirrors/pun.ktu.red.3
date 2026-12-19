@@ -322,10 +322,11 @@ TEST_CASE("set history: undoing TRACK FX and the channel stops nothing that play
 TEST_CASE("set history: a channel edit outside a step is caught once its part leaves the list (issue 452)",
           "[ui][undo][track_fx]")
 {
-    // The channels' bit stays on the exemption list until MIDI FX moves too
-    // (#453); every TRACK FX and channel path above makes a step, so none of
-    // them reaches the guard. Behind the history's back, the change is still
-    // counted as outside a step (the saved marker sees it).
+    // The channels' bit left the exemption list with MIDI FX (#453): every
+    // TRACK FX, MIDI FX and channel path makes a step (MUTE / SOLO are played
+    // live), so none of them reaches the guard. Behind the history's back,
+    // the change is caught, and counted as outside a step (the saved marker
+    // sees it).
     Rig r;
     auto& h = r.history();
     const auto saved = h.mark();
@@ -339,5 +340,6 @@ TEST_CASE("set history: a channel edit outside a step is caught once its part le
     (void)r.engine.set_track_level(0, -5.0f);
     h.observe();
     CHECK_FALSE(h.at_saved());
-    CHECK(r.violations.empty()); // exempt (#453 takes the bit off)
+    REQUIRE(r.violations.size() == 1); // no longer exempt (#453)
+    CHECK(r.violations[0].changes == e::set_change_channels);
 }

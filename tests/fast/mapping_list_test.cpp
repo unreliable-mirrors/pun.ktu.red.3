@@ -157,7 +157,7 @@ std::vector<std::string> every_app_action()
     // MIDI FX.
     {
         using K = u::MidiFxAction::Kind;
-        for (int k = 0; k <= static_cast<int>(K::undo); ++k) { // COPY / PASTE / UNDO (#234)
+        for (int k = 0; k <= static_cast<int>(K::paste); ++k) { // COPY / PASTE (#234; UNDO went, #453)
             u::MidiFxAction a;
             a.kind = static_cast<K>(k);
             a.slot = 2;

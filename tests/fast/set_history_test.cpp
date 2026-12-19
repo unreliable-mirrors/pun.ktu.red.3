@@ -532,8 +532,7 @@ TEST_CASE("set history: the guard catches a change outside a step or outside its
     CHECK(r.violations[1].changes == u::set_change_spectrum);
 
     // Parts on the exemption list aren't caught yet (their issues move them).
-    REQUIRE(r.engine.set_track_level(0, -2.0f));
-    (void)r.engine.clip_store().create({});
+    (void)r.engine.clip_store().create({}); // (channels left the list with #453)
     r.row.rename(0, "LEAD");
     r.frame();
     CHECK(r.violations.size() == 2);
@@ -572,10 +571,15 @@ TEST_CASE("set history: Ctrl+Z goes to the stack unless a part with its own undo
     // A clip edited (the CLIP BAR's own Ctrl+Z) after it: the old route.
     (void)r.engine.clip_store().create({});
     CHECK_FALSE(h.owns_undo());
-    // A channel change has no Ctrl+Z of its own: the stack keeps it.
+    // A channel change outside a step (played live; the channels part is off
+    // the exemption list since #453) has no Ctrl+Z of its own: the stack
+    // keeps it.
     REQUIRE(r.model.set_master_comp_on(true));
     CHECK(h.owns_undo());
-    REQUIRE(r.engine.set_track_level(0, -2.0f));
+    {
+        SetHistory::NotAStep live(h);
+        REQUIRE(r.engine.set_track_level(0, -2.0f));
+    }
     CHECK(h.owns_undo());
     CHECK(h.undo() == SetHistory::Outcome::done);
     CHECK(h.owns_redo());

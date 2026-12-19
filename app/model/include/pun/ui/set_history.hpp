@@ -78,7 +78,6 @@ inline constexpr std::uint32_t set_change_spectrum = 1u << 9; // MASTER's spectr
 // The exemption list: parts whose edits aren't steps yet. Each area issue
 // takes its part off when its edits are transactions; issue #462 empties it.
 inline constexpr std::uint32_t set_changes_not_yet_steps =
-    engine::set_change_channels |   // #452 TRACK FX and the channel, #453 MIDI FX (the later one takes it off)
     engine::set_change_tracks |     // #455 SHAPE, #456 SOUND IN and takes, #457 the keymap editor
     set_change_row |                // #458 TRACKS
     engine::set_change_clips |      // #459 the CLIP BAR

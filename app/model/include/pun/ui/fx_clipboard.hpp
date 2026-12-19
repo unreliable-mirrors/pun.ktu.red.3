@@ -14,10 +14,10 @@
 // - PASTE writes the settings into a slot (a new effect: click-free, as any
 //   replace, 0078), first removing the assignments pinned to that slot (the
 //   replaced effect's), then makes the clip's assignments aimed at the slot
-//   while the bank has room. FxPaste keeps what UNDO needs.
-// - UNDO removes the assignments the paste made, puts the replaced effect
-//   back with its settings (or empties the slot) and makes its assignments
-//   again.
+//   while the bank has room. FxPaste says what it did (the note).
+// - UNDO is the set's (ADR 0477): a paste is one step of it, the channel
+//   and the assignments together (issue #452); the tabs have no UNDO of
+//   their own (ADR 0481, issue #453).
 //
 // An Ops type gives a kind's slot edits:
 //   using Settings = ...;                               // engine::FxSlotStatus
@@ -25,9 +25,7 @@
 //   static constexpr std::size_t slots = ...;           // its slots per track
 //   static Settings read(const ViewModel&, std::size_t track, std::size_t slot);
 //   static bool empty(const Settings&);
-//   static bool same_effect(const Settings&, const Settings&); // the type (UNDO's check)
 //   static bool write(ViewModel&, std::size_t track, std::size_t slot, const Settings&);
-//   static bool clear(ViewModel&, std::size_t track, std::size_t slot);
 //   static std::string name(const Settings&);           // "DELAY"
 //
 // Message thread only.
@@ -72,7 +70,7 @@ struct MadeAssignments {
 [[nodiscard]] MadeAssignments make_assignments(ViewModel& model, std::span<const engine::ModAssignment> mods);
 
 // ---------------------------------------------------------------------------
-// The clip, PASTE and UNDO
+// The clip and PASTE
 
 // One effect on a clipboard: its settings and the assignments that were
 // pinned to its slot (aimed where it was copied from).
@@ -94,15 +92,6 @@ struct FxPaste {
     std::vector<engine::ModAssignment> made;
     std::size_t not_made_full = 0;    // no free assignment slots
     std::size_t not_made_refused = 0; // the bank refused them
-};
-
-// What UNDO did: the slot back as it was (`restored`: the replaced effect's
-// settings, none: emptied) and its assignments that couldn't be made again.
-template <class Settings>
-struct FxUnpaste {
-    std::size_t slot = 0;
-    std::optional<Settings> restored;
-    std::size_t not_made = 0;
 };
 
 // COPY: the slot's settings and its pinned assignments; none for an empty
@@ -165,42 +154,6 @@ template <class Ops>
     return p;
 }
 
-// Whether UNDO can still take `paste` back: the pasted effect is still in
-// its slot (the same type).
-template <class Ops>
-[[nodiscard]] bool fx_paste_undoable(const ViewModel& model, const FxPaste<typename Ops::Settings>& paste)
-{
-    if (paste.track >= max_tracks || paste.slot >= Ops::slots) {
-        return false;
-    }
-    const auto now = Ops::read(model, paste.track, paste.slot);
-    return !Ops::empty(now) && Ops::same_effect(now, paste.pasted);
-}
-
-// UNDO a paste: its assignments go, the replaced effect comes back with its
-// settings and assignments (or the slot empties). None when it can't
-// (fx_paste_undoable).
-template <class Ops>
-[[nodiscard]] std::optional<FxUnpaste<typename Ops::Settings>> fx_undo_paste(ViewModel& model,
-                                                                             const FxPaste<typename Ops::Settings>& paste)
-{
-    if (!fx_paste_undoable<Ops>(model, paste)) {
-        return std::nullopt;
-    }
-    remove_assignments(model, paste.made);
-    FxUnpaste<typename Ops::Settings> u;
-    u.slot = paste.slot;
-    if (paste.replaced) {
-        (void)Ops::write(model, paste.track, paste.slot, paste.replaced->settings);
-        u.restored = paste.replaced->settings;
-        const auto made = make_assignments(model, paste.replaced->mods);
-        u.not_made = made.full + made.refused;
-    } else {
-        (void)Ops::clear(model, paste.track, paste.slot);
-    }
-    return u;
-}
-
 // ---------------------------------------------------------------------------
 // Notes (names given by the kind)
 
@@ -213,9 +166,6 @@ template <class Ops>
 // NOT COPIED" for those the bank refused otherwise).
 [[nodiscard]] std::string fx_pasted_note(const std::string& name, const std::string& replaced, std::size_t slot,
                                          std::size_t not_made_full, std::size_t not_made_refused);
-// After UNDO: "UNDONE · REVERB BACK IN SLOT 3", or "UNDONE · SLOT 3 EMPTY
-// AGAIN"; "· 1 MODULATION NOT RESTORED" when the bank had no room.
-[[nodiscard]] std::string fx_unpasted_note(const std::string& restored, std::size_t slot, std::size_t not_made);
 
 // ---------------------------------------------------------------------------
 // TRACK FX (issue #231)
@@ -227,11 +177,9 @@ struct TrackFxClipOps {
     static constexpr const char* slot_word = "FX"; // issue #452: the undo label
     [[nodiscard]] static Settings read(const ViewModel& model, std::size_t track, std::size_t slot);
     [[nodiscard]] static bool empty(const Settings& s) noexcept { return s.type == engine::EffectType::none; }
-    [[nodiscard]] static bool same_effect(const Settings& a, const Settings& b) noexcept { return a.type == b.type; }
     // A new effect of the type (replacing what was there, click-free), then
     // ON, Mix and the 8 parameters (as Engine::restore_set does a slot).
     static bool write(ViewModel& model, std::size_t track, std::size_t slot, const Settings& s);
-    static bool clear(ViewModel& model, std::size_t track, std::size_t slot);
     [[nodiscard]] static std::string name(const Settings& s);
 };
 using TrackFxClip = FxClip<engine::FxSlotStatus>;
@@ -247,15 +195,12 @@ struct MidiFxClipOps {
     static constexpr const char* slot_word = "MFX"; // issue #452: the undo label
     [[nodiscard]] static Settings read(const ViewModel& model, std::size_t track, std::size_t slot);
     [[nodiscard]] static bool empty(const Settings& s) noexcept { return s.type == engine::MidiFxType::none; }
-    [[nodiscard]] static bool same_effect(const Settings& a, const Settings& b) noexcept { return a.type == b.type; }
     // A new effect of the type (the view model's replace over an effect;
     // into an empty slot only as the chain's next one, since the row keeps
     // the chain packed: its add), then ON and the parameters that differ from
     // its defaults. The engine ends what the replaced effect sent and feeds
     // the held notes through the new chain (0095).
     static bool write(ViewModel& model, std::size_t track, std::size_t slot, const Settings& s);
-    // Removes it (the view model packs the chain).
-    static bool clear(ViewModel& model, std::size_t track, std::size_t slot);
     [[nodiscard]] static std::string name(const Settings& s);
 };
 using MidiFxClip = FxClip<engine::MidiFxSlotStatus>;

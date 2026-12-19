@@ -89,17 +89,6 @@ std::string fx_pasted_note(const std::string& name, const std::string& replaced,
     return s;
 }
 
-std::string fx_unpasted_note(const std::string& restored, std::size_t slot, std::size_t not_made)
-{
-    std::string s = std::string("UNDONE") + dot +
-                    (restored.empty() ? "SLOT " + std::to_string(slot + 1) + " EMPTY AGAIN"
-                                      : restored + " BACK IN SLOT " + std::to_string(slot + 1));
-    if (not_made > 0) {
-        s += dot + modulations(not_made) + " NOT RESTORED";
-    }
-    return s;
-}
-
 // ---------------------------------------------------------------------------
 // TRACK FX
 
@@ -132,11 +121,6 @@ bool TrackFxClipOps::write(ViewModel& model, std::size_t track, std::size_t slot
         (void)model.set_track_fx_rate_source(track, slot, s.rate_source);
     }
     return true;
-}
-
-bool TrackFxClipOps::clear(ViewModel& model, std::size_t track, std::size_t slot)
-{
-    return model.remove_track_fx(track, slot);
 }
 
 std::string TrackFxClipOps::name(const Settings& s)
@@ -187,11 +171,6 @@ bool MidiFxClipOps::write(ViewModel& model, std::size_t track, std::size_t slot,
         }
     }
     return true;
-}
-
-bool MidiFxClipOps::clear(ViewModel& model, std::size_t track, std::size_t slot)
-{
-    return model.remove_midi_fx(track, slot);
 }
 
 std::string MidiFxClipOps::name(const Settings& s)

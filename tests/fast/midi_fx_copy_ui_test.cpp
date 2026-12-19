@@ -5,13 +5,13 @@
 // through a real window's peer and the engine: the edit strip's COPY (the
 // strip closes, the note box says "ARP COPIED") and PASTE ("PASTE"
 // unavailable with nothing copied, then "PASTE ARP" over the slot's effect:
-// the note box and UNDO beside the flashing tile); UNDO taking a paste back
-// with the replaced effect's settings and assignments (the pasted ones
-// removed; an empty slot empty again); + ADD's PASTE first; modulation
-// copied and re-aimed, across tracks (another track forgets the note and
-// UNDO); the learned midifx_copy / midifx_paste (the last-touched slot) and
-// midifx_undo; the clipboard surviving a set load; learning: UNDO at the
-// row's end, the edit strip's COPY / PASTE as targets (a right-click opens
+// the note box beside the flashing tile, no UNDO button: issue #453, ADR
+// 0481); the set's UNDO taking a paste back with the replaced effect's
+// settings and assignments (the pasted ones removed; an empty slot empty
+// again); + ADD's PASTE first; modulation copied and re-aimed, across
+// tracks (another track forgets the note); the learned midifx_copy /
+// midifx_paste (the last-touched slot); the clipboard surviving a set load;
+// learning: the edit strip's COPY / PASTE as targets (a right-click opens
 // the strip). Nothing takes the keyboard focus.
 
 #include "MidiFxRow.h"
@@ -138,8 +138,12 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     auto* paste_b = strip.action(static_cast<int>(pun::ui::MidiFxEdit::paste));
     REQUIRE(copy_b != nullptr);
     REQUIRE(paste_b != nullptr);
-    auto& undo = row.part(K::undo);
     auto& note = row.part(K::note);
+    // Issue #453: the set's UNDO (Ctrl+Z, the mappable UNDO) takes a paste back.
+    const auto undo_step = [&] {
+        REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+        frame();
+    };
 
     // The edit strip with nothing copied: PASTE unavailable; every button fits.
     right_click(row.part(K::tile, 0));
@@ -149,13 +153,12 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     CHECK(paste_b->unavailable());
     CHECK(strip.delete_button().getRight() <= strip.done_button().getX());
 
-    // COPY: the strip closes, the note says so (no UNDO); the clipboard
-    // holds the ARP and its pinned assignment.
+    // COPY: the strip closes, the note says so; the clipboard holds the ARP
+    // and its pinned assignment.
     tap(*copy_b);
     CHECK(row.row_ui().mode() == Mode::row);
     CHECK(row.note_text() == "ARP COPIED");
     CHECK(note.isVisible());
-    CHECK_FALSE(undo.isVisible());
     REQUIRE(row.clipboard());
     CHECK(row.clipboard()->settings.type == MidiFxType::arp);
     CHECK(row.clipboard()->settings.params.values[ArpMidiEffect::gate] == 0.3f);
@@ -168,8 +171,8 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     CHECK_FALSE(note.isVisible());
 
     // PASTE ARP over the CHORD from its strip: the CHORD's assignment goes,
-    // the ARP's comes aimed at slot 2; the row back; the note and UNDO, the
-    // tile flashing.
+    // the ARP's comes aimed at slot 2; the row back; the note (alone, no
+    // UNDO beside it), the tile flashing.
     right_click(row.part(K::tile, 1));
     CHECK(paste_b->text() == "PASTE ARP");
     CHECK_FALSE(paste_b->unavailable());
@@ -181,21 +184,18 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     CHECK_FALSE(has(chord_strum));
     CHECK(has(mod(0, 0, 1, ArpMidiEffect::gate, 0.25f)));
     CHECK(row.note_text() == "ARP PASTED OVER CHORD");
-    REQUIRE(undo.isVisible());
+    CHECK(model.history().undo_label() == "PASTE ARP T01 MFX2");
     CHECK(row.row_ui().flash() == 1u);
     {
         const auto tile = row.part(K::tile, 1).getBounds();
-        CHECK((undo.getRight() <= tile.getX() || note.getX() >= tile.getRight()));
+        CHECK((note.getRight() <= tile.getX() || note.getX() >= tile.getRight()));
     }
     // UNDO: the CHORD back with its Strum and its assignment, the pasted one gone.
-    tap(undo);
+    undo_step();
     CHECK(chain().slots[1].type == MidiFxType::chord);
     CHECK(chain().slots[1].params.values[ChorderMidiEffect::strum] == 40.0f);
     CHECK(has(chord_strum));
     CHECK_FALSE(has(mod(0, 0, 1, ArpMidiEffect::gate, 0.25f)));
-    CHECK(row.note_text() == "UNDONE \xc2\xb7 CHORD BACK IN SLOT 2");
-    CHECK_FALSE(undo.isVisible());
-    CHECK_FALSE(row.last_paste());
 
     // + ADD: PASTE ARP first; it fills slot 3; UNDO empties it again.
     tap(row.part(K::add));
@@ -208,10 +208,9 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     CHECK(chain().slots[2].type == MidiFxType::arp);
     CHECK(has(mod(0, 0, 2, ArpMidiEffect::gate, 0.25f)));
     CHECK(row.note_text() == "ARP PASTED TO SLOT 3");
-    tap(undo);
+    undo_step();
     CHECK(chain().slots[2].type == MidiFxType::none);
     CHECK_FALSE(has(mod(0, 0, 2, ArpMidiEffect::gate, 0.25f)));
-    CHECK(row.note_text() == "UNDONE \xc2\xb7 SLOT 3 EMPTY AGAIN");
     // REPLACE's strip has no PASTE (the edit strip has).
     right_click(row.part(K::tile, 1));
     tap(*strip.action(static_cast<int>(pun::ui::MidiFxEdit::replace)));
@@ -223,7 +222,7 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     REQUIRE(row.row_ui().mode() == Mode::row);
 
     // Another track: + ADD's PASTE fills its empty chain, re-aimed there;
-    // the note and UNDO are that track's. Back on T01 they are gone.
+    // the note is that track's. Back on T01 it is gone.
     REQUIRE(model.select_track(1));
     frame();
     tap(row.part(K::add));
@@ -231,16 +230,14 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     CHECK(chain(1).slots[0].type == MidiFxType::arp);
     CHECK(chain(1).slots[0].params.values[ArpMidiEffect::gate] == 0.3f);
     CHECK(has(mod(0, 1, 0, ArpMidiEffect::gate, 0.25f)));
-    CHECK(undo.isVisible());
+    CHECK(note.isVisible());
     REQUIRE(model.select_track(0));
     frame();
-    CHECK_FALSE(undo.isVisible());
     CHECK(row.note_text().isEmpty());
-    press("midifx_undo"); // not this track's paste
     CHECK(chain(1).slots[0].type == MidiFxType::arp);
 
     // Learned: COPY the last-touched slot (the CHORD, its body tapped),
-    // PASTE onto another touched one (the ARP), UNDO.
+    // PASTE onto another touched one (the ARP); the set's UNDO.
     tap(row.part(K::tile, 1)); // opens its detail: touched
     press("midifx_copy");
     REQUIRE(row.clipboard());
@@ -253,7 +250,7 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     CHECK(has(mod(1, 0, 0, ChorderMidiEffect::strum, 0.5f)));
     CHECK_FALSE(has(arp_gate));
     CHECK(row.note_text() == "CHORD PASTED OVER ARP");
-    press("midifx_undo");
+    undo_step();
     CHECK(chain().slots[0].type == MidiFxType::arp);
     CHECK(chain().slots[0].params.values[ArpMidiEffect::gate] == 0.3f);
     CHECK(has(arp_gate));
@@ -266,7 +263,7 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     tap(row.part(K::cancel));
     press("midifx_paste");
     CHECK(chain().slots[2].type == MidiFxType::chord);
-    press("midifx_undo");
+    undo_step();
     CHECK(chain().slots[2].type == MidiFxType::none);
 
     // A set load: the clipboard is the row's, it outlives the set.
@@ -279,20 +276,16 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     tap(row.part(K::paste));
     CHECK(chain().slots[0].type == MidiFxType::chord);
     CHECK(chain().slots[0].params.values[ChorderMidiEffect::strum] == 40.0f);
-    wait(mfx::undo_ms + 40.0);
-    CHECK_FALSE(undo.isVisible());
+    wait(mfx::paste_note_ms + 40.0);
+    CHECK_FALSE(note.isVisible());
 
-    // Learning: UNDO at the row's end, a learn target; a right-click opens
+    // Learning: no box at the row's end (UNDO went); a right-click opens
     // the edit strip, whose COPY and PASTE are targets; DONE closes it.
     pun::ui::LearnSession learn;
     row.set_learn(&learn);
     learn.start();
     frame();
-    REQUIRE(undo.isVisible());
-    CHECK(undo.getRight() == 960 - 4);
-    tap(undo);
-    CHECK(learn.target() == "midifx_undo");
-    CHECK(chain().slots[0].type == MidiFxType::chord); // nothing taken back
+    CHECK_FALSE(note.isVisible());
     right_click(row.part(K::tile, 0));
     REQUIRE(row.row_ui().mode() == Mode::edit);
     tap(*copy_b);
@@ -304,7 +297,6 @@ TEST_CASE("midi fx row ui: COPY / PASTE a MIDI effect with its modulation, + ADD
     CHECK(row.row_ui().mode() == Mode::row);
     learn.stop();
     frame();
-    CHECK_FALSE(undo.isVisible());
 
     CHECK_FALSE(row.hasKeyboardFocus(true));
     window.removeFromDesktop();

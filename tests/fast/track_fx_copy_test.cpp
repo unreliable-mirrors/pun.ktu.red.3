@@ -6,9 +6,9 @@
 // settings and the assignments pinned to it (not SEL ones, not another
 // slot's); PASTE into an empty slot of another track and over an effect
 // (whose assignments go), the clip's assignments re-aimed at the paste slot
-// while the bank has room (the rest counted); UNDO puts the replaced effect
-// back with its assignments and removes the pasted ones (or empties the
-// slot); the clip survives a set load. Then the notes, TrackFxUi's note box
+// while the bank has room (the rest counted); the set's UNDO puts the
+// replaced effect back with its assignments and removes the pasted ones (or
+// empties the slot); the clip survives a set load. Then the notes, TrackFxUi's note box
 // and paste UNDO (one step with the moves), the picked slot's COPY / PASTE
 // buttons, + ADD's PASTE, the edit strip's COPY / PASTE, learn names, demos.
 
@@ -62,6 +62,19 @@ bool has(const pun::ui::ViewModel& model, const ModAssignment& a)
 std::size_t on_slot(const pun::ui::ViewModel& model, std::size_t track, std::size_t slot)
 {
     return pun::ui::slot_assignments(model.modulators().list, ModDomain::track_fx, track, slot).size();
+}
+
+// A block rendered: the engine takes what the view model queued (the
+// modulation bank's requests), so an undo has room to restore through it.
+void drain_queues(e::Engine& engine)
+{
+    std::vector<float> left(512);
+    std::vector<float> right(512);
+    float* outputs[] = {left.data(), right.data()};
+    engine.render(outputs, 2, 512);
+    e::Event ev{};
+    while (engine.pop_event(ev)) {
+    }
 }
 
 } // namespace
@@ -123,16 +136,14 @@ TEST_CASE("track fx copy: COPY takes settings and pinned assignments; PASTE re-a
     CHECK(has(model, mod(1, 2, 4, e::track_fx_mix_param, -0.2f)));
     CHECK(has(model, fb)); // the copy's own stay
     CHECK(model.modulators().assignments == 6);
-    CHECK(pun::ui::fx_paste_undoable<TrackFxClipOps>(model, *p));
 
-    // UNDO into an empty slot: it empties, the pasted assignments go.
-    auto u = pun::ui::fx_undo_paste<TrackFxClipOps>(model, *p);
-    REQUIRE(u);
-    CHECK_FALSE(u->restored);
+    // UNDO (the set's: issues #452, #453) into an empty slot: it empties,
+    // the pasted assignments go.
+    auto& history = model.history();
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
     CHECK(engine.track_fx(2).slots[4].type == EffectType::none);
     CHECK(on_slot(model, 2, 4) == 0);
     CHECK(model.modulators().assignments == 4);
-    CHECK_FALSE(pun::ui::fx_undo_paste<TrackFxClipOps>(model, *p)); // once
 
     // PASTE over T01's FILTER in slot 1 (M3 on its param 0): the FILTER's
     // assignment goes with it, the DELAY's come aimed at slot 1.
@@ -152,11 +163,7 @@ TEST_CASE("track fx copy: COPY takes settings and pinned assignments; PASTE re-a
     CHECK(on_slot(model, 0, 0) == 2);
 
     // UNDO: the FILTER with its settings and its assignment; the pasted ones go.
-    u = pun::ui::fx_undo_paste<TrackFxClipOps>(model, *p);
-    REQUIRE(u);
-    REQUIRE(u->restored);
-    CHECK(u->restored->type == EffectType::filter);
-    CHECK(u->not_made == 0);
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
     const auto back = engine.track_fx(0).slots[0];
     CHECK(back.type == EffectType::filter);
     CHECK(back.on == filter.on);
@@ -166,14 +173,6 @@ TEST_CASE("track fx copy: COPY takes settings and pinned assignments; PASTE re-a
     CHECK(on_slot(model, 0, 0) == 1);
     CHECK(model.modulators().assignments == 4);
 
-    // The pasted effect gone (replaced by hand): no UNDO.
-    p = pun::ui::fx_paste<TrackFxClipOps>(model, 0, 6, *clip);
-    REQUIRE(p);
-    REQUIRE(model.set_track_fx(0, 6, EffectType::reverb));
-    CHECK_FALSE(pun::ui::fx_paste_undoable<TrackFxClipOps>(model, *p));
-    CHECK_FALSE(pun::ui::fx_undo_paste<TrackFxClipOps>(model, *p));
-    REQUIRE(model.remove_track_fx(0, 6));
-    pun::ui::remove_assignments(model, p->made);
 
     // No free assignment slots: fill the bank to 255 of 256; PASTE into an
     // empty slot makes one of the two and counts the other.
@@ -193,16 +192,15 @@ TEST_CASE("track fx copy: COPY takes settings and pinned assignments; PASTE re-a
     CHECK(p->not_made_full == 1);
     CHECK(engine.track_fx(1).slots[3].type == EffectType::delay); // the effect pastes all the same
     // Over an effect with assignments, theirs free room first.
-    u = pun::ui::fx_undo_paste<TrackFxClipOps>(model, *p);
-    REQUIRE(u);
+    drain_queues(engine);
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
     REQUIRE(model.modulators().assignments == e::mod_assignment_capacity - 1);
     p = pun::ui::fx_paste<TrackFxClipOps>(model, 0, 0, *clip); // the FILTER's one goes: room for both
     REQUIRE(p);
     CHECK(p->made.size() == 2);
     CHECK(p->not_made_full == 0);
-    u = pun::ui::fx_undo_paste<TrackFxClipOps>(model, *p);
-    REQUIRE(u);
-    CHECK(u->not_made == 0);
+    drain_queues(engine);
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
     CHECK(has(model, mod(2, 0, 0, 0, 0.5f)));
     CHECK(filler > 0);
 
@@ -250,9 +248,7 @@ TEST_CASE("track fx copy: notes, the note box and a paste's UNDO, buttons, strip
           "DELAY PASTED OVER REVERB \xc2\xb7 2 MODULATIONS NOT COPIED: NO FREE SLOTS");
     CHECK(pun::ui::fx_pasted_note("DELAY", "", 0, 1, 1) ==
           "DELAY PASTED TO SLOT 1 \xc2\xb7 1 MODULATION NOT COPIED: NO FREE SLOTS \xc2\xb7 1 MODULATION NOT COPIED");
-    CHECK(pun::ui::fx_unpasted_note("REVERB", 2, 0) == "UNDONE \xc2\xb7 REVERB BACK IN SLOT 3");
-    CHECK(pun::ui::fx_unpasted_note("", 6, 0) == "UNDONE \xc2\xb7 SLOT 7 EMPTY AGAIN");
-    CHECK(pun::ui::fx_unpasted_note("REVERB", 2, 1) == "UNDONE \xc2\xb7 REVERB BACK IN SLOT 3 \xc2\xb7 1 MODULATION NOT RESTORED");
+
 
     // The modulation half: pinned to the slot only, re-aimed pinned.
     const std::vector<ModAssignment> bank{mod(0, 1, 2, 3, 0.2f), mod(1, 1, 2, 8, 0.1f, true), mod(2, 1, 3, 3, 0.2f),

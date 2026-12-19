@@ -7,6 +7,7 @@
 #include <pun/ui/demo_device.hpp>
 #include <pun/ui/modulators.hpp> // the modulators' undo labels (issue #454)
 #include <pun/ui/shape_controls.hpp> // with_osc (issue #169)
+#include <pun/ui/midi_fx_row.hpp>   // midi_fx_name (issue #453)
 #include <pun/ui/mod_targets.hpp>    // undo labels (issue #452)
 #include <pun/ui/track_fx.hpp>       // track_fx_name (issue #452)
 
@@ -1038,6 +1039,9 @@ bool ViewModel::apply_track_channel(std::size_t track, const engine::SetChannel&
     if (track >= max_tracks || track >= engine_.track_count()) {
         return false;
     }
+    // Until FROM SET (#461) makes its copies steps (the channels part is off
+    // the exemption list since #453).
+    SetHistory::NotAStep not_yet(history_);
     const bool ok = engine_.restore_track_channel(track, channel);
     pending_dirty_ |= dirty_tracks;
     track_fx_changed(track);
@@ -1283,8 +1287,49 @@ void ViewModel::pack_midi_fx(std::size_t track)
     }
 }
 
+// Issue #453 (ADR 0477): every MIDI FX edit below is a step of the set's
+// UNDO. An effect added, replaced, removed (with the slots packed after it),
+// duplicated or moved holds the modulators too (assignments are aimed at
+// slots); a parameter merges by its target (track, slot, parameter).
+namespace {
+
+engine::MidiFxType midi_fx_type_at(const engine::Engine& e, std::size_t track, std::size_t slot)
+{
+    if (track >= e.track_count() || slot >= engine::midi_fx_slot_count) {
+        return engine::MidiFxType::none;
+    }
+    return e.track_midi_fx(track).slots[slot].type;
+}
+
+// "T03 MFX2".
+std::string midi_fx_slot_word(std::size_t track, std::size_t slot)
+{
+    char text[24];
+    (void)std::snprintf(text, sizeof text, "T%02u MFX%u", static_cast<unsigned>(track + 1),
+                        static_cast<unsigned>(slot + 1));
+    return text;
+}
+
+// "ADD ARP T03 MFX1".
+std::string midi_fx_edit_label(std::string_view what, engine::MidiFxType type, std::size_t track, std::size_t slot)
+{
+    return join(what, midi_fx_name(type), " " + midi_fx_slot_word(track, slot));
+}
+
+} // namespace
+
 std::optional<std::size_t> ViewModel::add_midi_fx(std::size_t track, engine::MidiFxType type)
 {
+    // The chain is kept packed: the new effect goes after the ones there.
+    std::size_t next = 0;
+    if (track < engine_.track_count()) {
+        const auto before = engine_.track_midi_fx(track);
+        for (const auto& s : before.slots) {
+            next += s.type != engine::MidiFxType::none ? 1u : 0u;
+        }
+    }
+    SetHistory::Transaction step(history_, midi_fx_edit_label("ADD ", type, track, next),
+                                 UndoScope::of_channel_fx(track));
     if (track >= max_tracks || !engine::valid_midi_fx_type(type)) {
         return std::nullopt;
     }
@@ -1303,6 +1348,8 @@ std::optional<std::size_t> ViewModel::add_midi_fx(std::size_t track, engine::Mid
 
 bool ViewModel::replace_midi_fx(std::size_t track, std::size_t slot, engine::MidiFxType type)
 {
+    SetHistory::Transaction step(history_, midi_fx_edit_label("REPLACE WITH ", type, track, slot),
+                                 UndoScope::of_channel_fx(track));
     if (track >= max_tracks || !engine::valid_midi_fx_type(type) || slot >= engine::midi_fx_slot_count ||
         engine_.track_midi_fx(track).slots[slot].type == engine::MidiFxType::none ||
         !engine_.set_track_midi_fx(track, slot, type)) {
@@ -1314,6 +1361,10 @@ bool ViewModel::replace_midi_fx(std::size_t track, std::size_t slot, engine::Mid
 
 bool ViewModel::remove_midi_fx(std::size_t track, std::size_t slot)
 {
+    // One step with the slots packed after it.
+    SetHistory::Transaction step(history_,
+                                 midi_fx_edit_label("REMOVE ", midi_fx_type_at(engine_, track, slot), track, slot),
+                                 UndoScope::of_channel_fx(track));
     if (track >= max_tracks || !engine_.remove_track_midi_fx(track, slot)) {
         return false;
     }
@@ -1324,6 +1375,9 @@ bool ViewModel::remove_midi_fx(std::size_t track, std::size_t slot)
 
 bool ViewModel::duplicate_midi_fx(std::size_t track, std::size_t slot)
 {
+    SetHistory::Transaction step(history_,
+                                 midi_fx_edit_label("DUPLICATE ", midi_fx_type_at(engine_, track, slot), track, slot),
+                                 UndoScope::of_channel_fx(track));
     if (track >= max_tracks || !engine_.duplicate_track_midi_fx(track, slot)) {
         return false;
     }
@@ -1333,12 +1387,20 @@ bool ViewModel::duplicate_midi_fx(std::size_t track, std::size_t slot)
 
 bool ViewModel::move_midi_fx(std::size_t track, std::size_t slot, int direction)
 {
+    // A run of moves on the track folds into one step; the label says where
+    // the effect went last ("MOVE ARP T03 TO MFX2").
+    const auto to = static_cast<std::ptrdiff_t>(slot) + direction;
+    char where[16];
+    (void)std::snprintf(where, sizeof where, " TO MFX%lld", static_cast<long long>(to + 1));
+    SetHistory::Transaction step(history_,
+                                 join("MOVE ", midi_fx_name(midi_fx_type_at(engine_, track, slot)),
+                                      " " + track_word(track) + where),
+                                 UndoScope::of_channel_fx(track), merge_key("midifx.move", track));
     if (track >= max_tracks || slot >= engine::midi_fx_slot_count) {
         return false;
     }
     // Only among the effects: never into an empty slot at the end.
     const auto chain = engine_.track_midi_fx(track);
-    const auto to = static_cast<std::ptrdiff_t>(slot) + direction;
     if (to < 0 || to >= static_cast<std::ptrdiff_t>(engine::midi_fx_slot_count) ||
         chain.slots[static_cast<std::size_t>(to)].type == engine::MidiFxType::none ||
         !engine_.move_track_midi_fx(track, slot, direction)) {
@@ -1350,6 +1412,10 @@ bool ViewModel::move_midi_fx(std::size_t track, std::size_t slot, int direction)
 
 bool ViewModel::set_midi_fx_on(std::size_t track, std::size_t slot, bool on)
 {
+    SetHistory::Transaction step(
+        history_, join(midi_fx_slot_word(track, slot) + " ", midi_fx_name(midi_fx_type_at(engine_, track, slot)),
+                       on_off(on)),
+        UndoScope::of_channel(track));
     if (track >= max_tracks || !engine_.set_track_midi_fx_on(track, slot, on)) {
         return false;
     }
@@ -1359,6 +1425,12 @@ bool ViewModel::set_midi_fx_on(std::size_t track, std::size_t slot, bool on)
 
 bool ViewModel::set_midi_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value)
 {
+    // "T03 MFX2 RATE", by its modulation target's name.
+    SetHistory::Transaction step(
+        history_,
+        mod_target_name(engine::midi_fx_address(track, slot, index),
+                        static_cast<std::uint8_t>(midi_fx_type_at(engine_, track, slot))),
+        UndoScope::of_channel(track), merge_key("midifx.param", track, slot, index));
     if (track >= max_tracks || !engine_.set_track_midi_fx_param(track, slot, index, value)) {
         return false;
     }
@@ -1368,6 +1440,8 @@ bool ViewModel::set_midi_fx_param(std::size_t track, std::size_t slot, std::size
 
 bool ViewModel::set_midi_fx_bypass(std::size_t track, bool on)
 {
+    SetHistory::Transaction step(history_, join(track_word(track), " MIDI FX BYPASS", on_off(on)),
+                                 UndoScope::of_channel(track));
     if (track >= max_tracks || !engine_.set_track_midi_fx_bypass(track, on)) {
         return false;
     }
@@ -2324,6 +2398,10 @@ engine::ClipEditResult ViewModel::undo_clip()
     if (clip_bar_.clip == engine::no_clip) {
         return {};
     }
+    // Issue #453: the undo of a PRINT FX switches its MIDI FX back ON with
+    // the original clip, the clip history's step; not one of the set's until
+    // the CLIP BAR's issue (#459) makes PRINT FX one step (ADR 0485).
+    SetHistory::NotAStep not_yet(history_);
     auto r = engine_.undo_clip(clip_bar_.clip);
     after_clip_edit(r);
     return r;
@@ -2345,6 +2423,11 @@ engine::PrintFxResult ViewModel::print_midi_fx()
         return {};
     }
     const std::size_t sel = state_.selected;
+    // Issue #453 (ADR 0485): the effects switched OFF are part of the print,
+    // the clip history's step (the CLIP BAR's UNDO, Ctrl+Z after a print,
+    // takes back both); not a step of the set's until #459 moves the clips.
+    // Played, they go OFF at the clip's next loop start, on the audio thread.
+    SetHistory::NotAStep not_yet(history_);
     auto r = engine_.print_midi_fx(sel, clip_bar_.clip);
     if (r) {
         clip_bar_.clip = r.printed;

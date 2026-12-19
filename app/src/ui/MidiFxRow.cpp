@@ -148,14 +148,12 @@ MidiFxRowComponent::MidiFxRowComponent(ui::ViewModel& model)
     };
     addChildComponent(strip_);
     // Issue #234: + ADD's PASTE; the note box (taps pass to the tiles under
-    // it) and UNDO, over the row's tiles.
+    // it), over the row's tiles. Its UNDO went (issue #453, ADR 0481).
     paste_add_ = std::make_unique<FxPart>(*this, FxPart::Kind::paste);
     addChildComponent(*paste_add_);
     note_ = std::make_unique<FxPart>(*this, FxPart::Kind::note);
     note_->setInterceptsMouseClicks(false, false);
     addChildComponent(*note_);
-    undo_ = std::make_unique<FxPart>(*this, FxPart::Kind::undo);
-    addChildComponent(*undo_);
     // Issue #446 (ADR 0469): PRINT, two steps as the bin, with its word.
     print_.set_word("PRINT");
     print_.set_bin(false);
@@ -175,7 +173,6 @@ FxPart& MidiFxRowComponent::part(FxPart::Kind kind, int index) noexcept
     case FxPart::Kind::pick: return *picks_[static_cast<std::size_t>(index)];
     case FxPart::Kind::paste: return *paste_add_;
     case FxPart::Kind::note: return *note_;
-    case FxPart::Kind::undo: return *undo_;
     case FxPart::Kind::cancel: break;
     }
     return *cancel_;
@@ -253,7 +250,7 @@ void MidiFxRowComponent::tick(std::uint32_t, double now_ms)
         }
         shown_track_ = track();
     }
-    if (demo_paste_) { // pasted on the first tick; the note, UNDO and the flash held
+    if (demo_paste_) { // pasted on the first tick; the note and the flash held
         const auto slot = *demo_paste_;
         demo_paste_.reset();
         demo_hold_ = true;
@@ -262,7 +259,7 @@ void MidiFxRowComponent::tick(std::uint32_t, double now_ms)
     const auto flash = ui_.flash();
     (void)ui_.expire(now_ms, learning() || demo_hold_);
     if (demo_hold_ && flash && !ui_.flash()) {
-        ui_.pasted(*flash, chain().slots[*flash].type, track(), ui_.note(), now_ms); // the demo's flash held
+        ui_.pasted(*flash, ui_.note(), now_ms); // the demo's flash held
     }
     after_change();
     if (demo_arm_print_ && print_.isVisible()) { // issue #446: the demo's PRINT armed (held)
@@ -276,7 +273,6 @@ void MidiFxRowComponent::after_change()
 {
     const auto n = count();
     ui_.validate(n);
-    ui_.validate_paste(chain()); // issue #234
     const auto t = track();
     static const std::array<ui::MidiFxStepView, ui::midi_fx_slots> no_steps{};
     auto steps = t < ui::max_tracks ? model_.state().tracks[t].fx_steps : no_steps;
@@ -399,7 +395,6 @@ juce::String MidiFxRowComponent::look_of(const FxPart& part) const
     }
     case FxPart::Kind::paste: k << static_cast<int>(clip_type()); break; // issue #234
     case FxPart::Kind::note: k << note_text(); break;
-    case FxPart::Kind::undo: k << (undo_available() ? "on" : "off"); break;
     case FxPart::Kind::pick:
     case FxPart::Kind::add:
     case FxPart::Kind::cancel: break;
@@ -418,7 +413,7 @@ void MidiFxRowComponent::refresh()
         p->set_look(look_of(*p));
     }
     cancel_->set_look(look_of(*cancel_));
-    for (auto* p : {paste_add_.get(), note_.get(), undo_.get()}) { // issue #234
+    for (auto* p : {paste_add_.get(), note_.get()}) { // issue #234
         if (p->isVisible()) {
             p->set_look(look_of(*p));
         }
@@ -452,7 +447,6 @@ void MidiFxRowComponent::part_released(const FxPart& part, ui::PressGesture::Rel
     }
     case FxPart::Kind::add: ui_.tap_add(n); break;
     case FxPart::Kind::paste: (void)paste_fx(n); break;  // issue #234: + ADD's PASTE fills the next slot
-    case FxPart::Kind::undo: (void)undo_paste(); break;
     case FxPart::Kind::note: break;
     case FxPart::Kind::pick: {
         const auto type = ui::midi_fx_addable[static_cast<std::size_t>(part.index())];
@@ -587,11 +581,6 @@ void MidiFxRowComponent::perform(const ui::MidiFxAction& action, const engine::A
     case K::paste: // there, with no strip open: over its effect, or into the empty slot at the end
         if (press && ui_.last_touched() && ui_.mode() == Mode::row) {
             (void)paste_fx(*ui_.last_touched());
-        }
-        break;
-    case K::undo:
-        if (press) {
-            (void)undo_paste();
         }
         break;
     case K::print: // issue #446: a learned press arms PRINT; armed, confirms
@@ -855,9 +844,7 @@ void MidiFxRowComponent::mouseDown(const juce::MouseEvent& e)
         return;
     }
     ui::MidiFxAction a;
-    if (undo_->isVisible() && undo_->getBounds().contains(p)) {
-        a.kind = K::undo; // issue #234
-    } else if (chain_->getBounds().contains(p)) {
+    if (chain_->getBounds().contains(p)) {
         a.kind = K::bypass;
     } else if (add_->isVisible() && add_->getBounds().contains(p)) {
         a.kind = K::add;
@@ -939,15 +926,10 @@ void MidiFxRowComponent::paintOverChildren(juce::Graphics& g)
         }
         return;
     }
-    if (learning() && ui_.mode() == Mode::row && undo_->isVisible()) {
-        paint_learn(g, undo_->getBounds(), ui::midi_fx_action_name({ui::MidiFxAction::Kind::undo})); // issue #234
-    }
     const juce::Graphics::ScopedSaveState keep(g);
-    // Issue #234: the note box and UNDO lie over the tiles: nothing else is drawn over them.
-    for (const auto* p : {note_.get(), undo_.get()}) {
-        if (p->isVisible()) {
-            g.excludeClipRegion(p->getBounds());
-        }
+    // Issue #234: the note box lies over the tiles: nothing else is drawn over it.
+    if (note_->isVisible()) {
+        g.excludeClipRegion(note_->getBounds());
     }
     if (ui_.mode() == Mode::row && chain().bypass && n > 0) {
         // BYPASS: a wire across the chain (0059), from CHAIN past the last effect.
@@ -1094,19 +1076,6 @@ void MidiFxRowComponent::paint_part(juce::Graphics& g, const FxPart& part) const
                                 theme::lavender);
         break;
     }
-    case FxPart::Kind::undo: {
-        // A paste to take back: filled lavender; learning without one, dotted (a learn target).
-        const bool on = undo_available();
-        g.setColour(theme::lavender);
-        if (on) {
-            g.fillRect(r);
-        } else {
-            theme::dashed_frame(g, r.toFloat().reduced(0.5f), 2.0f, 2.0f);
-        }
-        g.setFont(theme::font(15.0f));
-        text_cache::draw(g, "UNDO", r, juce::Justification::centred, false, on ? theme::background : theme::lavender);
-        break;
-    }
     case FxPart::Kind::add: {
         g.setColour(colour_);
         dashed_rect(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
@@ -1158,24 +1127,7 @@ bool MidiFxRowComponent::paste_fx(std::size_t slot)
     const auto replaced = p->replaced ? ui::midi_fx_name(p->replaced->settings.type) : std::string();
     auto note = ui::fx_pasted_note(ui::midi_fx_name(p->pasted.type), replaced, slot, p->not_made_full,
                                    p->not_made_refused);
-    ui_.pasted(slot, p->pasted.type, t, std::move(note), now_ms_); // the row back (from a strip)
-    last_paste_ = std::move(p);
-    return true;
-}
-
-bool MidiFxRowComponent::undo_paste()
-{
-    const auto t = track();
-    if (!last_paste_ || last_paste_->track != t || !ui_.undo_paste(chain(), t, now_ms_)) {
-        return false;
-    }
-    const auto u = ui::fx_undo_paste<ui::MidiFxClipOps>(model_, *last_paste_);
-    if (!u) {
-        return false;
-    }
-    last_paste_.reset();
-    const auto restored = u->restored ? ui::midi_fx_name(u->restored->type) : std::string();
-    ui_.unpasted(u->slot, ui::fx_unpasted_note(restored, u->slot, u->not_made), now_ms_);
+    ui_.pasted(slot, std::move(note), now_ms_); // the row back (from a strip)
     return true;
 }
 
@@ -1238,15 +1190,10 @@ void MidiFxRowComponent::print_fx()
     after_change();
 }
 
-bool MidiFxRowComponent::undo_available() const
-{
-    return last_paste_.has_value() && ui_.undo_paste(chain(), track(), now_ms_).has_value();
-}
-
 bool MidiFxRowComponent::box_shown() const
 {
-    // In the row: the note for its seconds; learning, UNDO as a learn target.
-    return ui_.mode() == Mode::row && (!ui_.note().empty() || learning());
+    // In the row: the note for its seconds (its UNDO went, issue #453).
+    return ui_.mode() == Mode::row && !ui_.note().empty();
 }
 
 juce::String MidiFxRowComponent::note_text() const
@@ -1256,27 +1203,19 @@ juce::String MidiFxRowComponent::note_text() const
 
 void MidiFxRowComponent::place_note()
 {
-    const bool shown = box_shown();
-    const bool undo = shown && (learning() || undo_available());
-    if (!shown) {
+    if (!box_shown()) {
         note_->setVisible(false);
-        undo_->setVisible(false);
         return;
     }
     const auto text = str(ui_.note());
-    const int text_w =
-        text.isEmpty() ? 0 : juce::roundToInt(text_cache::width(theme::font(ui::midi_fx_row::note_font), text)) + 20;
-    const auto anchor = text.isEmpty() ? std::nullopt : ui_.note_slot();
-    const auto l = ui::layout_midi_fx_note(layout_, getWidth(), anchor, text_w, undo);
-    const auto show = [](FxPart& p, const ui::Rect& r, bool on) {
-        p.setBounds(to_juce(r));
-        if (on && !p.isVisible()) {
-            p.toFront(false);
-        }
-        p.setVisible(on);
-    };
-    show(*note_, l.note, !l.note.empty());
-    show(*undo_, l.undo, undo && !l.undo.empty());
+    const int text_w = juce::roundToInt(text_cache::width(theme::font(ui::midi_fx_row::note_font), text)) + 20;
+    const auto r = ui::layout_midi_fx_note(layout_, getWidth(), ui_.note_slot(), text_w);
+    note_->setBounds(to_juce(r));
+    const bool on = !r.empty();
+    if (on && !note_->isVisible()) {
+        note_->toFront(false);
+    }
+    note_->setVisible(on);
 }
 
 // ---------------------------------------------------------------------------

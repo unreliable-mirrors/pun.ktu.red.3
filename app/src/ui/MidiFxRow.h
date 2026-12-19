@@ -25,9 +25,9 @@
 //   midifx_paste (the last-touched slot). The clipboard is the row's (one
 //   MIDI effect with the assignments pinned to its slot, kept until quit,
 //   apart from TRACK FX's); the logic is pun/ui/fx_clipboard.hpp. A note
-//   box over the row says what went, with UNDO for a paste (midifx_undo).
-//   Learning, UNDO shows at the row's end and the edit strip's COPY / PASTE
-//   are targets (a right-click on a tile opens the strip).
+//   box over the row says what went. Learning, the edit strip's COPY /
+//   PASTE are targets (a right-click on a tile opens the strip). UNDO is
+//   the set's (Ctrl+Z, the mappable UNDO; issue #453, ADR 0481).
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/midi_fx_row.hpp, unit tested.
 
@@ -57,8 +57,8 @@ class MidiFxRowComponent;
 class FxPart final : public Control {
 public:
     // A tile: its ON square (left 44 px) and its body. Issue #234: + ADD's
-    // PASTE, the note box and its UNDO.
-    enum class Kind { chain, tile, add, pick, cancel, paste, note, undo };
+    // PASTE and the note box.
+    enum class Kind { chain, tile, add, pick, cancel, paste, note };
     FxPart(MidiFxRowComponent& owner, Kind kind, int index = 0);
 
     void paint(juce::Graphics& g) override;
@@ -189,10 +189,9 @@ public:
     // Debug (--demo-midi-fx): a strip or a detail open.
     void show_demo(const ui::MidiFxDemo& demo);
     // Issue #234 (ADR 0270): the MIDI FX clipboard of one effect, kept until
-    // quit (across tracks and sets); the last paste, which UNDO takes back;
-    // the note box's text as shown (empty: none), for tests.
+    // quit (across tracks and sets); the note box's text as shown (empty:
+    // none), for tests.
     [[nodiscard]] const std::optional<ui::MidiFxClip>& clipboard() const noexcept { return clipboard_; }
-    [[nodiscard]] const std::optional<ui::MidiFxPaste>& last_paste() const noexcept { return last_paste_; }
     [[nodiscard]] juce::String note_text() const;
 
     void paint(juce::Graphics& g) override;
@@ -227,12 +226,10 @@ private:
     void apply_learn_mode();
     void paint_learn(juce::Graphics& g, juce::Rectangle<int> r, const std::string& action) const;
     // Issue #234: COPY a slot; PASTE the clipboard into a slot (replacing its
-    // effect, or filling the empty slot at the chain's end); UNDO a paste;
-    // the note box and UNDO placed; the clipboard's type.
+    // effect, or filling the empty slot at the chain's end); the note box
+    // placed; the clipboard's type.
     bool copy_fx(std::size_t slot);
     bool paste_fx(std::size_t slot);
-    bool undo_paste();
-    [[nodiscard]] bool undo_available() const;
     [[nodiscard]] bool box_shown() const;
     // Issue #446: PRINT confirmed: the print, the original kept, the message.
     void print_fx();
@@ -266,12 +263,11 @@ private:
     bool laid_print_ = false;
     bool demo_arm_print_ = false; // --demo-midi-fx=printarmed
 
-    // Issue #234: + ADD's PASTE, the note box and UNDO; the clipboard, the
-    // last paste; the track shown (another forgets the touched slot and the
-    // note); the clock; the demo's paste on the first tick.
-    std::unique_ptr<FxPart> paste_add_, note_, undo_;
+    // Issue #234: + ADD's PASTE and the note box; the clipboard; the track
+    // shown (another forgets the touched slot and the note); the clock; the
+    // demo's paste on the first tick.
+    std::unique_ptr<FxPart> paste_add_, note_;
     std::optional<ui::MidiFxClip> clipboard_;
-    std::optional<ui::MidiFxPaste> last_paste_;
     std::size_t shown_track_ = ~std::size_t{0};
     double now_ms_ = 0.0;
     std::optional<std::size_t> demo_paste_;

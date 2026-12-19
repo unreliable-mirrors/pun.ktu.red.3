@@ -7,10 +7,10 @@
 // and the assignments pinned to it (not SEL ones, not another slot's);
 // PASTE into the empty slot at a chain's end (not past it: the chain stays
 // packed) and over an effect (whose assignments go), the clip's assignments
-// re-aimed at the paste slot while the bank has room; UNDO; the clip
-// survives a set load; held notes move through the new chain on a paste
-// and its UNDO (0095). Then MidiFxRowUi's touched slot, note box and paste
-// UNDO, the note box's place, + ADD's PASTE, the edit strip's COPY / PASTE,
+// re-aimed at the paste slot while the bank has room; the set's UNDO of a
+// paste (issue #453); the clip survives a set load; held notes move through
+// the new chain on a paste and its UNDO (0095). Then MidiFxRowUi's touched
+// slot and note box, the box's place, + ADD's PASTE, the edit strip's COPY / PASTE,
 // learn names, demos.
 
 #include "support/test_samples.hpp"
@@ -32,7 +32,6 @@
 
 using pun::engine::ArpMidiEffect;
 using pun::engine::ChorderMidiEffect;
-using pun::engine::MidiFxChainStatus;
 using pun::engine::MidiFxType;
 using pun::engine::ModAssignment;
 using pun::engine::ModDomain;
@@ -161,16 +160,14 @@ TEST_CASE("midi fx copy: COPY takes settings and pinned assignments; PASTE re-ai
     CHECK(has(model, mod(1, 2, 0, ArpMidiEffect::swing, -0.2f)));
     CHECK(has(model, gate)); // the copy's own stay
     CHECK(model.modulators().assignments == 6);
-    CHECK(pun::ui::fx_paste_undoable<MidiFxClipOps>(model, *p));
 
-    // UNDO into an empty slot: it empties, the pasted assignments go.
-    auto u = pun::ui::fx_undo_paste<MidiFxClipOps>(model, *p);
-    REQUIRE(u);
-    CHECK_FALSE(u->restored);
+    // UNDO (the set's, issue #453) into an empty slot: it empties, the
+    // pasted assignments go.
+    auto& history = model.history();
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
     CHECK(engine.track_midi_fx(2).slots[0].type == MidiFxType::none);
     CHECK(on_slot(model, 2, 0) == 0);
     CHECK(model.modulators().assignments == 4);
-    CHECK_FALSE(pun::ui::fx_undo_paste<MidiFxClipOps>(model, *p)); // once
 
     // PASTE over T01's CHORD in slot 2: its assignment goes with it, the
     // ARP's come aimed at slot 2.
@@ -191,11 +188,7 @@ TEST_CASE("midi fx copy: COPY takes settings and pinned assignments; PASTE re-ai
     CHECK(model.midi_fx().chain.slots[1].type == MidiFxType::arp); // shown at once
 
     // UNDO: the CHORD with its settings and assignment; the pasted ones go.
-    u = pun::ui::fx_undo_paste<MidiFxClipOps>(model, *p);
-    REQUIRE(u);
-    REQUIRE(u->restored);
-    CHECK(u->restored->type == MidiFxType::chord);
-    CHECK(u->not_made == 0);
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
     const auto back = engine.track_midi_fx(0).slots[1];
     CHECK(back.type == MidiFxType::chord);
     CHECK(back.on == chord.on);
@@ -204,15 +197,6 @@ TEST_CASE("midi fx copy: COPY takes settings and pinned assignments; PASTE re-ai
     CHECK(on_slot(model, 0, 1) == 1);
     CHECK(model.modulators().assignments == 4);
     CHECK(has(model, mod(0, 0, 0, ArpMidiEffect::gate, 0.1f, true))); // SEL untouched throughout
-
-    // The pasted effect gone (replaced by hand): no UNDO.
-    p = pun::ui::fx_paste<MidiFxClipOps>(model, 0, 2, *clip);
-    REQUIRE(p);
-    REQUIRE(model.replace_midi_fx(0, 2, MidiFxType::offset));
-    CHECK_FALSE(pun::ui::fx_paste_undoable<MidiFxClipOps>(model, *p));
-    CHECK_FALSE(pun::ui::fx_undo_paste<MidiFxClipOps>(model, *p));
-    REQUIRE(model.remove_midi_fx(0, 2));
-    pun::ui::remove_assignments(model, p->made);
 
     // No free assignment slots: the bank at 255 of 256; PASTE makes one of
     // the two and counts the other; the effect pastes all the same.
@@ -229,16 +213,18 @@ TEST_CASE("midi fx copy: COPY takes settings and pinned assignments; PASTE re-ai
     CHECK(p->made.size() == 1);
     CHECK(p->not_made_full == 1);
     CHECK(engine.track_midi_fx(1).slots[0].type == MidiFxType::arp);
-    REQUIRE(pun::ui::fx_undo_paste<MidiFxClipOps>(model, *p));
+    render(engine, 2); // the bank's queue drained: an undo restores through it
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
+    CHECK(engine.track_midi_fx(1).slots[0].type == MidiFxType::none);
     // Over an effect with an assignment, its own frees room first.
     p = pun::ui::fx_paste<MidiFxClipOps>(model, 0, 1, *clip);
     REQUIRE(p);
     CHECK(p->made.size() == 2);
     CHECK(p->not_made_full == 0);
-    u = pun::ui::fx_undo_paste<MidiFxClipOps>(model, *p);
-    REQUIRE(u);
-    CHECK(u->not_made == 0);
+    render(engine, 2);
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
     CHECK(has(model, strum));
+    CHECK(model.modulators().assignments == e::mod_assignment_capacity - 1);
 
     // A set load: the clip is the app's, it outlives the set.
     REQUIRE(engine.restore_set(e::SetState{}));
@@ -279,8 +265,8 @@ TEST_CASE("midi fx copy: a paste and its UNDO move the held notes through the ne
     render(engine, 1);
     CHECK(held_voices(engine, 0) == std::vector<std::uint8_t>{72});
 
-    // UNDO: the +7 back, G3 again.
-    REQUIRE(pun::ui::fx_undo_paste<MidiFxClipOps>(model, *p));
+    // UNDO (the set's, issue #453): the +7 back, G3 again.
+    REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
     render(engine, 1);
     CHECK(held_voices(engine, 0) == std::vector<std::uint8_t>{67});
 
@@ -298,7 +284,7 @@ TEST_CASE("midi fx copy: a paste and its UNDO move the held notes through the ne
     CHECK(engine.track_midi_fx_chain(0)->held_total(0) == 0);
 }
 
-TEST_CASE("midi fx copy: the touched slot, the note box and a paste's UNDO, layouts, strips, learn, demos",
+TEST_CASE("midi fx copy: the touched slot, the note box, layouts, strips, learn, demos",
           "[ui][midi_fx]")
 {
     // The defaults a new effect starts with.
@@ -310,7 +296,6 @@ TEST_CASE("midi fx copy: the touched slot, the note box and a paste's UNDO, layo
     // The notes are TRACK FX's, with MIDI FX names.
     CHECK(pun::ui::fx_copied_note(pun::ui::midi_fx_name(MidiFxType::arp)) == "ARP COPIED");
     CHECK(pun::ui::fx_pasted_note("ARP", "CHORD", 1, 0, 0) == "ARP PASTED OVER CHORD");
-    CHECK(pun::ui::fx_unpasted_note("", 2, 0) == "UNDONE \xc2\xb7 SLOT 3 EMPTY AGAIN");
 
     // The touched slot: a tile, its strip, + ADD's empty slot; it follows
     // moves and deletes; validate keeps it to the effects and the slot after.
@@ -333,48 +318,31 @@ TEST_CASE("midi fx copy: the touched slot, the note box and a paste's UNDO, layo
     ui.touched(4); // past the chain: ignored
     CHECK_FALSE(ui.last_touched());
 
-    // COPY's note (2.5 s, no UNDO); PASTE's flash, note and UNDO for 5 s
-    // (not another track's; not once the effect went); UNDO's note.
-    MidiFxChainStatus chain;
-    chain.slots[0].type = MidiFxType::arp;
-    chain.slots[1].type = MidiFxType::arp;
+    // COPY's note (2.5 s); PASTE's flash and note for 5 s. No UNDO of the
+    // row's own (issue #453, ADR 0481: the set's UNDO takes a paste back).
     ui.copied(0, "ARP COPIED", 0.0);
     CHECK(ui.note() == "ARP COPIED");
     CHECK(ui.note_slot() == 0u);
     CHECK(ui.last_touched() == 0u);
-    CHECK_FALSE(ui.undo_offered());
     CHECK_FALSE(ui.expire(mfx::copy_note_ms - 1.0, false));
     CHECK(ui.expire(mfx::copy_note_ms, false));
     CHECK(ui.note().empty());
 
     ui.long_press(1);
-    ui.pasted(1, MidiFxType::arp, 2, "ARP PASTED OVER CHORD", 1000.0);
+    ui.pasted(1, "ARP PASTED OVER CHORD", 1000.0);
     CHECK(ui.mode() == MidiFxRowUi::Mode::row); // the strip closes
     CHECK(ui.flash() == 1u);
     CHECK(ui.last_touched() == 1u);
-    CHECK(ui.undo_offered());
-    REQUIRE(ui.undo_paste(chain, 2, 1000.0 + mfx::undo_ms - 1.0));
-    CHECK(ui.undo_paste(chain, 2, 1000.0)->slot == 1u);
-    CHECK_FALSE(ui.undo_paste(chain, 0, 1000.0)); // another track
-    CHECK_FALSE(ui.undo_paste(chain, 2, 1000.0 + mfx::undo_ms));
+    CHECK(ui.note_slot() == 1u);
     (void)ui.expire(1000.0 + mfx::flash_ms, false);
     CHECK_FALSE(ui.flash());
-    CHECK(ui.undo_offered());
-    auto gone = chain;
-    gone.slots[1].type = MidiFxType::offset;
-    ui.validate_paste(gone); // the pasted effect went
-    CHECK_FALSE(ui.undo_offered());
     CHECK(ui.note() == "ARP PASTED OVER CHORD"); // the note stays its time
-    ui.pasted(2, MidiFxType::arp, 2, "ARP PASTED TO SLOT 3", 2000.0);
-    ui.unpasted(2, "UNDONE \xc2\xb7 SLOT 3 EMPTY AGAIN", 2100.0);
-    CHECK_FALSE(ui.undo_offered());
-    CHECK(ui.flash() == 2u);
-    CHECK(ui.note() == "UNDONE \xc2\xb7 SLOT 3 EMPTY AGAIN");
-    CHECK(ui.expire(2100.0 + mfx::undone_note_ms, false));
+    CHECK_FALSE(ui.expire(1000.0 + mfx::paste_note_ms - 1.0, false));
+    CHECK(ui.expire(1000.0 + mfx::paste_note_ms, false));
     CHECK(ui.note().empty());
-    // One step: another chain edit ends the note and UNDO; COPY ends UNDO.
+    // Another chain edit ends the note.
     for (int edit = 0; edit < 5; ++edit) {
-        ui.pasted(1, MidiFxType::arp, 0, "ARP PASTED OVER CHORD", 3000.0);
+        ui.pasted(1, "ARP PASTED OVER CHORD", 3000.0);
         switch (edit) {
         case 0: ui.added(2); break;
         case 1: ui.replaced(1); break;
@@ -382,66 +350,51 @@ TEST_CASE("midi fx copy: the touched slot, the note box and a paste's UNDO, layo
         case 3: ui.moved(1, -1); break;
         default: ui.duplicated(0); break;
         }
-        CHECK_FALSE(ui.undo_offered());
         CHECK(ui.note().empty());
     }
-    ui.pasted(1, MidiFxType::arp, 0, "ARP PASTED OVER CHORD", 3000.0);
-    ui.copied(1, "ARP COPIED", 3100.0);
-    CHECK_FALSE(ui.undo_offered());
-    ui.pasted(1, MidiFxType::arp, 0, "ARP PASTED OVER CHORD", 3200.0);
+    ui.pasted(1, "ARP PASTED OVER CHORD", 3200.0);
     ui.forget(); // another track
-    CHECK_FALSE(ui.undo_offered());
     CHECK_FALSE(ui.last_touched());
     CHECK(ui.note().empty());
-    // Learning holds the note and UNDO.
-    ui.pasted(1, MidiFxType::arp, 0, "ARP PASTED OVER CHORD", 4000.0);
-    (void)ui.expire(4000.0 + mfx::undo_ms + 10.0, true);
-    CHECK(ui.undo_paste(chain, 0, 4000.0 + mfx::undo_ms + 10.0));
+    // Learning holds the note.
+    ui.pasted(1, "ARP PASTED OVER CHORD", 4000.0);
+    (void)ui.expire(4000.0 + mfx::paste_note_ms + 10.0, true);
+    CHECK(ui.note() == "ARP PASTED OVER CHORD");
 
     // The note box: beside the anchor's tile on the side with more room,
-    // never over it or CHAIN; the note as wide as its text; UNDO after it.
+    // never over it or CHAIN; as wide as its text; alone (no UNDO).
     for (const int width : {960, 1440}) {
         CAPTURE(width);
         for (std::size_t n = 1; n <= 4; ++n) {
             const auto row = pun::ui::layout_midi_fx_row(width, n);
             for (std::size_t slot = 0; slot <= std::min<std::size_t>(n, 3); ++slot) {
                 CAPTURE(n, slot);
-                const auto l = pun::ui::layout_midi_fx_note(row, width, slot, 260, true);
+                const auto box = pun::ui::layout_midi_fx_note(row, width, slot, 260);
                 const auto at = slot < n ? row.tiles[slot] : row.add;
-                REQUIRE_FALSE(l.undo.empty());
-                CHECK(l.undo.w == mfx::undo_w);
-                CHECK(l.undo.h == mfx::note_h);
-                CHECK(l.undo.y == 14);
-                CHECK(l.undo.right() <= width - 4);
-                CHECK(l.undo.x >= row.chain.right() + 8);
-                const auto box = l.note.empty() ? l.undo : Rect{l.note.x, l.note.y, l.undo.right() - l.note.x, 44};
+                REQUIRE_FALSE(box.empty());
+                CHECK(box.h == mfx::note_h);
+                CHECK(box.y == 14);
+                CHECK(box.right() <= width - 4);
+                CHECK(box.x >= row.chain.right() + 8);
                 CHECK((box.right() <= at.x || box.x >= at.right())); // never over the tile
-                if (!l.note.empty()) {
-                    CHECK(l.note.w <= 260);
-                    CHECK(l.note.w >= mfx::note_min_w);
-                    CHECK(l.undo.x == l.note.right() + 4);
-                }
+                CHECK(box.w <= 260);
+                CHECK(box.w >= mfx::note_min_w);
             }
         }
     }
     {
         // 960, 4 effects, a paste over slot 4: the box before it.
         const auto row = pun::ui::layout_midi_fx_row(960, 4);
-        const auto l = pun::ui::layout_midi_fx_note(row, 960, 3, 200, true);
-        CHECK(l.undo.right() == row.tiles[3].x - 4);
-        CHECK(l.note.w == 200);
-        // Learning, no note: UNDO alone at the row's end, clear of the tiles.
-        const auto learn = pun::ui::layout_midi_fx_note(row, 960, std::nullopt, 0, true);
-        CHECK(learn.note.empty());
-        CHECK(learn.undo == Rect{960 - 4 - mfx::undo_w, 14, mfx::undo_w, 44});
-        CHECK(learn.undo.x > row.tiles[3].right());
-        const auto wide = pun::ui::layout_midi_fx_row(1440, 4);
-        CHECK(pun::ui::layout_midi_fx_note(wide, 1440, std::nullopt, 0, true).undo.x > wide.tiles[3].right());
-        // A note only (a COPY's): no UNDO.
-        const auto copy = pun::ui::layout_midi_fx_note(row, 960, 0, 150, false);
-        CHECK(copy.undo.empty());
-        CHECK(copy.note.x == row.tiles[0].right() + 4);
-        CHECK(copy.note.w == 150);
+        const auto before = pun::ui::layout_midi_fx_note(row, 960, 3, 200);
+        CHECK(before.right() == row.tiles[3].x - 4);
+        CHECK(before.w == 200);
+        // A COPY's note after slot 1.
+        const auto copy = pun::ui::layout_midi_fx_note(row, 960, 0, 150);
+        CHECK(copy.x == row.tiles[0].right() + 4);
+        CHECK(copy.w == 150);
+        // No anchor: at the row's right end. Too narrow for the text: none.
+        CHECK(pun::ui::layout_midi_fx_note(row, 960, std::nullopt, 150) == Rect{960 - 4 - 150, 14, 150, 44});
+        CHECK(pun::ui::layout_midi_fx_note(row, 960, 0, mfx::note_min_w - 1).empty());
     }
 
     // + ADD's PASTE: first, one and a half types wide; everything fits at 960.
@@ -477,8 +430,7 @@ TEST_CASE("midi fx copy: the touched slot, the note box and a paste's UNDO, layo
     // Learn: the selected track's, never pinned; presses; known words.
     using K = pun::ui::MidiFxAction::Kind;
     for (const auto& [kind, name, words] : {std::tuple{K::copy, "midifx_copy", "MIDI FX COPY"},
-                                            std::tuple{K::paste, "midifx_paste", "MIDI FX PASTE"},
-                                            std::tuple{K::undo, "midifx_undo", "MIDI FX UNDO"}}) {
+                                            std::tuple{K::paste, "midifx_paste", "MIDI FX PASTE"}}) {
         pun::ui::MidiFxAction act;
         act.kind = kind;
         CHECK(pun::ui::midi_fx_action_name(act) == name);
@@ -495,6 +447,7 @@ TEST_CASE("midi fx copy: the touched slot, the note box and a paste's UNDO, layo
     }
     CHECK_FALSE(pun::ui::parse_midi_fx_action("midifx_t03_copy"));
     CHECK_FALSE(pun::ui::parse_midi_fx_action("midifx_fx1_copy"));
+    CHECK_FALSE(pun::ui::parse_midi_fx_action("midifx_undo")); // gone with the row's UNDO (issue #453)
 
     // The demos.
     const auto pa = pun::ui::parse_midi_fx_demo("pasteadd");
