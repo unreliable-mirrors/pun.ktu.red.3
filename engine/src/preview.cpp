@@ -233,8 +233,11 @@ PreviewRender render_clip_preview(const SetTrack& track, const SetChannel& chann
     const auto pass = static_cast<std::int64_t>(std::llround(static_cast<double>(beats) * beat_frames));
     const auto two = static_cast<std::int64_t>(std::llround(2.0 * static_cast<double>(beats) * beat_frames));
     if (pass <= 0 || static_cast<std::int64_t>(out.left.size()) < two) {
-        r.error = "the render came out short";
-        return r;
+        // A new result, not r.error = "...": GCC 13's -Warray-bounds
+        // misreads the literal's copy into r (a false positive).
+        PreviewRender shortfall;
+        shortfall.error = std::string("the render came out short");
+        return shortfall;
     }
     auto audio = std::make_unique<PreviewAudio>();
     audio->left.assign(out.left.begin(), out.left.begin() + two);

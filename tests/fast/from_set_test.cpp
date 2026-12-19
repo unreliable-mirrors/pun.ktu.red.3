@@ -588,7 +588,7 @@ TEST_CASE("from set: the other set's file is never changed", "[ui][from_set]")
     REQUIRE(SetFile::write(f.t.dir / "MINE.punk3", here.engine.capture_set()));
     src.close();
     CHECK(bytes_of(f.path) == bytes);
-    CHECK(fs::last_write_time(f.path) == time);
+    CHECK((fs::last_write_time(f.path) == time)); // not decomposed: Catch can't print a file time on Apple Clang
 }
 
 TEST_CASE("from set: UNDO takes a track copied into a free track off again, as one step", "[ui][from_set]")
