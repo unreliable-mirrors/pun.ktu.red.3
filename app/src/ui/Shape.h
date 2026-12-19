@@ -113,7 +113,7 @@ public:
     [[nodiscard]] ShapeControls& controls() noexcept { return *controls_; }
     // Issue #353 (ADR 0374): SPEECH's words over the waves.
     [[nodiscard]] SpeechEditor& speech() noexcept { return speech_; }
-    // `slot` SPEECH (one step back with its UNDO); `type`: the cursor in its TEXT.
+    // `slot` SPEECH (a step of the set's UNDO); `type`: the cursor in its TEXT.
     void make_speech(engine::SoundSlot slot, bool type);
     // An edited zone: shown at once, published at the next tick.
     // Issue #455: `tag` names the step of the set's UNDO it makes when it is

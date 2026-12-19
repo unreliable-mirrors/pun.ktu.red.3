@@ -508,7 +508,7 @@ TEST_CASE("saved sounds: one loads through the picker as a factory sound, UNDO p
         name = n;
     };
     CHECK_FALSE(picker.load_saved(*read.sound)); // not open
-    picker.open(1, "", "TRACK 02");
+    picker.open(1, "TRACK 02");
     REQUIRE(picker.load_saved(*read.sound));
     (void)model.update(48.0);
     const auto loaded = model.track_sound(1);
@@ -536,10 +536,13 @@ TEST_CASE("saved sounds: one loads through the picker as a factory sound, UNDO p
     (void)model.update(64.0);
     CHECK(model.track_sound(1).modulators == loaded.modulators);
 
-    // UNDO: exactly as before.
-    picker.undo();
-    CHECK_FALSE(picker.is_open());
+    // Issue #456: the set's UNDO (the picker has none of its own); the same
+    // sound loaded again changed nothing, so one step: exactly as before
+    // (the instrument, both chains, the bank; the level stays).
+    CHECK(model.history().undo_label() == "SOUND DEEP ONE 02");
+    REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
     (void)model.update(80.0);
     CHECK(model.track_sound(1) == before);
-    CHECK(name.empty());
+    picker.done();
+    CHECK_FALSE(picker.is_open());
 }

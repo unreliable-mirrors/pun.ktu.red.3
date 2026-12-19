@@ -389,7 +389,7 @@ TEST_CASE("speech singing panel: the pitch line under the syllables, where there
 {
     using namespace pitch_line;
     // 1920's panel (1420 x 400): under the first row of boxes, at most max_h.
-    const auto big = layout_speech_panel({10, 32, 1420, 400}, false);
+    const auto big = layout_speech_panel({10, 32, 1420, 400});
     const auto r = layout_pitch_line(big.syllables, big.syllables.y + speech_panel::syllable_h);
     REQUIRE_FALSE(r.empty());
     CHECK(r.y == big.syllables.y + speech_panel::syllable_h + gap);
@@ -398,14 +398,14 @@ TEST_CASE("speech singing panel: the pitch line under the syllables, where there
     CHECK(r.x == big.syllables.x);
     CHECK(r.w == big.syllables.w);
     // 1280 with A alone: under one row, between min_h and max_h.
-    const auto mid = layout_speech_panel({10, 32, 940, 178}, false);
+    const auto mid = layout_speech_panel({10, 32, 940, 178});
     const auto m = layout_pitch_line(mid.syllables, mid.syllables.y + speech_panel::syllable_h);
     if (!m.empty()) {
         CHECK(m.h >= min_h);
         CHECK(m.bottom() <= mid.syllables.bottom());
     }
     // 1280 with A and B: no room.
-    const auto small = layout_speech_panel({10, 32, 940, 122}, false);
+    const auto small = layout_speech_panel({10, 32, 940, 122});
     CHECK(layout_pitch_line(small.syllables, small.syllables.y + speech_panel::syllable_h).empty());
     // Boxes down to the bottom: none.
     CHECK(layout_pitch_line(big.syllables, big.syllables.bottom()).empty());

@@ -173,7 +173,7 @@ TEST_CASE("shape fixed layout: every kind, B none / sample / SPEECH, every size:
                     if (!l.page_button.empty()) {
                         seen.emplace_back("page button", l.page_button);
                     }
-                    for (const auto& r : {l.speech_voice, l.speech_language, l.speech_undo, l.edit_keymap}) {
+                    for (const auto& r : {l.speech_voice, l.speech_language, l.edit_keymap}) {
                         if (!r.empty()) {
                             seen.emplace_back("speech or keymap key", r);
                         }

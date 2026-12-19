@@ -341,13 +341,12 @@ SpeechPanel::SpeechPanel()
     setOpaque(true);
     text_.set_hint("TAP AND TYPE THE WORDS");
     addAndMakeVisible(text_);
-    for (auto* b : {&voice_, &language_, &undo_}) {
+    for (auto* b : {&voice_, &language_}) {
         b->set_colour(theme::green);
         addAndMakeVisible(*b);
     }
     voice_.set_detail("VOICE");
     language_.set_detail("LANGUAGE");
-    undo_.set_detail("THE SOUND BEFORE");
     addAndMakeVisible(syllables_);
     addChildComponent(pitch_); // over the syllables' place, under the boxes (issue #421)
 }
@@ -372,7 +371,7 @@ void SpeechPanel::set_keys_host(juce::Component* host)
         return;
     }
     keys_host_ = host;
-    for (auto* b : {&voice_, &language_, &undo_}) {
+    for (auto* b : {&voice_, &language_}) {
         if (host != nullptr) {
             host->addChildComponent(*b);
         } else {
@@ -393,7 +392,7 @@ void SpeechPanel::set_learn(ui::LearnSession* learn, const engine::Mapping* mapp
         learning_ = on;
         text_.setInterceptsMouseClicks(!on, !on);
         if (keys_host_ == nullptr) {
-            for (auto* b : {&voice_, &language_, &undo_}) {
+            for (auto* b : {&voice_, &language_}) {
                 b->setInterceptsMouseClicks(!on, !on);
             }
         }
@@ -412,10 +411,6 @@ void SpeechPanel::show(const View& view, double now_ms)
 {
     voice_.set_text(view.voice);
     language_.set_text(view.language);
-    if (view.undo != view_.undo) {
-        view_.undo = view.undo;
-        resized();
-    }
     const int step = view.line.kind == ui::SpeechLine::Kind::busy ? static_cast<int>(now_ms / 150.0) % 4 : 0;
     if (!(view.line == view_.line) || step != busy_step_ || view.name != view_.name) {
         repaint(to_juce(layout_.line));
@@ -428,13 +423,11 @@ void SpeechPanel::show(const View& view, double now_ms)
 
 void SpeechPanel::resized()
 {
-    layout_ = ui::layout_speech_panel({0, 0, getWidth(), getHeight()}, view_.undo, keys_host_ == nullptr);
+    layout_ = ui::layout_speech_panel({0, 0, getWidth(), getHeight()}, keys_host_ == nullptr);
     text_.setBounds(to_juce(layout_.text));
     if (keys_host_ == nullptr) {
         voice_.setBounds(to_juce(layout_.voice));
         language_.setBounds(to_juce(layout_.language));
-        undo_.setBounds(to_juce(layout_.undo));
-        undo_.setVisible(!layout_.undo.empty());
     }
     syllables_.setBounds(to_juce(layout_.syllables));
     place_pitch_line();
@@ -472,7 +465,6 @@ struct LearnPart {
 constexpr LearnPart learn_parts[] = {
     {&ui::SpeechPanelLayout::voice, ui::shape_speech_voice_action},
     {&ui::SpeechPanelLayout::language, ui::shape_speech_language_action},
-    {&ui::SpeechPanelLayout::undo, ui::shape_speech_undo_action},
 };
 
 } // namespace
@@ -539,11 +531,6 @@ SpeechEditor::SpeechEditor(ui::ViewModel& model) : model_(model)
                 open_list(Picking::language, slot);
             }
         };
-        p.undo().on_tap = [this, slot, learnt] {
-            if (!learnt(ui::shape_speech_undo_action)) {
-                undo(slot);
-            }
-        };
         p.set_keys_host(this);
     }
     list_.on_close = [this] { close_list(); };
@@ -586,11 +573,10 @@ void SpeechEditor::place(const std::array<ui::Rect, 2>& areas, const Keys& keys)
         p.setBounds(to_juce(areas[i]));
         p.setVisible(show);
     }
-    if (!(keys.voice == keys_.voice && keys.language == keys_.language && keys.undo == keys_.undo &&
-          keys.slot == keys_.slot)) {
-        repaint(to_juce(keys_.voice).getUnion(to_juce(keys_.language)).getUnion(to_juce(keys_.undo)));
+    if (!(keys.voice == keys_.voice && keys.language == keys_.language && keys.slot == keys_.slot)) {
+        repaint(to_juce(keys_.voice).getUnion(to_juce(keys_.language)));
         keys_ = keys;
-        repaint(to_juce(keys_.voice).getUnion(to_juce(keys_.language)).getUnion(to_juce(keys_.undo)));
+        repaint(to_juce(keys_.voice).getUnion(to_juce(keys_.language)));
     }
     show_keys();
 }
@@ -605,10 +591,8 @@ void SpeechEditor::show_keys()
         const bool mine = (i == 1) == (keys_.slot == engine::SoundSlot::b) && p.isVisible();
         p.voice().setBounds(under_label(keys_.voice));
         p.language().setBounds(under_label(keys_.language));
-        p.undo().setBounds(under_label(keys_.undo));
         p.voice().setVisible(mine && !keys_.voice.empty());
         p.language().setVisible(mine && !keys_.language.empty());
-        p.undo().setVisible(mine && !keys_.undo.empty() && p.view().undo);
     }
 }
 
@@ -625,9 +609,6 @@ void SpeechEditor::paint(juce::Graphics& g)
     };
     label(keys_.voice, "Voice");
     label(keys_.language, "Language");
-    if (panels_[keys_.slot == engine::SoundSlot::b ? 1 : 0].view().undo) {
-        label(keys_.undo, "Words");
-    }
 }
 
 void SpeechEditor::paintOverChildren(juce::Graphics& g)
@@ -636,10 +617,8 @@ void SpeechEditor::paintOverChildren(juce::Graphics& g)
         return;
     }
     auto& p = panels_[keys_.slot == engine::SoundSlot::b ? 1 : 0];
-    const std::array<std::pair<const TapButton*, std::string_view>, 3> keys{
-        {{&p.voice(), ui::shape_speech_voice_action},
-         {&p.language(), ui::shape_speech_language_action},
-         {&p.undo(), ui::shape_speech_undo_action}}};
+    const std::array<std::pair<const TapButton*, std::string_view>, 2> keys{
+        {{&p.voice(), ui::shape_speech_voice_action}, {&p.language(), ui::shape_speech_language_action}}};
     for (const auto& [b, action] : keys) {
         if (!b->isVisible()) {
             continue;
@@ -742,31 +721,9 @@ void SpeechEditor::close_list()
     }
 }
 
-engine::SamplerZone SpeechEditor::choose(const engine::SamplerZone& zone, std::size_t track, engine::SoundSlot slot)
-{
-    if (engine::speech_of(zone, slot) == nullptr) {
-        before_.keep(track, slot, engine::sound_of(zone, slot));
-    }
-    return ui::with_speech(zone, slot);
-}
-
-void SpeechEditor::undo(engine::SoundSlot slot)
-{
-    if (engine::speech_of(zone_, slot) == nullptr) {
-        return;
-    }
-    if (const auto before = before_.take(track_, slot)) {
-        (void)typed_.flush(); // the words go with the sound
-        auto z = zone_;
-        engine::set_sound(z, slot, *before);
-        (void)model_.publish_zone(track_, z);
-    }
-}
-
 void SpeechEditor::set_opened()
 {
     (void)typed_.flush();
-    before_.clear();
     close_list();
     type_next_.reset();
     shown_ = {};
@@ -808,7 +765,6 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
         auto& p = panels_[i];
         const auto* speech = engine::speech_of(zone_, slot);
         if (speech == nullptr) {
-            before_.drop(track_, slot); // a load, a take: that has its own way back
             shown_[i] = nullptr;
             if (picking_ != Picking::none && picking_for_ == slot) {
                 close_list();
@@ -857,7 +813,6 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
         v.name = engine::has_sound(zone_, engine::SoundSlot::b) ? (i == 0 ? "A" : "B") : "";
         v.voice = str(ui::voice_button_text(voices_, s.voice)); // issue #407: and its pitch range
         v.language = str(ui::item_name(languages_, s.language));
-        v.undo = before_.has(track_, slot);
         v.line = ui::speech_line(in);
         // Issue #421: the pitch line from this sound's settings.
         v.pitch = ui::pitch_line_of(slot == engine::SoundSlot::b ? zone_.b.speech_controls : zone_.speech_controls,
@@ -873,7 +828,7 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
             p.text().grabKeyboardFocus();
         }
     }
-    show_keys(); // UNDO came or went
+    show_keys();
     // Issue #444: the keys' learn tags, on a change.
     juce::String learn;
     if (learn_ != nullptr && learn_->on()) {
@@ -881,7 +836,7 @@ void SpeechEditor::tick(const engine::SamplerZone& zone, bool has_zone, std::siz
     }
     if (learn != keys_learn_) {
         keys_learn_ = learn;
-        repaint(to_juce(keys_.voice).getUnion(to_juce(keys_.language)).getUnion(to_juce(keys_.undo)));
+        repaint(to_juce(keys_.voice).getUnion(to_juce(keys_.language)));
     }
 }
 

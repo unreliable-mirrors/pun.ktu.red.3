@@ -4,7 +4,8 @@
 // SOUNDS... through a real window (issue #182, ADR 0208): SOUNDS... in SOUND
 // IN opens the picker over the block; BASSES, a tap on its first sound loads
 // it at once (the sound, DISTORTION, GLIDE, the track's name); ▶ loads the
-// next one; UNDO puts the track back exactly and closes. From SHAPE (beside
+// next one; the set's UNDO (issue #456: the picker has none of its own) puts
+// the track back exactly, a step a sound. From SHAPE (beside
 // OSC A) SOUNDS... opens it too, and DONE keeps what was loaded. No part
 // takes the keyboard focus.
 
@@ -31,7 +32,8 @@ using pun::app::SoundPickerPanel;
 namespace e = pun::engine;
 namespace u = pun::ui;
 
-TEST_CASE("sound picker ui: SOUNDS, tap a bass, next, UNDO; from SHAPE, DONE keeps it", "[ui][sounds][desktop]")
+TEST_CASE("sound picker ui: SOUNDS, tap a bass, next, the set's UNDO; from SHAPE, DONE keeps it",
+          "[ui][sounds][desktop][undo]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     e::Engine engine;
@@ -52,7 +54,7 @@ TEST_CASE("sound picker ui: SOUNDS, tap a bass, next, UNDO; from SHAPE, DONE kee
     juce::String message;
     picker.post_message = [&](const juce::String& text, u::MessageKind) { message = text; };
     // As the frame: SOUNDS... in SOUND IN and in SHAPE open it on the selected track.
-    const auto open = [&] { picker.open(model.state().selected, name, name.empty() ? "TRACK 01" : name); };
+    const auto open = [&] { picker.open(model.state().selected, name.empty() ? "TRACK 01" : name); };
     block.on_sounds = open;
     block.shape().on_sounds = open;
 
@@ -123,15 +125,20 @@ TEST_CASE("sound picker ui: SOUNDS, tap a bass, next, UNDO; from SHAPE, DONE kee
     CHECK(engine.capture_track(0) == second.track);
     CHECK(name == second.name);
 
-    // UNDO: the track exactly as before, the picker closed.
-    tap_at(picker, picker.button_bounds(SoundPickerPanel::Button::undo).getCentre());
-    CHECK_FALSE(picker.is_open());
-    CHECK_FALSE(picker.isVisible());
+    // Issue #456: no UNDO of its own; each sound is a step of the set's UNDO,
+    // and two undos put the track back exactly.
+    CHECK(model.history().undo_label() == "SOUND " + second.name + " 01");
+    CHECK(model.history().undo() == u::SetHistory::Outcome::done);
     frame();
-    CHECK(model.track_sound(0) == before);
-    CHECK(name.empty());
+    CHECK(engine.capture_track(0) == first.track);
+    CHECK(model.history().undo() == u::SetHistory::Outcome::done);
+    frame();
+    CHECK(model.track_sound(0) == before); // the instrument, both chains, the bank
     CHECK_FALSE(model.state().tracks[0].has_sound);
     CHECK(message.isEmpty()); // nothing was left out
+    tap_at(picker, picker.button_bounds(SoundPickerPanel::Button::done).getCentre());
+    CHECK_FALSE(picker.is_open());
+    CHECK_FALSE(picker.isVisible());
 
     // From SHAPE: OSC first, then SOUNDS... in TRACK (its page at 1280, ADR 0466);
     // a lead, DONE keeps it.

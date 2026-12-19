@@ -115,7 +115,6 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
     };
     addChildComponent(edit_keymap_);
     controls_->on_speech = [this](engine::SoundSlot slot) { make_speech(slot, true); }; // issue #353
-    controls_->on_remove_b = [this] { speech_.forget_before(track_, engine::SoundSlot::b); }; // issue #436
     // Issue #444 (ADR 0466): the controls lay the block out (the lanes, the
     // strip, the zones: the edited sound and the page decide what shows).
     controls_->on_layout = [this] { adopt_layout(); };
@@ -145,8 +144,9 @@ void ShapeComponent::make_speech(engine::SoundSlot slot, bool type)
     if (slot == engine::SoundSlot::b) {
         controls_->set_target(slot);
     }
-    edit_zone(speech_.choose(zone_, track_, slot), {ui::sound_undo_label("SPEECH", track_, slot), 0});
-    // Issue #444: VOICE, LANGUAGE and UNDO are SOURCE's; on its page where there are pages.
+    // Issue #456: the sound before comes back with the set's UNDO.
+    edit_zone(ui::with_speech(zone_, slot), {ui::sound_undo_label("SPEECH", track_, slot), 0});
+    // Issue #444: VOICE and LANGUAGE are SOURCE's; on its page where there are pages.
     controls_->show_page(ui::ShapePage::source);
     if (type) {
         speech_.type_next(slot);
@@ -164,7 +164,7 @@ void ShapeComponent::place_speech()
     }
     speech_.setBounds(getLocalBounds());
     const auto& cl = controls_->controls_layout();
-    speech_.place(areas, {cl.speech_voice, cl.speech_language, cl.speech_undo, controls_->sound_view().target});
+    speech_.place(areas, {cl.speech_voice, cl.speech_language, controls_->sound_view().target});
 }
 
 ShapeComponent::~ShapeComponent() = default;
@@ -725,7 +725,6 @@ void ShapeComponent::perform(const engine::AppAction& action)
             case ui::ShapeAction::Speech::into: make_speech(a->slot, false); break;
             case ui::ShapeAction::Speech::voice: speech_.next_voice(slot); break;
             case ui::ShapeAction::Speech::language: speech_.toggle_languages(slot); break;
-            case ui::ShapeAction::Speech::undo: speech_.undo(slot); break;
             case ui::ShapeAction::Speech::none: break;
             }
         }

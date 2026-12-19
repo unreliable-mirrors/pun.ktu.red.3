@@ -9,7 +9,9 @@
 // - SyllablesView: the syllables as boxes, the sounding ones filled.
 // - PickListView: a searched, paged list over the SOUND block. VOICE's has
 //   GET VOICES... in its header (issue #394: SpeechEditor::on_get_voices).
-// - SpeechPanel: one sound's TEXT, VOICE, LANGUAGE, UNDO, syllables and line.
+// - SpeechPanel: one sound's TEXT, VOICE, LANGUAGE, syllables and line.
+//   (Issue #456: no UNDO of its own; the set's UNDO puts the sound before
+//   SPEECH back.)
 // - SpeechEditor: SHAPE's two panels and their list; it publishes the edits.
 //
 // For a clip's own TEXT (issue #354): TextField and SyllablesView take no
@@ -119,13 +121,12 @@ public:
         juce::String name; // "A", "B"; empty for a sound alone
         juce::String voice;
         juce::String language;
-        bool undo = false;
         ui::SpeechLine line;
         ui::PitchLine pitch; // issue #421
     };
     void show(const View& view, double now_ms);
     void set_learn(ui::LearnSession* learn, const engine::Mapping* mapping);
-    // Issue #444 (ADR 0466): VOICE, LANGUAGE and UNDO children of `host`
+    // Issue #444 (ADR 0466): VOICE and LANGUAGE children of `host`
     // (SpeechEditor, in SOURCE's cells), the TEXT field the panel's width.
     void set_keys_host(juce::Component* host);
     [[nodiscard]] bool keys_outside() const noexcept { return keys_host_ != nullptr; }
@@ -133,7 +134,6 @@ public:
     [[nodiscard]] TextField& text() noexcept { return text_; }
     [[nodiscard]] TapButton& voice() noexcept { return voice_; }
     [[nodiscard]] TapButton& language() noexcept { return language_; }
-    [[nodiscard]] TapButton& undo() noexcept { return undo_; }
     [[nodiscard]] SyllablesView& syllables() noexcept { return syllables_; }
     [[nodiscard]] PitchLineView& pitch_line() noexcept { return pitch_; }
     [[nodiscard]] const View& view() const noexcept { return view_; }
@@ -149,7 +149,6 @@ private:
     TextField text_;
     TapButton voice_{""};
     TapButton language_{""};
-    TapButton undo_{"UNDO"};
     SyllablesView syllables_;
     PitchLineView pitch_;
     void place_pitch_line();
@@ -178,12 +177,11 @@ public:
     void set_mapping(const engine::Mapping* mapping) noexcept { mapping_ = mapping; }
 
     // The sounds' places (empty: that one isn't SPEECH). Issue #444 (ADR
-    // 0466): the edited sound's VOICE, LANGUAGE and UNDO in SOURCE's cells
-    // (their label lines included; empty: not shown).
+    // 0466): the edited sound's VOICE and LANGUAGE in SOURCE's cells (their
+    // label lines included; empty: not shown).
     struct Keys {
         ui::Rect voice;
         ui::Rect language;
-        ui::Rect undo;
         engine::SoundSlot slot = engine::SoundSlot::a;
     };
     void place(const std::array<ui::Rect, 2>& areas, const Keys& keys);
@@ -192,23 +190,17 @@ public:
     // dragging one; nothing is published meanwhile.
     void tick(const engine::SamplerZone& zone, bool has_zone, std::size_t track,
               const std::array<std::vector<ui::Playhead>, 2>& heads, bool busy, double now_ms);
-    void set_opened(); // another set: what was typed and the sounds before
+    void set_opened(); // another set: what was typed
 
-    // `zone` with SPEECH in `slot`, the sound there kept for UNDO.
-    [[nodiscard]] engine::SamplerZone choose(const engine::SamplerZone& zone, std::size_t track, engine::SoundSlot slot);
     // The cursor in the sound's TEXT once its panel shows (a tap chose it).
     void type_next(engine::SoundSlot slot) noexcept { type_next_ = slot; }
     void languages_when_ready() noexcept { list_next_ = Picking::language; } // debug: A's list
     void voices_when_ready() noexcept { list_next_ = Picking::voice; }       // debug: A's VOICE list (issue #431)
     void next_voice(engine::SoundSlot slot);
     void toggle_languages(engine::SoundSlot slot);
-    void undo(engine::SoundSlot slot);
-    // Issue #436: the sound went (REMOVE B): nothing to UNDO back to.
-    void forget_before(std::size_t track, engine::SoundSlot slot) noexcept { before_.drop(track, slot); }
 
     [[nodiscard]] SpeechPanel& panel(engine::SoundSlot slot) noexcept { return panels_[slot == engine::SoundSlot::b ? 1 : 0]; }
     [[nodiscard]] PickListView& list() noexcept { return list_; }
-    [[nodiscard]] const ui::SoundsBefore& before() const noexcept { return before_; }
 
     void resized() override;
     void paint(juce::Graphics& g) override;
@@ -240,7 +232,6 @@ private:
 
     std::size_t track_ = ~std::size_t{0};
     engine::SamplerZone zone_;
-    ui::SoundsBefore before_;
     struct Typed {
         std::size_t track = 0;
         engine::SoundSlot slot = engine::SoundSlot::a;

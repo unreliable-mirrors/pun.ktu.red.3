@@ -3522,7 +3522,7 @@ void FrameComponent::open_sounds()
     const auto sel = model_.state().selected;
     const auto& list = tracks_row_.track_list();
     const auto pos = list.position_of(sel);
-    sound_picker_.open(sel, list.custom_name(sel), pos ? list.name(*pos) : std::string());
+    sound_picker_.open(sel, pos ? list.name(*pos) : std::string());
 }
 
 void FrameComponent::open_save_sound()

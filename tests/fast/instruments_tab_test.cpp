@@ -238,7 +238,7 @@ TEST_CASE("instruments tab: the rows fit and read at 1280 and 1920; PAGE when th
         CHECK(l.pages == 3);
         CHECK(l.per_page == 2);
         REQUIRE_FALSE(l.page.empty());
-        CHECK(l.page.right() < l.undo.x);
+        CHECK(l.page.right() < l.done.x);
         CHECK(l.line.right() < l.page.x);
         check_layout(l, 960, 292);
         CHECK(l.item_page[0] == 0);

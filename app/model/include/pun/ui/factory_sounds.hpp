@@ -14,15 +14,15 @@
 //   modulators and their assignments, track 1 being the sound's track), in
 //   one of six families (issue #246: INSTRUMENTS, its sounds in groups).
 // - TrackSound: what a factory sound sets on a track (the instrument, the
-//   channel's TRACK FX and MIDI FX, the modulator bank), taken before the
-//   picker opens so UNDO can put it back.
+//   channel's TRACK FX and MIDI FX, the modulator bank). Issue #456: setting
+//   one is a step of the set's UNDO (ViewModel::apply_track_sound).
 // - plan_factory_sound(): the TrackSound a sound makes of a track: the whole
 //   instrument (tape off), both chains, its modulators in free slots of the
 //   bank (none free: it loads without them and says so); the channel's
 //   level, pan, MUTE, SOLO and the clips are not part of it.
 // - SoundPicker: the picker's state (family tabs, the chosen sound, ◀ ▶
-//   through a family, the slots its sound's modulators hold, UNDO's state).
-// - layout_sound_picker(): tabs, tiles, ◀ ▶ UNDO DONE, at any size.
+//   through a family, the slots its sound's modulators hold).
+// - layout_sound_picker(): tabs, tiles, ◀ ▶ DONE, at any size.
 //
 // Message thread only.
 
@@ -95,7 +95,7 @@ struct FactorySound {
 // "SINE  FM  TREM", "NOISE  BP  LFO".
 [[nodiscard]] std::string factory_sound_tags(const FactorySound& sound);
 
-// What a factory sound sets on a track, and what UNDO puts back.
+// What a factory sound sets on a track.
 struct TrackSound {
     engine::SetTrack track;
     engine::SetChannel channel;       // only its fx and midi_fx are applied
@@ -166,12 +166,12 @@ public:
     void set_library(const std::vector<FactorySound>* library) noexcept;
     [[nodiscard]] const std::vector<FactorySound>& library() const noexcept;
 
-    // Opens on `track`: `before` and `before_name` (the track's own name, ""
-    // for the default) are what UNDO puts back. The tab is the family of
-    // the factory sound named `current_name` (it is chosen), else the last
-    // tab shown (PADS at first).
-    void open(std::size_t track, TrackSound before, std::string before_name, std::string_view current_name = {});
-    // DONE, UNDO or another track: closed (what is loaded stays loaded).
+    // Opens on `track`, its modulator bank now `bank`. The tab is the family
+    // of the factory sound named `current_name` (it is chosen), else the
+    // last tab shown (PADS at first). Issue #456: no UNDO of its own; each
+    // sound loaded is a step of the set's UNDO (ViewModel::apply_track_sound).
+    void open(std::size_t track, const engine::SetModulators& bank, std::string_view current_name = {});
+    // DONE or another track: closed (what is loaded stays loaded).
     void close() noexcept;
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     [[nodiscard]] std::size_t track() const noexcept { return track_; }
@@ -215,19 +215,16 @@ public:
     // at the ends; with none of it chosen, the last / the first.
     std::optional<std::size_t> step(int direction);
     // Issue #194: a sound of your own loaded (the MINE tab): no factory sound
-    // chosen, UNDO has something to undo.
+    // chosen.
     void pick_saved() noexcept;
-    // A sound was loaded since open (UNDO has something to undo).
+    // A sound was loaded since open.
     [[nodiscard]] bool loaded() const noexcept { return loaded_; }
-
-    [[nodiscard]] const TrackSound& before() const noexcept { return before_; }
-    [[nodiscard]] const std::string& before_name() const noexcept { return before_name_; }
 
     // The bank slots the loaded sound's modulators hold (set after each load).
     void set_slots(std::vector<std::size_t> slots) { slots_ = std::move(slots); }
     [[nodiscard]] const std::vector<std::size_t>& slots() const noexcept { return slots_; }
-    // `bank` with those slots as they were before the picker opened (empty)
-    // and their assignments gone: the bank a next sound (or UNDO) starts from.
+    // `bank` with those slots empty and their assignments gone: the bank a
+    // next sound starts from.
     [[nodiscard]] engine::SetModulators release(engine::SetModulators bank) const;
 
 private:
@@ -239,8 +236,6 @@ private:
     std::string pack_; // issue #253: the pack tab shown ("": none)
     std::optional<std::size_t> chosen_;
     bool loaded_ = false;
-    TrackSound before_;
-    std::string before_name_;
     std::vector<std::size_t> slots_;
 };
 
@@ -256,9 +251,8 @@ inline constexpr int header_h = 44;
 inline constexpr int save_w = 168;
 inline constexpr int import_w = 140; // issue #199: IMPORT..., left of SAVE SOUND
 inline constexpr int tab_h = 44;     // the families (issue #195: 52 -> 44, room for MINE's row)
-inline constexpr int bar_h = 60;     // ◀ ▶ ... UNDO DONE
+inline constexpr int bar_h = 60;     // ◀ ▶ ... DONE
 inline constexpr int arrow_w = 96;
-inline constexpr int undo_w = 132;
 inline constexpr int done_w = 132;
 inline constexpr int tile_min_w = 168;
 inline constexpr int tile_min_h = 60;
@@ -278,7 +272,7 @@ inline constexpr int manage_w = 120; // RENAME, DELETE
 // the INSTRUMENTS tab's rows: a title at the left, the row's tiles after it
 // on lines as tall as the room lets them (min..max). A row whose tiles don't
 // fit at row_tile_min_w goes on over more lines; lines that don't fit at
-// row_min_h go on a next page (PAGE in the bar, left of UNDO).
+// row_min_h go on a next page (PAGE in the bar, left of DONE).
 inline constexpr int install_w = 172;
 // Issue #394 (ADR 0416): GET VOICES... left of INSTALL PACK..., on the INSTRUMENTS
 // tab only (the header's text gives it its room).
@@ -319,8 +313,7 @@ struct SoundPickerLayout {
     int columns = 1;
     Rect prev;               // ◀
     Rect next;               // ▶
-    Rect line;               // between ▶ and UNDO: what was loaded, a message
-    Rect undo;
+    Rect line;               // between ▶ and DONE: what was loaded, a message
     Rect done;
     // MINE only (layout_mine): the category row and the page of tiles.
     std::vector<Rect> categories; // ALL, then each category (one not shown: empty)

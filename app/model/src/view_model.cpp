@@ -30,6 +30,7 @@ ViewModel::ViewModel(engine::Engine& engine, CommandSink send)
 {
     history_.set_on_applied([this](const UndoScope& scope) { applied(scope); });
     engine_.set_root_by_caller(true); // issue #455: SET ROOT's note lands in update(), as a step
+    engine_.set_takes_by_caller(true); // issue #456: so do REC and KEEP's takes
 }
 
 // Issue #451: an undo or redo put a step's parts back; what shows them
@@ -111,6 +112,10 @@ std::uint32_t ViewModel::update(double now_ms)
         dirty |= decay_meters(state_, std::max(0.0, now_ms - last_ms_) / 1000.0);
     }
     last_ms_ = now_ms;
+
+    // Issue #456: a REC or KEEP take the copier kept lands here, a step;
+    // before the events, so its take event is read in this frame.
+    (void)land_takes();
 
     const auto callbacks_before = state_.cpu.window_count;
     engine::Event e{};
@@ -776,6 +781,20 @@ bool ViewModel::press_take_rec(std::size_t track, engine::SoundSlot into)
     return send_(engine::Command::make_take_rec(static_cast<std::uint32_t>(track), 0, static_cast<std::uint8_t>(into)));
 }
 
+std::size_t ViewModel::land_takes()
+{
+    std::size_t landed = 0;
+    while (const auto take = engine_.pending_take()) {
+        SetHistory::Transaction step(history_, sound_undo_label("TAKE", take->track, take->into),
+                                     UndoScope::of_track(take->track));
+        if (!engine_.apply_pending_take()) {
+            break;
+        }
+        ++landed;
+    }
+    return landed;
+}
+
 engine::TakeLengthCheck ViewModel::set_take_length(std::size_t track, std::uint32_t bars)
 {
     if (track >= max_tracks) {
@@ -798,6 +817,9 @@ bool ViewModel::publish_sound(std::size_t track, std::unique_ptr<const engine::P
     const bool speech = engine::speech_of(snapshot->zone, engine::SoundSlot::a) != nullptr; // issue #353
     const bool sound = snapshot->zone.sample != nullptr || snapshot->zone.source != nullptr ||
                        snapshot->zone.osc.on() || keymap || snapshot->zone.speech != nullptr; // issue #350
+    // Issue #456: a step of the track's instrument (a caller names it in an
+    // outer transaction).
+    SetHistory::Transaction step(history_, track_undo_label("LOAD", track), UndoScope::of_track(track));
     engine_.publish(track, std::move(snapshot));
     state_.tracks[track].has_sound = sound;
     state_.tracks[track].osc_wave = osc;
@@ -977,9 +999,12 @@ bool ViewModel::apply_track_sound(std::size_t track, const TrackSound& sound)
     if (track >= max_tracks || track >= engine_.track_count()) {
         return false;
     }
-    // Until the sound areas (#455, #456) make it a step: the sound's
-    // modulators are not one either (their part is off the exemption list, #454).
-    SetHistory::NotAStep not_yet(history_);
+    // Issue #456: one step of what it sets: the track's instrument, its
+    // chains and the modulator bank (a caller names it in an outer
+    // transaction: the picker's sound, FROM SET's copy).
+    UndoScope scope = UndoScope::of_track(track);
+    scope |= UndoScope::of_channel_fx(track); // the chains (#452's scope) and the bank
+    SetHistory::Transaction step(history_, track_undo_label("SOUND", track), scope);
     bool ok = engine_.restore_track(track, sound.track);
     // Only the chains: the rest of the channel is the player's.
     engine::SetChannel channel = engine_.capture_channel(track);

@@ -782,6 +782,7 @@ TEST_CASE("sound in: a file, a broken file and a RECENT SOUNDS pick load end to 
     render_to(engine, now, bar_frame(1, 120.0) + 300);
     REQUIRE(model.press_stop(0));
     render_to(engine, now, bar_frame(2, 120.0) + 2 * block);
+    frame(); // issue #456: the take lands in the view model's frame
     REQUIRE(engine.last_take(0).result == TakeResult::kept);
     REQUIRE(library.process());
     (void)recent.process();

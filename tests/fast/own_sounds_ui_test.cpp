@@ -136,7 +136,7 @@ TEST_CASE("own sounds ui: MINE with two categories, tap loads, broken, rename, d
         }
     };
 
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     frame();
     REQUIRE(picker.is_open());
     CHECK_FALSE(picker.picker().mine());
@@ -241,16 +241,19 @@ TEST_CASE("own sounds ui: MINE with two categories, tap loads, broken, rename, d
     CHECK_FALSE(picker.delete_armed());
     CHECK(fs::is_regular_file(folder / "PADS" / "TWO.punk3sound"));
 
-    // UNDO: the track exactly as before the picker opened.
-    tap_at(picker.button_bounds(SoundPickerPanel::Button::undo).getCentre());
+    // Issue #456: the set's UNDO, a step a sound loaded: the track exactly as
+    // before the picker opened; DONE closes.
+    while (model.history().can_undo()) {
+        REQUIRE(model.history().undo() == u::SetHistory::Outcome::done);
+    }
+    tap_at(picker.button_bounds(SoundPickerPanel::Button::done).getCentre());
     CHECK_FALSE(picker.is_open());
     frame();
     CHECK(model.track_sound(0) == before);
-    CHECK(name.empty());
     CHECK_FALSE(model.state().tracks[0].has_sound);
 
     // Opened again: MINE was the last tab, listed again (TWO and BAD left).
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     CHECK(picker.picker().mine());
     picker.finish_listing();
     CHECK(picker.own().listing().sounds.size() == 2);
@@ -259,7 +262,7 @@ TEST_CASE("own sounds ui: MINE with two categories, tap loads, broken, rename, d
     // An empty folder: the hint.
     const fs::path empty = folder / "nothing here";
     picker.set_folder(empty);
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     tap_at(picker.mine_bounds().getCentre());
     picker.finish_listing();
     CHECK(picker.own().empty());

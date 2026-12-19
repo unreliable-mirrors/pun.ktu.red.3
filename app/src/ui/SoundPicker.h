@@ -13,9 +13,10 @@
 //   hear it as you browse; the loaded one is lit.
 // - ◀ ▶ step through the family (round at the ends), learnable
 //   (sound_sounds_prev / sound_sounds_next; closed, they open the picker).
-// - UNDO puts the track back as it was when the picker opened (the sound,
-//   the TRACK FX and MIDI FX chains, the modulator bank, the track's name)
-//   and closes; DONE keeps the sound and closes.
+// - Each sound loaded is one step of the set's UNDO (issue #456, ADR 0477:
+//   Ctrl+Z puts back the sound, the TRACK FX and MIDI FX chains, the
+//   modulator bank as they were); DONE closes. The picker has no UNDO of
+//   its own (ADR 0481).
 // - A sound's modulators go into free slots; with none free it loads
 //   without them and the message slot says so.
 // - The track's name becomes the sound's (on_rename).
@@ -24,8 +25,7 @@
 // (<sounds folder>\<category>\<name>.punk3sound, SAVE SOUND's).
 // - The categories as a second row (ALL first; MORE when they don't fit),
 //   the sounds as tiles (name, category), a page at a time (PAGE).
-// - A tap loads one (read_saved_sound, then load_saved: UNDO and DONE as for
-//   a factory sound); ◀ ▶ step through the shown category.
+// - A tap loads one (read_saved_sound, then load_saved: as a factory sound); ◀ ▶ step through the shown category.
 // - RENAME (typed as SAVE SOUND's name: it takes the keys until Enter or
 //   Esc) and DELETE (two-step: TAP AGAIN) act on the chosen tile.
 // - The folder is listed off the message thread (names only) each time the
@@ -44,8 +44,8 @@
 // - Over 1 GB of audio, a box over the tiles asks first (OK / CANCEL).
 // - Applied as the track's sound A KEYMAP (ui::plan_import: the zones, the
 //   file's AMP envelope if it has one; B, the chains, the bank stay), the
-//   track named after it; UNDO puts the track back as the picker opened,
-//   DONE keeps it. The message slot says IMPORTED <NAME> · N ZONES, or a red
+//   track named after it; a step of the set's UNDO ("IMPORT 03"). The
+//   message slot says IMPORTED <NAME> · N ZONES, or a red
 //   CAN'T IMPORT: <reason>.
 // - The report (skipped opcodes and headers, missing samples, dropped
 //   regions) in a box over the tiles, a page at a time (MORE), with OK;
@@ -62,7 +62,7 @@
 // - A pack sound is decoded off the message thread (read_pack_sound): its
 //   tile lights at once, LOADING... in the line, and it loads when read (the
 //   newest tap wins; closing the picker drops it). Then as a sound of your
-//   own: UNDO and DONE, the track takes its name.
+//   own: the track takes its name.
 // - ◀ ▶ step through the tab in row order; PAGE (in the bar) when the rows
 //   don't fit, following ◀ ▶.
 // - INSTALL PACK... in the header: the system chooser (async, *.punk3pack; a
@@ -78,7 +78,7 @@
 // tab of its own after INSTRUMENTS, named after it, its rows by its groups
 // (KEYS, DRUMS, BASS & GUITAR, TEXTURES, then others), under a header line
 // (the pack, its version and count; a stamped pack's LICENSED TO <name> at
-// its right). Loading, ◀ ▶, PAGE, UNDO and DONE as on INSTRUMENTS. The tab
+// its right). Loading, ◀ ▶, PAGE and DONE as on INSTRUMENTS. The tab
 // row shares its width evenly while each tab is at least tab_min_w wide;
 // past that, the pack tabs that fit and MORE (the next ones). Learnable:
 // sound_sounds_pack_<key>.
@@ -132,11 +132,10 @@ class SoundPickerPanel final : public juce::Component {
 public:
     explicit SoundPickerPanel(ui::ViewModel& model);
 
-    // The track's name: the loaded sound's, or (UNDO) its own again ("" is
-    // the default name).
+    // The track's name: the loaded sound's.
     std::function<void(std::size_t track, const std::string& name)> on_rename;
     std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
-    // DONE or UNDO closed it.
+    // DONE closed it.
     std::function<void()> on_close;
     // SAVE SOUND in the header (issue #194): the frame asks for a name.
     std::function<void()> on_save_sound;
@@ -179,13 +178,11 @@ public:
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping);
 
-    // Opens on engine track `track`: `own_name` is the track's own name ("":
-    // the default), `shown_name` the name it shows (a factory sound's name
-    // picks its tab).
-    void open(std::size_t track, std::string own_name, const std::string& shown_name);
+    // Opens on engine track `track`: `shown_name` is the name it shows (a
+    // factory sound's name picks its tab).
+    void open(std::size_t track, const std::string& shown_name);
     [[nodiscard]] bool is_open() const noexcept { return picker_.is_open(); }
     void done();
-    void undo();
     void step(int direction);
     // A tile of the shown family (its place in it).
     void pick_shown(std::size_t place);
@@ -193,7 +190,7 @@ public:
     // Issue #194: a sound of your own (read_saved_sound) loaded on the open
     // picker's track as a factory sound is: the instrument and both chains,
     // its modulators in free slots (the last sound's freed first), the
-    // track's name; UNDO and DONE as for a factory sound. The channel and
+    // track's name; a step of the set's UNDO, as a factory sound. The channel and
     // the clips are untouched. False when the picker isn't open.
     bool load_saved(const ui::FactorySound& sound);
     // Once per frame: another track selected, or the SOUND block gone (SCENES),
@@ -293,7 +290,7 @@ public:
     [[nodiscard]] bool installing() const noexcept { return install_.valid(); }
     void finish_install(); // waits for the install and takes it (tests)
 
-    enum class Button { prev, next, undo, done, save, more, page, rename, del, import_file, box_ok, box_cancel, box_more,
+    enum class Button { prev, next, done, save, more, page, rename, del, import_file, box_ok, box_cancel, box_more,
                         install_pack, pack_tile, more_packs, tab_line, get_voices };
     [[nodiscard]] const ui::SoundPicker& picker() const noexcept { return picker_; }
     [[nodiscard]] juce::Rectangle<int> tab_bounds(ui::SoundFamily family) const;

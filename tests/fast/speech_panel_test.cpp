@@ -285,7 +285,7 @@ TEST_CASE("speech panel: the learned presses parse and have readable names; SOUN
     CHECK(into_b->slot == SoundSlot::b);
     CHECK(parse_shape_action(shape_speech_voice_action)->speech == ShapeAction::Speech::voice);
     CHECK(parse_shape_action(shape_speech_language_action)->speech == ShapeAction::Speech::language);
-    CHECK(parse_shape_action(shape_speech_undo_action)->speech == ShapeAction::Speech::undo);
+    CHECK_FALSE(parse_shape_action("shape_speech_undo")); // issue #456: the set's UNDO now
     CHECK(parse_shape_action("shape_speech_bands")->ctl == ShapeCtl::speech_bands);
     const auto sound = parse_sound_action("sound_speech");
     REQUIRE(sound);
@@ -300,27 +300,26 @@ TEST_CASE("speech panel: the learned presses parse and have readable names; SOUN
     CHECK(l.level.w >= 160);
 }
 
-TEST_CASE("speech panel: the words' places, alone and one of two, with and without UNDO", "[speech][shape]")
+TEST_CASE("speech panel: the words' places, alone and one of two", "[speech][shape]")
 {
     for (const Rect area : {Rect{10, 32, 940, 178}, Rect{10, 32, 940, 122}, Rect{10, 32, 1420, 400}}) {
-        for (const bool undo : {false, true}) {
-            const auto l = layout_speech_panel(area, undo);
-            for (const auto& r : {l.text, l.voice, l.language}) {
-                CHECK(r.h == 44);
-                CHECK(r.x >= area.x);
-                CHECK(r.right() <= area.right());
-            }
-            CHECK(l.text.w >= 400);
-            CHECK(l.text.right() < l.voice.x);
-            CHECK(l.voice.right() < l.language.x);
-            CHECK(l.undo.empty() == !undo);
-            CHECK(l.syllables.y > l.text.bottom());
-            CHECK(l.syllables.h >= speech_panel::syllable_h);
-            CHECK(l.line.y >= l.syllables.bottom());
-            CHECK(l.line.bottom() <= area.bottom());
+        const auto l = layout_speech_panel(area);
+        for (const auto& r : {l.text, l.voice, l.language}) {
+            CHECK(r.h == 44);
+            CHECK(r.x >= area.x);
+            CHECK(r.right() <= area.right());
         }
+        CHECK(l.text.w >= 400);
+        CHECK(l.text.right() < l.voice.x);
+        CHECK(l.voice.right() < l.language.x);
+        // Issue #456: no UNDO; LANGUAGE ends the row.
+        CHECK(l.language.right() == area.right());
+        CHECK(l.syllables.y > l.text.bottom());
+        CHECK(l.syllables.h >= speech_panel::syllable_h);
+        CHECK(l.line.y >= l.syllables.bottom());
+        CHECK(l.line.bottom() <= area.bottom());
     }
-    CHECK(layout_speech_panel({}, true).text.empty());
+    CHECK(layout_speech_panel({}).text.empty());
 }
 
 TEST_CASE("speech panel: a text is given out after a pause, not while composing, and when the field is left", "[speech]")
@@ -603,25 +602,6 @@ TEST_CASE("speech panel: a list opens at the chosen one, is searched and paged; 
             CHECK(c.bottom() <= area.bottom());
         }
     }
-}
-
-TEST_CASE("speech panel: the sound before comes back once; an empty one isn't kept", "[speech]")
-{
-    SoundsBefore before;
-    const auto z = sample_zone();
-    before.keep(3, SoundSlot::a, {});
-    CHECK_FALSE(before.has(3, SoundSlot::a));
-    before.keep(3, SoundSlot::a, pun::engine::sound_of(z, SoundSlot::a));
-    CHECK(before.has(3, SoundSlot::a));
-    CHECK_FALSE(before.has(3, SoundSlot::b));
-    CHECK_FALSE(before.has(2, SoundSlot::a));
-    const auto s = before.take(3, SoundSlot::a);
-    REQUIRE(s);
-    CHECK(s->sample == z.sample);
-    CHECK(s->shape == z.shape);
-    CHECK_FALSE(before.take(3, SoundSlot::a));
-    before.keep(max_tracks, SoundSlot::a, pun::engine::sound_of(z, SoundSlot::a)); // no such track
-    CHECK_FALSE(before.has(max_tracks, SoundSlot::a));
 }
 
 TEST_CASE("speech panel: words are made one at a time on a thread; a failure isn't tried again until another set",

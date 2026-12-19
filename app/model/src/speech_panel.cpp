@@ -15,11 +15,6 @@ namespace pun::ui {
 
 namespace {
 
-std::size_t slot_index(engine::SoundSlot slot) noexcept
-{
-    return slot == engine::SoundSlot::b ? 1 : 0;
-}
-
 std::string lower(std::string_view s)
 {
     std::string out(s);
@@ -96,7 +91,7 @@ std::pair<double, double> pitch_line_consonant(const PitchLine& line) noexcept
 // ---------------------------------------------------------------------------
 // The panel's layout
 
-SpeechPanelLayout layout_speech_panel(const Rect& area, bool undo, bool keys)
+SpeechPanelLayout layout_speech_panel(const Rect& area, bool keys)
 {
     using namespace speech_panel;
     SpeechPanelLayout l;
@@ -110,9 +105,6 @@ SpeechPanelLayout layout_speech_panel(const Rect& area, bool undo, bool keys)
         return r;
     };
     if (keys) {
-        if (undo) {
-            l.undo = key(undo_w);
-        }
         l.language = key(language_w);
         l.voice = key(voice_w);
     }
@@ -643,50 +635,6 @@ void order_voices(std::vector<PickItem>& voices, std::span<const PickItem> langu
     for (Keyed& k : keyed) {
         voices.push_back(std::move(k.item));
     }
-}
-
-// ---------------------------------------------------------------------------
-// The sound before SPEECH
-
-void SoundsBefore::keep(std::size_t track, engine::SoundSlot slot, const engine::SamplerSound& s)
-{
-    if (track >= max_tracks) {
-        return;
-    }
-    auto& kept = kept_[track][slot_index(slot)];
-    kept.reset();
-    if (s.osc.on() || s.speech != nullptr || s.keymap != nullptr || s.sample != nullptr || s.source != nullptr) {
-        kept = s;
-    }
-}
-
-void SoundsBefore::drop(std::size_t track, engine::SoundSlot slot) noexcept
-{
-    if (track < max_tracks) {
-        kept_[track][slot_index(slot)].reset();
-    }
-}
-
-void SoundsBefore::clear() noexcept
-{
-    for (auto& track : kept_) {
-        for (auto& sound : track) {
-            sound.reset();
-        }
-    }
-}
-
-bool SoundsBefore::has(std::size_t track, engine::SoundSlot slot) const noexcept
-{
-    return track < max_tracks && kept_[track][slot_index(slot)].has_value();
-}
-
-std::optional<engine::SamplerSound> SoundsBefore::take(std::size_t track, engine::SoundSlot slot)
-{
-    if (track >= max_tracks) {
-        return std::nullopt;
-    }
-    return std::exchange(kept_[track][slot_index(slot)], std::nullopt);
 }
 
 // ---------------------------------------------------------------------------

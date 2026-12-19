@@ -4,8 +4,9 @@
 // Factory sounds (issue #182, ADR 0208): the built-in library loads through
 // the set file's track readers and every sound comes through the clamp as
 // it is written; what a sound sets on a track (the instrument, both chains,
-// its modulators in free slots only) and the picker's model; apply and UNDO
-// through the view model leave the track exactly as it was.
+// its modulators in free slots only) and the picker's model; apply, and
+// putting the sound before back through the view model, leave the track
+// exactly as it was.
 
 #include "FactorySounds.h"
 
@@ -312,14 +313,12 @@ TEST_CASE("factory sounds: the picker's tabs, taps, steps round the family and t
     CHECK_FALSE(picker.is_open());
     u::TrackSound before;
     before.modulators.slots[0] = macro();
-    picker.open(2, before, "KICK");
+    picker.open(2, before.modulators);
     CHECK(picker.is_open());
     CHECK(picker.track() == 2);
     CHECK(picker.family() == u::SoundFamily::pads);
     CHECK_FALSE(picker.chosen());
     CHECK_FALSE(picker.loaded());
-    CHECK(picker.before() == before);
-    CHECK(picker.before_name() == "KICK");
 
     const auto basses = picker.in_family(u::SoundFamily::basses);
     REQUIRE(basses.size() >= 5);
@@ -367,7 +366,7 @@ TEST_CASE("factory sounds: the picker's tabs, taps, steps round the family and t
     // modulators found where it put them are the picker's own.
     const auto& haze = with_lfo();
     const auto plan = u::plan_factory_sound(haze, 2, before);
-    picker.open(2, plan.sound, "VELVET HAZE", "VELVET HAZE");
+    picker.open(2, plan.sound.modulators, "VELVET HAZE");
     CHECK(picker.family() == u::SoundFamily::pads);
     REQUIRE(picker.chosen());
     CHECK(lib()[*picker.chosen()].name == "VELVET HAZE");
@@ -395,14 +394,15 @@ TEST_CASE("factory sounds: the picker's layout keeps big targets inside the bloc
             CHECK(t.h >= 44);
             CHECK(t.w >= 100);
         }
-        for (const auto* r : {&l.prev, &l.next, &l.undo, &l.done}) {
+        for (const auto* r : {&l.prev, &l.next, &l.done}) {
             CHECK(inside(*r));
             CHECK(r->h >= 44);
             CHECK(r->w >= 88);
         }
         CHECK(l.next.x > l.prev.right());
-        CHECK(l.done.x > l.undo.right());
-        CHECK(l.undo.x > l.next.right());
+        // Issue #456: no UNDO; the line takes its room up to DONE.
+        CHECK(l.line.x > l.next.right());
+        CHECK(l.line.right() + u::sound_picker::gap == l.done.x);
         REQUIRE(l.tiles.size() == 8);
         std::size_t shown = 0;
         for (std::size_t i = 0; i < l.tiles.size(); ++i) {
@@ -453,7 +453,7 @@ TEST_CASE("factory sounds: apply and UNDO through the view model restore the tra
     REQUIRE(before.track.a.osc.wave == e::OscWave::sine);
 
     u::SoundPicker picker(&lib());
-    picker.open(t, before, "");
+    picker.open(t, before.modulators);
     const auto load = [&](std::size_t index) {
         u::TrackSound base = model.track_sound(t);
         base.modulators = picker.release(base.modulators);
@@ -499,8 +499,8 @@ TEST_CASE("factory sounds: apply and UNDO through the view model restore the tra
     CHECK(model.track_sound(t).channel.level_db == -9.0f);
     REQUIRE(model.set_track_level(t, -4.5f));
 
-    // UNDO: exactly as before the picker opened.
-    REQUIRE(model.apply_track_sound(t, picker.before()));
+    // The sound before applied again: exactly as before the picker opened.
+    REQUIRE(model.apply_track_sound(t, before));
     picker.close();
     (void)model.update(64.0);
     CHECK(model.track_sound(t) == before);

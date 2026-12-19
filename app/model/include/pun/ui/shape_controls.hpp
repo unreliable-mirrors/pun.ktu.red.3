@@ -645,11 +645,11 @@ struct ShapeControlsLayout {
     // open here; `strip_free`: nothing else is there (its caption shows).
     Rect strip_row;
     bool strip_free = false;
-    // SPEECH's VOICE, LANGUAGE and UNDO (the speech panel's buttons), and
-    // a keymap's EDIT KEYMAP and its readout; empty when not shown.
+    // SPEECH's VOICE and LANGUAGE (the speech panel's buttons; issue #456:
+    // no UNDO of its own), and a keymap's EDIT KEYMAP and its readout;
+    // empty when not shown.
     Rect speech_voice;
     Rect speech_language;
-    Rect speech_undo;
     Rect edit_keymap;
     Rect keymap_readout;
 };
@@ -782,11 +782,11 @@ inline constexpr std::string_view shape_tempo_set_action = "shape_tempo_set";
 // learned presses, shape_osc_into_a and _b, still make an oscillator at once).
 inline constexpr std::string_view shape_speech_into_a_action = "shape_speech_into_a";
 inline constexpr std::string_view shape_speech_into_b_action = "shape_speech_into_b";
-// The SPEECH panel's, presses: the next voice, the list of languages, the
-// sound there was before SPEECH.
+// The SPEECH panel's, presses: the next voice, the list of languages.
+// (Issue #456: its UNDO, shape_speech_undo, is gone: the set's UNDO puts the
+// sound before SPEECH back; a mapping that names it no longer resolves.)
 inline constexpr std::string_view shape_speech_voice_action = "shape_speech_voice";
 inline constexpr std::string_view shape_speech_language_action = "shape_speech_language";
-inline constexpr std::string_view shape_speech_undo_action = "shape_speech_undo";
 
 // "shape_cutoff", "shape_time_mode"...
 [[nodiscard]] std::string shape_action_name(ShapeCtl ctl);
@@ -806,7 +806,7 @@ struct ShapeAction {
     enum class View : std::uint8_t { none, zoom, scroll };
     View view = View::none;           // issue #97: the wave's zoom or scroll
     bool tempo_set = false;           // issue #174: the tempo strip's SET
-    enum class Speech : std::uint8_t { none, into, voice, language, undo };
+    enum class Speech : std::uint8_t { none, into, voice, language };
     Speech speech = Speech::none;     // issue #353 (into: with slot)
     friend bool operator==(const ShapeAction&, const ShapeAction&) = default;
 };

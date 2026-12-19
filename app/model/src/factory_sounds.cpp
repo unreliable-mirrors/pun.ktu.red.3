@@ -431,12 +431,10 @@ const std::vector<FactorySound>& SoundPicker::library() const noexcept
     return library_ != nullptr ? *library_ : none;
 }
 
-void SoundPicker::open(std::size_t track, TrackSound before, std::string before_name, std::string_view current_name)
+void SoundPicker::open(std::size_t track, const engine::SetModulators& bank, std::string_view current_name)
 {
     open_ = true;
     track_ = track;
-    before_ = std::move(before);
-    before_name_ = std::move(before_name);
     loaded_ = false;
     chosen_.reset();
     slots_.clear();
@@ -454,7 +452,7 @@ void SoundPicker::open(std::size_t track, TrackSound before, std::string before_
             for (std::size_t k = 0; k < lib[i].modulators.size(); ++k) {
                 const auto want = on_track(lib[i].modulators[k], track);
                 for (std::size_t m = 0; m < engine::modulator_count; ++m) {
-                    if (!taken[m] && before_.modulators.slots[m] == want) {
+                    if (!taken[m] && bank.slots[m] == want) {
                         taken[m] = true;
                         found.push_back(m);
                         break;
@@ -597,13 +595,13 @@ SoundPickerLayout picker_frame(int width, int height, int extra_row, int& y, int
     }
     l.mine = {x, y, tab_w, tab_h};
     y += tab_h + gap + extra_row;
-    // The bar at the bottom: ◀ ▶, the line, UNDO, DONE.
+    // The bar at the bottom: ◀ ▶, the line, DONE (issue #456: no UNDO; the
+    // line takes its room).
     bar_y = std::max(y, height - pad - bar_h);
     l.prev = {pad, bar_y, arrow_w, bar_h};
     l.next = {l.prev.right() + gap, bar_y, arrow_w, bar_h};
     l.done = {pad + w - done_w, bar_y, done_w, bar_h};
-    l.undo = {l.done.x - gap - undo_w, bar_y, undo_w, bar_h};
-    l.line = {l.next.right() + gap, bar_y, std::max(0, l.undo.x - gap - l.next.right() - gap), bar_h};
+    l.line = {l.next.right() + gap, bar_y, std::max(0, l.done.x - gap - l.next.right() - gap), bar_h};
     const int body_y = l.mine.bottom() + gap;
     l.body = {pad, body_y, w, std::max(0, bar_y - gap - body_y)};
     return l;
@@ -826,9 +824,9 @@ SoundPickerLayout layout_rows(int width, int height, const std::vector<std::size
     }
     l.columns = static_cast<int>(per_line_max);
 
-    // PAGE in the bar, left of UNDO, when the lines take more than one.
+    // PAGE in the bar, left of DONE, when the lines take more than one.
     if (l.pages > 1) {
-        l.page = {std::max(l.line.x, l.undo.x - gap - page_w), bar_y, std::min(page_w, l.line.w), bar_h};
+        l.page = {std::max(l.line.x, l.done.x - gap - page_w), bar_y, std::min(page_w, l.line.w), bar_h};
         l.line.w = std::max(0, l.page.x - gap - l.line.x);
     }
     return l;

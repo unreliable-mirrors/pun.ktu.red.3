@@ -8,7 +8,8 @@
 // installs off the message thread with its note; the rows show the pack's
 // sounds and the built-in ones; a tap loads a pack sound off the message
 // thread (the track takes its name, the engine plays its keymap); â—€ â–¶ step
-// through the tab in row order, PAGE following; UNDO puts the track back.
+// through the tab in row order, PAGE following; the set's UNDO puts the
+// track back (issue #456).
 // Installing again repairs, a newer version replaces, an older one and a
 // broken file are refused with the reason. Reopened on a track named after
 // a pack sound, the tab lights it.
@@ -201,7 +202,7 @@ TEST_CASE("instruments ui: no pack offered, INSTALL PACK..., the rows, a pack so
         return km != nullptr ? km->size() : 0;
     };
 
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     picker.finish_pack_listing();
     frame();
     REQUIRE(picker.is_open());
@@ -261,7 +262,7 @@ TEST_CASE("instruments ui: no pack offered, INSTALL PACK..., the rows, a pack so
     // At 372 high the five rows take two pages: PAGE in the bar.
     const auto page = picker.button_bounds(SoundPickerPanel::Button::page);
     REQUIRE_FALSE(page.isEmpty());
-    CHECK(page.getRight() <= picker.button_bounds(SoundPickerPanel::Button::undo).getX());
+    CHECK(page.getRight() <= picker.button_bounds(SoundPickerPanel::Button::done).getX());
 
     // GRAND PIANO: its tile lights at once, it loads when read.
     picker.show_instruments();
@@ -326,11 +327,17 @@ TEST_CASE("instruments ui: no pack offered, INSTALL PACK..., the rows, a pack so
     frame();
     CHECK(name == "STRINGS");
 
-    // UNDO: the track as the picker opened.
-    tap_at(picker.button_bounds(SoundPickerPanel::Button::undo).getCentre());
+    // Issue #456: the set's UNDO, a step a sound loaded, back to the track
+    // as the picker opened; DONE closes.
+    // (The test packs' sounds share their keymap: a pack sound after another
+    // changes nothing, no step; DRAWBAR ORGAN's oscillators do.)
+    CHECK(model.history().undo_label().starts_with("SOUND "));
+    while (model.history().can_undo()) {
+        REQUIRE(model.history().undo() == u::SetHistory::Outcome::done);
+    }
+    tap_at(picker.button_bounds(SoundPickerPanel::Button::done).getCentre());
     CHECK_FALSE(picker.is_open());
     CHECK(model.track_sound(0) == before);
-    CHECK(name.empty());
 
     // Installed again (a drop): a repair. Closed, the note still comes.
     CHECK(picker.install_pack(pack));
@@ -361,7 +368,7 @@ TEST_CASE("instruments ui: no pack offered, INSTALL PACK..., the rows, a pack so
 
     // Reopened on a track named after a pack sound: INSTRUMENTS, lit.
     picker.show_family(u::SoundFamily::pads);
-    picker.open(0, "TIMPANI", "TIMPANI");
+    picker.open(0, "TIMPANI");
     picker.finish_pack_listing();
     frame();
     CHECK(picker.instruments_shown());
@@ -414,7 +421,7 @@ TEST_CASE("instruments ui: INSTRUMENTS and INSTALL PACK... take a MIDI learn", "
                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
                               time + 30);
     };
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     picker.finish_pack_listing();
     learn.start();
     tap_at(picker.tab_bounds(u::SoundFamily::instruments).getCentre());
@@ -463,7 +470,7 @@ TEST_CASE("instruments ui: snapshots of the tab", "[.][ui][instruments][snapshot
     };
     for (const bool with_pack : {false, true}) {
         picker.set_packs_folder(with_pack ? out / "packs" : empty);
-        picker.open(0, "", "TRACK 01");
+        picker.open(0, "TRACK 01");
         picker.finish_pack_listing();
         if (with_pack && picker.packs().empty()) {
             REQUIRE(picker.install_pack(pack));

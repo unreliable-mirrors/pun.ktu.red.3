@@ -171,9 +171,9 @@ void SoundPickerPanel::set_line(const juce::String& t, bool warn)
     repaint();
 }
 
-void SoundPickerPanel::open(std::size_t track, std::string own_name, const std::string& shown_name)
+void SoundPickerPanel::open(std::size_t track, const std::string& shown_name)
 {
-    picker_.open(track, model_.track_sound(track), std::move(own_name), shown_name);
+    picker_.open(track, model_.track_sound(track).modulators, shown_name);
     line_ = "TAP A SOUND: IT LOADS AT ONCE";
     line_warn_ = false;
     loaded_name_.clear();
@@ -228,30 +228,6 @@ void SoundPickerPanel::done()
     }
 }
 
-void SoundPickerPanel::undo()
-{
-    if (!picker_.is_open()) {
-        return;
-    }
-    cancel_rename();
-    disarm();
-    drop_import();
-    drop_pack_load(); // issue #245
-    const std::size_t t = picker_.track();
-    if (picker_.loaded()) {
-        // Exactly as before the picker opened: the sound, both chains, the bank.
-        (void)model_.apply_track_sound(t, picker_.before());
-        if (on_rename) {
-            on_rename(t, picker_.before_name());
-        }
-    }
-    picker_.close();
-    setVisible(false);
-    if (on_close) {
-        on_close();
-    }
-}
-
 void SoundPickerPanel::load(std::size_t index)
 {
     const auto& lib = picker_.library();
@@ -277,6 +253,10 @@ bool SoundPickerPanel::load_saved(const ui::FactorySound& sound)
 void SoundPickerPanel::apply(const ui::FactorySound& sound)
 {
     const std::size_t t = picker_.track();
+    // Issue #456: one step of the set's UNDO (the sound, its chains and
+    // modulators, the track's name), "SOUND VELVET HAZE 03".
+    ui::SetHistory::Transaction step(model_.history(), ui::track_undo_label("SOUND " + sound.name, t),
+                                     ui::UndoScope::of_track(t));
     ui::TrackSound base = model_.track_sound(t);
     base.modulators = picker_.release(std::move(base.modulators)); // the last sound's slots are free again
     const auto plan = ui::plan_factory_sound(sound, t, base);
@@ -587,7 +567,7 @@ void SoundPickerPanel::press_delete()
     }
     own_.removed(*c);
     if (loaded_own_ && *loaded_own_ == s.path) {
-        loaded_own_.reset(); // the track keeps the sound; UNDO still puts it back as it was
+        loaded_own_.reset(); // the track keeps the sound
     }
     relayout();
     set_line("DELETED " + str(s.name), false);
@@ -778,6 +758,8 @@ void SoundPickerPanel::apply_import()
 {
     const std::size_t t = picker_.track();
     const auto& sound = import_.sound();
+    // Issue #456: one step of the set's UNDO, the track's name with it.
+    ui::SetHistory::Transaction step(model_.history(), ui::track_undo_label("IMPORT", t), ui::UndoScope::of_track(t));
     // Sound A the keymap (the engine's restore runs Keymap::make), the
     // envelope the file's; the rest of the track as it is.
     (void)model_.apply_track_sound(t, ui::plan_import(model_.track_sound(t), sound));
@@ -792,7 +774,7 @@ void SoundPickerPanel::apply_import()
         }
         return;
     }
-    picker_.pick_saved(); // UNDO has something to undo; no factory sound chosen
+    picker_.pick_saved(); // no factory sound chosen
     loaded_own_.reset();
     chosen_pack_.reset(); // issue #245
     drop_pack_load();
@@ -1247,7 +1229,7 @@ void SoundPickerPanel::take_pack_load()
         repaint();
         return;
     }
-    // As a sound of your own (ADR 0224): UNDO and DONE, the track's name.
+    // As a sound of your own (ADR 0224): the track's name.
     picker_.pick_saved();
     loaded_own_.reset();
     apply(*read.sound);
@@ -1643,7 +1625,6 @@ juce::Rectangle<int> SoundPickerPanel::button_bounds(Button b) const
     switch (b) {
     case Button::prev: return to_juce(layout_.prev);
     case Button::next: return to_juce(layout_.next);
-    case Button::undo: return to_juce(layout_.undo);
     case Button::save: return to_juce(layout_.save);
     case Button::more: return to_juce(layout_.more);
     case Button::page: return to_juce(layout_.page);
@@ -1680,8 +1661,8 @@ void SoundPickerPanel::mouseDown(const juce::MouseEvent& e)
         }
         cancel_rename();
     }
-    // Issue #199: the import's box over the tiles takes the taps on it; UNDO
-    // and DONE still act (a question asked is cancelled, a report goes).
+    // Issue #199: the import's box over the tiles takes the taps on it; DONE
+    // still acts (a question asked is cancelled, a report goes).
     if (box_shown()) {
         const bool asking = import_.stage() == ui::ImportFlow::Stage::asking;
         if (button_bounds(Button::box_ok).contains(p)) {
@@ -1700,7 +1681,7 @@ void SoundPickerPanel::mouseDown(const juce::MouseEvent& e)
             more_report();
             return;
         }
-        if (!button_bounds(Button::undo).contains(p) && !button_bounds(Button::done).contains(p)) {
+        if (!button_bounds(Button::done).contains(p)) {
             return;
         }
         if (asking) {
@@ -1786,10 +1767,6 @@ void SoundPickerPanel::mouseDown(const juce::MouseEvent& e)
             }
             return;
         }
-    }
-    if (button_bounds(Button::undo).contains(p)) {
-        undo();
-        return;
     }
     if (button_bounds(Button::done).contains(p)) {
         done();
@@ -1911,7 +1888,7 @@ void SoundPickerPanel::paint(juce::Graphics& g)
                                                                   : juce::String("FACTORY");
         text(g, name, h.removeFromLeft(std::min(h.getWidth(), 300)), theme::lavender, 18.0f);
         if (h.getWidth() >= 340) { // issue #199: IMPORT... took its room at 960
-            text(g, "TAP: LOADS AT ONCE   UNDO: AS BEFORE   DONE: KEEP", h, theme::dim(theme::lavender), 12.0f,
+            text(g, "TAP: LOADS AT ONCE   CTRL+Z: AS BEFORE   DONE: KEEP", h, theme::dim(theme::lavender), 12.0f,
                  juce::Justification::centredRight);
         }
     }
@@ -2079,7 +2056,7 @@ void SoundPickerPanel::paint(juce::Graphics& g)
         }
     }
 
-    // ◀ ▶, the line, UNDO, DONE.
+    // ◀ ▶, the line, DONE.
     for (const Button b : {Button::prev, Button::next}) {
         const auto r = button_bounds(b);
         g.setColour(theme::green);
@@ -2090,13 +2067,6 @@ void SoundPickerPanel::paint(juce::Graphics& g)
         }
     }
     text(g, line_, to_juce(layout_.line).reduced(8, 0), line_warn_ ? theme::lavender : theme::green, 16.0f);
-    {
-        const auto r = button_bounds(Button::undo);
-        const juce::Colour c = picker_.loaded() ? theme::lavender : theme::dim(theme::lavender);
-        g.setColour(c);
-        g.drawRect(r, 2);
-        text(g, "UNDO", r, c, 20.0f, juce::Justification::centred);
-    }
     {
         const auto r = button_bounds(Button::done);
         g.setColour(theme::green);

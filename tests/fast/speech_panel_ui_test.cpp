@@ -227,7 +227,6 @@ TEST_CASE("speech panel ui: SPEECH from SOUND IN, typed: no note, no shortcut; p
     REQUIRE_FALSE(rig.block.showing_sound_in());
     REQUIRE(rig.panel().isShowing());
     CHECK_FALSE(rig.panel(SoundSlot::b).isVisible());
-    CHECK_FALSE(rig.panel().view().undo); // there was no sound
     CHECK(rig.panel().view().line.text == "TYPE THE WORDS TO SING");
 
     // The cursor is in TEXT: the keys of notes and shortcuts type.
@@ -305,8 +304,9 @@ TEST_CASE("speech panel ui: an input method composing in place: nothing goes out
     CHECK(rig.settings().text == kana.toStdString());
 }
 
-TEST_CASE("speech panel ui: over a sample: SPEECH and back with UNDO, the sample, its marks and the filter as they were",
-          "[ui][speech]")
+TEST_CASE("speech panel ui: over a sample: SPEECH and back with the set's UNDO, the sample, its marks and the filter "
+          "as they were",
+          "[ui][speech][undo]")
 {
     Rig rig;
     rig.sample_in_a();
@@ -317,9 +317,19 @@ TEST_CASE("speech panel ui: over a sample: SPEECH and back with UNDO, the sample
     CHECK(rig.settings().on);
     CHECK(rig.engine.track_zone(0)->sample == nullptr);
     CHECK(rig.panel().text().hasKeyboardFocus(true));
-    CHECK(rig.panel().view().undo);
     rig.type("abc");
-    rig.click(rig.panel().undo());
+    rig.wait(1000.0); // the words published: a step of their own
+    CHECK(rig.settings().text == "abc");
+    // Issue #456: SPEECH has no UNDO of its own; the set's takes the words
+    // back, then SPEECH.
+    auto& history = rig.model.history();
+    CHECK(history.undo_label() == "SPEECH 01 A");
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
+    rig.frame();
+    CHECK(rig.settings().text.empty());
+    REQUIRE(history.undo() == pun::ui::SetHistory::Outcome::done);
+    rig.frame();
+    rig.frame();
     const auto after = *rig.engine.track_zone(0);
     CHECK(after.sample == before.sample);
     CHECK(after.shape == before.shape);
@@ -493,13 +503,12 @@ TEST_CASE("speech panel ui: RATE goes out after a pause; MODE, WORDS and the nex
     rig.shape().set_learn(nullptr);
 }
 
-TEST_CASE("speech panel ui: another set: the words typed for the old one are dropped, and the sounds before", "[ui][speech]")
+TEST_CASE("speech panel ui: another set: the words typed for the old one are dropped", "[ui][speech]")
 {
     Rig rig;
     rig.sample_in_a();
     rig.choose(ShapeCtl::osc_into_a);
     rig.type("old");
-    REQUIRE(rig.shape().speech().before().has(0, SoundSlot::a));
     auto next = pun::ui::with_speech({}, SoundSlot::a);
     auto s = next.speech->settings();
     s.text = "new";
@@ -510,7 +519,6 @@ TEST_CASE("speech panel ui: another set: the words typed for the old one are dro
     rig.wait(1000.0);
     CHECK(rig.settings().text == "new");
     CHECK(rig.panel().text().getText() == "new");
-    CHECK_FALSE(rig.panel().view().undo);
     CHECK(rig.host.hasKeyboardFocus(false));
     REQUIRE(rig.until([&] { return rig.panel().syllables().count() == 3; })); // opened without renders: made
 }

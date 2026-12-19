@@ -2504,7 +2504,6 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
             }
             l.speech_voice = cell_rect(source_zone, 7, 0, 3);
             l.speech_language = cell_rect(source_zone, 10, 0, 2);
-            l.speech_undo = cell_rect(source_zone, 11, 1, 1);
             caption(source_zone, 4, 11, 2, 2, "NO TAPE: SPEECH IGNORES IT");
             break;
         case SourceKind::keymap:
@@ -2593,7 +2592,7 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
         for (auto& z : l.zones) {
             mv(z.frame);
         }
-        for (Rect* r : {&l.page_button, &l.strip_row, &l.speech_voice, &l.speech_language, &l.speech_undo,
+        for (Rect* r : {&l.page_button, &l.strip_row, &l.speech_voice, &l.speech_language,
                         &l.edit_keymap, &l.keymap_readout}) {
             mv(*r);
         }
@@ -2955,9 +2954,6 @@ std::optional<ShapeAction> parse_shape_action(std::string_view name)
     }
     if (name == shape_speech_language_action) {
         return speech(ShapeAction::Speech::language);
-    }
-    if (name == shape_speech_undo_action) {
-        return speech(ShapeAction::Speech::undo);
     }
     for (const auto& s : specs) {
         if (s.kind != CtlKind::display && name == shape_action_name(s.id)) {

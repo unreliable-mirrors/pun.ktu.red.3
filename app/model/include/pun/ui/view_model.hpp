@@ -176,6 +176,10 @@ public:
     // it), through the sink. False for a track out of range or another N.
     bool press_keep(std::size_t track, std::uint32_t bars, engine::SoundSlot into = engine::SoundSlot::a);
     bool press_take_rec(std::size_t track, engine::SoundSlot into = engine::SoundSlot::a);
+    // Issue #456 (set-wide UNDO): the takes the copier kept land here, each
+    // a step of the set's UNDO ("TAKE 03 A"); update() calls it every frame.
+    // Returns how many landed.
+    std::size_t land_takes();
     engine::TakeLengthCheck set_take_length(std::size_t track, std::uint32_t bars);
     // A loaded sound (RECENT SOUNDS, a file): `snapshot` becomes the track's
     // instrument (Engine::publish, on this thread: the control thread), and

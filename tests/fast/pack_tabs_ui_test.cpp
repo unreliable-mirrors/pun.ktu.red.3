@@ -216,7 +216,7 @@ TEST_CASE("pack tabs ui: a tab per pack after INSTRUMENTS, LICENSED TO, loading,
         return p ? picker.packs()[*p].info.name : std::string();
     };
 
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     picker.finish_pack_listing();
     frame();
     REQUIRE(picker.is_open());
@@ -331,14 +331,17 @@ TEST_CASE("pack tabs ui: a tab per pack after INSTRUMENTS, LICENSED TO, loading,
     CHECK_FALSE(picker.pack_tab_shown());
     CHECK(picker.picker().family() == u::SoundFamily::pads);
 
-    // UNDO: the track as the picker opened.
-    tap_at(picker.button_bounds(SoundPickerPanel::Button::undo).getCentre());
+    // Issue #456: the set's UNDO, a step a sound loaded: the track as the
+    // picker opened; DONE closes.
+    while (model.history().can_undo()) {
+        REQUIRE(model.history().undo() == u::SetHistory::Outcome::done);
+    }
+    tap_at(picker.button_bounds(SoundPickerPanel::Button::done).getCentre());
     CHECK_FALSE(picker.is_open());
     CHECK(model.track_sound(0) == before);
-    CHECK(name.empty());
 
     // Reopened on a track named after a LO-FI sound: its tab, lit.
-    picker.open(0, "SUB BASS", "SUB BASS");
+    picker.open(0, "SUB BASS");
     picker.finish_pack_listing();
     frame();
     CHECK(shown_name() == "LO-FI");
@@ -368,7 +371,7 @@ TEST_CASE("pack tabs ui: a tab per pack after INSTRUMENTS, LICENSED TO, loading,
     (void)make_pack(packs, "acme-1.0.0.punk3pack", "ACME", {{"ANVIL", "drums"}});
     (void)make_pack(packs, "zed-1.0.0.punk3pack", "ZED", {{"Z PAD", "textures"}});
     // Asked for by the mapping before the listing is in: shown when it comes.
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     CHECK_FALSE(picker.show_pack_key("zed"));
     picker.finish_pack_listing();
     frame();
@@ -438,7 +441,7 @@ TEST_CASE("pack tabs ui: snapshots", "[.][ui][packs][snapshot]")
         shoot(960, 448, "pack-tabs-" + tag + "-1280x720-folded.png");
         shoot(960, 292, "pack-tabs-" + tag + "-1280x720.png");
     };
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     picker.finish_pack_listing();
     REQUIRE(picker.show_pack_key("lo-fi"));
     picker.step(1); // FELT PIANO lit
@@ -451,7 +454,7 @@ TEST_CASE("pack tabs ui: snapshots", "[.][ui][packs][snapshot]")
     (void)make_pack(packs, "acme.punk3pack", "ACME", {{"ANVIL", "drums"}});
     (void)make_pack(packs, "zed.punk3pack", "ZED", {{"Z PAD", "textures"}});
     (void)make_pack(packs, "tape.punk3pack", "TAPE WORKS", {{"HISS", "textures"}});
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     picker.finish_pack_listing();
     REQUIRE(picker.show_pack_key("lo-fi"));
     shoot_sizes("five");

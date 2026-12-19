@@ -468,7 +468,7 @@ TEST_CASE("get voices ui: the INSTRUMENTS tab's GET VOICES... asks for the list"
                                juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
                                time + 30);
     };
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     picker.finish_pack_listing();
     CHECK(picker.button_bounds(pun::app::SoundPickerPanel::Button::get_voices).isEmpty()); // not on this tab
     picker.show_instruments();

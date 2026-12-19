@@ -1635,6 +1635,19 @@ public:
     // The housekeeping thread runs it every period; an offline render that
     // outruns real time calls it between blocks. Returns how many were done.
     std::size_t copy_takes();
+    // Issue #456 (set-wide UNDO, ADR 0477 item 5): a take's landing is a
+    // step, made where it lands. With `on` the copier copies a kept take and
+    // leaves it for the caller (apply_pending_take, on the control thread):
+    // the sound and the take event wait until then. pending_take() is the
+    // track and sound the next one goes into, while one waits.
+    void set_takes_by_caller(bool on) noexcept { takes_by_caller_.store(on, std::memory_order_release); }
+    struct PendingTakeLanding {
+        std::size_t track = 0;
+        SoundSlot into = SoundSlot::a;
+    };
+    [[nodiscard]] std::optional<PendingTakeLanding> pending_take() const;
+    // Not the audio thread: lands the oldest waiting take. False if none.
+    bool apply_pending_take();
     // Any thread but the audio thread. The track's last take (TakeInfo::taken
     // false if none yet, or a track out of range).
     [[nodiscard]] TakeInfo last_take(std::size_t track) const;
@@ -2506,6 +2519,14 @@ private:
     };
     bool try_copy_locked(const PendingTake& take); // true when done (kept, nothing, or lost)
     void post_take_locked(const TakeInfo& info, std::uint32_t track);
+    // Issue #456: a kept take copied, waiting for the caller to land it.
+    struct LandingTake {
+        TakeInfo info;
+        std::uint32_t track = 0;
+        SamplerSound sound;
+    };
+    // The take becomes its sound, and its event goes out.
+    void land_take_locked(const TakeInfo& info, std::uint32_t track, SamplerSound kept);
 
     // Tracks; with tracks_mutex_ held.
     [[nodiscard]] std::shared_ptr<ListenBuffer> make_listen_buffer_locked(const TrackSource& source) const;
@@ -2646,6 +2667,8 @@ private:
     // Copier side.
     mutable Mutex take_mutex_;
     std::vector<PendingTake> pending_takes_;
+    std::vector<LandingTake> landing_takes_; // issue #456: copied, for the caller to land, oldest first
+    std::atomic<bool> takes_by_caller_{false};
     std::vector<TakeInfo> last_takes_;  // one per track
     std::uint64_t next_take_id_ = 1;    // KeptTake::id
     TakeSink* take_sink_ = nullptr;     // written with take_mutex_ and shape_mutex_ held, read with either

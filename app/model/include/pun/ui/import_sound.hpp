@@ -20,7 +20,7 @@
 // - plan_import(): the TrackSound an import makes of the track: A the
 //   keymap (published through Keymap::make by the engine's restore), the
 //   AMP envelope when the file sets one; B, the filter, FM, the chains and
-//   the modulators stay. UNDO is the picker's (the track as it opened).
+//   the modulators stay. Applied, it is a step of the set's UNDO (issue #456).
 // - The words: IMPORTED <NAME> · N ZONES, CAN'T IMPORT: <reason>, the
 //   question and its sizes.
 // - SHAPE's keymap view: the zone count and key span ("KEYMAP · 120 ZONES ·

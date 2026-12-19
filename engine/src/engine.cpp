@@ -910,6 +910,7 @@ bool Engine::clear_track_sound(std::size_t track)
         // a take being copied for the track can't land after the clear.
         std::lock_guard take_lock(take_mutex_);
         std::erase_if(pending_takes_, [track](const PendingTake& p) { return p.mark.track == track; });
+        std::erase_if(landing_takes_, [track](const LandingTake& p) { return p.track == track; }); // issue #456
         last_takes_[track] = TakeInfo{}; // its kept take's sound goes with it
         std::lock_guard shape_lock(shape_mutex_);
         Instrument& in = instrument(track);

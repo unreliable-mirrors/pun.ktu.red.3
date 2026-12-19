@@ -525,10 +525,46 @@ bool Engine::try_copy_locked(const PendingTake& take)
     kept.loop = ZoneLoop{}; // a loop is frames of the old sound
     kept.root_key = 60;     // until key detection lands
     kept.fine_tune_cents = 0.0;
+    if (takes_by_caller_.load(std::memory_order_acquire)) {
+        // Issue #456: the caller lands it (apply_pending_take), as a step.
+        landing_takes_.push_back({info, m.track, std::move(kept)});
+        return true;
+    }
+    land_take_locked(info, m.track, std::move(kept));
+    return true;
+}
+
+std::optional<Engine::PendingTakeLanding> Engine::pending_take() const
+{
+    std::lock_guard lock(take_mutex_);
+    if (landing_takes_.empty()) {
+        return std::nullopt;
+    }
+    return PendingTakeLanding{landing_takes_.front().track, landing_takes_.front().info.into};
+}
+
+bool Engine::apply_pending_take()
+{
+    if (closing_.load()) {
+        return false;
+    }
+    std::lock_guard lock(take_mutex_);
+    if (landing_takes_.empty()) {
+        return false;
+    }
+    LandingTake t = std::move(landing_takes_.front());
+    landing_takes_.erase(landing_takes_.begin());
+    land_take_locked(t.info, t.track, std::move(t.sound));
+    return true;
+}
+
+void Engine::land_take_locked(const TakeInfo& info, std::uint32_t track, SamplerSound kept)
+{
+    const SoundSlot into = info.into;
     {
         // Into the take's own track's zone (issue #29), its other settings kept.
         std::lock_guard shape_lock(shape_mutex_);
-        Instrument& in = instrument(m.track);
+        Instrument& in = instrument(track);
         SamplerZone zone = in.given.zone;
         // Its roots go to the sink while it is the sound's source (post_take_root_locked).
         // A new A over a sound keeps the old A's time mode, playing the take
@@ -543,8 +579,7 @@ bool Engine::try_copy_locked(const PendingTake& take)
         set_sound(zone, into, kept);
         publish_zone_locked(in, zone); // shaping, then key detection, as for any new sound
     }
-    post_take_locked(info, m.track);
-    return true;
+    post_take_locked(info, track);
 }
 
 void Engine::post_take_locked(const TakeInfo& info, std::uint32_t track)

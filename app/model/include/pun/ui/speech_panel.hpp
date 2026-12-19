@@ -7,15 +7,15 @@
 // without a window. The app's SpeechPanel draws it over the sound's place in
 // the waves' area; its other controls are SHAPE's (shape_controls.hpp).
 //
-// - layout_speech_panel(): the TEXT field, VOICE, LANGUAGE, UNDO (the sound
-//   before SPEECH); the syllables; the line under them.
+// - layout_speech_panel(): the TEXT field, VOICE, LANGUAGE; the syllables;
+//   the line under them. (Issue #456: no UNDO of its own; the sound before
+//   SPEECH comes back with the set's UNDO.)
 // - Pause: what is typed or turned, published after a pause.
 // - layout_syllables(), sounding_syllables(): the syllables as boxes, and
 //   which of them sound.
 // - speech_line(): the line: what is wrong, what is being made, the hint.
 // - PickList, layout_pick_list(): the voices and the languages, searched and
 //   paged.
-// - SoundsBefore: the sound SPEECH took the place of, for UNDO.
 // - SpeechWork: what the engine misses, rendered one at a time on a thread.
 //
 // For a clip's own TEXT (issue #354): Pause for its field, layout_syllables()
@@ -54,7 +54,6 @@ inline constexpr int gap = 6;
 inline constexpr int line_h = 20;
 inline constexpr int voice_w = 132;
 inline constexpr int language_w = 196;
-inline constexpr int undo_w = 72;
 inline constexpr int syllable_h = 40;
 inline constexpr int word_gap = 10; // between two words' boxes; a word's own touch
 inline constexpr int syllable_min_w = 28;
@@ -67,14 +66,13 @@ struct SpeechPanelLayout {
     Rect text;
     Rect voice;
     Rect language;
-    Rect undo; // empty without a sound to go back to
     Rect syllables;
     Rect line;
 };
 // In `area`, the sound's place from its S / E tabs to its loop's.
-// Issue #444 (ADR 0466): `keys` false, VOICE, LANGUAGE and UNDO are in
-// SHAPE's SOURCE zone (empty here) and the TEXT field takes the width.
-[[nodiscard]] SpeechPanelLayout layout_speech_panel(const Rect& area, bool undo, bool keys = true);
+// Issue #444 (ADR 0466): `keys` false, VOICE and LANGUAGE are in SHAPE's
+// SOURCE zone (empty here) and the TEXT field takes the width.
+[[nodiscard]] SpeechPanelLayout layout_speech_panel(const Rect& area, bool keys = true);
 
 // ---------------------------------------------------------------------------
 // The pitch line (issue #421, ADR 0434 decision 4)
@@ -327,23 +325,6 @@ private:
 // its items; "ENGLISH (AMERICA)"), a language not in it by its id in capitals;
 // then by name, then id. A greyed voice (`unavailable`) keeps its place.
 void order_voices(std::vector<PickItem>& voices, std::span<const PickItem> languages);
-
-// ---------------------------------------------------------------------------
-// The sound before SPEECH
-
-// One a sound, until it stops being SPEECH by other means or another set is
-// opened. Holds the sound itself (its sample, shape and markers).
-class SoundsBefore {
-public:
-    void keep(std::size_t track, engine::SoundSlot slot, const engine::SamplerSound& sound); // an empty one: nothing
-    void drop(std::size_t track, engine::SoundSlot slot) noexcept;
-    void clear() noexcept;
-    [[nodiscard]] bool has(std::size_t track, engine::SoundSlot slot) const noexcept;
-    [[nodiscard]] std::optional<engine::SamplerSound> take(std::size_t track, engine::SoundSlot slot);
-
-private:
-    std::array<std::array<std::optional<engine::SamplerSound>, 2>, max_tracks> kept_{};
-};
 
 // ---------------------------------------------------------------------------
 // Rendering

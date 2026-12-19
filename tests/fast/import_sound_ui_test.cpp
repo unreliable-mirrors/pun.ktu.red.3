@@ -6,7 +6,8 @@
 // mapped) imported through the SOUNDS... picker's IMPORT... with a chooser
 // stand-in; it parses off the message thread, the report shows with OK, the
 // track takes the import's name, SHAPE shows the KEYMAP (its per-zone
-// controls hidden), and UNDO puts the track back exactly. A file that can't
+// controls hidden), and the set's UNDO puts the track back exactly (issue
+// #456: the picker has no UNDO of its own). A file that can't
 // be imported says why in red and leaves the track as it is.
 
 #include "FactorySounds.h"
@@ -81,7 +82,7 @@ TEST_CASE("import sound ui: an SFZ through IMPORT..., the report, SHAPE's KEYMAP
     e::Engine engine;
     engine.prepare(48000.0, 512);
     u::ViewModel model(engine, [&](const e::Command& c) { return engine.push_command(c); });
-    // Track 1 has a sample of its own: UNDO must bring it back.
+    // Track 1 has a sample of its own: the set's UNDO must bring it back.
     {
         e::SamplerZone z;
         std::vector<float> v(9600, 0.0f);
@@ -152,7 +153,7 @@ TEST_CASE("import sound ui: an SFZ through IMPORT..., the report, SHAPE's KEYMAP
     frame();
     REQUIRE_FALSE(block.showing_sound_in());
 
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     frame();
     REQUIRE(picker.is_open());
     const auto import_button = picker.button_bounds(SoundPickerPanel::Button::import_file);
@@ -174,7 +175,7 @@ TEST_CASE("import sound ui: an SFZ through IMPORT..., the report, SHAPE's KEYMAP
     CHECK(kind == u::MessageKind::info);
     CHECK(message == juce::String(juce::CharPointer_UTF8("IMPORTED KEYS \xc2\xb7 2 ZONES")));
     CHECK(name == "KEYS");
-    CHECK(picker.picker().loaded()); // UNDO has something to undo
+    CHECK(picker.picker().loaded());
 
     // The report, with OK: the missing sample, the opcode and the header.
     REQUIRE(picker.import_flow().stage() == u::ImportFlow::Stage::report);
@@ -222,12 +223,14 @@ TEST_CASE("import sound ui: an SFZ through IMPORT..., the report, SHAPE's KEYMAP
     CHECK_FALSE(shown[static_cast<std::size_t>(u::ShapeCtl::loop_on)]);
     CHECK(shown[static_cast<std::size_t>(u::ShapeCtl::direction)]);
 
-    // UNDO: the track exactly as the picker opened, its own name back.
-    tap_at(picker.button_bounds(SoundPickerPanel::Button::undo).getCentre());
+    // Issue #456: the set's UNDO (the picker has none of its own): the track
+    // exactly as before the import; DONE closes.
+    CHECK(model.history().undo_label() == "IMPORT 01");
+    CHECK(model.history().undo() == u::SetHistory::Outcome::done);
+    tap_at(picker.button_bounds(SoundPickerPanel::Button::done).getCentre());
     CHECK_FALSE(picker.is_open());
     (void)model.update(now + 1000.0);
     CHECK(model.track_sound(0) == before);
-    CHECK(name.empty());
     CHECK_FALSE(model.state().tracks[0].keymap);
 
     // A file that can't be imported: red, the track untouched.
@@ -235,7 +238,7 @@ TEST_CASE("import sound ui: an SFZ through IMPORT..., the report, SHAPE's KEYMAP
         std::ofstream f(folder / "Empty.sfz");
         f << "// nothing here\n<region> sample=nowhere.wav\n";
     }
-    picker.open(0, "", "TRACK 01");
+    picker.open(0, "TRACK 01");
     frame();
     to_choose = folder / "Empty.sfz";
     tap_at(picker.button_bounds(SoundPickerPanel::Button::import_file).getCentre());

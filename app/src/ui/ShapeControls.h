@@ -111,7 +111,8 @@ public:
     // Issue #436 (ADR 0458): REMOVE B, the two-step delete (a learned press
     // arms it, a second confirms). Confirmed, the zone goes to `on_edit`
     // without B (ui::without_b) and the controls edit A; `on_remove_b` is
-    // told first (SHAPE forgets what SPEECH kept for B's UNDO).
+    // told first (issue #456: SHAPE no longer needs it; the set's UNDO
+    // brings B back).
     std::function<void()> on_remove_b;
     [[nodiscard]] DeleteButton* remove_b_button() const noexcept;
     void arm_remove_b_when_ready() noexcept { remove_b_next_ = true; } // debug: "removeb"

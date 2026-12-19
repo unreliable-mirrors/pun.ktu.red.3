@@ -196,6 +196,9 @@ void SoundLoader::loaded_into_zone(std::size_t track, std::uint32_t serial, cons
     if (into == engine::SoundSlot::a && had_a && zone.source != nullptr && zone.shape.mode != mode) {
         zone.shape = engine::in_time_mode(*zone.source, zone.shape, mode);
     }
+    // Issue #456: a step when it lands, "LOAD 03 B".
+    ui::SetHistory::Transaction step(model_.history(), ui::sound_undo_label("LOAD", track, into),
+                                     ui::UndoScope::of_track(track));
     if (!model_.publish_zone(track, zone)) {
         if (post_message) {
             post_message("LOAD INTO " + slot + " FAILED: NO SUCH TRACK", ui::MessageKind::failure);
