@@ -160,6 +160,7 @@ Engine::Engine(const EngineConfig& config)
             scene_store_.collect();     // replaced SceneSets, and scene versions no one holds (issue #58)
             chain_store_.collect();     // replaced Chain versions (issue #144)
             (void)mod_scene_exchange_.collect(); // replaced SCENE modulator tables (issue #258)
+            (void)preview_exchange_.collect(); // replaced preview audio (issue #449)
             for (const auto& fx : fx_) {
                 (void)fx->collect();    // replaced FX chains, and effects no one holds (issue #42)
             }
@@ -225,6 +226,10 @@ Engine::~Engine()
     }
     housekeeping_.reset(); // stop and run the last collect() before the exchanges go
     instruments_.clear();  // frees the held snapshots and sets
+    for (std::size_t i = 0; i < preview_held_count_; ++i) { // issue #449: replaced, not retired yet
+        delete preview_held_[i];
+    }
+    preview_held_count_ = 0;
 }
 
 void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
@@ -415,6 +420,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     prepare_click(sample_rate); // issue #78: its sounds and block; no count-in
     prepare_audition(sample_rate); // issue #105: its block; no audition
     prepare_hear(sample_rate, ramp); // issue #327: its voices and block; nothing to hear
+    prepare_preview(sample_rate); // issue #449: its block; nothing plays
     prepare_modulation(sample_rate, max_block_size); // issue #108: the bank as the control thread has it
     {
         // New buffers for every live track, at this rate: listening starts
@@ -1735,6 +1741,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         audition_[1].stop_now();
     }
     hear_begin_block(frames); // issue #327: HEAR's block; export cuts it
+    preview_begin_block(); // issue #449: the newest preview audio; export cuts it
 
     // MODULATION (issue #108): this block's sub-blocks, SEL resolved to the
     // selected track; evaluated as the frames are reached (mod_.advance).
@@ -1819,6 +1826,10 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         if (hear_.state != HearState::off) {
             end = std::min(end, hear_play(pos, frames));
         }
+        // PREVIEW waiting for its quantize point (issue #449).
+        if (preview_[0].state == PreviewState::waiting) {
+            end = std::min(end, preview_wait(pos, frames));
+        }
         // MIDI FX events due here, and where the next one falls (issue #54).
         if (midi_fx_running_ > 0) {
             end = std::min(end, midi_fx_advance(pos, frames));
@@ -1855,6 +1866,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     click_render(frames); // issue #78: the rest of the block's click
     audition_render(frames); // issue #105: the rest of the block's audition
     audition_end_block();    // an audition that ended lets go of its snapshot
+    preview_render(frames);  // issue #449: the preview, into its own block
     hear_end_block(frames);  // issue #327: the track's Level and Pan; the status
 
     for (const auto& p : instruments_) {
@@ -2134,6 +2146,15 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
             right[i] += ar[i];
         }
     }
+    // PREVIEW on MAIN (issue #449): as the audition.
+    if (preview_used_ && !cue_now_) {
+        const float* pl = preview_left_.data();
+        const float* pr = preview_right_.data();
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            left[i] += pl[i];
+            right[i] += pr[i];
+        }
+    }
     // CUE (issue #52): MAIN joins it here, after the limiter and before the
     // master fader.
     if (cue_now_) {
@@ -2242,6 +2263,15 @@ void Engine::cue(const float* main_left, const float* main_right, std::uint32_t 
             cr[i] += ar[i];
         }
     }
+    // PREVIEW on CUE (issue #449): as the audition.
+    if (preview_used_) {
+        const float* pl = preview_left_.data();
+        const float* pr = preview_right_.data();
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            cl[i] += pl[i];
+            cr[i] += pr[i];
+        }
+    }
 
     // CUE MIX: (1 - mix) x CUE + mix x MAIN, a moved mix ramping over the block.
     const float mix = cue_mix();
@@ -2296,6 +2326,7 @@ void Engine::panic_now(bool hold, std::int64_t now) noexcept
     audition_render(static_cast<std::uint32_t>(now - sample_time_));
     audition_fade();
     hear_stop(now); // issue #327: HEAR stops
+    preview_fade(); // issue #449: the preview fades out
     if (hold) {
         hold_asked_ = true; // the fade starts with this block's mix
     }

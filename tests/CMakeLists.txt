@@ -102,6 +102,7 @@ pun_add_test_suite(tests_fast fast
     fast/chain_play_test.cpp
     fast/scene_tempo_test.cpp
     fast/export_render_test.cpp
+    fast/preview_test.cpp # issue #449: FROM SET preview
     fast/clock_test.cpp
     fast/direction_test.cpp
     fast/direction_per_sound_test.cpp # issue #442: Direction per sound
@@ -446,6 +447,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/from_set_test.cpp
         fast/from_set_panel_test.cpp
         fast/from_set_panel_ui_test.cpp
+        fast/from_set_preview_test.cpp
         fast/free_knob_ui_test.cpp
         fast/gif_decoder_test.cpp
         fast/get_voices_test.cpp

@@ -249,6 +249,11 @@ ExportResult ExportRender::run(ExportSink& sink)
         } else if (!engine->play_chain(0)) {
             return finish(failed("the chain could not be played"));
         }
+        if (!settings_.keys.empty()) { // issue #449
+            for (std::size_t t = 0; t < engine->track_count(); ++t) {
+                engine->request_pitch_keys(t, settings_.keys);
+            }
+        }
 
         // ---- PREPARING: shapes, key detection, pitch caches --------------------
         const auto caches_left = [&] {

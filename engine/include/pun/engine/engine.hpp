@@ -353,6 +353,7 @@
 #include <pun/engine/analysis_tap.hpp>
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/audition.hpp>
+#include <pun/engine/preview.hpp>
 #include <pun/engine/clip_edit.hpp>
 #include <pun/engine/clip_history.hpp>
 #include <pun/engine/clip_store.hpp>
@@ -1351,6 +1352,30 @@ public:
     [[nodiscard]] bool stop_hear() noexcept;
     // Any thread, as of the last block.
     [[nodiscard]] HearStatus hear_status() const noexcept;
+
+    // PREVIEW (issue #449; preview.hpp, engine_preview.cpp): plays audio
+    // rendered ahead (render_sound_preview, render_clip_preview): FROM SET's
+    // preview of another set's sound or clip. One at a time.
+    // Control thread (one), the hand-over lock-free (a SnapshotExchange: the
+    // audio is freed on the housekeeping thread, never the audio thread).
+    // - start_preview: replaces the preview playing (it fades out over
+    //   5 ms) and plays `audio` from its frame 0: while the transport runs
+    //   (or is armed, or counts in), from its quantize point on the grid
+    //   (the next bar line or beat, as a launch lands; immediate: at once);
+    //   while it is stopped, at once, the transport left stopped. A looping
+    //   one wraps to loop_start at its end and plays until stopped; else it
+    //   ends at its end. False (nothing changes) for no audio, or audio
+    //   rendered at another rate than the engine's.
+    // - stop_preview: the one playing fades out over 5 ms.
+    // - It also fades out at PANIC (and PANIC HOLD); export (set_export) and
+    //   prepare() cut it.
+    // - Where it goes: as the audition does: into the CUE bus when CUE is
+    //   live, else into MAIN at unity after COMP and LIMIT, before the
+    //   master fader. No track, voice or clip of the set is touched.
+    bool start_preview(std::unique_ptr<const PreviewAudio> audio);
+    void stop_preview();
+    // Any thread, as of the last block.
+    [[nodiscard]] PreviewStatus preview_status() const noexcept;
 
     // MODULATION (issue #108, ADR 0064, 0135, 0136; mod_params.hpp,
     // mod_matrix.hpp): one global bank of 16 modulators (M1..M16 = 0..15)
@@ -2994,6 +3019,37 @@ private:
     void hear_cut() noexcept; // at once (export)
     void hear_publish() noexcept;
     void hear_mix(float* left, float* right, std::uint32_t frames) const noexcept;
+
+    // PREVIEW (issue #449; engine_preview.cpp). The audio handed over by
+    // start_preview / stop_preview (control thread -> audio thread); the
+    // player (slot 0) and one fading out (slot 1); the audio replaced in the
+    // exchange, held until no slot reads it, then retired to the collector.
+    static constexpr std::size_t preview_held_capacity = 4;
+    SnapshotExchange<PreviewAudio> preview_exchange_{16};
+    struct PreviewPlayer {
+        const PreviewAudio* audio = nullptr;
+        PreviewState state = PreviewState::off;
+        std::int64_t position = 0;    // the next frame read
+        std::uint32_t fade_left = 0;  // slot 1: frames of its fade left
+    };
+    PreviewPlayer preview_[2];
+    std::array<const PreviewAudio*, preview_held_capacity> preview_held_{};
+    std::size_t preview_held_count_ = 0;
+    std::uint32_t preview_start_ = 0;      // slot 0: the frame of this block it started at
+    std::uint32_t preview_fade_frames_ = 240;
+    std::vector<float> preview_left_;
+    std::vector<float> preview_right_;
+    bool preview_used_ = false; // preview_left_ / _right_ hold sound in this block
+    std::atomic<std::uint64_t> preview_status_{0}; // id | state << 32 | on_cue << 40
+    std::atomic<std::int64_t> preview_position_{0};
+    void prepare_preview(double sample_rate);
+    void preview_begin_block() noexcept;
+    // Slot 0 waits for its quantize point: the frame (<= end) to come back
+    // at, or `end` once it started (preview_start_).
+    [[nodiscard]] std::uint32_t preview_wait(std::uint32_t pos, std::uint32_t end) noexcept;
+    void preview_render(std::uint32_t frames) noexcept;
+    void preview_fade() noexcept; // slot 0 fades out (stop, PANIC)
+    void preview_publish() noexcept;
     // MODULATION (issue #108; engine_mod.cpp). The control thread's bank and
     // the requests behind the modulation commands (paired by serial); the
     // audio thread's matrix. A request at or below mod_synced_serial_ was in

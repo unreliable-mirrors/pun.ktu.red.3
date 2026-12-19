@@ -34,6 +34,7 @@ add_library(engine STATIC
     src/engine_click.cpp
     src/engine_audition.cpp
     src/engine_hear.cpp
+    src/engine_preview.cpp
     src/engine_mod.cpp
     src/engine_analysis.cpp
     src/analysis_tap.cpp
@@ -87,6 +88,7 @@ add_library(engine STATIC
     src/engine_duplicate.cpp
     src/engine_fx_keys.cpp
     src/export_render.cpp
+    src/preview.cpp
     src/worker_pool.cpp)
 add_library(pun::engine ALIAS engine)
 

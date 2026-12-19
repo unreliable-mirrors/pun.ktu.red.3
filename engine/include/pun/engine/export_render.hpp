@@ -117,6 +117,9 @@ struct ExportSettings {
     // PREPARING renders the keys this far either side of each sound's root,
     // after the keys the clips play (the live cache's default range).
     int pitch_range_semitones = PitchCacheSettings{}.range_semitones;
+    // Keys PREPARING renders besides those, on every track's sounds (issue
+    // #449: the notes a preview's MIDI FX add to its clip).
+    std::vector<std::uint8_t> keys;
     // Stems (issue #158): every block also carries each track
     // (ExportBlock::tracks). Off: the mix alone, at no cost.
     bool stems = false;
