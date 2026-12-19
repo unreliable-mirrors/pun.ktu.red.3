@@ -249,7 +249,8 @@ TEST_CASE("shape undo: slice and warp markers are steps of the set's UNDO (issue
         REQUIRE(r.edit({u::sound_undo_label("SLICE", 0, SoundSlot::a), 0},
                        [&](e::SamplerZone& z) { z = u::with_markers(z, SoundSlot::a, detected); }));
         CHECK(r.label() == "SLICE 01 A");
-        const auto m = r.zone().slices.markers();
+        const e::SamplerZone sliced = r.zone(); // kept: markers() points into it
+        const auto m = sliced.slices.markers();
         REQUIRE(std::vector<std::int64_t>(m.begin(), m.end()) == detected);
         // A marker dragged (one step), then one added.
         r.pointer = true;
