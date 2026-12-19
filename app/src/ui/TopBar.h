@@ -135,6 +135,11 @@ public:
     std::function<ui::RecentSetMenu()> recent_sets;
     std::function<void(const std::filesystem::path& path)> on_open_recent;
     std::function<void()> on_clear_recent;
+    // The logo menu's entries as it would show now, top to bottom (tests;
+    // issue #450: FROM SET... after OPEN RECENT), and choosing one by its
+    // text as a tap does (true when it was there and enabled).
+    [[nodiscard]] juce::StringArray set_menu_texts() const;
+    bool choose_set_menu(const juce::String& text);
     // The recovery offer (issue #142): in the message slot until answered or
     // taken away, RECOVER (when it can) and DISCARD at its right. A message
     // posted meanwhile takes the line until tapped or cleared; the MIDI learn

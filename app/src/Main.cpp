@@ -145,6 +145,9 @@
 //   --demo-export=<s>    debug: the EXPORT panel open over the chain (open), or with an export running
 //                        throughout (render: started again when one ends); implies --demo-chain=playing
 //                        (issue #160)
+//   --demo-from-set=<s>  debug: FROM SET open on a made-up set written to a temp file: pick (the recent
+//                        sets), browse, hear (a clip playing, the preview stood in for), confirm (TRACK OVER
+//                        asking), copied (a clip copied) (issue #450)
 //   --demo-hum=<s>       debug: HUM TO CLIP's preview open on a made-up melody (notes; minor: A MINOR, OCT +1,
 //                        STRENGTH 60%; none: breath only, no notes found; finding: always looking; issue #356;
 //                        track: HUM pressed on the selected track's own sound, issue #360;
@@ -956,6 +959,14 @@ public:
                 frame_options.demo_export.clear();
             } else if (!frame_options.demo_chain) {
                 frame_options.demo_chain = ui::parse_chain_demo("playing");
+            }
+        }
+        if (args.containsOption("--demo-from-set")) { // issue #450
+            const auto s = args.getValueForOption("--demo-from-set").toStdString();
+            if (s == "pick" || s == "browse" || s == "hear" || s == "confirm" || s == "copied") {
+                frame_options.demo_from_set = s;
+            } else {
+                log("--demo-from-set: unknown state \"" + args.getValueForOption("--demo-from-set") + "\"");
             }
         }
         if (args.containsOption("--demo-hum")) { // issue #356

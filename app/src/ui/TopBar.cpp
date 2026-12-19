@@ -1057,12 +1057,18 @@ juce::PopupMenu TopBarComponent::set_menu(const std::shared_ptr<ui::RecentSetMen
     }
     // SETS (issue #140): above SETTINGS, each with its shortcut.
     const auto entries = ui::set_menu_entries(set_menu_state ? set_menu_state() : ui::SetMenuState{});
-    for (const auto& e : entries) {
+    const auto add_entry = [&](const ui::SetMenuEntry& e) {
         juce::PopupMenu::Item item(str(e.label));
         item.itemID = set_menu_id + static_cast<int>(e.command);
         item.shortcutKeyDescription = str(e.shortcut);
         item.isEnabled = e.enabled && static_cast<bool>(on_set_command);
         menu.addItem(std::move(item));
+    };
+    for (const auto& e : entries) {
+        if (e.command == ui::SetCommand::from_set) {
+            continue; // after OPEN RECENT (issue #450)
+        }
+        add_entry(e);
         if (e.command == ui::SetCommand::open && recent_sets) {
             // After OPEN...: the last sets, a missing one greyed, CLEAR LIST.
             juce::PopupMenu sub;
@@ -1078,6 +1084,9 @@ juce::PopupMenu TopBarComponent::set_menu(const std::shared_ptr<ui::RecentSetMen
             sub.addItem(recent_clear_id, "CLEAR LIST", recent->clear_enabled && static_cast<bool>(on_clear_recent));
             menu.addSubMenu("OPEN RECENT", std::move(sub), e.enabled);
         }
+        if (e.command == ui::SetCommand::open) {
+            add_entry(entries[static_cast<std::size_t>(ui::SetCommand::from_set)]); // FROM SET... (issue #450)
+        }
     }
     menu.addSeparator();
     menu.addItem(1, "SETTINGS: AUDIO, MIDI, CUE");
@@ -1090,6 +1099,33 @@ juce::PopupMenu TopBarComponent::set_menu(const std::shared_ptr<ui::RecentSetMen
     menu.addItem(5, "ABOUT...", static_cast<bool>(on_open_about));
     add_feedback_items(menu);
     return menu;
+}
+
+juce::StringArray TopBarComponent::set_menu_texts() const
+{
+    juce::StringArray out;
+    const auto menu = set_menu(std::make_shared<ui::RecentSetMenu>(recent_sets ? recent_sets() : ui::RecentSetMenu{}));
+    for (juce::PopupMenu::MenuItemIterator it(menu); it.next();) {
+        const auto& item = it.getItem();
+        if (!item.isSeparator) {
+            out.add(item.text);
+        }
+    }
+    return out;
+}
+
+bool TopBarComponent::choose_set_menu(const juce::String& text)
+{
+    const auto recent = std::make_shared<ui::RecentSetMenu>(recent_sets ? recent_sets() : ui::RecentSetMenu{});
+    const auto menu = set_menu(recent);
+    for (juce::PopupMenu::MenuItemIterator it(menu); it.next();) {
+        const auto& item = it.getItem();
+        if (item.text == text && item.isEnabled && item.itemID != 0) {
+            set_menu_chosen(item.itemID, *recent);
+            return true;
+        }
+    }
+    return false;
 }
 
 void TopBarComponent::set_menu_chosen(int result, const ui::RecentSetMenu& recent)
@@ -1116,7 +1152,7 @@ void TopBarComponent::set_menu_chosen(int result, const ui::RecentSetMenu& recen
         }
         return;
     }
-    if (result >= set_menu_id && result < set_menu_id + 4) {
+    if (result >= set_menu_id && result < set_menu_id + static_cast<int>(ui::set_command_count)) {
         if (return_focus) {
             return_focus();
         }

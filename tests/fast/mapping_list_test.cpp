@@ -13,6 +13,7 @@
 #include <pun/engine/midi_fx.hpp>
 #include <pun/ui/clip_bar.hpp>
 #include <pun/ui/feedback.hpp>
+#include <pun/ui/from_set_panel.hpp>
 #include <pun/ui/about_view.hpp>
 #include <pun/ui/licence_view.hpp>
 #include <pun/ui/mapping_list.hpp>
@@ -196,6 +197,10 @@ std::vector<std::string> every_app_action()
                 add(u::visuals::action_name({static_cast<K>(k), arg}));
             }
         }
+    }
+    // FROM SET (issue #450).
+    for (std::size_t i = 0; i < u::from_set_ctl_count; ++i) {
+        add(std::string(u::from_set_action_name(static_cast<u::FromSetCtl>(i))));
     }
     return names;
 }

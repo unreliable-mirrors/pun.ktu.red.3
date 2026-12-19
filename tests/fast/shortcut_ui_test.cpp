@@ -101,6 +101,8 @@ TEST_CASE("shortcut: the set menu's shortcuts on both platforms", "[shortcut][se
     CHECK(mac[1].shortcut == "CMD+O");
     CHECK(mac[2].shortcut == "CMD+S");
     CHECK(mac[3].shortcut == "CMD+SHIFT+S");
+    CHECK(other[4].shortcut == "CTRL+SHIFT+O"); // issue #450: FROM SET...
+    CHECK(mac[4].shortcut == "CMD+SHIFT+O");
     for (std::size_t i = 0; i < mac.size(); ++i) {
         CHECK(mac[i].command == other[i].command);
         CHECK(mac[i].label == other[i].label);

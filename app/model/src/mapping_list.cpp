@@ -88,7 +88,7 @@ constexpr std::array<Word, 20> whole_names{{
 }};
 
 // The families: a name's first part(s) (longest first where they overlap).
-constexpr std::array<Word, 16> families{{
+constexpr std::array<Word, 17> families{{
     {"trackfx_", "TRACK FX"},
     {"track_", "TRACK"},
     {"midifx_", "MIDI FX"},
@@ -105,6 +105,7 @@ constexpr std::array<Word, 16> families{{
     {"vis_", "VIS"},
     {"tab_", "TAB"},
     {"hum_", "HUM"}, // issue #356: the hum preview
+    {"fromset_", "FROM SET"}, // issue #450: the FROM SET panel
 }};
 
 // The parts that are not plain words, and the plain words in use. A part
@@ -164,6 +165,8 @@ constexpr Word parts[] = {
     {"duplicate", "DUPLICATE"}, // issue #233: TRACK DUPLICATE
     {"copy", "COPY"}, {"paste", "PASTE"}, // issue #231: TRACK FX COPY / PASTE
     {"now", "NOW"}, {"off", "OFF"}, {"ramp", "RAMP"}, // issue #340: a scene's TEMPO and RAMP
+    {"other", "OTHER"}, {"over", "OVER"}, {"confirm", "CONFIRM"}, {"cancel", "CANCEL"}, {"midi", "MIDI"},
+    {"clips", "CLIPS"}, {"row", "ROW"}, // issue #450: FROM SET
     // Plain words.
     {"slice", "SLICE"}, {"parts", "PARTS"}, {"grid", "GRID"}, {"choke", "CHOKE"}, {"info", "INFO"},
     {"age", "AGE"}, {"wow", "WOW"}, {"flutter", "FLUTTER"}, {"hiss", "HISS"}, {"crackle", "CRACKLE"},

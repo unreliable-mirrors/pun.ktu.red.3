@@ -123,6 +123,9 @@ public:
     [[nodiscard]] const ui::TrackList& track_list() const noexcept { return tracks_; }
     // Issue #182: a factory sound names its track ("": back to the default).
     void rename_track(std::size_t engine_track, std::string name);
+    // Issue #450: FROM SET's copies and their UNDO edit the row in place (a
+    // track put on it or taken off, renamed, coloured); the view stays.
+    void edit_row(const std::function<void(ui::TrackList&)>& edit);
     [[nodiscard]] const ui::RowScroll& row_scroll() const noexcept { return scroll_; }
     [[nodiscard]] const ui::TracksRowLayout& row_layout() const noexcept { return layout_; }
     [[nodiscard]] bool strip_open() const noexcept { return strip_.open_for().has_value(); }

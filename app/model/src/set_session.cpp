@@ -131,14 +131,14 @@ std::optional<SetCommand> set_shortcut(int key, bool shortcut, bool shift, bool 
     case 'N':
     case 'n': return shift ? std::nullopt : std::optional(SetCommand::new_set);
     case 'O':
-    case 'o': return shift ? std::nullopt : std::optional(SetCommand::open);
+    case 'o': return shift ? SetCommand::from_set : SetCommand::open; // issue #450
     case 'S':
     case 's': return shift ? SetCommand::save_as : SetCommand::save;
     default: return std::nullopt;
     }
 }
 
-std::array<SetMenuEntry, 4> set_menu_entries(const SetMenuState& state, KeyPlatform platform) noexcept
+std::array<SetMenuEntry, set_command_count> set_menu_entries(const SetMenuState& state, KeyPlatform platform) noexcept
 {
     const bool enabled = !state.opening && !state.asking;
     const bool mac = platform == KeyPlatform::mac; // issue #269: "CMD+N" on a Mac
@@ -147,10 +147,11 @@ std::array<SetMenuEntry, 4> set_menu_entries(const SetMenuState& state, KeyPlatf
         {SetCommand::open, "OPEN...", mac ? "CMD+O" : "CTRL+O", enabled},
         {SetCommand::save, "SAVE", mac ? "CMD+S" : "CTRL+S", enabled},
         {SetCommand::save_as, "SAVE AS...", mac ? "CMD+SHIFT+S" : "CTRL+SHIFT+S", enabled},
+        {SetCommand::from_set, "FROM SET...", mac ? "CMD+SHIFT+O" : "CTRL+SHIFT+O", enabled},
     }};
 }
 
-std::array<SetMenuEntry, 4> set_menu_entries(const SetMenuState& state) noexcept
+std::array<SetMenuEntry, set_command_count> set_menu_entries(const SetMenuState& state) noexcept
 {
     return set_menu_entries(state, key_platform());
 }

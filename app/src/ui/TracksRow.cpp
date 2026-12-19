@@ -1041,6 +1041,15 @@ void TracksRowComponent::rename_track(std::size_t engine_track, std::string name
     refresh_looks();
 }
 
+void TracksRowComponent::edit_row(const std::function<void(ui::TrackList&)>& edit)
+{
+    if (!edit) {
+        return;
+    }
+    edit(tracks_);
+    apply_layout();
+}
+
 void TracksRowComponent::end_typing(bool commit)
 {
     if (!typing_.active()) {

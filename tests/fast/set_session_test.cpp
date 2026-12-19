@@ -125,7 +125,8 @@ TEST_CASE("sets: Ctrl+N, Ctrl+O, Ctrl+S and Ctrl+Shift+S", "[sets]")
     CHECK_FALSE(u::set_shortcut('S', false, false, false)); // plain S plays
     CHECK_FALSE(u::set_shortcut('S', true, false, true));   // Alt: not ours
     CHECK_FALSE(u::set_shortcut('N', true, true, false));
-    CHECK_FALSE(u::set_shortcut('O', true, true, false));
+    CHECK(u::set_shortcut('O', true, true, false) == SetCommand::from_set); // issue #450: FROM SET...
+    CHECK(u::set_shortcut('o', true, true, false) == SetCommand::from_set);
     CHECK_FALSE(u::set_shortcut('L', true, false, false));  // MIDI learn
     CHECK_FALSE(u::set_shortcut('Z', true, false, false));  // the clip's undo
 }
@@ -135,7 +136,7 @@ TEST_CASE("sets: the menu's entries, their shortcuts, and when they are greyed",
     // Ctrl, as on Windows and Linux, on any machine (shortcut_ui_test has the Mac's Cmd).
     const pun::ui::ScopedKeyPlatform keys(pun::ui::KeyPlatform::other);
     const auto idle = u::set_menu_entries({});
-    REQUIRE(idle.size() == 4);
+    REQUIRE(idle.size() == 5);
     CHECK(idle[0].command == u::SetCommand::new_set);
     CHECK(idle[0].label == "NEW");
     CHECK(idle[0].shortcut == "CTRL+N");
@@ -148,6 +149,9 @@ TEST_CASE("sets: the menu's entries, their shortcuts, and when they are greyed",
     CHECK(idle[3].command == u::SetCommand::save_as);
     CHECK(idle[3].label == "SAVE AS...");
     CHECK(idle[3].shortcut == "CTRL+SHIFT+S");
+    CHECK(idle[4].command == u::SetCommand::from_set); // issue #450: shown after OPEN RECENT
+    CHECK(idle[4].label == "FROM SET...");
+    CHECK(idle[4].shortcut == "CTRL+SHIFT+O");
     for (const auto& e : idle) {
         CHECK(e.enabled); // SAVE and OPEN are no longer greyed (0104)
     }

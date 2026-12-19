@@ -24,6 +24,7 @@ add_library(ui_model STATIC
     src/fx_clipboard.cpp
     src/free_knob.cpp
     src/from_set.cpp
+    src/from_set_panel.cpp
     src/gif_decoder.cpp
     src/help_topics.cpp
     src/hum_preview.cpp

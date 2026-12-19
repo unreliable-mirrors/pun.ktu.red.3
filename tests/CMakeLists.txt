@@ -444,6 +444,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/frame_layout_test.cpp
         fast/free_knob_test.cpp
         fast/from_set_test.cpp
+        fast/from_set_panel_test.cpp
+        fast/from_set_panel_ui_test.cpp
         fast/free_knob_ui_test.cpp
         fast/gif_decoder_test.cpp
         fast/get_voices_test.cpp

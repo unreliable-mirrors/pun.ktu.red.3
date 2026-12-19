@@ -395,6 +395,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       chain_(model),
       export_panel_(model),
       hum_panel_(model),
+      from_set_(model),
       bottom_content_("CONTEXT", theme::green)
 {
     setOpaque(true);
@@ -421,6 +422,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(save_sound_);   // SAVE SOUND (issue #194), over it
     addChildComponent(get_voices_);   // GET VOICES... (issue #394), over the SOUND block
     addChildComponent(keymap_editor_); // the keymap editor (issue #201), over the SOUND block
+    addChildComponent(from_set_);      // FROM SET (issue #450), in SHAPE's place
     addChildComponent(hum_panel_); // HUM TO CLIP's preview (issue #356), under the TRACKS row
     addChildComponent(mappings_); // MAPPINGS... (issue #181), over the blocks under the bar
     addChildComponent(licence_);  // LICENCE... (issue #210), over the blocks under the bar
@@ -579,6 +581,29 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     hum_panel_.on_open_changed = [this](bool open) {
         clip_bar_.set_hum_open(open);
         raise_hum();
+    };
+    // FROM SET (issue #450, ADR 0474): another set in SHAPE's place; its
+    // copies edit the TRACKS row in place.
+    from_set_.set_learn(&top_bar_.learn());
+    from_set_.this_row = [this]() -> const ui::TrackList& { return tracks_row_.track_list(); };
+    from_set_.edit_row = [this](const std::function<void(ui::TrackList&)>& edit) { tracks_row_.edit_row(edit); };
+    from_set_.recent_sets = [this] { return sets_ != nullptr ? sets_->recent_menu() : ui::RecentSetMenu{}; };
+    from_set_.current_set = [this] { return sets_ != nullptr ? sets_->path() : std::filesystem::path{}; };
+    from_set_.choose_file = [this](std::function<void(std::filesystem::path)> chosen) {
+        const juce::File start = sets_ != nullptr && !sets_->folder().empty()
+                                     ? juce::File(juce::String(sets_->folder().wstring().c_str()))
+                                     : juce::File();
+        file_picker::open_file(from_set_chooser_, "FROM SET: PICK A SET", start, "*.punk3;*.punset",
+                               std::filesystem::temp_directory_path() / "pun-from-set",
+                               [chosen = std::move(chosen)](const juce::File& file, const juce::String&) {
+                                   if (file != juce::File()) {
+                                       chosen(std::filesystem::path(file.getFullPathName().toWideCharPointer()));
+                                   }
+                               });
+    };
+    from_set_.on_open_changed = [this](bool) {
+        apply_layout();
+        grabKeyboardFocus(); // Esc comes here
     };
     // The keymap editor (issue #201, ADR 0233): EDIT KEYMAP in SHAPE opens it
     // over the SOUND block; open, the bottom row folds on a short window.
@@ -1565,7 +1590,7 @@ void FrameComponent::apply_layout()
         for (auto* c : std::initializer_list<juce::Component*>{&tracks_row_,
                                                               &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_,
                                                               &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &modulators_, &scenes_, &chain_, &export_panel_,
-                                                              &bottom_content_, &switcher_tiles_}) {
+                                                              &bottom_content_, &switcher_tiles_, &from_set_}) {
             c->setVisible(false);
         }
     } else {
@@ -1599,6 +1624,12 @@ void FrameComponent::apply_layout()
             if (get_voices_.is_open()) {
                 get_voices_.toFront(false);
             }
+        }
+        // FROM SET (issue #450, ADR 0474): SHAPE's place, over what opens there.
+        from_set_.setBounds(to_juce(layout_.sound));
+        from_set_.setVisible(from_set_.is_open() && !layout_.sound.empty());
+        if (from_set_.isVisible()) {
+            from_set_.toFront(false);
         }
         // SCENES (issue #88): the â–  row and the grid as one block.
         place(scenes_, layout_.stop_row.empty() ? ui::Rect{}
@@ -1730,6 +1761,10 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
         return false;
     }
     // HUM TO CLIP's preview (issue #356): Esc closes it, nothing is written.
+    // FROM SET (issue #450): Esc answers TRACK OVER's ✕, else closes it.
+    if (key.getKeyCode() == juce::KeyPress::escapeKey && from_set_.isVisible() && from_set_.escape()) {
+        return true;
+    }
     if (key.getKeyCode() == juce::KeyPress::escapeKey && !top_bar_.learn().on() && hum_panel_.isVisible()) {
         hum_panel_.close();
         return true;
@@ -2061,6 +2096,17 @@ void FrameComponent::tick()
                 }
             }
         }
+    }
+    // FROM SET (issue #450): INTO and the preview; the demo once shown.
+    {
+        if (!options_.demo_from_set.empty() && !demo_from_set_opened_ && isShowing()) {
+            demo_from_set_opened_ = true;
+            show_from_set_demo();
+        }
+        if (demo_from_set_playing_ && demo_from_set_playing_->clip) {
+            demo_from_set_playing_->position = std::fmod(start / 4000.0, 1.0); // a 4 s loop, for the look
+        }
+        from_set_.tick();
     }
     // The keymap editor (issue #201): the played keys, then its frame.
     {
@@ -2627,6 +2673,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     chain_.set_mapping(&inputs.mapper().mapping()); // issue #149
     export_panel_.set_mapping(&inputs.mapper().mapping()); // issue #160
     hum_panel_.set_mapping(&inputs.mapper().mapping());    // issue #356
+    from_set_.set_mapping(&inputs.mapper().mapping());     // issue #450
     clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
     sound_picker_.set_mapping(&inputs.mapper().mapping());
@@ -2879,6 +2926,13 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
             visuals_->perform(*v, a.pressed, a.value, now_ms()); // the VIS strip's parts (issue #89)
         } else if (const auto hum = ui::parse_hum_action(a.name)) {
             hum_panel_.perform(*hum, a); // the hum preview, while it is open (issue #356)
+        } else if (const auto fs = ui::parse_from_set_action(a.name)) {
+            // FROM SET (issue #450): fromset_open opens (and closes) it, the rest act in it.
+            if (*fs == ui::FromSetCtl::open && a.pressed && !a.continuous && !from_set_.is_open()) {
+                open_from_set();
+            } else {
+                from_set_.perform(*fs, a);
+            }
         } else if (const auto item = ui::parse_feedback_action(a.name)) {
             if (a.pressed) {
                 feedback(*item); // issue #382: MANUAL, ASK, IDEA, REPORT A BUG, OPEN LOG FOLDER
@@ -2915,6 +2969,7 @@ void FrameComponent::detach_inputs()
     chain_.set_mapping(nullptr);
     export_panel_.set_mapping(nullptr);
     hum_panel_.set_mapping(nullptr);
+    from_set_.set_mapping(nullptr);
     clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
     sound_picker_.set_mapping(nullptr);
@@ -3045,6 +3100,7 @@ void FrameComponent::use_mapping(engine::Mapping mapping)
     chain_.set_mapping(&inputs_->mapper().mapping());
     export_panel_.set_mapping(&inputs_->mapper().mapping());
     hum_panel_.set_mapping(&inputs_->mapper().mapping());
+    from_set_.set_mapping(&inputs_->mapper().mapping());
     clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     sound_picker_.set_mapping(&inputs_->mapper().mapping());
@@ -3110,7 +3166,9 @@ void FrameComponent::attach_sets(engine::Engine& engine, std::filesystem::path f
     sets_ = std::make_unique<SetSession>(engine, model_, *this, std::move(hooks), std::move(folder),
                                          std::move(recent_file), std::move(recovery));
     top_bar_.on_set_command = [this](ui::SetCommand c) {
-        if (sets_ != nullptr) {
+        if (c == ui::SetCommand::from_set) {
+            open_from_set(); // issue #450: the panel, the set stays
+        } else if (sets_ != nullptr) {
             sets_->command(c);
         }
     };
@@ -3135,6 +3193,75 @@ void FrameComponent::attach_export(std::filesystem::path settings_file)
     export_panel_.set_settings_file(std::move(settings_file));
 }
 
+// FROM SET (issue #450, ADR 0474)
+
+void FrameComponent::open_from_set()
+{
+    if (options_.view != ui::View::instrument) {
+        toggle_view(); // SHAPE's place is INSTRUMENT's
+    }
+    // What else opens over the SOUND block gives way (SOUNDS... stays under it).
+    save_sound_.cancel();
+    if (keymap_editor_.is_open()) {
+        keymap_editor_.close();
+    }
+    from_set_.open();
+    apply_layout();
+}
+
+void FrameComponent::show_from_set_demo()
+{
+    // A made-up set (ui::demo_from_set_state) written to a temp file and
+    // opened as any other: pick (the recent sets), browse, hear (a clip
+    // "playing": the preview stood in for), confirm (TRACK OVER asking),
+    // copied (a clip copied into the selected track).
+    const auto folder = std::filesystem::temp_directory_path() / "pun-demo-from-set";
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    const auto path = folder / "drums.punk3";
+    if (!platform::SetFile::write(path, ui::demo_from_set_state())) {
+        return;
+    }
+    const auto state = options_.demo_from_set;
+    from_set_.recent_sets = [path, folder] {
+        ui::RecentSetMenu m;
+        m.items.push_back({path, "drums", false});
+        m.items.push_back({folder / "jam-november.punk3", "jam-november", true});
+        return m;
+    };
+    FromSetPanel::Preview p;
+    p.sound = [this](const FromSetSource&, std::size_t track, engine::SoundSlot slot) {
+        demo_from_set_playing_ = FromSetPlaying{track, false, slot, engine::no_clip, 0.0};
+        return true;
+    };
+    p.clip = [this](const FromSetSource&, std::size_t track, engine::ClipId clip) {
+        demo_from_set_playing_ = FromSetPlaying{track, true, engine::SoundSlot::a, clip, 0.0};
+        return true;
+    };
+    p.stop = [this] { demo_from_set_playing_.reset(); };
+    p.playing = [this] { return demo_from_set_playing_; };
+    from_set_.set_preview(std::move(p));
+    open_from_set();
+    if (state == "pick") {
+        return;
+    }
+    if (!from_set_.open_set(path)) {
+        return;
+    }
+    if (state == "hear" || state == "copied") {
+        from_set_.tap({ui::FromSetItem::clip, 3, 1}); // T04 BASS, CHORUS
+        if (state == "copied") {
+            from_set_.press(ui::FromSetKey::clip);
+        }
+    } else if (state == "confirm") {
+        from_set_.tap({ui::FromSetItem::sound_a, 1, 0}); // something on the selected track first
+        from_set_.press(ui::FromSetKey::sound);
+        from_set_.tap({ui::FromSetItem::track, 0, 0});
+        from_set_.press(ui::FromSetKey::track_over);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // HUM TO CLIP (issue #356, ADR 0375)
 
 void FrameComponent::open_hum(ui::HumSource source, std::function<void()> on_again)
@@ -3246,6 +3373,7 @@ void FrameComponent::set_opened(ui::TrackList row)
     chain_.set_opened(); // issue #147: no selection
     export_panel_.set_opened(); // issue #160
     hum_panel_.close();         // issue #356: nothing is written into the new set
+    from_set_.close();          // issue #450: its UNDO steps were the old set's
     sound_in_.shape().speech().set_opened(); // issue #353: nor are words typed into the old one
     speech_work_.forget();
     undo_focus_.reset();

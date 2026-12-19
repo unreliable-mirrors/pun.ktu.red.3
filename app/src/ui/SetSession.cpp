@@ -550,6 +550,7 @@ void SetSession::command(ui::SetCommand c)
         }
         break;
     case ui::SetCommand::save_as: choose_save_path(false); break;
+    case ui::SetCommand::from_set: break; // the frame's FROM SET panel (issue #450)
     }
 }
 

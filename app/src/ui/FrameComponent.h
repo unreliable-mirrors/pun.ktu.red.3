@@ -24,6 +24,7 @@
 #include "ExportPanel.h"
 #include "HumPanel.h"
 #include "FrameCapture.h"
+#include "FromSetPanel.h"
 #include "MappingsPanel.h"
 #include "ClipBar.h"
 #include "FreeKnob.h"
@@ -184,6 +185,9 @@ public:
         // minor|none|finding, issue #356; track: on the selected track's sound;
         // sing|ready|waiting|recording, issue #357)
         std::optional<ui::HumDemo> demo_hum;
+        // debug: the FROM SET panel open on a made-up set written to a temp file
+        // (--demo-from-set=pick|browse|hear|confirm|copied, issue #450)
+        std::string demo_from_set;
         // debug, tests: exports go to this folder instead of the set's
         // exports folder (--export-folder=<path>)
         std::filesystem::path export_folder;
@@ -271,6 +275,10 @@ public:
     // key comes through toggle_hum.
     void open_hum(ui::HumSource source, std::function<void()> on_again = {});
     [[nodiscard]] HumPanel& hum_panel() noexcept { return hum_panel_; }
+    // FROM SET (issue #450, ADR 0474): the panel in SHAPE's place (the
+    // logo menu's FROM SET..., Ctrl+Shift+O, fromset_open).
+    void open_from_set();
+    [[nodiscard]] FromSetPanel& from_set() noexcept { return from_set_; }
     [[nodiscard]] bool export_open() const noexcept { return export_open_; }
     void set_export_open(bool open);
     // The window's close or Alt+F4: `quit` runs once the set is saved or let
@@ -523,6 +531,11 @@ private:
     bool demo_chain_shown_ = false;
     ExportPanel export_panel_; // EXPORT, above the chain (issue #160)
     HumPanel hum_panel_;       // HUM TO CLIP's preview (issue #356)
+    FromSetPanel from_set_;    // FROM SET (issue #450), in SHAPE's place
+    std::unique_ptr<juce::FileChooser> from_set_chooser_;
+    bool demo_from_set_opened_ = false;
+    void show_from_set_demo(); // --demo-from-set
+    std::optional<FromSetPlaying> demo_from_set_playing_;
     MappingsPanel mappings_;   // MAPPINGS... (issue #181)
     LicencePanel licence_;     // ABOUT... (issue #401, ADR 0421; LICENCE..., issue #210)
     bool demo_licence_opened_ = false;
