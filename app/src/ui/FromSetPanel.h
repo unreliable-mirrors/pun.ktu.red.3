@@ -59,6 +59,7 @@ struct FromSetPlaying {
     engine::SoundSlot slot = engine::SoundSlot::a; // a sound's
     engine::ClipId id = engine::no_clip;           // a clip's (the other set's)
     double position = 0.0;
+    bool starting = false; // preparing, or waiting for its quantize point: the mark dim
     friend bool operator==(const FromSetPlaying&, const FromSetPlaying&) = default;
 };
 
@@ -70,14 +71,23 @@ public:
     // The preview (issue #449). Unset: a tap only picks. `sound` and `clip`
     // start one (the track's audio is loaded first; false: it didn't
     // start), `stop` stops it, `playing` says what plays now (asked once per
-    // frame; unset: what the panel started, until it stops it).
+    // frame, after `update`; unset: what the panel started, until it stops
+    // it), `reason` why the last tap was refused or its preview failed (the
+    // note line says it).
     struct Preview {
         std::function<bool(const FromSetSource& source, std::size_t track, engine::SoundSlot slot)> sound;
         std::function<bool(const FromSetSource& source, std::size_t track, engine::ClipId clip)> clip;
         std::function<void()> stop;
+        std::function<void()> update;
         std::function<std::optional<FromSetPlaying>()> playing;
+        std::function<std::string()> reason;
     };
     void set_preview(Preview preview);
+    // The real one (FromSetPreview, issue #449): the panel owns it, beside
+    // its source (the first tap loads the track's audio into it), and fills
+    // the seam with it.
+    void attach_preview(engine::Engine& engine);
+    [[nodiscard]] FromSetPreview* live_preview() noexcept { return live_preview_.get(); }
 
     // The TRACKS row (this set's): read, and edited by a copy and its UNDO.
     std::function<const ui::TrackList&()> this_row;
@@ -182,6 +192,7 @@ private:
 
     ui::ViewModel& model_;
     FromSetSource source_;
+    std::unique_ptr<FromSetPreview> live_preview_; // after source_: goes first
     Preview preview_;
     bool open_ = false;
     ui::FromSetPanelLayout layout_;

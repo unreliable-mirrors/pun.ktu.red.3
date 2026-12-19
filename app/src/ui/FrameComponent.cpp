@@ -3165,6 +3165,7 @@ void FrameComponent::attach_sets(engine::Engine& engine, std::filesystem::path f
     };
     sets_ = std::make_unique<SetSession>(engine, model_, *this, std::move(hooks), std::move(folder),
                                          std::move(recent_file), std::move(recovery));
+    from_set_.attach_preview(engine); // issue #449: a tap in FROM SET hears it
     top_bar_.on_set_command = [this](ui::SetCommand c) {
         if (c == ui::SetCommand::from_set) {
             open_from_set(); // issue #450: the panel, the set stays

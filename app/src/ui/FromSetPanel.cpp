@@ -112,6 +112,54 @@ void FromSetPanel::set_preview(Preview preview)
     preview_ = std::move(preview);
 }
 
+void FromSetPanel::attach_preview(engine::Engine& engine)
+{
+    if (live_preview_ != nullptr) {
+        live_preview_->stop();
+    }
+    live_preview_ = std::make_unique<FromSetPreview>(engine, source_);
+    // The seam's source is the panel's own: the preview holds it already.
+    Preview p;
+    p.sound = [this](const FromSetSource&, std::size_t track, engine::SoundSlot slot) {
+        return live_preview_->preview_sound(track, slot) == FromSetPreviewTap::started;
+    };
+    p.clip = [this](const FromSetSource&, std::size_t track, engine::ClipId clip) {
+        return live_preview_->preview_clip(track, clip) == FromSetPreviewTap::started;
+    };
+    p.stop = [this] { live_preview_->stop(); };
+    p.update = [this] { live_preview_->update(); };
+    p.playing = [this]() -> std::optional<FromSetPlaying> {
+        const auto& item = live_preview_->item();
+        if (live_preview_->phase() == FromSetPreviewPhase::off || !item) {
+            return std::nullopt;
+        }
+        FromSetPlaying now;
+        now.track = item->track;
+        now.clip = item->kind == FromSetPreviewItem::Kind::clip;
+        now.slot = item->slot;
+        now.id = item->clip;
+        now.starting = live_preview_->phase() != FromSetPreviewPhase::playing;
+        if (now.clip) {
+            // The playhead: beats into the clip over its length.
+            if (const auto beat = live_preview_->clip_beat()) {
+                for (const auto& t : source_.outline().tracks) {
+                    if (t.track != now.track) {
+                        continue;
+                    }
+                    for (const auto& c : t.clips) {
+                        if (c.id == now.id && c.beats > 0) {
+                            now.position = *beat / static_cast<double>(c.beats);
+                        }
+                    }
+                }
+            }
+        }
+        return now;
+    };
+    p.reason = [this] { return live_preview_->reason(); };
+    set_preview(std::move(p));
+}
+
 void FromSetPanel::set_mapping(const engine::Mapping* mapping)
 {
     mapping_ = mapping;
@@ -314,6 +362,11 @@ void FromSetPanel::start_preview(const ui::FromSetPick& item)
         playing_ = p;
     } else if (started) {
         playing_ = preview_.playing();
+    } else {
+        playing_.reset();
+        if (const auto why = preview_.reason ? preview_.reason() : std::string{}; !why.empty()) {
+            set_note("CAN'T HEAR IT: " + str(why), true); // NO AUDIO DEVICE, NOTHING TO HEAR, ...
+        }
     }
 }
 
@@ -584,9 +637,19 @@ void FromSetPanel::tick()
         return;
     }
     update_into();
+    if (preview_.update) {
+        preview_.update();
+    }
     if (preview_.playing) {
         auto now = preview_.playing();
         if (now != playing_) {
+            if (playing_ && !now && preview_.reason) {
+                // Its render failed, or the device went: say why (a sound
+                // played to its end leaves no reason).
+                if (const auto why = preview_.reason(); !why.empty()) {
+                    set_note("CAN'T HEAR IT: " + str(why), true);
+                }
+            }
             playing_ = std::move(now);
             refresh();
             repaint();
@@ -809,12 +872,14 @@ void FromSetPanel::paint_header(juce::Graphics& g) const
                     p.clip = c;
                 }
             }
-            status << (playing_->clip ? "LOOPING " : "PLAYING ") << str(ui::from_set_pick_text(o, p));
+            status << (playing_->starting ? "STARTING " : playing_->clip ? "LOOPING " : "PLAYING ")
+                   << str(ui::from_set_pick_text(o, p));
         }
     } else {
         status = str(ui::from_set_summary(o));
     }
-    text(g, status, h, playing_ ? theme::green : theme::lavender, 13.0f);
+    const auto ink = !playing_ ? theme::lavender : playing_->starting ? theme::dim(theme::green) : theme::green;
+    text(g, status, h, ink, 13.0f);
 }
 
 void FromSetPanel::paint_list(juce::Graphics& g) const
@@ -931,21 +996,22 @@ void FromSetPanel::paint_row(juce::Graphics& g, std::size_t r, std::size_t shown
         }
         const ui::FromSetPick p{item, r, 0};
         const bool sounding = plays(p);
-        if (sounding) {
+        const bool lit = sounding && !playing_->starting; // solid once it plays
+        if (lit) {
             g.setColour(colour);
             g.fillRect(cell);
         } else {
             g.setColour(theme::green);
             g.drawRect(cell, 1);
         }
-        const auto ink = sounding ? theme::background : theme::green;
+        const auto ink = lit ? theme::background : theme::green;
         auto in = cell.reduced(6, 3);
         auto top = in.removeFromTop(tall ? 16 : 14);
         if (hearable && (preview_.sound || sounding)) {
-            text(g, sounding ? playing_mark : play_mark, top.removeFromRight(14), ink, 11.0f,
-                 juce::Justification::centredRight);
+            text(g, sounding ? playing_mark : play_mark, top.removeFromRight(14),
+                 lit || !sounding ? ink : theme::dim(ink), 11.0f, juce::Justification::centredRight);
         }
-        text(g, small, top, sounding ? ink : theme::dim(theme::green), 11.0f);
+        text(g, small, top, lit ? ink : theme::dim(theme::green), 11.0f);
         text(g, label, in, ink, big);
         if (picked(item)) {
             pick_frame(cell);
@@ -972,7 +1038,7 @@ void FromSetPanel::paint_row(juce::Graphics& g, std::size_t r, std::size_t shown
     for (std::size_t i = 0; i < tiles.count; ++i) {
         const auto c = tiles.first + i;
         paint_clip(g, t.clips[c], at(tiles.tiles[i]), colour, picked(ui::FromSetItem::clip, c),
-                   plays({ui::FromSetItem::clip, r, c}));
+                   plays({ui::FromSetItem::clip, r, c}) && !playing_->starting); // solid once it plays
     }
     if (tiles.hidden > 0) {
         const auto m = at(tiles.more);

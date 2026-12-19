@@ -16,6 +16,7 @@
 
 #include "support/desktop_window.hpp"
 #include "support/temp_path.hpp"
+#include "support/test_samples.hpp"
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/set_file.hpp>
@@ -27,6 +28,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -58,6 +60,31 @@ u::Rect sound_block(int width, int height, u::BottomHeight bottom)
     o.height = height;
     o.bottom = bottom;
     return u::layout_frame(o).sound;
+}
+
+// A set to hear (issue #449): track 1 a 440 Hz sine with a clip; track 2 a SAW.
+e::SetState hearable_set()
+{
+    e::SetState s;
+    s.tracks.resize(2);
+    s.channels.resize(2);
+    s.tracks[0].a.audio = pun::test::sine_sample(440.0, 48000.0, 1.0, 0.5);
+    s.tracks[0].a.root_key = 60;
+    s.tracks[0].amp = pun::test::instant_envelope();
+    s.tracks[1].a.osc.wave = e::OscWave::saw;
+    e::ClipContents one;
+    one.name = "ONE";
+    one.beats = 4;
+    e::ClipNote n;
+    n.pitch = 60;
+    n.length = e::ticks_per_beat;
+    one.notes.push_back(n);
+    s.clips.push_back({1, one, false});
+    e::SceneContents a;
+    a.slots = {1, e::no_clip};
+    s.scenes = {{1, a}};
+    e::clamp_set_state(s);
+    return s;
 }
 
 } // namespace
@@ -373,4 +400,122 @@ TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, UNDO, CLOSE", "[ui][
     CHECK_FALSE(panel.browsing());
     CHECK(panel.escape());
     CHECK_FALSE(panel.is_open());
+}
+
+TEST_CASE("from set panel ui: the real preview plays a tap; again and CLOSE stop it; a refusal says why",
+          "[ui][from_set][preview]")
+{
+    using Phase = pun::app::FromSetPreviewPhase;
+    using I = u::FromSetItem;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    TempDir temp;
+    const auto path = temp.dir / "lead.punk3";
+    REQUIRE(pun::platform::SetFile::write(path, hearable_set()));
+
+    e::Engine engine; // no device: rendered here
+    engine.prepare(48000.0, 512);
+    u::ViewModel model(engine, [&](const e::Command& c) { return engine.push_command(c); });
+    u::TrackList row{u::max_tracks, 1};
+    const auto block = sound_block(1920, 1080, u::BottomHeight::normal);
+    const auto make_panel = [&](FromSetPanel& p) {
+        p.this_row = [&]() -> const u::TrackList& { return row; };
+        p.edit_row = [&](const std::function<void(u::TrackList&)>& edit) { edit(row); };
+        p.setBounds(0, 0, block.w, block.h);
+    };
+
+    FromSetPanel panel(model);
+    make_panel(panel);
+    CHECK(panel.live_preview() == nullptr);
+    panel.attach_preview(engine);
+    REQUIRE(panel.live_preview() != nullptr);
+    const auto& preview = *panel.live_preview();
+    std::vector<float> left(512);
+    std::vector<float> right(512);
+    double now = 0.0;
+    const auto frame = [&] {
+        float* out[] = {left.data(), right.data()};
+        engine.render(out, 2, 512);
+        (void)model.update(now += 16.0);
+        panel.tick();
+    };
+    const auto ready = [&] {
+        REQUIRE(panel.live_preview()->wait(std::chrono::seconds(30)));
+        for (int i = 0; i < 4; ++i) {
+            frame();
+        }
+    };
+    REQUIRE(panel.open_set(path));
+    frame();
+
+    // A sound: starting (the mark dim), then playing; a second tap stops it.
+    const u::FromSetPick lead{I::sound_a, 0, 0};
+    panel.tap(lead);
+    CHECK(panel.pick() == lead);
+    CHECK(preview.phase() != Phase::off);
+    REQUIRE(panel.playing());
+    CHECK(panel.playing()->starting);
+    CHECK_FALSE(panel.playing()->clip);
+    CHECK(panel.playing()->track == panel.source().outline().tracks[0].track);
+    ready();
+    CHECK(preview.phase() == Phase::playing);
+    REQUIRE(panel.playing());
+    CHECK_FALSE(panel.playing()->starting);
+    panel.tap(lead);
+    CHECK(preview.phase() == Phase::off);
+    CHECK_FALSE(panel.playing());
+
+    // A clip: looped, its playhead moving through it.
+    REQUIRE_FALSE(panel.source().outline().tracks[0].clips.empty());
+    const auto id = panel.source().outline().tracks[0].clips[0].id;
+    const u::FromSetPick clip{I::clip, 0, 0};
+    panel.tap(clip);
+    CHECK(preview.phase() != Phase::off);
+    ready();
+    CHECK(preview.phase() == Phase::playing);
+    REQUIRE(panel.playing());
+    CHECK(panel.playing()->clip);
+    CHECK(panel.playing()->id == id);
+    CHECK_FALSE(panel.playing()->starting);
+    const double before = panel.playing()->position;
+    for (int i = 0; i < 20; ++i) {
+        frame();
+    }
+    REQUIRE(panel.playing());
+    CHECK(panel.playing()->position > before);
+    CHECK(panel.playing()->position < 1.0);
+    // STOP stops it; a tap starts it again, and CLOSE stops it.
+    panel.stop_preview();
+    CHECK(preview.phase() == Phase::off);
+    panel.tap(lead);
+    CHECK(preview.phase() != Phase::off);
+    panel.tap(clip);
+    CHECK(preview.phase() != Phase::off);
+    ready();
+    REQUIRE(panel.playing());
+    CHECK(panel.playing()->clip);
+    panel.close();
+    CHECK(preview.phase() == Phase::off);
+    CHECK_FALSE(panel.playing());
+    frame();
+    CHECK(engine.preview_status().state == e::PreviewState::off);
+
+    // OTHER SET stops it too.
+    REQUIRE(panel.open_set(path));
+    panel.tap(lead);
+    CHECK(preview.phase() != Phase::off);
+    panel.other_set();
+    CHECK(preview.phase() == Phase::off);
+    CHECK_FALSE(panel.playing());
+
+    // A refusal: no audio device (an engine never prepared). The line says why.
+    e::Engine silent;
+    FromSetPanel quiet(model);
+    make_panel(quiet);
+    quiet.attach_preview(silent);
+    REQUIRE(quiet.open_set(path));
+    quiet.tap(lead);
+    CHECK(quiet.pick() == lead);
+    CHECK_FALSE(quiet.playing());
+    CHECK(quiet.live_preview()->phase() == Phase::off);
+    CHECK(quiet.note() == "CAN'T HEAR IT: NO AUDIO DEVICE");
 }
