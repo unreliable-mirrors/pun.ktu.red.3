@@ -88,14 +88,14 @@ struct MidiFxPrint {
 // What Engine::print_midi_fx did.
 enum class PrintFxStatus : std::uint8_t {
     done,
-    no_clip,   // no such track or clip
+    no_such_clip, // no such track or clip
     nothing,   // no printable effect ON, or BYPASS
     recording, // a REC pass is armed or recording into the clip
     busy,      // the command queue is full, or an id too large: nothing changed
 };
 
 struct PrintFxResult {
-    PrintFxStatus status = PrintFxStatus::no_clip;
+    PrintFxStatus status = PrintFxStatus::no_such_clip;
     ClipId original = no_clip;
     ClipId printed = no_clip;
     std::uint32_t passes = 0;  // the original's passes the print holds (1..4)

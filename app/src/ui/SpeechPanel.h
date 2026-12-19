@@ -186,7 +186,8 @@ public:
         ui::Rect undo;
         engine::SoundSlot slot = engine::SoundSlot::a;
     };
-    void place(const std::array<ui::Rect, 2>& areas, const Keys& keys = {});
+    void place(const std::array<ui::Rect, 2>& areas, const Keys& keys);
+    void place(const std::array<ui::Rect, 2>& areas) { place(areas, Keys{}); }
     // Once per frame, after SHAPE has published its own edits. `busy`: it is
     // dragging one; nothing is published meanwhile.
     void tick(const engine::SamplerZone& zone, bool has_zone, std::size_t track,

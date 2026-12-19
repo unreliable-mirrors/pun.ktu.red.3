@@ -419,7 +419,7 @@ TEST_CASE("print fx: stopped, the print lands at once; undone before it lands, i
     CHECK(engine.track_midi_fx(0).slots[0].on);
 
     // Refused: no clip, nothing printable.
-    CHECK(engine.print_midi_fx(1).status == PrintFxStatus::no_clip);
+    CHECK(engine.print_midi_fx(1).status == PrintFxStatus::no_such_clip);
     REQUIRE(engine.set_track_midi_fx_on(0, 0, false));
     CHECK(engine.print_midi_fx(0).status == PrintFxStatus::nothing);
 }
