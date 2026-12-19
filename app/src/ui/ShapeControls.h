@@ -49,8 +49,9 @@ public:
     // SpeechPanel draws it too (issue #353).
     static void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& tag, bool target);
 
-    // An edited zone, to publish.
-    std::function<void(const engine::SamplerZone& zone)> on_edit;
+    // An edited zone, to publish (once a frame, with a drag's).
+    // Issue #455: with what names its step of the set's UNDO.
+    std::function<void(const engine::SamplerZone& zone, const ui::UndoTag& tag)> on_edit;
     // LOAD INTO A / B: the frame shows RECENT SOUNDS for that sound.
     std::function<void(engine::SoundSlot into)> on_load_into;
     // SOUNDS... (issue #182): the frame opens the factory sounds picker.
@@ -139,42 +140,34 @@ public:
     // Issue #185 (ADR 0209): SLICES. SLICE (a tap or a learned press) runs
     // the detection with MODE and its setting on the detector's thread; the
     // result replaces the markers of the sound shown (if it is still the
-    // same wave and S..E), with undo. UNDO puts back the markers before the
-    // sound's last edit (SLICE, a drag, an add, a delete).
+    // same wave and S..E) as a step of the set's UNDO (issue #455; SLICES has
+    // no UNDO of its own, ADR 0481).
     void run_slice();
-    void undo_slices();
     // Issue #186 (ADR 0209): SLICE TO CLIP (a tap or a learned press): a new
     // clip on the selected track replaying the sound shown's slices
     // (ui::slice_clip), the CLIP BAR's clip, with the clip's undo, and the
     // message "SLICE TO CLIP: 8 NOTES · 2 BARS". The clip's id, or no_clip.
     engine::ClipId slice_to_clip();
-    // An edit by hand (the wave's drags): the markers before it, for UNDO.
-    void push_slice_undo(std::size_t track, engine::SoundSlot slot, std::span<const std::int64_t> before);
     [[nodiscard]] const engine::SliceSettings& slice_settings() const noexcept { return slice_settings_; }
     void set_slice_settings(const engine::SliceSettings& settings);
     [[nodiscard]] ui::SliceDetector& slice_detector() noexcept { return slice_detector_; }
-    [[nodiscard]] const ui::SliceHistory& slice_history() const noexcept { return slice_history_; }
     // The last detection's time, ms (0 before one).
     [[nodiscard]] double last_slice_ms() const noexcept { return last_slice_ms_; }
 
     // Issue #191 (ADR 0209, 0218): WARP's edit view, for the sound shown
     // while it is a sample in BARS with KEEP PITCH (off by itself otherwise).
     // On, SHAPE draws its warp markers and the beat grid and takes their
-    // drags; the strip has the count, SENS, AUTO WARP, CLEAR and UNDO.
+    // drags; the strip has the count, SENS, AUTO WARP and CLEAR.
     [[nodiscard]] bool warp_edit() const noexcept { return sound_view_.warp_edit; }
     void set_warp_edit(bool on);
     // Debug (--demo-shape=warp): the view on once the sound is there.
     void warp_edit_when_ready() noexcept { warp_wanted_ = true; }
     // AUTO WARP (engine::auto_warp at SENS on the detector's thread; the
     // result replaces the sound shown's markers if it is still the same
-    // source, S..E and bars, with undo, and posts "AUTO WARP: 15 MARKERS ...").
+    // source, S..E and bars, a step of the set's UNDO, and posts "AUTO WARP: 15 MARKERS ...").
     void run_auto_warp();
     void clear_warp();
-    void undo_warp();
-    // An edit by hand (the wave's drags): the markers before it, for UNDO.
-    void push_warp_undo(std::size_t track, engine::SoundSlot slot, std::span<const engine::WarpMarker> before);
     [[nodiscard]] ui::WarpDetector& warp_detector() noexcept { return warp_detector_; }
-    [[nodiscard]] const ui::WarpHistory& warp_history() const noexcept { return warp_history_; }
     [[nodiscard]] double warp_sens() const noexcept { return warp_sens_; }
     [[nodiscard]] double last_warp_ms() const noexcept { return last_warp_ms_; }
 
@@ -193,7 +186,7 @@ public:
 
 private:
     [[nodiscard]] ui::ShapeCtlContext context() const;
-    void edit(const engine::SamplerZone& zone);
+    void edit(const engine::SamplerZone& zone, const ui::UndoTag& tag);
     void value_changed(ui::ShapeCtl ctl, float value);
     void choice_changed(ui::ShapeCtl ctl, int index);
     void on_changed(ui::ShapeCtl ctl, bool on);
@@ -282,7 +275,6 @@ private:
     // Issue #185: SLICES.
     void poll_slice();
     engine::SliceSettings slice_settings_{};
-    ui::SliceHistory slice_history_;
     ui::SliceDetector slice_detector_;
     double last_slice_ms_ = 0.0;
 
@@ -291,7 +283,6 @@ private:
     bool warp_edit_ = false; // wanted; on only where warp applies (sound_view_.warp_edit)
     bool warp_wanted_ = false;
     double warp_sens_ = engine::default_slice_sensitivity;
-    ui::WarpHistory warp_history_;
     ui::WarpDetector warp_detector_;
     double last_warp_ms_ = 0.0;
 };

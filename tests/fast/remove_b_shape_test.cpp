@@ -179,7 +179,7 @@ TEST_CASE("REMOVE B: two steps through a real window; confirmed, the track and i
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     std::vector<SamplerZone> edits;
-    controls.on_edit = [&](const SamplerZone& e) {
+    controls.on_edit = [&](const SamplerZone& e, const pun::ui::UndoTag&) {
         edits.push_back(e);
         (void)model.publish_zone(0, e); // as SHAPE does at its next tick
     };

@@ -1052,6 +1052,24 @@ public:
     // Not the audio thread: applies a note taken by SET ROOT now (the
     // housekeeping thread does it within a period otherwise). False if none.
     bool apply_pending_root();
+    // Issue #455 (set-wide UNDO, ADR 0477 item 5): SET ROOT's landing is a
+    // step, made where it is applied. With `on` the housekeeping thread
+    // leaves a taken note alone and the caller applies it
+    // (apply_pending_root, on the control thread); pending_root() is the
+    // track and sound it goes to, while one waits.
+    void set_root_by_caller(bool on) noexcept { root_by_caller_.store(on, std::memory_order_release); }
+    struct PendingRoot {
+        std::size_t track = 0;
+        SoundSlot sound = SoundSlot::a;
+    };
+    [[nodiscard]] std::optional<PendingRoot> pending_root() const noexcept
+    {
+        if (pending_root_note_.load(std::memory_order_acquire) < 0) {
+            return std::nullopt;
+        }
+        return PendingRoot{pending_root_track_.load(std::memory_order_relaxed),
+                           pending_root_sound_.load(std::memory_order_relaxed) == 1 ? SoundSlot::b : SoundSlot::a};
+    }
     // Not the audio thread; only with KeyAnalyzerSettings::background off:
     // analyses a waiting sound on this thread and applies it. False if none.
     // Without a track: the first track with one waiting (A's, else B's; or
@@ -3310,6 +3328,7 @@ private:
     std::atomic<int> pending_root_note_{-1};       // taken by SET ROOT, not applied yet
     std::atomic<std::uint8_t> pending_root_sound_{0};
     std::atomic<std::uint32_t> pending_root_track_{0}; // the track the note went to (issue #29)
+    std::atomic<bool> root_by_caller_{false};          // issue #455: housekeeping leaves a taken note
     std::atomic<bool> closing_{false};
     std::array<bool, 128> swallowed_{};            // audio thread: SET ROOT notes whose note off is dropped
 

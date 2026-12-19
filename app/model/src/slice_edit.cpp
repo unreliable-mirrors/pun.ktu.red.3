@@ -402,34 +402,4 @@ std::string slice_to_clip_text(const engine::ClipContents& contents, std::uint32
            (b == 1 ? " BAR" : " BARS");
 }
 
-// ---------------------------------------------------------------------------
-// UNDO
-
-void SliceHistory::push(std::size_t track, SoundSlot slot, std::span<const std::int64_t> before)
-{
-    entries_.push_back({track, slot, std::vector<std::int64_t>(before.begin(), before.end())});
-    while (entries_.size() > capacity) {
-        entries_.pop_front();
-    }
-}
-
-bool SliceHistory::can_undo(std::size_t track, SoundSlot slot) const noexcept
-{
-    return std::any_of(entries_.begin(), entries_.end(),
-                       [&](const Entry& e) { return e.track == track && e.slot == slot; });
-}
-
-std::optional<std::vector<std::int64_t>> SliceHistory::undo(std::size_t track, SoundSlot slot)
-{
-    for (auto it = entries_.end(); it != entries_.begin();) {
-        --it;
-        if (it->track == track && it->slot == slot) {
-            auto markers = std::move(it->markers);
-            entries_.erase(it);
-            return markers;
-        }
-    }
-    return std::nullopt;
-}
-
 } // namespace pun::ui

@@ -6,7 +6,7 @@
 // SLICES in SHAPE (issue #185; ADR 0209, 0212, 0214): the plain part, unit
 // tested without a window. The app's ShapeComponent draws the markers and
 // takes the drags; ShapeControls has PLAY, MODE, SENS / PARTS / GRID, SLICE,
-// UNDO, ONE-SHOT and CHOKE (shape_controls.hpp).
+// TO CLIP, ONE-SHOT and CHOKE (shape_controls.hpp).
 //
 // - The markers are a sound's SoundSlices (source frames, like S and E; the
 //   first is S). Every edit by hand goes through engine::tidy_slices with the
@@ -18,8 +18,8 @@
 // - SLICE runs engine::detect_slices on SliceDetector's thread (never the
 //   message thread) and replaces the markers; GRID passes the tempo by 0212's
 //   convention (slice_settings_for).
-// - SliceHistory: the markers before each edit, per track and sound, for
-//   UNDO.
+// - UNDO: the set's (issue #455, ADR 0477, 0481): a marker edit is a step of
+//   the set's UNDO (set_history.hpp); SLICES has no UNDO of its own.
 //
 // Message thread, except SliceDetector's job.
 
@@ -188,29 +188,5 @@ private:
 // "SLICE TO CLIP: 8 NOTES · 2 BARS" (UTF-8; "1 NOTE", "1 BAR").
 [[nodiscard]] std::string slice_to_clip_text(const engine::ClipContents& contents,
                                              std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
-
-// ---------------------------------------------------------------------------
-// UNDO
-
-class SliceHistory {
-public:
-    static constexpr std::size_t capacity = 64; // edits kept, over every track and sound
-
-    // The markers before an edit of `track`'s `slot`.
-    void push(std::size_t track, engine::SoundSlot slot, std::span<const std::int64_t> before);
-    [[nodiscard]] bool can_undo(std::size_t track, engine::SoundSlot slot) const noexcept;
-    [[nodiscard]] std::size_t size() const noexcept { return entries_.size(); }
-    // The markers before the last edit of that sound (taken off), or none.
-    [[nodiscard]] std::optional<std::vector<std::int64_t>> undo(std::size_t track, engine::SoundSlot slot);
-    void clear() noexcept { entries_.clear(); }
-
-private:
-    struct Entry {
-        std::size_t track = 0;
-        engine::SoundSlot slot = engine::SoundSlot::a;
-        std::vector<std::int64_t> markers;
-    };
-    std::deque<Entry> entries_;
-};
 
 } // namespace pun::ui

@@ -369,7 +369,8 @@ TEST_CASE("slice to clip: TO CLIP in its fixed SOURCE cell, its state and learn 
         sv.b = b;
         pun::ui::ShapeSoundView sample = sv;
         sample.slices = false;
-        // ADR 0466: SLICES' third SOURCE row, columns 6-7 (page 1 at 1280).
+        // ADR 0466: SLICES' third SOURCE row, columns 6-8 since UNDO went (issue
+        // #455, ADR 0481; page 1 at 1280).
         for (const auto& [area, page] : {std::pair{pun::ui::Rect{0, 0, 960, 372}, 1},
                                          std::pair{pun::ui::Rect{0, 0, 1440, 652}, 0}}) {
             const auto keys = pun::ui::layout_shape_controls(area, page, pun::ui::EnvView::amp, sample);
@@ -377,7 +378,7 @@ TEST_CASE("slice to clip: TO CLIP in its fixed SOURCE cell, its state and learn 
             const auto to_clip = sl.rects[static_cast<std::size_t>(ShapeCtl::slice_to_clip)];
             CHECK(sl.shown[static_cast<std::size_t>(ShapeCtl::slice_to_clip)]);
             CHECK_FALSE(keys.shown[static_cast<std::size_t>(ShapeCtl::slice_to_clip)]);
-            CHECK(to_clip == pun::ui::grid_cell(sl.shape, sl.shape.source, 6, 2, 2));
+            CHECK(to_clip == pun::ui::grid_cell(sl.shape, sl.shape.source, 6, 2, 3)); // issue #455: UNDO's place too (ADR 0481)
             CHECK(to_clip.w >= 76);
             CHECK(sl.pages == keys.pages);
         }

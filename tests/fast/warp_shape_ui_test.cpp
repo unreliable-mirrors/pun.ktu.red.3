@@ -6,7 +6,8 @@
 // second page, at the start of the tape's row) opens the view and its strip
 // over the tape and the filter; AUTO WARP runs off the message thread and the
 // engine's zone gets its markers; a marker's beat tab dragged right lands a
-// 1/16 later in the engine (its source frame the same); UNDO puts the markers
+// 1/16 later in the engine (its source frame the same); UNDO (the set's,
+// issue #455) puts the markers
 // back; WARP again closes the view.
 
 #include "Shape.h"
@@ -69,6 +70,7 @@ TEST_CASE("warp shape ui: BARS with KEEP PITCH, WARP, AUTO WARP, a marker dragge
     z.shape.beats_per_bar = 4;
     z.shape.keep_pitch = true;
     REQUIRE(model.publish_zone(0, z));
+    model.history().opened(); // issue #455: the set as opened: UNDO starts empty
     const auto expected = pun::engine::auto_warp(*z.source, z.shape, {});
     REQUIRE(expected.markers.size() == 15);
 
@@ -87,6 +89,12 @@ TEST_CASE("warp shape ui: BARS with KEEP PITCH, WARP, AUTO WARP, a marker dragge
         now += 20.0;
         const auto dirty = model.update(now);
         shape.tick(dirty, now);
+    };
+    // Ctrl+Z: the set's UNDO (issue #455), then the frames that show it.
+    const auto undo = [&] {
+        REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+        frame();
+        frame();
     };
     frame();
     REQUIRE(shape.sounds()[0].present);
@@ -153,10 +161,9 @@ TEST_CASE("warp shape ui: BARS with KEEP PITCH, WARP, AUTO WARP, a marker dragge
     CHECK(controls.warp_edit());
     CHECK(shape.sounds()[0].warp_edit);
     CHECK(control(ShapeCtl::warp_auto).isShowing());
-    CHECK(control(ShapeCtl::warp_undo).isShowing());
     CHECK(control(ShapeCtl::tape_on).isShowing());
     CHECK(control(ShapeCtl::warp_clear).unavailable()); // NO MARKERS
-    CHECK(control(ShapeCtl::warp_undo).unavailable());  // NO EDIT
+    CHECK_FALSE(model.history().can_undo());
 
     // AUTO WARP: off the message thread; the engine gets its 15 markers.
     click(control(ShapeCtl::warp_auto));
@@ -170,7 +177,7 @@ TEST_CASE("warp shape ui: BARS with KEEP PITCH, WARP, AUTO WARP, a marker dragge
     frame();
     REQUIRE(markers() == expected.markers);
     CHECK(controls.last_warp_ms() >= 0.0);
-    CHECK_FALSE(control(ShapeCtl::warp_undo).unavailable());
+    CHECK(model.history().can_undo()); // issue #455: AUTO WARP is a step of the set's UNDO
     CHECK_FALSE(control(ShapeCtl::warp_clear).unavailable());
     REQUIRE(shape.sounds()[0].warp.size() == 15);
 
@@ -198,12 +205,13 @@ TEST_CASE("warp shape ui: BARS with KEEP PITCH, WARP, AUTO WARP, a marker dragge
         }
     }
 
-    // UNDO: the drag, then AUTO WARP.
-    click(control(ShapeCtl::warp_undo));
+    // The set's UNDO (Ctrl+Z; WARP has no button of its own, ADR 0481): the
+    // drag, then AUTO WARP.
+    undo();
     CHECK(markers() == before);
-    click(control(ShapeCtl::warp_undo));
+    undo();
     CHECK(markers().empty());
-    CHECK(control(ShapeCtl::warp_undo).unavailable());
+    CHECK_FALSE(model.history().can_undo());
 
     // WARP again: the view closes, the tape's row is back.
     click(control(ShapeCtl::warp));

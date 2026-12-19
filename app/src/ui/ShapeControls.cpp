@@ -399,7 +399,7 @@ void ShapeControls::make_osc(engine::SoundSlot slot)
     if (slot == engine::SoundSlot::b) {
         target_ = engine::SoundSlot::b; // the controls show the new B
     }
-    edit(z);
+    edit(z, {ui::sound_undo_label("OSC", track_, slot), 0});
 }
 
 // ---------------------------------------------------------------------------
@@ -422,7 +422,7 @@ void ShapeControls::remove_b()
     if (on_remove_b) {
         on_remove_b();
     }
-    edit(ui::without_b(zone_));
+    edit(ui::without_b(zone_), {ui::track_undo_label("REMOVE B", track_), 0});
 }
 
 void ShapeControls::publish_rate()
@@ -508,7 +508,6 @@ ui::ShapeCtlContext ShapeControls::context() const
     // Issue #185: SLICE's settings, a detection running, an edit to undo.
     c.slice = slice_settings_;
     c.slice_busy = slice_detector_.busy();
-    c.slice_undo = slice_history_.can_undo(track_, sound_view_.target);
     // Issue #189: STRETCHING... of the sound shown (the selected track's).
     const auto& shape = model_.shape();
     if (shape.track == track_) {
@@ -519,7 +518,6 @@ ui::ShapeCtlContext ShapeControls::context() const
     // Issue #191: WARP.
     c.warp_edit = sound_view_.warp_edit;
     c.warp_busy = warp_detector_.busy();
-    c.warp_undo = warp_history_.can_undo(track_, sound_view_.target);
     c.warp_sens = warp_sens_;
     // Issue #353: RATE while it is turned.
     if (const auto& r = rate_.value(); r && r->track == track_ && r->slot == sound_view_.target) {
@@ -559,7 +557,7 @@ void ShapeControls::poll_warp()
     }
     last_warp_ms_ = result->ms;
     // The sound still the one warped (the same track, source, S..E and
-    // bars): its markers replaced, the old ones kept for UNDO.
+    // bars): its markers replaced.
     const auto slot = result->job.slot;
     if (has_zone_ && result->job.track == track_ && ui::warp_result_fits(*result, zone_)) {
         if (post_message) {
@@ -567,8 +565,8 @@ void ShapeControls::poll_warp()
         }
         const auto before = ui::warp_of(zone_, slot);
         if (before != result->result.markers) {
-            warp_history_.push(track_, slot, before);
-            edit(ui::with_warp_markers(zone_, slot, result->result.markers));
+            edit(ui::with_warp_markers(zone_, slot, result->result.markers),
+                 {ui::sound_undo_label("AUTO WARP", track_, slot), 0}); // issue #455: a step when it lands
             return;
         }
     }
@@ -584,30 +582,8 @@ void ShapeControls::clear_warp()
     }
     const auto before = ui::warp_of(zone_, t);
     if (!before.empty()) {
-        warp_history_.push(track_, t, before);
-        edit(ui::with_warp_markers(zone_, t, {}));
+        edit(ui::with_warp_markers(zone_, t, {}), {ui::sound_undo_label("WARP CLEAR", track_, t), 0});
     }
-}
-
-void ShapeControls::undo_warp()
-{
-    if (!has_zone_) {
-        return;
-    }
-    const auto t = sound_view_.target;
-    if (auto before = warp_history_.undo(track_, t)) {
-        edit(ui::with_warp_markers(zone_, t, *before));
-        return;
-    }
-    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
-    apply(false);
-}
-
-void ShapeControls::push_warp_undo(std::size_t track, engine::SoundSlot slot, std::span<const engine::WarpMarker> before)
-{
-    warp_history_.push(track, slot, before);
-    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
-    apply(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -643,33 +619,15 @@ void ShapeControls::poll_slice()
     }
     last_slice_ms_ = result->ms;
     // The sound still the one sliced (the same track, wave and S..E): its
-    // markers replaced, the old ones kept for UNDO.
+    // markers replaced: a step of the set's UNDO when it lands (issue #455).
     const auto slot = result->job.slot;
     if (has_zone_ && result->job.track == track_ && ui::slice_result_fits(*result, zone_) &&
         ui::sound_slicing(zone_, slot) && !result->markers.empty()) {
         const auto before = ui::slices_of(zone_, slot).markers();
         if (!std::ranges::equal(before, result->markers)) {
-            slice_history_.push(track_, slot, before);
-            edit(ui::with_markers(zone_, slot, result->markers));
+            edit(ui::with_markers(zone_, slot, result->markers), {ui::sound_undo_label("SLICE", track_, slot), 0});
             return;
         }
-    }
-    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
-    apply(false);
-}
-
-void ShapeControls::undo_slices()
-{
-    if (!has_zone_) {
-        return;
-    }
-    const auto t = sound_view_.target;
-    if (auto before = slice_history_.undo(track_, t)) {
-        // The markers only (PLAY, CHOKE and ONE-SHOT as they are), tidied
-        // to S..E as it is now.
-        const auto s = ui::shape_sound(zone_, t);
-        edit(ui::with_markers(zone_, t, ui::tidy_markers(s, std::move(*before))));
-        return;
     }
     states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
     apply(false);
@@ -688,6 +646,10 @@ engine::ClipId ShapeControls::slice_to_clip()
         return engine::no_clip;
     }
     const auto text = ui::slice_to_clip_text(*contents, meter);
+    // Issue #455: one step of the set's UNDO once clips have a scope (#459);
+    // until then the transaction holds nothing (the new clip and its notes
+    // keep the clip's own UNDO, and Ctrl+Z goes there, as before).
+    ui::SetHistory::Transaction step(model_.history(), ui::track_undo_label("SLICE TO CLIP", track_), ui::UndoScope{});
     const engine::ClipId id = model_.add_clip_as_edit(std::move(*contents));
     if (post_message) {
         if (id != engine::no_clip) {
@@ -699,13 +661,6 @@ engine::ClipId ShapeControls::slice_to_clip()
     states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
     apply(false);
     return id;
-}
-
-void ShapeControls::push_slice_undo(std::size_t track, engine::SoundSlot slot, std::span<const std::int64_t> before)
-{
-    slice_history_.push(track, slot, before);
-    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
-    apply(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -895,14 +850,14 @@ void ShapeControls::apply(bool force)
 // ---------------------------------------------------------------------------
 // Edits
 
-void ShapeControls::edit(const engine::SamplerZone& zone)
+void ShapeControls::edit(const engine::SamplerZone& zone, const ui::UndoTag& tag)
 {
     zone_ = zone;
     sync_sound_view();
     states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
     apply(false);
     if (on_edit) {
-        on_edit(zone);
+        on_edit(zone, tag);
     }
 }
 
@@ -947,7 +902,7 @@ void ShapeControls::value_changed(ShapeCtl ctl, float value)
         apply(false);
         return;
     }
-    edit(ui::set_shape_value(zone_, ctl, value, context()));
+    edit(ui::set_shape_value(zone_, ctl, value, context()), ui::shape_undo_tag(ctl, track_, sound_view_.target));
 }
 
 void ShapeControls::choice_changed(ShapeCtl ctl, int index)
@@ -984,7 +939,7 @@ void ShapeControls::choice_changed(ShapeCtl ctl, int index)
         // are detected at once with MODE as it is.
         const bool first_slices = ctl == ShapeCtl::play && index == 1 &&
                                   ui::slices_of(zone_, sound_view_.target).count == 0;
-        edit(ui::set_shape_choice(zone_, ctl, index, context()));
+        edit(ui::set_shape_choice(zone_, ctl, index, context()), ui::shape_undo_tag(ctl, track_, sound_view_.target));
         if (first_slices && ui::sound_slicing(zone_, sound_view_.target)) {
             run_slice();
         }
@@ -994,7 +949,7 @@ void ShapeControls::choice_changed(ShapeCtl ctl, int index)
 void ShapeControls::on_changed(ShapeCtl ctl, bool on)
 {
     if (has_zone_) {
-        edit(ui::set_shape_on(zone_, ctl, on, context()));
+        edit(ui::set_shape_on(zone_, ctl, on, context()), ui::shape_undo_tag(ctl, track_, sound_view_.target));
     }
 }
 
@@ -1054,18 +1009,16 @@ void ShapeControls::tapped(ShapeCtl ctl)
         return;
     // Issue #185: SLICE and UNDO.
     case ShapeCtl::slice_run: run_slice(); return;
-    case ShapeCtl::slice_undo: undo_slices(); return;
     case ShapeCtl::slice_to_clip: (void)slice_to_clip(); return; // issue #186
     // Issue #191: WARP's view, AUTO WARP, CLEAR and UNDO.
     case ShapeCtl::warp: set_warp_edit(!sound_view_.warp_edit); return;
     case ShapeCtl::warp_auto: run_auto_warp(); return;
     case ShapeCtl::warp_clear: clear_warp(); return;
-    case ShapeCtl::warp_undo: undo_warp(); return;
     // Issue #189: KEEP PITCH on and off (lit: on).
     case ShapeCtl::keep_pitch:
         if (has_zone_) {
             const bool on = states_[idx(ShapeCtl::keep_pitch)].on;
-            edit(ui::set_shape_on(zone_, ctl, !on, context()));
+            edit(ui::set_shape_on(zone_, ctl, !on, context()), ui::shape_undo_tag(ctl, track_, sound_view_.target));
             return;
         }
         break;

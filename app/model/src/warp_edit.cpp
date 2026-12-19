@@ -548,34 +548,4 @@ bool WarpDetector::wait(std::chrono::milliseconds timeout) const
     return !future_.valid() || future_.wait_for(timeout) == std::future_status::ready;
 }
 
-// ---------------------------------------------------------------------------
-// UNDO
-
-void WarpHistory::push(std::size_t track, SoundSlot slot, std::span<const WarpMarker> before)
-{
-    entries_.push_back({track, slot, WarpList(before.begin(), before.end())});
-    while (entries_.size() > capacity) {
-        entries_.pop_front();
-    }
-}
-
-bool WarpHistory::can_undo(std::size_t track, SoundSlot slot) const noexcept
-{
-    return std::any_of(entries_.begin(), entries_.end(),
-                       [&](const Entry& e) { return e.track == track && e.slot == slot; });
-}
-
-std::optional<WarpList> WarpHistory::undo(std::size_t track, SoundSlot slot)
-{
-    for (auto it = entries_.end(); it != entries_.begin();) {
-        --it;
-        if (it->track == track && it->slot == slot) {
-            auto markers = std::move(it->markers);
-            entries_.erase(it);
-            return markers;
-        }
-    }
-    return std::nullopt;
-}
-
 } // namespace pun::ui

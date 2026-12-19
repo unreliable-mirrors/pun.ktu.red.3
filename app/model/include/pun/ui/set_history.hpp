@@ -59,6 +59,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace pun::engine {
@@ -98,6 +99,11 @@ struct UndoScope {
     bool master = false;    // COMP, LIMIT, level
     bool spectrum = false;  // MASTER's spectrum overlay (app-held)
     bool modulators = false; // the bank, the assignments, SCENE values (#454)
+    // Issue #455: tracks' instruments (bit t: track t's SetTrack: its sounds,
+    // SHAPE, slices, warp, the root by hand, the keymap...).
+    std::uint32_t tracks = 0;
+
+    static constexpr std::size_t max_tracks = 32; // the bits of `tracks`
 
     // Designated, so a new flag needs no change here (GCC's
     // -Wmissing-field-initializers leaves designated initializers alone).
@@ -105,6 +111,11 @@ struct UndoScope {
     [[nodiscard]] static UndoScope of_master() noexcept { return {.master = true}; }
     [[nodiscard]] static UndoScope of_spectrum() noexcept { return {.spectrum = true}; }
     [[nodiscard]] static UndoScope of_modulators() noexcept { return {.modulators = true}; }
+    // One track's instrument (none for a track past max_tracks).
+    [[nodiscard]] static UndoScope of_track(std::size_t track) noexcept
+    {
+        return {.tracks = track < max_tracks ? std::uint32_t{1} << track : 0u};
+    }
     // The set_change_* bits it covers.
     [[nodiscard]] std::uint32_t changes() const noexcept;
     [[nodiscard]] bool empty() const noexcept { return changes() == 0; }
@@ -118,6 +129,8 @@ struct SetParts {
     std::optional<engine::SetMaster> master;
     std::optional<engine::SetSpectrum> spectrum;
     std::optional<engine::SetModulators> modulators;
+    // Issue #455: the scope's tracks' instruments, by track, in order.
+    std::vector<std::pair<std::size_t, engine::SetTrack>> tracks;
     friend bool operator==(const SetParts&, const SetParts&) = default;
 };
 
@@ -137,6 +150,18 @@ struct SetParts {
     }
     return h == 0 ? 1 : h;
 }
+
+// Issue #455: a label for a track's edit, "CUTOFF 02" (track 0 reads 01),
+// and for one of its sounds, "START 02 A".
+[[nodiscard]] std::string track_undo_label(std::string_view what, std::size_t track);
+[[nodiscard]] std::string sound_undo_label(std::string_view what, std::size_t track, engine::SoundSlot slot);
+
+// Issue #455: what an edit made away from its transaction names its step
+// with (SHAPE publishes its edits once a frame, in a transaction then).
+struct UndoTag {
+    std::string label;
+    std::uint64_t merge = 0;
+};
 
 struct UndoStep {
     std::uint64_t id = 0; // never reused: the saved marker names a step by it

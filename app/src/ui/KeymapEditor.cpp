@@ -186,7 +186,7 @@ KeymapEditorComponent::KeymapEditorComponent(ui::ViewModel& model)
         controls_[i] = std::move(control);
     }
     // The shared row: SHAPE's controls on the same zone (its keymap view).
-    shared_->on_edit = [this](const engine::SamplerZone& zone) {
+    shared_->on_edit = [this](const engine::SamplerZone& zone, const ui::UndoTag&) { // issue #455: the tag is #457's
         auto z = zone;
         z.keymap = zone_.keymap; // a field edited since its last update stays
         z.b.keymap = zone_.b.keymap;

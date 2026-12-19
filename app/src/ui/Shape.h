@@ -116,7 +116,10 @@ public:
     // `slot` SPEECH (one step back with its UNDO); `type`: the cursor in its TEXT.
     void make_speech(engine::SoundSlot slot, bool type);
     // An edited zone: shown at once, published at the next tick.
-    void edit_zone(const engine::SamplerZone& zone);
+    // Issue #455: `tag` names the step of the set's UNDO it makes when it is
+    // published (publish_pending: in a transaction of the track's instrument).
+    void edit_zone(const engine::SamplerZone& zone, const ui::UndoTag& tag);
+    void publish_pending();
 
     [[nodiscard]] const ui::ShapeLayout& shape_layout() const noexcept { return layout_; }
     [[nodiscard]] const std::array<ui::ShapeSound, 2>& sounds() const noexcept { return sounds_; }
@@ -289,6 +292,8 @@ private:
     double grab_dy_ = 0.0;
     bool drag_snap_ = false; // SHIFT at the drag's last event
     std::optional<engine::SamplerZone> pending_; // published at the next tick
+    ui::UndoTag pending_tag_;                    // issue #455: names its step of the set's UNDO
+    std::uint64_t gesture_ = 0;                  // issue #455: presses so far (a drag's merge key)
     bool demo_drag_ = false;
 
     juce::String number_ = "01";

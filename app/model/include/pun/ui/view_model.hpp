@@ -754,6 +754,9 @@ private:
     std::uint32_t poll_take_length();
     std::uint32_t poll_shape();
     std::uint32_t poll_keys();
+    // Issue #455: what the TRACKS row shows of a track's sound (has one, OSC,
+    // keymap, SPEECH), from its zone.
+    void show_track_sound(std::size_t track, const engine::SamplerZone& zone);
     std::uint32_t poll_stretch(); // issue #189
     // The selected track's root for a sound without a source (issue #83).
     std::uint32_t given_root();

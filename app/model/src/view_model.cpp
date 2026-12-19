@@ -27,6 +27,7 @@ ViewModel::ViewModel(engine::Engine& engine, CommandSink send)
       spectrum_(spectrum_switch_), history_(engine)
 {
     history_.set_on_applied([this](const UndoScope& scope) { applied(scope); });
+    engine_.set_root_by_caller(true); // issue #455: SET ROOT's note lands in update(), as a step
 }
 
 // Issue #451: an undo or redo put a step's parts back; what shows them
@@ -50,6 +51,15 @@ void ViewModel::applied(const UndoScope& scope)
     }
     if (scope.spectrum) {
         pending_dirty_ |= dirty_master_tab;
+    }
+    // Issue #455: a track's instrument; SHAPE follows its serial (polled).
+    for (std::size_t t = 0; t < max_tracks && t < engine_.track_count(); ++t) {
+        if ((scope.tracks >> t & 1u) != 0) {
+            show_track_sound(t, engine_.track_zone(t).value_or(engine::SamplerZone{}));
+        }
+    }
+    if (scope.tracks != 0) {
+        pending_dirty_ |= dirty_tracks | dirty_shape | poll_keys();
     }
 }
 
@@ -100,6 +110,12 @@ std::uint32_t ViewModel::update(double now_ms)
     }
     last_drained_ = drained;
     history_.tick(); // issue #451: an idle run closes, a waiting undo goes, the guard runs
+    // Issue #455: a note SET ROOT took, applied here: a step when it lands.
+    if (const auto root = engine_.pending_root()) {
+        SetHistory::Transaction step(history_, sound_undo_label("SET ROOT", root->track, root->sound),
+                                     UndoScope::of_track(root->track));
+        (void)engine_.apply_pending_root();
+    }
 
     // CPU: the worst of each second; its mean for the alarm (issue #79).
     auto& cpu = state_.cpu;
@@ -783,6 +799,9 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
     if (track >= max_tracks || track >= engine_.track_count()) {
         return false;
     }
+    // Issue #455: a step of the track's instrument (an edit names it better
+    // in an outer transaction: SHAPE's control, handle or marker).
+    SetHistory::Transaction step(history_, track_undo_label("SOUND", track), UndoScope::of_track(track));
     auto snapshot = std::make_unique<engine::ProjectSnapshot>();
     snapshot->master_gain = engine_.master_gain(); // the master stays (as a load, 0108)
     snapshot->zone = zone;
@@ -804,6 +823,15 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
         pending_dirty_ |= dirty_shape;
         pending_dirty_ |= given_root();
     }
+    show_track_sound(track, zone);
+    return true;
+}
+
+void ViewModel::show_track_sound(std::size_t track, const engine::SamplerZone& zone)
+{
+    if (track >= max_tracks) {
+        return;
+    }
     const bool keymap = engine::keymap_of(zone, engine::SoundSlot::a) != nullptr; // issue #199
     state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on() || keymap ||
                                      zone.speech != nullptr; // issue #350
@@ -811,7 +839,6 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
     state_.tracks[track].keymap = keymap;
     state_.tracks[track].speech = engine::speech_of(zone, engine::SoundSlot::a) != nullptr; // issue #353
     pending_dirty_ |= dirty_tracks;
-    return true;
 }
 
 bool ViewModel::play_note(std::size_t track, std::uint8_t note, float velocity, bool on)
@@ -830,6 +857,7 @@ bool ViewModel::make_osc(std::size_t track, engine::SoundSlot slot)
     if (track >= max_tracks || track >= engine_.track_count()) {
         return false;
     }
+    SetHistory::Transaction step(history_, sound_undo_label("OSC", track, slot), UndoScope::of_track(track));
     return publish_zone(track, with_osc(engine_.track_zone(track).value_or(engine::SamplerZone{}), slot));
 }
 
@@ -838,6 +866,7 @@ bool ViewModel::make_speech(std::size_t track, engine::SoundSlot slot)
     if (track >= max_tracks || track >= engine_.track_count()) {
         return false;
     }
+    SetHistory::Transaction step(history_, sound_undo_label("SPEECH", track, slot), UndoScope::of_track(track));
     return publish_zone(track, with_speech(engine_.track_zone(track).value_or(engine::SamplerZone{}), slot));
 }
 
@@ -863,6 +892,7 @@ bool ViewModel::edit_speech(std::size_t track, engine::SoundSlot slot,
     move_speech_kind(slot == engine::SoundSlot::b ? zone->b.speech_controls : zone->speech_controls,
                      speech_voice_kind(speech->settings().voice), speech_voice_kind(s.voice));
     speech = engine::SpeechSound::with_settings(speech, std::move(s));
+    SetHistory::Transaction step(history_, sound_undo_label("SPEECH", track, slot), UndoScope::of_track(track));
     return publish_zone(track, *zone);
 }
 
@@ -1094,6 +1124,9 @@ std::uint32_t ViewModel::poll_stretch()
 
 bool ViewModel::nudge_root(std::size_t track, engine::SoundSlot sound, int semitones)
 {
+    // Issue #455: a - / + run is one step (merged 500 ms after its last tap).
+    SetHistory::Transaction step(history_, sound_undo_label("ROOT", track, sound), UndoScope::of_track(track),
+                                 merge_key("shape.root", track, static_cast<std::uint64_t>(sound)));
     if (track >= max_tracks || !engine_.nudge_root(track, semitones, sound)) {
         return false;
     }
@@ -1103,6 +1136,8 @@ bool ViewModel::nudge_root(std::size_t track, engine::SoundSlot sound, int semit
 
 bool ViewModel::set_root_cents(std::size_t track, engine::SoundSlot sound, double cents)
 {
+    SetHistory::Transaction step(history_, sound_undo_label("ROOT FINE", track, sound), UndoScope::of_track(track),
+                                 merge_key("shape.root_fine", track, static_cast<std::uint64_t>(sound)));
     if (track >= max_tracks || !engine_.set_root_cents(track, cents, sound)) {
         return false;
     }
@@ -1118,6 +1153,7 @@ void ViewModel::arm_set_root(engine::SoundSlot sound, bool armed)
 
 bool ViewModel::clear_root(std::size_t track, engine::SoundSlot sound)
 {
+    SetHistory::Transaction step(history_, sound_undo_label("ROOT DETECTED", track, sound), UndoScope::of_track(track));
     if (track >= max_tracks || !engine_.clear_root(track, sound)) {
         return false;
     }

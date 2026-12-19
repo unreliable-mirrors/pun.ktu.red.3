@@ -6,7 +6,8 @@
 // loop's), MODE to EQUAL, PARTS to 8, SLICE detects off the message thread
 // and the engine's zone gets 8 equal slices; a marker's key tab dragged moves
 // it, one dragged down off the wave is deleted, a double-click on the wave
-// adds one, and UNDO puts the markers back, each in the engine.
+// adds one, and UNDO (the set's, issue #455) puts the markers back, each in
+// the engine.
 
 #include "Shape.h"
 #include "ShapeControls.h"
@@ -54,6 +55,7 @@ TEST_CASE("slices shape ui: SLICES, EQUAL 8, SLICE, a marker dragged, one delete
     z.shape.start = 24000;
     z.shape.end = 360000;
     REQUIRE(model.publish_zone(0, z));
+    model.history().opened(); // issue #455: the set as opened: UNDO starts empty
 
     // 1280's SHAPE block.
     juce::Component window;
@@ -70,6 +72,12 @@ TEST_CASE("slices shape ui: SLICES, EQUAL 8, SLICE, a marker dragged, one delete
         now += 20.0;
         const auto dirty = model.update(now);
         shape.tick(dirty, now);
+    };
+    // Ctrl+Z: the set's UNDO (issue #455), then the frames that show it.
+    const auto undo = [&] {
+        REQUIRE(model.history().undo() == pun::ui::SetHistory::Outcome::done);
+        frame();
+        frame();
     };
     frame();
     REQUIRE(shape.sounds()[0].present);
@@ -178,7 +186,7 @@ TEST_CASE("slices shape ui: SLICES, EQUAL 8, SLICE, a marker dragged, one delete
         CHECK(markers()[k] == 24000 + static_cast<std::int64_t>(k) * 42000);
     }
     CHECK(controls.last_slice_ms() >= 0.0);
-    CHECK_FALSE(control(ShapeCtl::slice_undo).unavailable());
+    CHECK(model.history().can_undo()); // issue #455: SLICE is a step of the set's UNDO
 
     // A marker's key tab dragged right by 40 px: marker 3 (D#3) moves there.
     const auto& strip = shape.shape_layout().strips[0];
@@ -216,16 +224,17 @@ TEST_CASE("slices shape ui: SLICES, EQUAL 8, SLICE, a marker dragged, one delete
     REQUIRE(zone().slices.count == 8);
     CHECK(static_cast<double>(markers()[2]) == Approx(mid).margin(2.0 * per_px));
 
-    // UNDO, three times: added, deleted, moved, each put back.
-    click(control(ShapeCtl::slice_undo));
+    // The set's UNDO (Ctrl+Z; SLICES has no button of its own, ADR 0481),
+    // three times: added, deleted, moved, each put back.
+    undo();
     CHECK(markers() == with_7);
-    click(control(ShapeCtl::slice_undo));
+    undo();
     REQUIRE(zone().slices.count == 8);
     CHECK(markers()[5] == static_cast<std::int64_t>(m5));
-    click(control(ShapeCtl::slice_undo));
+    undo();
     CHECK(markers() == before_drag);
     // Once more: before SLICE (S alone).
-    click(control(ShapeCtl::slice_undo));
+    undo();
     CHECK(markers() == std::vector<std::int64_t>{24000});
 
     // ONE-SHOT and CHOKE.

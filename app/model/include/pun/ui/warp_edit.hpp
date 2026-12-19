@@ -6,7 +6,7 @@
 // WARP's edit view in SHAPE (issue #191; ADR 0209, 0218): the plain part,
 // unit tested without a window. The app's ShapeComponent draws the markers
 // and takes the drags; ShapeControls has WARP, and in its strip the count,
-// SENS, AUTO WARP, CLEAR and UNDO (shape_controls.hpp).
+// SENS, AUTO WARP and CLEAR (shape_controls.hpp).
 //
 // - The markers are the sound's SoundShape::warp (source frame -> beat,
 //   0218). They apply in BARS with KEEP PITCH (ShapeSound::warpable); the
@@ -22,8 +22,8 @@
 //   would be refused isn't made; the reason (warp_refusal_name) shows
 //   briefly in the readout line.
 // - AUTO WARP runs engine::auto_warp on WarpDetector's thread (never the
-//   message thread) and replaces the markers; CLEAR removes them; UNDO puts
-//   back the markers before the sound's last edit (WarpHistory).
+//   message thread) and replaces the markers; CLEAR removes them; each
+//   marker edit is a step of the set's UNDO (issue #455, ADR 0477, 0481).
 //
 // Message thread, except WarpDetector's job.
 
@@ -202,30 +202,6 @@ public:
 
 private:
     std::future<WarpJobResult> future_;
-};
-
-// ---------------------------------------------------------------------------
-// UNDO
-
-class WarpHistory {
-public:
-    static constexpr std::size_t capacity = 64; // edits kept, over every track and sound
-
-    // The markers before an edit of `track`'s `slot`.
-    void push(std::size_t track, engine::SoundSlot slot, std::span<const engine::WarpMarker> before);
-    [[nodiscard]] bool can_undo(std::size_t track, engine::SoundSlot slot) const noexcept;
-    [[nodiscard]] std::size_t size() const noexcept { return entries_.size(); }
-    // The markers before the last edit of that sound (taken off), or none.
-    [[nodiscard]] std::optional<WarpList> undo(std::size_t track, engine::SoundSlot slot);
-    void clear() noexcept { entries_.clear(); }
-
-private:
-    struct Entry {
-        std::size_t track = 0;
-        engine::SoundSlot slot = engine::SoundSlot::a;
-        WarpList markers;
-    };
-    std::deque<Entry> entries_;
 };
 
 } // namespace pun::ui

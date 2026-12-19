@@ -148,12 +148,12 @@ enum class ShapeCtl : std::uint8_t {
     // Issue #185 (ADR 0209): SLICES' controls, only while the sound shown is
     // in SLICES, in the places of what SLICES doesn't use (the root is
     // ignored, the loop off): the TIME readouts' place holds the slice count
-    // and UNDO; ROOT's MODE, SENS / PARTS / GRID (by MODE) and SLICE; the
-    // loop's CHOKE and ONE-SHOT.
+    // and TO CLIP (issue #455, ADR 0481: no UNDO of its own; the set's keys);
+    // ROOT's MODE, SENS / PARTS / GRID (by MODE) and SLICE; the loop's CHOKE
+    // and ONE-SHOT.
     // Issue #186: SLICE TO CLIP (its label line "Slices" over "TO CLIP") in
     // the count's place, 0217's display: the header has the count and keys.
     slice_to_clip,  // tap TO CLIP: a new clip replaying the slices
-    slice_undo,     // tap UNDO: the markers before the last edit
     slice_mode,     // choice TRANSIENTS / EQUAL / GRID (spans ROOT's - and +)
     slice_sens,     // tile SENS 0-100% (TRANSIENTS)
     slice_parts,    // choice 4 / 8 / 16 / 32 (EQUAL)
@@ -170,13 +170,13 @@ enum class ShapeCtl : std::uint8_t {
     // KEEP PITCH. WARP (44 px, "Warp" over "EDIT", lit while on) is a section of
     // its own after the new A's, in the room left at the start of the tape's
     // row (1280's third row was 816 px of 878). On, its strip covers the rest
-    // of that row: the markers' count, SENS, AUTO WARP, CLEAR and UNDO.
+    // of that row: the markers' count, SENS, AUTO WARP and CLEAR (issue #455,
+    // ADR 0481: no UNDO of its own; the set's keys).
     warp,
     warp_count, // display: "12 MARKERS" over "2 UNUSED"
     warp_sens,  // tile SENS 0-100% (AUTO WARP's; the view's)
     warp_auto,  // tap AUTO WARP: detects and replaces the markers
     warp_clear, // tap CLEAR: no markers
-    warp_undo,  // tap UNDO: the markers before the last edit
     // Issue #194 (ADR 0223): SAVE SOUND, after SOUNDS...: names the track's
     // sound and saves it as a .punk3sound ("Save" over "SOUND", 44 px).
     save_sound,
@@ -261,6 +261,15 @@ struct ShapeCtlSpec {
     std::string_view name;   // MIDI learn's app action: "shape_" + this
 };
 [[nodiscard]] const ShapeCtlSpec& shape_ctl_spec(ShapeCtl ctl) noexcept;
+// Issue #455 (set-wide UNDO, ADR 0477): the step a control's edit makes:
+// its label, the learn name in capitals ("CUTOFF 02", "AMP ATTACK 02"; with
+// the sound for a control that edits one: "CROSSFADE 02 A"), and its merge
+// key (a knob's run, per track, sound and control; 0 for choices, ON
+// squares and taps, which never merge).
+[[nodiscard]] UndoTag shape_undo_tag(ShapeCtl ctl, std::size_t track, engine::SoundSlot target);
+// A wave handle's, dragged or by a CC: "START 02 A", "ATTACK 02", keyed per
+// track, sound and handle.
+[[nodiscard]] UndoTag shape_handle_undo_tag(Handle handle, std::size_t track, engine::SoundSlot slot);
 // The choices of a choice tile ("A", "B"; "SPEED", "BARS", "S"; ...).
 [[nodiscard]] std::vector<std::string> shape_ctl_choices(ShapeCtl ctl);
 // The range of a tile or slider. TIME's depends on the time mode.
@@ -319,20 +328,18 @@ struct ShapeCtlContext {
     // Issue #152: the envelope view the switch shows.
     EnvView env = EnvView::amp;
     // Issue #185: SLICE's MODE, SENS, PARTS and GRID (the view's, not the
-    // set's); a detection running; an edit of the sound shown to undo.
+    // set's); a detection running. Issue #455 (ADR 0481): no UNDO of its own.
     engine::SliceSettings slice{};
     bool slice_busy = false;
-    bool slice_undo = false;
     // Issue #189: the sound the controls edit is waiting for its stretched
     // copy (Engine::ShapeStatus::stretching; it plays tape-style meanwhile),
     // and how far the copy is, 0-1.
     bool stretching = false;
     double stretch_progress = 0.0;
     // Issue #191: the WARP view on (for the sound shown), AUTO WARP running,
-    // an edit of the sound shown's markers to undo, AUTO WARP's SENS (0-1).
+    // AUTO WARP's SENS (0-1). Issue #455 (ADR 0481): no UNDO of their own.
     bool warp_edit = false;
     bool warp_busy = false;
-    bool warp_undo = false;
     double warp_sens = 0.5;
     // Issue #353: the RATE being turned, published after a pause (0: the zone's).
     int speech_rate = 0;

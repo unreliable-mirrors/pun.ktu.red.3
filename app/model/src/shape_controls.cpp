@@ -131,7 +131,6 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // X-Fade's).
     // Issue #186: SLICE TO CLIP in the count's place.
     {ShapeCtl::slice_to_clip, CtlKind::tap, CtlSection::time, 76, "Slices", "slice_to_clip"},
-    {ShapeCtl::slice_undo, CtlKind::tap, CtlSection::time, 52, "", "slice_undo"},
     {ShapeCtl::slice_mode, CtlKind::choice, CtlSection::root, 94, "Slice Mode", "slice_mode"},
     {ShapeCtl::slice_sens, CtlKind::tile, CtlSection::root, 54, "Sens", "slice_sens"},
     {ShapeCtl::slice_parts, CtlKind::choice, CtlSection::root, 54, "Parts", "slice_parts"},
@@ -150,7 +149,6 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::warp_sens, CtlKind::tile, CtlSection::warp, 58, "Sens", "warp_sens"},
     {ShapeCtl::warp_auto, CtlKind::tap, CtlSection::warp, 104, "", "auto_warp"},
     {ShapeCtl::warp_clear, CtlKind::tap, CtlSection::warp, 64, "", "warp_clear"},
-    {ShapeCtl::warp_undo, CtlKind::tap, CtlSection::warp, 64, "", "warp_undo"},
     // Issue #194 (ADR 0223): SAVE SOUND ("Save" over "SOUND"), 44 px, after
     // SOUNDS... (it ends the new A's row; 1280's second row stays 878 of 878).
     {ShapeCtl::save_sound, CtlKind::tap, CtlSection::new_a, 44, "Save", "save_sound"},
@@ -369,6 +367,73 @@ const ShapeCtlSpec& shape_ctl_spec(ShapeCtl ctl) noexcept
     return specs[std::min(idx(ctl), shape_ctl_count - 1)];
 }
 
+namespace {
+
+// Issue #455: the controls that edit the sound the controls show (A or B),
+// not the track's zone as a whole.
+bool edits_a_sound(ShapeCtl ctl) noexcept
+{
+    switch (ctl) {
+    case ShapeCtl::play:
+    case ShapeCtl::time_mode:
+    case ShapeCtl::time_value:
+    case ShapeCtl::root_down:
+    case ShapeCtl::root_up:
+    case ShapeCtl::root_fine:
+    case ShapeCtl::set_root:
+    case ShapeCtl::direction:
+    case ShapeCtl::loop_on:
+    case ShapeCtl::crossfade:
+    case ShapeCtl::tape_on:
+    case ShapeCtl::tape_length:
+    case ShapeCtl::tape_rewind:
+    case ShapeCtl::tape_mode:
+    case ShapeCtl::osc_wave:
+    case ShapeCtl::osc_free:
+    case ShapeCtl::slice_choke:
+    case ShapeCtl::slice_one_shot:
+    case ShapeCtl::keep_pitch:
+    case ShapeCtl::channels: return true;
+    default: return is_speech_section(shape_ctl_spec(ctl).section);
+    }
+}
+
+} // namespace
+
+UndoTag shape_undo_tag(ShapeCtl ctl, std::size_t track, engine::SoundSlot target)
+{
+    const auto& spec = shape_ctl_spec(ctl);
+    std::string what;
+    switch (ctl) {
+    case ShapeCtl::attack:
+    case ShapeCtl::decay:
+    case ShapeCtl::sustain:
+    case ShapeCtl::release: what = "AMP "; break;
+    default: break;
+    }
+    for (const char c : spec.name) {
+        what += c == '_' ? ' ' : static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+    }
+    const bool sound = edits_a_sound(ctl);
+    UndoTag tag;
+    tag.label = sound ? sound_undo_label(what, track, target) : track_undo_label(what, track);
+    if (spec.kind == CtlKind::tile || spec.kind == CtlKind::slider) {
+        tag.merge = merge_key("shape.ctl", track, sound ? static_cast<std::uint64_t>(target) : 2u, idx(ctl));
+    }
+    return tag;
+}
+
+UndoTag shape_handle_undo_tag(Handle handle, std::size_t track, engine::SoundSlot slot)
+{
+    const bool sound = handle == Handle::start || handle == Handle::end || handle == Handle::loop_start ||
+                       handle == Handle::loop_end;
+    UndoTag tag;
+    tag.label = sound ? sound_undo_label(handle_name(handle), track, slot) : track_undo_label(handle_name(handle), track);
+    tag.merge = merge_key("shape.handle", track, sound ? static_cast<std::uint64_t>(slot) : 2u,
+                          static_cast<std::uint64_t>(handle));
+    return tag;
+}
+
 std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
 {
     if (const auto f = filter_twin(ctl)) {
@@ -389,8 +454,7 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::pitch_decay: return ShapeCtl::decay;
     // Issue #185: SLICES' controls (the layout splits and joins the places
     // of the readouts and of ROOT's - and +).
-    case ShapeCtl::slice_to_clip:
-    case ShapeCtl::slice_undo: return ShapeCtl::time_readout;
+    case ShapeCtl::slice_to_clip: return ShapeCtl::time_readout;
     case ShapeCtl::slice_mode: return ShapeCtl::root_down;
     case ShapeCtl::slice_sens:
     case ShapeCtl::slice_parts:
@@ -403,8 +467,7 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::warp_count:
     case ShapeCtl::warp_sens:
     case ShapeCtl::warp_auto:
-    case ShapeCtl::warp_clear:
-    case ShapeCtl::warp_undo: return ShapeCtl::warp;
+    case ShapeCtl::warp_clear: return ShapeCtl::warp;
     default: return std::nullopt;
     }
 }
@@ -516,9 +579,7 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
         case ShapeCtl::warp_sens:
         case ShapeCtl::warp_auto:
         case ShapeCtl::warp_clear:
-        case ShapeCtl::warp_undo:
         case ShapeCtl::slice_to_clip:
-        case ShapeCtl::slice_undo:
         case ShapeCtl::slice_mode:
         case ShapeCtl::slice_sens:
         case ShapeCtl::slice_parts:
@@ -560,7 +621,6 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::loop_on:
     case ShapeCtl::crossfade: return !sound.osc && !slices;
     case ShapeCtl::slice_to_clip:
-    case ShapeCtl::slice_undo:
     case ShapeCtl::slice_mode:
     case ShapeCtl::slice_run:
     case ShapeCtl::slice_choke:
@@ -578,8 +638,7 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::warp_count:
     case ShapeCtl::warp_sens:
     case ShapeCtl::warp_auto:
-    case ShapeCtl::warp_clear:
-    case ShapeCtl::warp_undo: return !sound.osc && sound.warp_edit;
+    case ShapeCtl::warp_clear: return !sound.osc && sound.warp_edit;
     // Issue #295 (ADR 0337, 0338): only for a stereo sample; a keymap's
     // zones have none.
     case ShapeCtl::channels: return !sound.osc && !sound.keymap && sound.stereo;
@@ -1678,10 +1737,6 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         } else if (context.slice_busy) {
             set(ShapeCtl::slice_to_clip).reason = "SLICING";
         }
-        set(ShapeCtl::slice_undo).text = "UNDO";
-        if (!context.slice_undo) {
-            set(ShapeCtl::slice_undo).reason = "NO EDIT";
-        }
         const auto& ss = context.slice;
         set(ShapeCtl::slice_mode).index = static_cast<int>(ss.mode);
         set(ShapeCtl::slice_sens).value = static_cast<float>(std::clamp(ss.sensitivity, 0.0, 1.0) * 100.0);
@@ -1697,7 +1752,8 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     }
 
     // WARP (issue #191, ADR 0209, 0218): the view, lit while on; only in
-    // BARS with KEEP PITCH. Its strip: the count, SENS, AUTO WARP, CLEAR, UNDO.
+    // BARS with KEEP PITCH. Its strip: the count, SENS, AUTO WARP, CLEAR (its
+    // UNDO is the set's keys, ADR 0481).
     {
         const std::string why = has_a(zone) ? warp_unavailable(zone, target) : std::string("NO SOUND");
         auto& w = set(ShapeCtl::warp);
@@ -1716,10 +1772,6 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         }
         set(ShapeCtl::warp_clear).text = "CLEAR";
         set(ShapeCtl::warp_clear).reason = !why.empty() ? why : sound.warp.empty() ? "NO MARKERS" : "";
-        set(ShapeCtl::warp_undo).text = "UNDO";
-        if (!context.warp_undo) {
-            set(ShapeCtl::warp_undo).reason = "NO EDIT";
-        }
     }
 
     // CHANNELS (issue #295, ADR 0337, 0338): the shape's, of the sound the
@@ -2195,7 +2247,7 @@ constexpr std::array<Cell, 5> tape_cells{{{ShapeCtl::tape_on, 7, 1},
                                           {ShapeCtl::tape_rewind, 10, 1},
                                           {ShapeCtl::tape_mode, 11, 1},
                                           {ShapeCtl::tape_left, 10, 2, 2}}};
-constexpr std::array<Cell, 28> sample_cells{{
+constexpr std::array<Cell, 26> sample_cells{{
     {ShapeCtl::play, 0, 0},          {ShapeCtl::time_mode, 1, 0},      {ShapeCtl::time_value, 2, 0, 2},
     {ShapeCtl::keep_pitch, 4, 0},    {ShapeCtl::tempo, 4, 0},          {ShapeCtl::time_readout, 5, 0, 2},
     {ShapeCtl::root_down, 7, 0},     {ShapeCtl::root_up, 8, 0},        {ShapeCtl::root_fine, 9, 0},
@@ -2204,9 +2256,9 @@ constexpr std::array<Cell, 28> sample_cells{{
     // Row 3: SLICES' controls, or WARP's strip (the tempo strip has its own layout).
     {ShapeCtl::slice_mode, 0, 2, 2}, {ShapeCtl::slice_sens, 2, 2},     {ShapeCtl::slice_parts, 2, 2},
     {ShapeCtl::slice_grid, 2, 2},    {ShapeCtl::slice_run, 3, 2},      {ShapeCtl::slice_choke, 4, 2},
-    {ShapeCtl::slice_one_shot, 5, 2}, {ShapeCtl::slice_to_clip, 6, 2, 2}, {ShapeCtl::slice_undo, 8, 2},
+    {ShapeCtl::slice_one_shot, 5, 2}, {ShapeCtl::slice_to_clip, 6, 2, 3}, // issue #455: UNDO's place too (ADR 0481)
     {ShapeCtl::warp_count, 0, 2, 2}, {ShapeCtl::warp_sens, 2, 2},      {ShapeCtl::warp_auto, 3, 2, 2},
-    {ShapeCtl::warp_clear, 5, 2},    {ShapeCtl::warp_undo, 6, 2},
+    {ShapeCtl::warp_clear, 5, 2, 2}, // issue #455: UNDO's place too (ADR 0481)
 }};
 constexpr std::array<Cell, 7> osc_cells{{{ShapeCtl::osc_wave, 0, 0, 2},
                                          {ShapeCtl::a_oct, 5, 0},

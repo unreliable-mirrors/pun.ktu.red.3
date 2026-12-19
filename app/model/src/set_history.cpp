@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <iterator>
 #include <utility>
 
 namespace pun::ui {
@@ -31,14 +32,132 @@ void fill(SetParts& into, const SetParts& from)
     if (!into.modulators && from.modulators) {
         into.modulators = from.modulators;
     }
+    for (const auto& t : from.tracks) { // issue #455
+        const auto at = std::ranges::lower_bound(into.tracks, t.first, {}, &std::pair<std::size_t, engine::SetTrack>::first);
+        if (at == into.tracks.end() || at->first != t.first) {
+            into.tracks.insert(at, t);
+        }
+    }
+}
+
+// Issue #455: the fields of a track's instrument the step changed (from
+// `from` to `to`) set on `want` (the track as it is now); the others stay as
+// they are (a take that landed since, outside any step, stays).
+template <class T, class M>
+void take_changed(T& want, const T& to, const T& from, M T::*field)
+{
+    T probe = from;
+    probe.*field = to.*field;
+    if (!(probe == from)) {
+        want.*field = to.*field;
+    }
+}
+
+engine::SetSound changed_sound(engine::SetSound want, const engine::SetSound& to, const engine::SetSound& from)
+{
+    using S = engine::SetSound;
+    take_changed(want, to, from, &S::audio);
+    take_changed(want, to, from, &S::shaped);
+    take_changed(want, to, from, &S::shape);
+    take_changed(want, to, from, &S::loop);
+    take_changed(want, to, from, &S::root_key);
+    take_changed(want, to, from, &S::fine_tune_cents);
+    take_changed(want, to, from, &S::root_by_hand);
+    take_changed(want, to, from, &S::hand_pitch);
+    take_changed(want, to, from, &S::hand_semitones);
+    take_changed(want, to, from, &S::osc);
+    take_changed(want, to, from, &S::slices);
+    take_changed(want, to, from, &S::keymap);
+    take_changed(want, to, from, &S::speech);
+    take_changed(want, to, from, &S::speech_renders);
+    take_changed(want, to, from, &S::speech_controls);
+    return want;
+}
+
+engine::SetTrack changed_track(engine::SetTrack want, const engine::SetTrack& to, const engine::SetTrack& from)
+{
+    using T = engine::SetTrack;
+    want.a = changed_sound(std::move(want.a), to.a, from.a);
+    want.b = changed_sound(std::move(want.b), to.b, from.b);
+    take_changed(want, to, from, &T::amp);
+    take_changed(want, to, from, &T::filter);
+    take_changed(want, to, from, &T::fm);
+    take_changed(want, to, from, &T::pitch_env);
+    take_changed(want, to, from, &T::resampler);
+    take_changed(want, to, from, &T::may_play_uncached);
+    take_changed(want, to, from, &T::direction);
+    take_changed(want, to, from, &T::b_direction);
+    take_changed(want, to, from, &T::tape);
+    take_changed(want, to, from, &T::tape_b);
+    take_changed(want, to, from, &T::b_offset_semitones);
+    take_changed(want, to, from, &T::balance);
+    return want;
+}
+
+// The audio a track's instrument holds (its sounds' and their keymaps').
+void audio_of(const engine::SetTrack& t, std::vector<const engine::Sample*>& out)
+{
+    for (const engine::SetSound* s : {&t.a, &t.b}) {
+        if (s->audio != nullptr) {
+            out.push_back(s->audio.get());
+        }
+        for (const auto& z : s->keymap) {
+            if (z.sample != nullptr) {
+                out.push_back(z.sample.get());
+            }
+        }
+    }
+}
+
+// Issue #455: the bytes of audio one side holds that the other doesn't (a
+// sound replaced or removed): what the step keeps alive.
+std::size_t kept_audio(const SetParts& before, const SetParts& after)
+{
+    std::vector<const engine::Sample*> b;
+    std::vector<const engine::Sample*> a;
+    for (const auto& t : before.tracks) {
+        audio_of(t.second, b);
+    }
+    for (const auto& t : after.tracks) {
+        audio_of(t.second, a);
+    }
+    std::ranges::sort(b);
+    std::ranges::sort(a);
+    b.erase(std::unique(b.begin(), b.end()), b.end());
+    a.erase(std::unique(a.begin(), a.end()), a.end());
+    std::vector<const engine::Sample*> only;
+    std::ranges::set_symmetric_difference(b, a, std::back_inserter(only));
+    std::size_t bytes = 0;
+    for (const engine::Sample* s : only) {
+        bytes += static_cast<std::size_t>(std::max<std::int64_t>(0, s->frames())) * s->channel_count() * sizeof(float);
+    }
+    return bytes;
 }
 
 } // namespace
 
+std::string track_undo_label(std::string_view what, std::size_t track)
+{
+    const std::size_t n = track + 1;
+    std::string s(what);
+    s += ' ';
+    if (n < 10) {
+        s += '0';
+    }
+    s += std::to_string(n);
+    return s;
+}
+
+std::string sound_undo_label(std::string_view what, std::size_t track, engine::SoundSlot slot)
+{
+    return track_undo_label(what, track) + (slot == engine::SoundSlot::b ? " B" : " A");
+}
+
 std::uint32_t UndoScope::changes() const noexcept
 {
     return (transport ? engine::set_change_transport : 0u) | (master ? engine::set_change_master : 0u) |
-           (spectrum ? set_change_spectrum : 0u) | (modulators ? engine::set_change_modulators : 0u);
+           (spectrum ? set_change_spectrum : 0u) | (modulators ? engine::set_change_modulators : 0u) |
+           (tracks != 0 ? engine::set_change_tracks : 0u);
 }
 
 UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
@@ -47,6 +166,7 @@ UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
     master = master || other.master;
     spectrum = spectrum || other.spectrum;
     modulators = modulators || other.modulators;
+    tracks |= other.tracks;
     return *this;
 }
 
@@ -99,6 +219,11 @@ SetParts SetHistory::capture(const UndoScope& scope) const
     }
     if (scope.modulators) {
         p.modulators = engine_.capture_modulators();
+    }
+    for (std::size_t t = 0; t < UndoScope::max_tracks && t < engine_.track_count(); ++t) { // issue #455
+        if ((scope.tracks >> t & 1u) != 0) {
+            p.tracks.emplace_back(t, engine_.capture_track(t));
+        }
     }
     return p;
 }
@@ -168,6 +293,21 @@ bool SetHistory::apply(const UndoStep& step, bool undo)
     }
     if (to.spectrum && overlay_ != nullptr && !(overlay_->to_set() == *to.spectrum)) {
         overlay_->set(to.spectrum->overlay);
+    }
+    // Issue #455: each track's instrument, only the fields this step changed,
+    // through the publish path (no queue: it can't be refused). Shaping, key
+    // detection and stretching start over for a sound that changed, on their
+    // threads; nothing playing stops.
+    for (const auto& [t, want_to] : to.tracks) {
+        const auto f = std::ranges::find(from.tracks, t, &std::pair<std::size_t, engine::SetTrack>::first);
+        if (f == from.tracks.end()) {
+            continue;
+        }
+        const engine::SetTrack now = engine_.capture_track(t);
+        const engine::SetTrack want = changed_track(now, want_to, f->second);
+        if (!(want == now)) {
+            (void)engine_.restore_track(t, want);
+        }
     }
     return true;
 }
@@ -273,6 +413,7 @@ void SetHistory::begin(std::string label, UndoScope scope, std::uint64_t merge)
         added.master = scope.master && !txn_.scope.master;
         added.spectrum = scope.spectrum && !txn_.scope.spectrum;
         added.modulators = scope.modulators && !txn_.scope.modulators;
+        added.tracks = scope.tracks & ~txn_.scope.tracks;
         fill(txn_.before, capture(added));
         txn_.scope |= scope;
         ++depth_;
@@ -299,6 +440,7 @@ void SetHistory::end()
     UndoStep step = std::move(txn_);
     txn_ = UndoStep{};
     step.after = capture(step.scope);
+    step.bytes += kept_audio(step.before, step.after); // issue #455: sounds replaced or removed
     const std::uint32_t in_scope = step.scope.changes();
     if (const std::uint32_t outside = txn_changes_ & ~in_scope; outside != 0) {
         // Parts the step doesn't hold changed too: the saved marker and the

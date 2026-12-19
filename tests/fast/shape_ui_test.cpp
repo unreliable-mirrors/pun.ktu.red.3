@@ -607,7 +607,7 @@ TEST_CASE("shape ui: the AMP | FILTER switch shows and edits the filter's envelo
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     int edits = 0;
-    controls.on_edit = [&](const pun::engine::SamplerZone& z) {
+    controls.on_edit = [&](const pun::engine::SamplerZone& z, const pun::ui::UndoTag&) {
         zone = z;
         ++edits;
     };

@@ -172,7 +172,9 @@ Engine::Engine(const EngineConfig& config)
                 in->caches[0]->collect();
                 in->caches[1]->collect();
             }
-            (void)apply_pending_root(); // a note taken by SET ROOT
+            if (!root_by_caller_.load(std::memory_order_acquire)) {
+                (void)apply_pending_root(); // a note taken by SET ROOT (issue #455: else the caller's)
+            }
             if (!export_.load(std::memory_order_relaxed)) { // an export plays its copies made ahead (issue #339)
                 (void)follow_tempo();   // KEEP PITCH follows a new tempo (issue #188)
             }

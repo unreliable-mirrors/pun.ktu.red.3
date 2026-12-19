@@ -7,7 +7,7 @@
 // the warp map and the beat grid through it; a marker dragged to a beat with
 // the 1/16 snap and SHIFT, added, deleted, refused (with the reason); the
 // tabs and what a press grabs (the loop's L tabs and the slices locked);
-// AUTO WARP off the message thread; CLEAR; UNDO; the readout's texts; learn
+// AUTO WARP off the message thread; CLEAR; the readout's texts; learn
 // names and words; the demo.
 
 #include <pun/engine/warp.hpp>
@@ -143,8 +143,7 @@ TEST_CASE("warp shape: WARP shown for a sample, available only in BARS with KEEP
     CHECK(pun::ui::shape_ctl_in_view(ShapeCtl::warp, EnvView::amp, keys));
     CHECK(pun::ui::shape_ctl_in_view(ShapeCtl::warp, EnvView::amp, warp));
     CHECK_FALSE(pun::ui::shape_ctl_in_view(ShapeCtl::warp, EnvView::amp, osc));
-    for (const auto c : {ShapeCtl::warp_count, ShapeCtl::warp_sens, ShapeCtl::warp_auto, ShapeCtl::warp_clear,
-                         ShapeCtl::warp_undo}) {
+    for (const auto c : {ShapeCtl::warp_count, ShapeCtl::warp_sens, ShapeCtl::warp_auto, ShapeCtl::warp_clear}) {
         CHECK_FALSE(pun::ui::shape_ctl_in_view(c, EnvView::amp, warp));
         CHECK(pun::ui::shape_ctl_in_view(c, EnvView::fm, edit));
         CHECK(pun::ui::shape_ctl_place_of(c) == ShapeCtl::warp);
@@ -153,7 +152,7 @@ TEST_CASE("warp shape: WARP shown for a sample, available only in BARS with KEEP
 
     // Issue #444 (ADR 0466): WARP in its fixed SOURCE cell (the second row,
     // columns 6-7); on, its strip takes SOURCE's third row (a sample's free
-    // row): MARKERS, SENS, AUTO WARP, CLEAR, UNDO in fixed cells; the tape and
+    // row): MARKERS, SENS, AUTO WARP, CLEAR in fixed cells; the tape and
     // TRACK stay. 1280: SOURCE's page (the second of three).
     for (const auto& [area, page] : {std::pair{pun::ui::Rect{0, 0, 960, 372}, 1},
                                      std::pair{pun::ui::Rect{0, 0, 1440, 652}, 0}}) {
@@ -174,11 +173,10 @@ TEST_CASE("warp shape: WARP shown for a sample, available only in BARS with KEEP
         }
         // The view on: the strip in the third row; nothing else moves.
         const auto e = pun::ui::layout_shape_controls(area, page, EnvView::amp, edit);
-        const std::array<std::pair<ShapeCtl, std::array<int, 2>>, 5> cells{{{ShapeCtl::warp_count, {0, 2}},
+        const std::array<std::pair<ShapeCtl, std::array<int, 2>>, 4> cells{{{ShapeCtl::warp_count, {0, 2}},
                                                                             {ShapeCtl::warp_sens, {2, 1}},
                                                                             {ShapeCtl::warp_auto, {3, 2}},
-                                                                            {ShapeCtl::warp_clear, {5, 1}},
-                                                                            {ShapeCtl::warp_undo, {6, 1}}}};
+                                                                            {ShapeCtl::warp_clear, {5, 2}}}}; // issue #455: UNDO's place too
         for (const auto& [c, cell] : cells) {
             INFO("control " << idx(c));
             CHECK(e.shown[idx(c)]);
@@ -212,9 +210,9 @@ TEST_CASE("warp shape: WARP shown for a sample, available only in BARS with KEEP
                 continue;
             }
             found = true;
-            CHECK(l.shown[idx(ShapeCtl::warp_undo)]);
-            CHECK(l.rects[idx(ShapeCtl::warp_undo)].right() <= l.shape.source.right());
-            CHECK(l.rects[idx(ShapeCtl::warp_undo)].w >= 44);
+            CHECK(l.shown[idx(ShapeCtl::warp_clear)]);
+            CHECK(l.rects[idx(ShapeCtl::warp_clear)].right() <= l.shape.source.right());
+            CHECK(l.rects[idx(ShapeCtl::warp_clear)].w >= 44);
         }
         CHECK(found);
     }
@@ -371,19 +369,16 @@ TEST_CASE("warp shape: a double-tap adds a marker on the nearest 1/16; drag off 
     const auto o = pun::ui::with_osc(z, SoundSlot::a);
     CHECK(pun::ui::warp_of(pun::ui::with_warp_markers(o, SoundSlot::a, base), SoundSlot::a).empty());
 
-    // CLEAR's and UNDO's states; the count.
+    // CLEAR's states; the count (issue #455, ADR 0481: no UNDO of its own).
     pun::ui::ShapeCtlContext ctx;
     ctx.warp_edit = true;
     auto st = pun::ui::shape_ctl_states(bars_zone(), {}, ctx);
     CHECK(st[idx(ShapeCtl::warp_clear)].reason == "NO MARKERS");
-    CHECK(st[idx(ShapeCtl::warp_undo)].reason == "NO EDIT");
     CHECK(st[idx(ShapeCtl::warp_count)].text == "NO MARKERS\nDOUBLE-TAP ADDS");
     st = pun::ui::shape_ctl_states(z, {}, ctx);
     CHECK(st[idx(ShapeCtl::warp_clear)].reason.empty());
     CHECK(st[idx(ShapeCtl::warp_clear)].text == "CLEAR");
     CHECK(st[idx(ShapeCtl::warp_count)].text == "3 MARKERS\nALL IN USE");
-    ctx.warp_undo = true;
-    CHECK(pun::ui::shape_ctl_states(z, {}, ctx)[idx(ShapeCtl::warp_undo)].reason.empty());
 }
 
 TEST_CASE("warp shape: the beat tabs, what a press grabs, and the loop and slices locked in the WARP view",
@@ -515,28 +510,6 @@ TEST_CASE("warp shape: AUTO WARP runs off the message thread and gives the engin
     CHECK(pun::ui::shape_ctl_states(z, {}, ctx)[idx(ShapeCtl::warp_sens)].value == Approx(30.0f));
 }
 
-TEST_CASE("warp shape: UNDO puts back each sound's markers before its last edit", "[ui][shape][warp]")
-{
-    pun::ui::WarpHistory h;
-    const auto a = three();
-    CHECK_FALSE(h.can_undo(0, SoundSlot::a));
-    h.push(0, SoundSlot::a, {});
-    h.push(0, SoundSlot::a, a);
-    h.push(0, SoundSlot::b, std::vector<WarpMarker>{a[0]});
-    h.push(1, SoundSlot::a, std::vector<WarpMarker>{a[1]});
-    CHECK(h.can_undo(0, SoundSlot::a));
-    CHECK(h.size() == 4);
-    CHECK(h.undo(0, SoundSlot::a) == a);
-    CHECK(h.undo(0, SoundSlot::a) == std::vector<WarpMarker>{});
-    CHECK_FALSE(h.undo(0, SoundSlot::a));
-    CHECK(h.undo(0, SoundSlot::b) == std::vector<WarpMarker>{a[0]});
-    CHECK(h.undo(1, SoundSlot::a) == std::vector<WarpMarker>{a[1]});
-    for (std::size_t k = 0; k < pun::ui::WarpHistory::capacity + 10; ++k) {
-        h.push(2, SoundSlot::a, a);
-    }
-    CHECK(h.size() == pun::ui::WarpHistory::capacity);
-}
-
 TEST_CASE("warp shape: learn names, presses and a value action, and their words", "[ui][shape][warp]")
 {
     struct Case {
@@ -548,7 +521,6 @@ TEST_CASE("warp shape: learn names, presses and a value action, and their words"
     for (const auto& c : {Case{ShapeCtl::warp, "shape_warp", "SHAPE WARP", false},
                           Case{ShapeCtl::warp_auto, "shape_auto_warp", "SHAPE AUTO WARP", false},
                           Case{ShapeCtl::warp_clear, "shape_warp_clear", "SHAPE WARP CLEAR", false},
-                          Case{ShapeCtl::warp_undo, "shape_warp_undo", "SHAPE WARP UNDO", false},
                           Case{ShapeCtl::warp_sens, "shape_warp_sens", "SHAPE WARP SENSITIVITY", true}}) {
         INFO(c.action);
         CHECK(pun::ui::shape_action_name(c.ctl) == c.action);

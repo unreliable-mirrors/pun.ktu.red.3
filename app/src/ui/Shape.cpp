@@ -74,7 +74,7 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
     : model_(model), controls_(std::make_unique<ShapeControls>(model)), speech_(model), colour_(theme::track_colour(0))
 {
     setOpaque(true);
-    controls_->on_edit = [this](const engine::SamplerZone& zone) { edit_zone(zone); };
+    controls_->on_edit = [this](const engine::SamplerZone& zone, const ui::UndoTag& tag) { edit_zone(zone, tag); };
     controls_->on_load_into = [this](engine::SoundSlot into) {
         if (on_load_into) {
             on_load_into(into);
@@ -145,7 +145,7 @@ void ShapeComponent::make_speech(engine::SoundSlot slot, bool type)
     if (slot == engine::SoundSlot::b) {
         controls_->set_target(slot);
     }
-    edit_zone(speech_.choose(zone_, track_, slot));
+    edit_zone(speech_.choose(zone_, track_, slot), {ui::sound_undo_label("SPEECH", track_, slot), 0});
     // Issue #444: VOICE, LANGUAGE and UNDO are SOURCE's; on its page where there are pages.
     controls_->show_page(ui::ShapePage::source);
     if (type) {
@@ -537,7 +537,7 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
         demo_stretch_ms_ = now_ms;
         auto z = zone_;
         z.shape.bars = z.shape.bars == 4.0 ? 3.5 : 4.0;
-        edit_zone(z);
+        edit_zone(z, {ui::track_undo_label("SOUND", track_), 0}); // debug: --demo-shape=stretch
     }
     // A handle dragged to the wave's edge scrolls the view (issue #97), also
     // while the pointer rests there; the handle follows.
@@ -559,11 +559,7 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
         drag_at(last_x_, last_y_, juce::ModifierKeys::currentModifiers.isShiftDown());
     }
     // A drag's zone goes to the engine once per frame (it shapes the newest).
-    if (pending_) {
-        (void)model_.publish_zone(track_, *pending_);
-        serial_ = model_.shape().serial;
-        pending_.reset();
-    }
+    publish_pending();
     // The trim audition (issue #106): started, moved or stopped once per
     // frame, as the zone is published; a full queue tries again next frame.
     (void)model_.sync_audition();
@@ -676,11 +672,28 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
     }
 }
 
-void ShapeComponent::edit_zone(const engine::SamplerZone& zone)
+void ShapeComponent::edit_zone(const engine::SamplerZone& zone, const ui::UndoTag& tag)
 {
     set_zone(zone, has_zone_);
     pending_ = zone; // published at the next tick (once per frame)
+    pending_tag_ = tag;
     repaint();
+}
+
+void ShapeComponent::publish_pending()
+{
+    if (!pending_) {
+        return;
+    }
+    // Issue #455 (ADR 0477): a step of the track's instrument, named by the
+    // edit; a drag's or a knob's frames fold into one (its merge key).
+    {
+        ui::SetHistory::Transaction step(model_.history(), pending_tag_.label, ui::UndoScope::of_track(track_),
+                                         pending_tag_.merge);
+        (void)model_.publish_zone(track_, *pending_);
+    }
+    serial_ = model_.shape().serial;
+    pending_.reset();
 }
 
 void ShapeComponent::set_learn(ui::LearnSession* learn) noexcept
@@ -732,7 +745,8 @@ void ShapeComponent::perform(const engine::AppAction& action)
     if (a->handle != ui::Handle::none) {
         // A wave handle follows a CC across the whole sound, free (ADR 0126).
         if (action.continuous) {
-            edit_zone(ui::set_shape_handle(zone_, a->handle, a->slot, action.value));
+            edit_zone(ui::set_shape_handle(zone_, a->handle, a->slot, action.value),
+                      ui::shape_handle_undo_tag(a->handle, track_, a->slot));
         }
         return;
     }
@@ -864,6 +878,7 @@ std::vector<ui::KnobPanel> ShapeComponent::knob_panels() const
 
 void ShapeComponent::pointer_down(const juce::MouseEvent& e)
 {
+    ++gesture_; // issue #455: a press starts a gesture: its drag is one step of the set's UNDO
     if (demo_drag_) {
         demo_drag_ = false;
         drag_ = {};
@@ -1033,6 +1048,8 @@ void ShapeComponent::drag_at(double x, double y, bool snap)
     }
     set_zone(zone, has_zone_);
     pending_ = std::move(zone);
+    pending_tag_ = ui::shape_handle_undo_tag(drag_.handle, track_, drag_.slot);
+    pending_tag_.merge = ui::merge_key("shape.drag", pending_tag_.merge, gesture_); // this drag alone
     // The audition's region follows (pushed once per frame, at the tick).
     if (model_.trim_audition().held()) {
         if (const auto region = ui::audition_region(sounds_[i], drag_.handle)) {
@@ -1064,6 +1081,8 @@ void ShapeComponent::slice_drag_at(double x, double y)
     auto zone = ui::with_markers(zone_, d.slot, markers);
     set_zone(zone, has_zone_);
     pending_ = std::move(zone);
+    pending_tag_ = {ui::sound_undo_label("SLICE MARKER", track_, d.slot),
+                    ui::merge_key("shape.slice_marker", track_, static_cast<std::uint64_t>(d.slot), gesture_)};
     repaint();
 }
 
@@ -1072,18 +1091,8 @@ void ShapeComponent::end_slice_drag(bool)
     if (!slice_drag_) {
         return;
     }
-    const SliceDrag d = std::move(*slice_drag_);
     slice_drag_.reset();
-    if (pending_) {
-        (void)model_.publish_zone(track_, *pending_);
-        serial_ = model_.shape().serial;
-        pending_.reset();
-    }
-    // An edit: the markers before it, for UNDO.
-    const auto now = ui::slices_of(zone_, d.slot).markers();
-    if (track_ < ui::max_tracks && !std::ranges::equal(now, d.base)) {
-        controls_->push_slice_undo(track_, d.slot, d.base);
-    }
+    publish_pending(); // issue #455: the drag's step of the set's UNDO
     repaint();
 }
 
@@ -1119,6 +1128,8 @@ void ShapeComponent::warp_drag_at(double x, double y, bool free)
         auto zone = ui::with_warp_markers(zone_, d.slot, markers);
         set_zone(zone, has_zone_);
         pending_ = std::move(zone);
+        pending_tag_ = {ui::sound_undo_label("WARP MARKER", track_, d.slot),
+                        ui::merge_key("shape.warp_marker", track_, static_cast<std::uint64_t>(d.slot), gesture_)};
     }
     repaint();
 }
@@ -1130,18 +1141,10 @@ void ShapeComponent::end_warp_drag()
     }
     const WarpDrag d = std::move(*warp_drag_);
     warp_drag_.reset();
-    if (pending_) {
-        (void)model_.publish_zone(track_, *pending_);
-        serial_ = model_.shape().serial;
-        pending_.reset();
-    }
+    publish_pending();
     // Let go on a refused beat: the marker stays as it was, the reason shows.
     if (d.moved && !d.off && d.refused != engine::WarpRefusal::none) {
         flash_warp(d.refused);
-    }
-    const auto now = ui::warp_of(zone_, d.slot);
-    if (track_ < ui::max_tracks && now != d.base) {
-        controls_->push_warp_undo(track_, d.slot, d.base);
     }
     repaint();
 }
@@ -1160,11 +1163,7 @@ void ShapeComponent::cancel_drag()
     if (demo_drag_ || drag_.handle == ui::Handle::none) {
         return;
     }
-    if (pending_) {
-        (void)model_.publish_zone(track_, *pending_);
-        serial_ = model_.shape().serial;
-        pending_.reset();
-    }
+    publish_pending();
     drag_ = {};
     drag_snap_ = false;
     drag_moved_ = false;
@@ -1226,11 +1225,7 @@ void ShapeComponent::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Rel
     if (release != ui::PressGesture::Release::tap) {
         drag_to(e);
     }
-    if (pending_) {
-        (void)model_.publish_zone(track_, *pending_);
-        serial_ = model_.shape().serial;
-        pending_.reset();
-    }
+    publish_pending();
     model_.trim_audition().release(); // stopped at the next tick
     drag_ = {};
     drag_snap_ = false;
@@ -1350,8 +1345,7 @@ void ShapeComponent::double_tap(const juce::MouseEvent& e)
         if (!edit.ok()) {
             flash_warp(edit.refused);
         } else if (edit.markers != before && track_ < ui::max_tracks) {
-            controls_->push_warp_undo(track_, slot, before);
-            edit_zone(ui::with_warp_markers(zone_, slot, edit.markers));
+            edit_zone(ui::with_warp_markers(zone_, slot, edit.markers), {ui::sound_undo_label("WARP ADD", track_, slot), 0});
         }
         return;
     }
@@ -1366,8 +1360,7 @@ void ShapeComponent::double_tap(const juce::MouseEvent& e)
         const auto markers =
             ui::with_marker(sounds_[k], before, ui::x_frame(layout_.strips[k].wave, views_[k], static_cast<double>(e.x)));
         if (markers != before && track_ < ui::max_tracks) {
-            controls_->push_slice_undo(track_, slot, before);
-            edit_zone(ui::with_markers(zone_, slot, markers));
+            edit_zone(ui::with_markers(zone_, slot, markers), {ui::sound_undo_label("SLICE ADD", track_, slot), 0});
         }
         return;
     }

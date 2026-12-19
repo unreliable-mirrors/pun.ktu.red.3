@@ -8,7 +8,7 @@
 // sound shown; the markers moved, added and deleted through tidy_slices; the
 // key names; the tabs, the hits and the drag off the wave; the slice
 // playing; GRID's tempo (0212) and the detector off the message thread;
-// UNDO; learn names, words and the free knob; the "slices" demo.
+// learn names, words and the free knob; the "slices" demo.
 
 #include <pun/engine/slice_detect.hpp>
 #include <pun/ui/mapping_list.hpp>
@@ -64,7 +64,7 @@ const pun::ui::ShapeCtlState& at(const pun::ui::ShapeCtlStates& s, ShapeCtl c)
     return s[i(c)];
 }
 
-constexpr std::array slice_ctls{ShapeCtl::slice_to_clip,  ShapeCtl::slice_undo, ShapeCtl::slice_mode,
+constexpr std::array slice_ctls{ShapeCtl::slice_to_clip, ShapeCtl::slice_mode,
                                 ShapeCtl::slice_sens,  ShapeCtl::slice_parts, ShapeCtl::slice_grid,
                                 ShapeCtl::slice_run,   ShapeCtl::slice_choke, ShapeCtl::slice_one_shot};
 // The time readout stays: SLICES show it too (issue #444).
@@ -161,9 +161,7 @@ TEST_CASE("slices shape: PLAY first in SOURCE, SLICES' controls in their own fix
         CHECK(at_cell(r(sl, ShapeCtl::slice_run), 3, 2));
         CHECK(at_cell(r(sl, ShapeCtl::slice_choke), 4, 2));
         CHECK(at_cell(r(sl, ShapeCtl::slice_one_shot), 5, 2));
-        CHECK(at_cell(r(sl, ShapeCtl::slice_to_clip), 6, 2, 2));
-        CHECK(at_cell(r(sl, ShapeCtl::slice_undo), 8, 2));
-        CHECK(r(sl, ShapeCtl::slice_undo).w >= 44);
+        CHECK(at_cell(r(sl, ShapeCtl::slice_to_clip), 6, 2, 3)); // issue #455: UNDO's place too (ADR 0481)
         for (const auto c : slice_ctls) {
             const bool by_mode = c == ShapeCtl::slice_parts || c == ShapeCtl::slice_grid;
             CHECK(sl.shown[i(c)] == !by_mode);
@@ -202,7 +200,6 @@ TEST_CASE("slices shape: PLAY, CHOKE and ONE-SHOT edit the sound shown; the loop
         const auto s = pun::ui::shape_ctl_states(z, {}, c);
         CHECK(at(s, ShapeCtl::play).index == 0);
         CHECK(at(s, ShapeCtl::slice_to_clip).reason == "NO SLICES");
-        CHECK(at(s, ShapeCtl::slice_undo).reason == "NO EDIT");
         CHECK(at(s, ShapeCtl::slice_run).text == "SLICE");
     }
     // Into SLICES: one slice, S..E on C3.
@@ -273,7 +270,6 @@ TEST_CASE("slices shape: PLAY, CHOKE and ONE-SHOT edit the sound shown; the loop
     c.slice.equal_parts = 8;
     c.slice.grid = pun::engine::SliceGrid::eighth;
     c.slice_busy = true;
-    c.slice_undo = true;
     const auto s = pun::ui::shape_ctl_states(sl, {}, c);
     CHECK(at(s, ShapeCtl::slice_mode).index == 2);
     CHECK(at(s, ShapeCtl::slice_sens).value == Approx(70.0f));
@@ -282,7 +278,6 @@ TEST_CASE("slices shape: PLAY, CHOKE and ONE-SHOT edit the sound shown; the loop
     CHECK(at(s, ShapeCtl::slice_run).text == "SLICING");
     CHECK(at(s, ShapeCtl::slice_run).active);
     CHECK(at(s, ShapeCtl::slice_to_clip).reason == "SLICING");
-    CHECK(at(s, ShapeCtl::slice_undo).reason.empty());
     CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::slice_sens).max == 100.0f);
     CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::slice_sens).def == 50.0f);
 }
@@ -498,33 +493,6 @@ TEST_CASE("slices shape: GRID's tempo by 0212, the detector off the message thre
     CHECK(detector.poll()->markers == std::vector<std::int64_t>{24000});
 }
 
-TEST_CASE("slices shape: UNDO keeps the markers before each edit, per track and sound", "[ui][shape][slices]")
-{
-    pun::ui::SliceHistory h;
-    CHECK_FALSE(h.can_undo(0, SoundSlot::a));
-    CHECK_FALSE(h.undo(0, SoundSlot::a));
-    h.push(0, SoundSlot::a, std::vector<std::int64_t>{0});
-    h.push(0, SoundSlot::a, std::vector<std::int64_t>{0, 100});
-    h.push(0, SoundSlot::b, std::vector<std::int64_t>{5});
-    h.push(2, SoundSlot::a, std::vector<std::int64_t>{7});
-    CHECK(h.can_undo(0, SoundSlot::a));
-    CHECK(h.can_undo(0, SoundSlot::b));
-    CHECK_FALSE(h.can_undo(1, SoundSlot::a));
-    // The last of that sound first.
-    CHECK(h.undo(0, SoundSlot::a) == std::vector<std::int64_t>{0, 100});
-    CHECK(h.undo(0, SoundSlot::a) == std::vector<std::int64_t>{0});
-    CHECK_FALSE(h.can_undo(0, SoundSlot::a));
-    CHECK(h.undo(0, SoundSlot::b) == std::vector<std::int64_t>{5});
-    CHECK(h.size() == 1);
-    // At most `capacity` kept, the oldest dropped.
-    for (std::size_t k = 0; k < pun::ui::SliceHistory::capacity + 10; ++k) {
-        h.push(1, SoundSlot::a, std::vector<std::int64_t>{static_cast<std::int64_t>(k)});
-    }
-    CHECK(h.size() == pun::ui::SliceHistory::capacity);
-    CHECK_FALSE(h.can_undo(2, SoundSlot::a));
-    CHECK(h.undo(1, SoundSlot::a) == std::vector<std::int64_t>{static_cast<std::int64_t>(pun::ui::SliceHistory::capacity + 9)});
-}
-
 TEST_CASE("slices shape: learn names, words, presses and SENS's value action (a free-knob target); the demo",
           "[ui][shape][slices]")
 {
@@ -532,7 +500,7 @@ TEST_CASE("slices shape: learn names, words, presses and SENS's value action (a 
         {ShapeCtl::play, "shape_play"},           {ShapeCtl::slice_mode, "shape_slice_mode"},
         {ShapeCtl::slice_sens, "shape_slice_sens"}, {ShapeCtl::slice_parts, "shape_slice_parts"},
         {ShapeCtl::slice_grid, "shape_slice_grid"}, {ShapeCtl::slice_run, "shape_slice"},
-        {ShapeCtl::slice_undo, "shape_slice_undo"}, {ShapeCtl::slice_choke, "shape_choke"},
+        {ShapeCtl::slice_choke, "shape_choke"},
         {ShapeCtl::slice_one_shot, "shape_one_shot"}, {ShapeCtl::slice_to_clip, "shape_slice_to_clip"}};
     for (const auto& [c, n] : names) {
         INFO(n);
