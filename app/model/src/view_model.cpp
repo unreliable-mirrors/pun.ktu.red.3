@@ -5,6 +5,7 @@
 
 #include <pun/engine/engine.hpp>
 #include <pun/ui/demo_device.hpp>
+#include <pun/ui/modulators.hpp> // the modulators' undo labels (issue #454)
 #include <pun/ui/shape_controls.hpp> // with_osc (issue #169)
 
 #include <algorithm>
@@ -401,6 +402,9 @@ engine::Engine::DuplicateTrackResult ViewModel::duplicate_track(std::size_t src,
         result.error = engine::Engine::DuplicateError::out_of_range;
         return result;
     }
+    // Until TRACKS (#458) makes it a step: the copied assignments are not
+    // one either (the modulators part is off the exemption list, #454).
+    SetHistory::NotAStep not_yet(history_);
     result = engine_.duplicate_track(src, dst);
     if (!result.ok && result.error != engine::Engine::DuplicateError::queue_full) {
         return result; // refused: nothing changed
@@ -428,6 +432,9 @@ engine::Engine::DuplicateTrackResult ViewModel::duplicate_track(std::size_t src,
 
 void ViewModel::reset_track(std::size_t track)
 {
+    // Until TRACKS (#458) makes a delete a step: the assignments it drops
+    // are not one either (the modulators part is off the exemption list, #454).
+    SetHistory::NotAStep not_yet(history_);
     (void)stop_track_clip(track); // through the sink, as the row's other commands
     (void)engine_.reset_track(track);
     // Shown at once; the polls confirm it.
@@ -910,6 +917,9 @@ bool ViewModel::apply_track_sound(std::size_t track, const TrackSound& sound)
     if (track >= max_tracks || track >= engine_.track_count()) {
         return false;
     }
+    // Until the sound areas (#455, #456) make it a step: the sound's
+    // modulators are not one either (their part is off the exemption list, #454).
+    SetHistory::NotAStep not_yet(history_);
     bool ok = engine_.restore_track(track, sound.track);
     // Only the chains: the rest of the channel is the player's.
     engine::SetChannel channel = engine_.capture_channel(track);
@@ -1661,8 +1671,109 @@ std::uint32_t ViewModel::poll_modulators(double now_ms)
     return dirty;
 }
 
+namespace {
+
+// Issue #454: the modulators' undo labels ("M3 LFO RATE", "M3 STEP 05",
+// "M3 GATE LOW", "M3 CLEAR") and whether a setting is a choice (its edits
+// don't merge).
+std::string upper(std::string_view s)
+{
+    std::string out(s);
+    for (char& c : out) {
+        if (c >= 'a' && c <= 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+    return out;
+}
+
+std::string mod_label(std::size_t modulator, const engine::ModulatorSettings& s)
+{
+    std::string label = mod_slot_name(modulator);
+    if (const std::string_view type = mod_type_name(s.type); !type.empty()) {
+        label += ' ';
+        label += type;
+    }
+    return label;
+}
+
+// The editor control that writes `setting` of `s` (ModCtl::count: none).
+ModCtl mod_setting_ctl(const engine::ModulatorSettings& s, std::size_t setting) noexcept
+{
+    for (std::size_t i = 0; i < mod_ctl_count; ++i) {
+        const auto ctl = static_cast<ModCtl>(i);
+        if (mod_ctl_fits(ctl, s.type) && mod_ctl_setting(ctl, s) == setting) {
+            return ctl;
+        }
+    }
+    return ModCtl::count;
+}
+
+// A STEP's step value index, or -1.
+int mod_step_index(const engine::ModulatorSettings& s, std::size_t setting) noexcept
+{
+    const auto first = static_cast<std::size_t>(engine::StepSetting::value_0);
+    if (s.type != engine::ModType::step || setting < first || setting >= first + 16) {
+        return -1;
+    }
+    return static_cast<int>(setting - first);
+}
+
+std::string mod_setting_label(std::size_t modulator, const engine::ModulatorSettings& s, std::size_t setting)
+{
+    std::string label = mod_label(modulator, s);
+    if (const int step = mod_step_index(s, setting); step >= 0) {
+        const int n = step + 1;
+        return label + (n < 10 ? " STEP 0" : " STEP ") + std::to_string(n);
+    }
+    const ModCtl ctl = mod_setting_ctl(s, setting);
+    if (ctl == ModCtl::count) {
+        return label;
+    }
+    if (mod_ctl_is_gate(ctl)) {
+        label += " GATE";
+    }
+    return label + ' ' + upper(mod_ctl_label(ctl));
+}
+
+// A merge key for a setting: a knob's drag, a run of - / + or a CC sweep is
+// one step (a STEP's values, painted across the grid, are one target);
+// choices never merge.
+std::uint64_t mod_setting_key(std::size_t modulator, const engine::ModulatorSettings& s, std::size_t setting) noexcept
+{
+    if (mod_step_index(s, setting) >= 0) {
+        return merge_key("mod.steps", modulator);
+    }
+    const ModCtl ctl = mod_setting_ctl(s, setting);
+    if (ctl != ModCtl::count && mod_ctl_is_choice(ctl)) {
+        return 0;
+    }
+    return merge_key("mod.setting", modulator, setting);
+}
+
+std::uint64_t mod_target_key(std::size_t modulator, const engine::ModAddress& target, bool follow_selected) noexcept
+{
+    const std::uint64_t address = (std::uint64_t{static_cast<std::uint8_t>(target.domain)} << 24) |
+                                  (std::uint64_t{target.track} << 16) | (std::uint64_t{target.slot} << 8) |
+                                  std::uint64_t{target.param};
+    return merge_key("mod.target", modulator, address, follow_selected ? 1u : 0u);
+}
+
+} // namespace
+
 bool ViewModel::set_modulator(std::size_t modulator, const engine::ModulatorSettings& settings)
 {
+    // A new type, ON / OFF or a whole modulator: one step, never merged.
+    std::optional<SetHistory::Transaction> step;
+    if (modulator < engine::modulator_count) {
+        const engine::ModulatorSettings& have = engine_.modulation().modulator(modulator);
+        std::string label = settings.type == engine::ModType::none ? mod_slot_name(modulator) + " CLEAR"
+                                                                   : mod_label(modulator, settings);
+        if (have.type == settings.type && have.type != engine::ModType::none && have.on != settings.on) {
+            label += settings.on ? " ON" : " OFF";
+        }
+        step.emplace(history_, std::move(label), UndoScope::of_modulators());
+    }
     if (modulator >= engine::modulator_count || engine_.set_modulator(modulator, settings) != engine::ModResult::ok) {
         return false;
     }
@@ -1687,9 +1798,15 @@ bool ViewModel::set_modulator_setting(std::size_t modulator, std::size_t setting
 {
     // ADR 0477 item 6: a MACRO's value is played live, not a step.
     std::optional<SetHistory::NotAStep> live;
-    if (modulator < engine::modulator_count && engine_.modulation().modulator(modulator).type == engine::ModType::macro &&
-        setting == static_cast<std::size_t>(engine::MacroSetting::value)) {
-        live.emplace(history_);
+    std::optional<SetHistory::Transaction> step; // issue #454: every other setting is a step
+    if (modulator < engine::modulator_count) {
+        const engine::ModulatorSettings& s = engine_.modulation().modulator(modulator);
+        if (s.type == engine::ModType::macro && setting == static_cast<std::size_t>(engine::MacroSetting::value)) {
+            live.emplace(history_);
+        } else {
+            step.emplace(history_, mod_setting_label(modulator, s, setting), UndoScope::of_modulators(),
+                         mod_setting_key(modulator, s, setting));
+        }
     }
     if (modulator >= engine::modulator_count ||
         engine_.set_modulator_setting(modulator, setting, value) != engine::ModResult::ok) {
@@ -1701,6 +1818,11 @@ bool ViewModel::set_modulator_setting(std::size_t modulator, std::size_t setting
 
 bool ViewModel::assign_modulation(const engine::ModAssignment& assignment)
 {
+    // ASSIGN, a span dragged, FROM / TO: one target's drag is one step (its
+    // removal at a span of 0 and back included).
+    SetHistory::Transaction step(history_, join(mod_slot_name(assignment.modulator), " ASSIGN"),
+                                 UndoScope::of_modulators(),
+                                 mod_target_key(assignment.modulator, assignment.target, assignment.follow_selected));
     if (engine_.assign_modulation(assignment) != engine::ModResult::ok) {
         return false;
     }
@@ -1710,6 +1832,8 @@ bool ViewModel::assign_modulation(const engine::ModAssignment& assignment)
 
 bool ViewModel::remove_modulation(std::size_t modulator, const engine::ModAddress& target, bool follow_selected)
 {
+    SetHistory::Transaction step(history_, join(mod_slot_name(modulator), " UNASSIGN"), UndoScope::of_modulators(),
+                                 mod_target_key(modulator, target, follow_selected));
     if (engine_.remove_modulation(modulator, target, follow_selected) != engine::ModResult::ok) {
         return false;
     }
@@ -1719,6 +1843,7 @@ bool ViewModel::remove_modulation(std::size_t modulator, const engine::ModAddres
 
 bool ViewModel::clear_modulator(std::size_t modulator)
 {
+    SetHistory::Transaction step(history_, join(mod_slot_name(modulator), " CLEAR"), UndoScope::of_modulators());
     if (modulator >= engine::modulator_count || engine_.clear_modulator(modulator) != engine::ModResult::ok) {
         return false;
     }
@@ -1728,6 +1853,8 @@ bool ViewModel::clear_modulator(std::size_t modulator)
 
 bool ViewModel::set_modulator_scene_value(std::size_t modulator, engine::SceneId scene, float value)
 {
+    SetHistory::Transaction step(history_, join(mod_slot_name(modulator), " SCENE VALUE"), UndoScope::of_modulators(),
+                                 merge_key("mod.scene", modulator, scene));
     if (engine_.set_modulator_scene_value(modulator, scene, value) != engine::ModResult::ok) {
         return false;
     }
@@ -1737,6 +1864,7 @@ bool ViewModel::set_modulator_scene_value(std::size_t modulator, engine::SceneId
 
 bool ViewModel::unset_modulator_scene_value(std::size_t modulator, engine::SceneId scene)
 {
+    SetHistory::Transaction step(history_, join(mod_slot_name(modulator), " SCENE UNSET"), UndoScope::of_modulators());
     if (engine_.unset_modulator_scene_value(modulator, scene) != engine::ModResult::ok) {
         return false;
     }

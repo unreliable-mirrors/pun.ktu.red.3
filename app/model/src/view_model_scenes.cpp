@@ -276,6 +276,9 @@ engine::SceneId ViewModel::capture_scene()
 
 engine::SceneId ViewModel::duplicate_scene(engine::SceneId scene)
 {
+    // Until SCENES (#460) makes it a step: the SCENE modulators' values it
+    // copies are not one either (their part is off the exemption list, #454).
+    SetHistory::NotAStep not_yet(history_);
     const auto id = engine_.duplicate_scene(scene);
     refresh_scenes();
     refresh_scene_clips();

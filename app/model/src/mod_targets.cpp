@@ -888,6 +888,10 @@ bool toggle_mod_target_sel(ViewModel& model, std::size_t modulator, std::size_t 
             return false; // that one is there already
         }
     }
+    // One undo step for the swap (issue #454).
+    SetHistory::Transaction step(model.history(),
+                                 mod_slot_name(modulator) + (b.follow_selected ? " TARGET SEL" : " TARGET TRACK"),
+                                 UndoScope::of_modulators());
     if (model.assign_modulation(b)) {
         return model.remove_modulation(a->modulator, a->target, a->follow_selected);
     }

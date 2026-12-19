@@ -201,12 +201,12 @@ TEST_CASE("set history: MUTE / SOLO and MACRO values are not steps, nor violatio
     REQUIRE(r.model.set_track_mute(0, true));
     REQUIRE(r.model.set_track_solo(1, true));
     auto macro = e::default_modulator_settings(e::ModType::macro);
-    REQUIRE(r.model.set_modulator(0, macro));
+    REQUIRE(r.model.set_modulator(0, macro)); // a step (issue #454); its value isn't
     r.frame();
     const auto changes = h.violations();
     REQUIRE(r.model.set_modulator_setting(0, static_cast<std::size_t>(e::MacroSetting::value), 0.7f));
     r.frame();
-    CHECK(h.size() == 0);
+    CHECK(h.size() == 1);
     CHECK(h.violations() == changes);
     CHECK(r.violations.empty());
 }

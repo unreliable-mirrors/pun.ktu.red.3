@@ -1488,7 +1488,15 @@ bool set_mod_ctl(ViewModel& model, std::size_t modulator, ModCtl ctl, float valu
         }
     }
     // The GATE's LOW and HIGH push each other along (issue #299): the other
-    // first, so LOW is never above HIGH.
+    // first, so LOW is never above HIGH. Both in one undo step, keyed as the
+    // knob turned (issue #454: a drag that pushes is still one step).
+    std::optional<SetHistory::Transaction> step;
+    if (ctl == ModCtl::gate_low || ctl == ModCtl::gate_high) {
+        std::string label = mod_slot_name(modulator) + ' ' + std::string(mod_type_name(s.type)) +
+                            (ctl == ModCtl::gate_low ? " GATE LOW" : " GATE HIGH");
+        step.emplace(model.history(), std::move(label), UndoScope::of_modulators(),
+                     merge_key("mod.setting", modulator, mod_ctl_setting(ctl, s)));
+    }
     if (ctl == ModCtl::gate_low && v > get(s, GateSetting::high) &&
         !model.set_modulator_setting(modulator, at(GateSetting::high), v)) {
         return false;
