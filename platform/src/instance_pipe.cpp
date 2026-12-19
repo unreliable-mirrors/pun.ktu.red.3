@@ -140,8 +140,13 @@ public:
             }
         }
         const std::array<HANDLE, 2> wait{event_.get(), stop};
-        const DWORD woken = ::WaitForMultipleObjects(stop != nullptr ? 2 : 1, wait.data(), FALSE,
-                                                     deadline != nullptr ? ms_left(*deadline) : INFINITE);
+        DWORD woken = WAIT_TIMEOUT;
+        do {
+            // A timed wait can wake a fraction of a millisecond early: wait
+            // again until the deadline has really passed (issue #378).
+            woken = ::WaitForMultipleObjects(stop != nullptr ? 2 : 1, wait.data(), FALSE,
+                                             deadline != nullptr ? ms_left(*deadline) : INFINITE);
+        } while (woken == WAIT_TIMEOUT && deadline != nullptr && Clock::now() < *deadline);
         if (woken != WAIT_OBJECT_0) {
             (void)::CancelIoEx(pipe, &overlapped_);
         }

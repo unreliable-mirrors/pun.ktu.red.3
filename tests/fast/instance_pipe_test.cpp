@@ -198,9 +198,20 @@ TEST_CASE("instance pipe: an app that doesn't answer in time doesn't open it lat
         handed.push_back(std::move(h));
         changed.notify_all();
     });
-    CHECK(InstancePipe(group).start("C:\\later.punk3", 300ms) == Result::no_answer);
+    // Under load the running app's thread may not have its next end ready
+    // within 300 ms: that start never connects (no_answer too) and nothing
+    // reaches the app. Try again until one does (issue #378); every start
+    // answers no_answer, and nothing that reached the app can be taken late.
     std::unique_lock lock(mutex);
-    REQUIRE(changed.wait_for(lock, 10s, [&] { return !handed.empty() && handed.back()->path() == "C:\\later.punk3"; }));
+    const auto reached = [&] { return !handed.empty() && handed.back()->path() == "C:\\later.punk3"; };
+    const auto give_up = std::chrono::steady_clock::now() + 20s;
+    while (!reached() && std::chrono::steady_clock::now() < give_up) {
+        lock.unlock();
+        CHECK(InstancePipe(group).start("C:\\later.punk3", 300ms) == Result::no_answer);
+        lock.lock();
+        (void)changed.wait_for(lock, 2s, reached);
+    }
+    REQUIRE(reached());
     for (const auto& h : handed) {
         CHECK_FALSE(h->take());
     }
