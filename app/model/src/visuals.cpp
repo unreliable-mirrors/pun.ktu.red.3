@@ -1239,7 +1239,9 @@ void demo_state(ViewState& state, const Demo& demo, double now_ms)
         // hard left, track 3 hard right, the rest in between.
         const float pan = i == 1 ? -1.0f : i == 2 ? 1.0f : static_cast<float>(i % 3) * 0.5f - 0.5f;
         tv.out_peak = {peak * std::min(1.0f, 1.0f - pan), peak * std::min(1.0f, 1.0f + pan)};
-        const int pitch = 36 + static_cast<int>(i) * 7 + static_cast<int>(step % 4) * 2;
+        // Kept in MIDI's 0..127 (issue #464: past track 13 it ran past the
+        // 128-bit set and wrote beyond the array).
+        const int pitch = (36 + static_cast<int>(i) * 7 + static_cast<int>(step % 4) * 2) % 128;
         tv.clip_pitches[static_cast<std::size_t>(pitch / 64)] |= std::uint64_t{1} << (pitch % 64);
         tv.clip_playing = true;
     }

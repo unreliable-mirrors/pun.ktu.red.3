@@ -64,8 +64,16 @@ function(pun_discover_tests target label)
     endif()
 endfunction()
 
+# Issue #464: an MSVC debug runtime check (assert, checked iterator) reports
+# to stderr and ends the test program instead of opening a dialog that hangs
+# an unattended run. Every test program gets it.
+function(pun_crt_reports target)
+    target_sources(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/support/crt_reports.cpp")
+endfunction()
+
 function(pun_add_test_suite name label)
     add_executable(${name} ${ARGN})
+    pun_crt_reports(${name})
     target_link_libraries(${name} PRIVATE engine engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     pun_target_defaults(${name})
@@ -248,6 +256,7 @@ target_compile_definitions(tests_slow PRIVATE PUN_BENCHMARK_OUTPUT_DIR="${CMAKE_
 # allocation trap like the test suites, since it runs the render path.
 add_executable(offline_render tools/offline_render_main.cpp)
 target_link_libraries(offline_render PRIVATE engine engine_alloc_hook)
+pun_crt_reports(offline_render)
 target_include_directories(offline_render PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 pun_target_defaults(offline_render)
 pun_precompile_std(offline_render)
@@ -324,6 +333,7 @@ if(TARGET platform)
         support/opus_decoder.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
+    pun_crt_reports(tests_platform_fast)
     # The Opus files (issue #383) read back with libopus and libogg directly.
     target_link_libraries(tests_platform_fast PRIVATE opus_codec ogg_pages)
     # Issue #349: the VOICES pack and its builder's allow-list; with speech, its
@@ -381,6 +391,7 @@ if(TARGET speech)
         fast/speech_voice_pitch_test.cpp) # issue #407: the voices' speaking pitch
     # The allocation hook: the WORLD voice's guard test (issue #419).
     target_link_libraries(tests_speech_fast PRIVATE speech speech_render pun_world engine_alloc_hook Catch2::Catch2WithMain)
+    pun_crt_reports(tests_speech_fast)
     # The ONNX Runtime this build ships, loaded by its path in the download.
     if(PUN_NEURAL_RUNTIME)
         target_compile_definitions(tests_speech_fast PRIVATE "PUN_TEST_NEURAL_RUNTIME=\"${PUN_NEURAL_RUNTIME}\"")
@@ -598,6 +609,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         support/pump_messages.cpp
         support/ui_clock.cpp)
     target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls platform engine_alloc_hook Catch2::Catch2WithMain)
+    pun_crt_reports(tests_app_fast)
     # Issue #265: on Linux a failed X request (a window manager's atom that a
     # bare Xvfb lacks) is ignored, as the app's JUCE handler does, instead of
     # ending the test (support/x11_errors.cpp).

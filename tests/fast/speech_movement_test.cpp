@@ -110,6 +110,10 @@ double cents_at(const Audio& v, std::size_t at, double hz, double below = 1.5, d
     const auto lag_of = [&](double f) { return rate / f; };
     const auto lo = static_cast<std::size_t>(lag_of(hz * above));
     const auto hi = static_cast<std::size_t>(lag_of(hz / below)) + 1;
+    // The window and its longest lag inside what was rendered (issue #464:
+    // a track's last points read past the end).
+    REQUIRE(at >= window / 2);
+    REQUIRE(from + window + hi + 1 <= v.size());
     std::vector<double> r(hi + 2, 0.0);
     for (std::size_t lag = lo - 1; lag <= hi + 1; ++lag) {
         double xy = 0.0;
@@ -143,7 +147,8 @@ double cents_at(const Audio& v, std::size_t at, double hz, double below = 1.5, d
     return 1200.0 * std::log2(heard / hz);
 }
 
-// The track, every 5 ms from `from` to `to` (frames).
+// The track, every 5 ms from `from` to `to` (frames); a point needs 16 ms
+// rendered after it (half the window and the longest lag).
 std::vector<double> track(const Audio& v, std::size_t from, std::size_t to, double hz)
 {
     std::vector<double> out;
@@ -279,7 +284,7 @@ TEST_CASE("speech movement: a held note's vibrato has its rate and depth, after 
     for (const double cents : track(p.out, ms(140), ms(390), c4)) {
         CHECK(std::abs(cents) < 3.0);
     }
-    const auto full = track(p.out, ms(800), ms(2400), c4);
+    const auto full = track(p.out, ms(800), ms(2380), c4);
     const auto [lo, hi] = std::minmax_element(full.begin(), full.end());
     CHECK((*hi - *lo) / 2.0 == Approx(35.0).margin(5.0));
     CHECK(cycles_per_second(full, 15.0) == Approx(5.5).margin(0.25));
@@ -290,7 +295,7 @@ TEST_CASE("speech movement: a held note's vibrato has its rate and depth, after 
     p.zone.speech_controls = c;
     p.follow();
     p.render(ms(1600));
-    const auto changed = track(p.out, ms(2600), ms(4000), c4);
+    const auto changed = track(p.out, ms(2600), ms(3980), c4);
     const auto [lo2, hi2] = std::minmax_element(changed.begin(), changed.end());
     CHECK((*hi2 - *lo2) / 2.0 == Approx(70.0).margin(9.0));
     CHECK(cycles_per_second(changed, 25.0) == Approx(7.5).margin(0.35));
@@ -300,7 +305,7 @@ TEST_CASE("speech movement: a held note's vibrato has its rate and depth, after 
     p.zone.speech_controls = c;
     p.follow();
     p.render(ms(800));
-    for (const double cents : track(p.out, ms(4200), ms(4780), c4)) {
+    for (const double cents : track(p.out, ms(4200), ms(4760), c4)) {
         CHECK(std::abs(cents) < 3.0);
     }
 }
