@@ -28,6 +28,9 @@ void fill(SetParts& into, const SetParts& from)
     if (!into.spectrum && from.spectrum) {
         into.spectrum = from.spectrum;
     }
+    if (!into.modulators && from.modulators) {
+        into.modulators = from.modulators;
+    }
 }
 
 } // namespace
@@ -35,7 +38,7 @@ void fill(SetParts& into, const SetParts& from)
 std::uint32_t UndoScope::changes() const noexcept
 {
     return (transport ? engine::set_change_transport : 0u) | (master ? engine::set_change_master : 0u) |
-           (spectrum ? set_change_spectrum : 0u);
+           (spectrum ? set_change_spectrum : 0u) | (modulators ? engine::set_change_modulators : 0u);
 }
 
 UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
@@ -43,6 +46,7 @@ UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
     transport = transport || other.transport;
     master = master || other.master;
     spectrum = spectrum || other.spectrum;
+    modulators = modulators || other.modulators;
     return *this;
 }
 
@@ -93,6 +97,9 @@ SetParts SetHistory::capture(const UndoScope& scope) const
     if (scope.spectrum && overlay_ != nullptr) {
         p.spectrum = overlay_->to_set();
     }
+    if (scope.modulators) {
+        p.modulators = engine_.capture_modulators();
+    }
     return p;
 }
 
@@ -102,6 +109,39 @@ bool SetHistory::apply(const UndoStep& step, bool undo)
     const SetParts& from = undo ? step.after : step.before;
     // The parts that go through a queue first: a full one stops the whole
     // step before anything changed (all or nothing).
+    if (to.modulators && from.modulators) {
+        // Only what this step changed (a modulator, a SCENE's values, the
+        // assignments); the rest stays as it is now. A MACRO's value is
+        // played live, not a step (ADR 0477 item 6): it stays where the
+        // knob is now, unless the step made or unmade the MACRO.
+        engine::SetModulators want = engine_.capture_modulators();
+        const engine::SetModulators& t = *to.modulators;
+        const engine::SetModulators& f = *from.modulators;
+        for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+            if (!(t.slots[m] == f.slots[m])) {
+                const float knob = want.slots[m].values[static_cast<std::size_t>(engine::MacroSetting::value)];
+                const bool keep_knob = want.slots[m].type == engine::ModType::macro &&
+                                       t.slots[m].type == engine::ModType::macro &&
+                                       f.slots[m].type == engine::ModType::macro;
+                want.slots[m] = t.slots[m];
+                if (keep_knob) {
+                    want.slots[m].values[static_cast<std::size_t>(engine::MacroSetting::value)] = knob;
+                }
+            }
+            if (t.scene_values[m] != f.scene_values[m]) {
+                want.scene_values[m] = t.scene_values[m];
+            }
+        }
+        if (t.assignments != f.assignments) {
+            want.assignments = t.assignments;
+        }
+        if (t.old_master_range != f.old_master_range) {
+            want.old_master_range = t.old_master_range;
+        }
+        if (!engine_.restore_modulator_bank(want)) {
+            return false;
+        }
+    }
     if (to.transport && from.transport) {
         // Only the fields this step changed: a tempo TAPped since stays.
         engine::SetTransport want = engine_.capture_transport();
@@ -232,6 +272,7 @@ void SetHistory::begin(std::string label, UndoScope scope, std::uint64_t merge)
         added.transport = scope.transport && !txn_.scope.transport;
         added.master = scope.master && !txn_.scope.master;
         added.spectrum = scope.spectrum && !txn_.scope.spectrum;
+        added.modulators = scope.modulators && !txn_.scope.modulators;
         fill(txn_.before, capture(added));
         txn_.scope |= scope;
         ++depth_;

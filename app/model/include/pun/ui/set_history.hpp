@@ -98,10 +98,14 @@ struct UndoScope {
     bool transport = false; // tempo, meter, launch quantize, + ADD LAST's length
     bool master = false;    // COMP, LIMIT, level
     bool spectrum = false;  // MASTER's spectrum overlay (app-held)
+    bool modulators = false; // the bank, the assignments, SCENE values (#454)
 
-    [[nodiscard]] static UndoScope of_transport() noexcept { return {true, false, false}; }
-    [[nodiscard]] static UndoScope of_master() noexcept { return {false, true, false}; }
-    [[nodiscard]] static UndoScope of_spectrum() noexcept { return {false, false, true}; }
+    // Designated, so a new flag needs no change here (GCC's
+    // -Wmissing-field-initializers leaves designated initializers alone).
+    [[nodiscard]] static UndoScope of_transport() noexcept { return {.transport = true}; }
+    [[nodiscard]] static UndoScope of_master() noexcept { return {.master = true}; }
+    [[nodiscard]] static UndoScope of_spectrum() noexcept { return {.spectrum = true}; }
+    [[nodiscard]] static UndoScope of_modulators() noexcept { return {.modulators = true}; }
     // The set_change_* bits it covers.
     [[nodiscard]] std::uint32_t changes() const noexcept;
     [[nodiscard]] bool empty() const noexcept { return changes() == 0; }
@@ -114,6 +118,7 @@ struct SetParts {
     std::optional<engine::SetTransport> transport;
     std::optional<engine::SetMaster> master;
     std::optional<engine::SetSpectrum> spectrum;
+    std::optional<engine::SetModulators> modulators;
     friend bool operator==(const SetParts&, const SetParts&) = default;
 };
 
