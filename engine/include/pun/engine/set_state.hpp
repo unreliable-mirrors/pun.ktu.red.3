@@ -500,6 +500,23 @@ std::size_t add_speech(SetState& state, const SpeechRequest& request, std::share
 void clamp_set_track(SetTrack& track) noexcept;
 void clamp_set_channel(SetChannel& channel) noexcept;
 void clamp_set_modulators(SetModulators& modulators) noexcept;
+// Issue #451 (ADR 0477): the transport and the master on their own, as
+// clamp_set_state clamps them (Engine::restore_transport, restore_master).
+void clamp_set_transport(SetTransport& transport) noexcept;
+void clamp_set_master(SetMaster& master) noexcept;
+
+// Issue #451 (ADR 0477): the parts of a set a change touched, as bits
+// (Engine::take_set_changes). The app adds the two it holds (the TRACKS row
+// and the spectrum overlay) above these.
+inline constexpr std::uint32_t set_change_transport = 1u << 0;  // tempo, meter, launch quantize, ADD LAST length
+inline constexpr std::uint32_t set_change_master = 1u << 1;     // COMP, LIMIT, level
+inline constexpr std::uint32_t set_change_channels = 1u << 2;   // Level, Pan, MUTE, SOLO, VARI, COMP, TRACK FX, MIDI FX
+inline constexpr std::uint32_t set_change_tracks = 1u << 3;     // a track's instrument (sounds, SHAPE, root by hand)
+inline constexpr std::uint32_t set_change_modulators = 1u << 4; // the bank, the assignments, SCENE values
+inline constexpr std::uint32_t set_change_clips = 1u << 5;
+inline constexpr std::uint32_t set_change_scenes = 1u << 6;
+inline constexpr std::uint32_t set_change_chain = 1u << 7;
+inline constexpr std::uint32_t set_change_engine_parts = (1u << 8) - 1;
 
 // The zone a track's set state publishes (SamplerZone: A's fields, b), and
 // the set state of a zone as given (root by hand left out: it lives in the

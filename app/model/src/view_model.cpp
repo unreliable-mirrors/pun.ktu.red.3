@@ -9,6 +9,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
+#include <string_view>
 
 namespace pun::ui {
 
@@ -20,8 +23,33 @@ constexpr double sound_poll_ms = 250.0;  // the selected track's sound, between 
 
 ViewModel::ViewModel(engine::Engine& engine, CommandSink send)
     : engine_(engine), send_(std::move(send)), spectrum_source_(engine), spectrum_switch_(spectrum_source_),
-      spectrum_(spectrum_switch_)
+      spectrum_(spectrum_switch_), history_(engine)
 {
+    history_.set_on_applied([this](const UndoScope& scope) { applied(scope); });
+}
+
+// Issue #451: an undo or redo put a step's parts back; what shows them
+// follows at once.
+void ViewModel::applied(const UndoScope& scope)
+{
+    if (scope.transport) {
+        const engine::SetTransport t = engine_.capture_transport();
+        auto& tr = state_.transport;
+        if (t.tempo_bpm != tr.own_tempo_bpm) { // a tempo by hand, as set_tempo shows it
+            tr.tempo_bpm = t.tempo_bpm;
+            tr.song_tempo_bpm = t.tempo_bpm;
+            tr.own_tempo_bpm = t.tempo_bpm;
+        }
+        tr.set_beats_per_bar = t.beats_per_bar;
+        tr.launch_quantize = t.launch_quantize;
+        pending_dirty_ |= dirty_transport | dirty_clip_bar;
+    }
+    if (scope.master) {
+        master_changed();
+    }
+    if (scope.spectrum) {
+        pending_dirty_ |= dirty_master_tab;
+    }
 }
 
 void ViewModel::use_demo_spectrum()
@@ -70,6 +98,7 @@ std::uint32_t ViewModel::update(double now_ms)
         ++drained;
     }
     last_drained_ = drained;
+    history_.tick(); // issue #451: an idle run closes, a waiting undo goes, the guard runs
 
     // CPU: the worst of each second; its mean for the alarm (issue #79).
     auto& cpu = state_.cpu;
@@ -252,6 +281,7 @@ std::uint32_t ViewModel::update(double now_ms)
 
 bool ViewModel::set_track_mute(std::size_t track, bool on)
 {
+    SetHistory::NotAStep live(history_); // ADR 0477 item 6: played live, not a step
     if (track >= max_tracks || !engine_.set_track_mute(track, on)) {
         return false;
     }
@@ -263,6 +293,7 @@ bool ViewModel::set_track_mute(std::size_t track, bool on)
 
 bool ViewModel::set_track_solo(std::size_t track, bool on)
 {
+    SetHistory::NotAStep live(history_); // ADR 0477 item 6: played live, not a step
     if (track >= max_tracks || !engine_.set_track_solo(track, on)) {
         return false;
     }
@@ -446,9 +477,75 @@ bool ViewModel::toggle_play()
     return state_.transport.playing || state_.transport.armed ? stop() : play();
 }
 
-bool ViewModel::set_tempo(double bpm)
+namespace {
+
+// Issue #451: the undo steps' labels, in the app's style.
+std::string tempo_label(double bpm)
+{
+    char text[32];
+    (void)std::snprintf(text, sizeof text, "TEMPO %.2f", bpm);
+    return text;
+}
+
+std::string_view on_off(bool on) noexcept { return on ? " ON" : " OFF"; }
+
+std::string_view quantize_word(engine::LaunchQuantize q) noexcept
+{
+    switch (q) {
+    case engine::LaunchQuantize::beat: return "BEAT";
+    case engine::LaunchQuantize::immediate: return "NOW";
+    case engine::LaunchQuantize::bar:
+    case engine::LaunchQuantize::project: break;
+    }
+    return "BAR";
+}
+
+std::string_view comp_word(engine::CompParam p) noexcept
+{
+    switch (p) {
+    case engine::CompParam::threshold: return "THRESHOLD";
+    case engine::CompParam::ratio: return "RATIO";
+    case engine::CompParam::attack: return "ATTACK";
+    case engine::CompParam::release: return "RELEASE";
+    case engine::CompParam::makeup: return "MAKEUP";
+    case engine::CompParam::knee: return "KNEE";
+    }
+    return "";
+}
+
+std::string_view limit_word(engine::LimitParam p) noexcept
+{
+    switch (p) {
+    case engine::LimitParam::ceiling: return "CEILING";
+    case engine::LimitParam::release: return "RELEASE";
+    case engine::LimitParam::lookahead: return "LOOKAHEAD";
+    }
+    return "";
+}
+
+std::string join(std::string_view a, std::string_view b, std::string_view c = {})
+{
+    std::string s;
+    s.reserve(a.size() + b.size() + c.size());
+    s.append(a).append(b).append(c);
+    return s;
+}
+
+} // namespace
+
+bool ViewModel::set_tempo(double bpm, TempoBy by)
 {
     const double clamped = std::clamp(bpm, 20.0, 300.0); // 0070: 20.00-300.00
+    // Issue #451 (ADR 0477 item 6): TAP is a move played live, not a step; a
+    // typed tempo is a step of its own; - / + runs fold into one.
+    std::optional<SetHistory::NotAStep> live;
+    std::optional<SetHistory::Transaction> step;
+    if (by == TempoBy::tap) {
+        live.emplace(history_);
+    } else {
+        step.emplace(history_, tempo_label(clamped), UndoScope::of_transport(),
+                     by == TempoBy::plus_minus ? merge_key("tempo") : 0);
+    }
     if (!send_(engine::Command::make_set_tempo(clamped))) {
         return false;
     }
@@ -464,6 +561,7 @@ bool ViewModel::set_beats_per_bar(std::uint32_t beats_per_bar)
 {
     // ADR 0323: 3/4 or 4/4, from the grid's next bar line; shown at once as
     // the meter asked for (pending until the bar line).
+    SetHistory::Transaction step(history_, beats_per_bar == 3 ? "METER 3/4" : "METER 4/4", UndoScope::of_transport());
     if (!engine::valid_beats_per_bar(beats_per_bar) || !send_(engine::Command::make_set_beats_per_bar(beats_per_bar))) {
         return false;
     }
@@ -472,8 +570,17 @@ bool ViewModel::set_beats_per_bar(std::uint32_t beats_per_bar)
     return true;
 }
 
+void ViewModel::set_add_last_bars(std::uint32_t bars)
+{
+    const std::uint32_t n = engine::add_last_length_or_default(bars);
+    SetHistory::Transaction step(history_, "ADD LAST " + std::to_string(n) + (n == 1 ? " BAR" : " BARS"),
+                                 UndoScope::of_transport());
+    engine_.set_add_last_bars(bars);
+}
+
 void ViewModel::set_launch_quantize(engine::LaunchQuantize quantize)
 {
+    SetHistory::Transaction step(history_, join("LAUNCH Q ", quantize_word(quantize)), UndoScope::of_transport());
     engine_.set_launch_quantize(quantize); // control thread: an atomic, bumps the set's revision on a change
     if (const auto q = engine_.launch_quantize(); q != state_.transport.launch_quantize) {
         state_.transport.launch_quantize = q;
@@ -1578,6 +1685,12 @@ bool ViewModel::set_modulator_on(std::size_t modulator, bool on)
 
 bool ViewModel::set_modulator_setting(std::size_t modulator, std::size_t setting, float value)
 {
+    // ADR 0477 item 6: a MACRO's value is played live, not a step.
+    std::optional<SetHistory::NotAStep> live;
+    if (modulator < engine::modulator_count && engine_.modulation().modulator(modulator).type == engine::ModType::macro &&
+        setting == static_cast<std::size_t>(engine::MacroSetting::value)) {
+        live.emplace(history_);
+    }
     if (modulator >= engine::modulator_count ||
         engine_.set_modulator_setting(modulator, setting, value) != engine::ModResult::ok) {
         return false;
@@ -1633,6 +1746,7 @@ bool ViewModel::unset_modulator_scene_value(std::size_t modulator, engine::Scene
 
 bool ViewModel::set_master_comp_on(bool on)
 {
+    SetHistory::Transaction step(history_, join("MASTER COMP", on_off(on)), UndoScope::of_master());
     engine_.set_master_comp_on(on);
     master_changed();
     return true;
@@ -1640,6 +1754,7 @@ bool ViewModel::set_master_comp_on(bool on)
 
 bool ViewModel::set_master_comp_auto(bool on)
 {
+    SetHistory::Transaction step(history_, join("MASTER COMP AUTO", on_off(on)), UndoScope::of_master());
     engine_.set_master_comp_auto_makeup(on);
     master_changed();
     return true;
@@ -1647,6 +1762,8 @@ bool ViewModel::set_master_comp_auto(bool on)
 
 bool ViewModel::set_master_comp_param(engine::CompParam param, float value)
 {
+    SetHistory::Transaction step(history_, join("MASTER COMP ", comp_word(param)), UndoScope::of_master(),
+                                 merge_key("master.comp", static_cast<std::uint64_t>(param)));
     const bool ok = engine_.set_master_comp_param(param, value);
     master_changed();
     return ok;
@@ -1654,6 +1771,7 @@ bool ViewModel::set_master_comp_param(engine::CompParam param, float value)
 
 bool ViewModel::set_master_limit_on(bool on)
 {
+    SetHistory::Transaction step(history_, join("MASTER LIMIT", on_off(on)), UndoScope::of_master());
     engine_.set_master_limit_on(on);
     master_changed();
     return true;
@@ -1661,6 +1779,7 @@ bool ViewModel::set_master_limit_on(bool on)
 
 bool ViewModel::set_master_limit_true_peak(bool on)
 {
+    SetHistory::Transaction step(history_, join("MASTER LIMIT TRUE PEAK", on_off(on)), UndoScope::of_master());
     engine_.set_master_limit_true_peak(on);
     master_changed();
     return true;
@@ -1668,6 +1787,8 @@ bool ViewModel::set_master_limit_true_peak(bool on)
 
 bool ViewModel::set_master_limit_param(engine::LimitParam param, float value)
 {
+    SetHistory::Transaction step(history_, join("MASTER LIMIT ", limit_word(param)), UndoScope::of_master(),
+                                 merge_key("master.limit", static_cast<std::uint64_t>(param)));
     const bool ok = engine_.set_master_limit_param(param, value);
     master_changed();
     return ok;
@@ -1675,6 +1796,7 @@ bool ViewModel::set_master_limit_param(engine::LimitParam param, float value)
 
 bool ViewModel::set_master_level(float db)
 {
+    SetHistory::Transaction step(history_, "MASTER LEVEL", UndoScope::of_master(), merge_key("master.level"));
     const bool ok = engine_.set_master_level_db(db);
     master_changed();
     return ok;

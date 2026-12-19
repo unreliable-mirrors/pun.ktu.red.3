@@ -189,6 +189,7 @@ pun_add_test_suite(tests_fast fast
     fast/resampler_test.cpp
     fast/sampler_test.cpp
     fast/set_state_test.cpp
+    fast/set_undo_engine_test.cpp
     fast/set_clips_test.cpp
     fast/set_modulators_test.cpp
     fast/duplicate_track_test.cpp
@@ -575,6 +576,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/trim_audition_test.cpp
         fast/vari_shape_test.cpp
         fast/vari_shape_ui_test.cpp
+        fast/set_history_test.cpp
         fast/view_model_test.cpp
         fast/visuals_test.cpp
         fast/visuals_ui_test.cpp

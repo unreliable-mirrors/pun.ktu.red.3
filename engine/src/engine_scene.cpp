@@ -90,7 +90,7 @@ SceneId Engine::duplicate_scene(SceneId scene)
     }
     if (any) {
         publish_mod_scene_values();
-        bump_set_revision();
+        bump_set_revision(set_change_modulators);
     }
     return copy;
 }

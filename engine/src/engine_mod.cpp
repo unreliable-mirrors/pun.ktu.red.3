@@ -177,7 +177,7 @@ ModResult Engine::push_mod(const ModRequest& request) noexcept
         return result;
     }
     if (mod_bank_.changes() != changes) {
-        bump_set_revision(); // issue #139: the same value again doesn't
+        bump_set_revision(set_change_modulators); // issue #139: the same value again doesn't
     }
     ModRequest r = request;
     r.serial = ++mod_serial_;
@@ -337,7 +337,7 @@ bool Engine::clear_mod_scene_values(std::size_t m) noexcept
     } catch (...) {
         // Out of memory: the audio thread keeps the values it has until the next publish.
     }
-    bump_set_revision();
+    bump_set_revision(set_change_modulators);
     return true;
 }
 
@@ -360,7 +360,7 @@ ModResult Engine::set_modulator_scene_value(std::size_t modulator, SceneId scene
         list.insert(it, ModSceneValue{scene, value});
     }
     publish_mod_scene_values();
-    bump_set_revision();
+    bump_set_revision(set_change_modulators);
     return ModResult::ok;
 }
 
@@ -378,7 +378,7 @@ ModResult Engine::unset_modulator_scene_value(std::size_t modulator, SceneId sce
     }
     list.erase(it);
     publish_mod_scene_values();
-    bump_set_revision();
+    bump_set_revision(set_change_modulators);
     return ModResult::ok;
 }
 

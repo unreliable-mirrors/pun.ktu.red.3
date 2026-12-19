@@ -716,6 +716,27 @@ public:
     bool restore_track_channel(std::size_t track, const SetChannel& want);
     [[nodiscard]] SetModulators capture_modulators() const { return modulators_set(); }
     bool restore_modulator_bank(const SetModulators& want);
+    // Issue #451 (ADR 0477, set-wide UNDO): the two small parts, the same
+    // way. Control thread; neither stops what plays.
+    //   capture_master / restore_master: COMP, LIMIT and the level, each
+    //     through its setter, only what differs (never fails: no queue).
+    //   capture_transport / restore_transport: the tempo and the meter
+    //     through the command queue (the tempo lands at the next beat, as
+    //     from TEMPO - / +; the meter at the next bar line), the launch
+    //     quantize and + ADD LAST's length at once. All or nothing: false,
+    //     and nothing changed, when the queue hasn't room for both commands
+    //     (try again next frame). A tempo the set already asked for isn't
+    //     sent again (a scene's TEMPO playing goes on).
+    // Each restore clamps what it is given.
+    [[nodiscard]] SetMaster capture_master() const noexcept { return master_set(); }
+    bool restore_master(const SetMaster& want);
+    [[nodiscard]] SetTransport capture_transport() const noexcept;
+    bool restore_transport(const SetTransport& want);
+    // Issue #451 (ADR 0477): which parts of the set changed since the last
+    // call (set_change_* bits, set_state.hpp), for the set's undo history
+    // and its guard; the call clears them. Every place that bumps
+    // set_revision() names its part. Control thread, one caller.
+    [[nodiscard]] std::uint32_t take_set_changes() noexcept;
     // Any thread: bumped by every change to set state (for the unsaved dot):
     // a new tempo, and any change to a track's sounds as the player set them
     // (a publish whose zone differs in what a set holds, a kept take, a
@@ -1732,7 +1753,7 @@ public:
     {
         const auto v = static_cast<std::uint8_t>(quantize == LaunchQuantize::project ? LaunchQuantize::bar : quantize);
         if (launch_quantize_.exchange(v, std::memory_order_relaxed) != v) {
-            bump_set_revision();
+            bump_set_revision(set_change_transport);
         }
     }
     [[nodiscard]] LaunchQuantize launch_quantize() const noexcept
@@ -1747,7 +1768,7 @@ public:
     {
         const std::uint32_t v = add_last_length_or_default(bars);
         if (add_last_bars_.exchange(v, std::memory_order_relaxed) != v) {
-            bump_set_revision();
+            bump_set_revision(set_change_transport);
         }
     }
     [[nodiscard]] std::uint32_t add_last_bars() const noexcept { return add_last_bars_.load(std::memory_order_relaxed); }
@@ -3197,16 +3218,21 @@ private:
     // SETS (issue #135): the set as asked for on the control thread, and its
     // revision (read from any thread).
     void note_set_command(const Command& command) noexcept;
-    void bump_set_revision() noexcept { set_revision_.fetch_add(1, std::memory_order_acq_rel); }
+    // `part`: the set_change_* bit of what changed (issue #451).
+    void bump_set_revision(std::uint32_t part) noexcept
+    {
+        set_changes_.fetch_or(part, std::memory_order_acq_rel);
+        set_revision_.fetch_add(1, std::memory_order_acq_rel);
+    }
     // The mixer and FX (issue #137): their setters compare the part they
     // change before and after (what the controls set, read on the control
     // side: atomics, or the chains' status under their control lock) and
     // bump on a change. Out of range: defaults.
     template <typename T>
-    void note_set_change(const T& before, const T& after) noexcept
+    void note_set_change(const T& before, const T& after, std::uint32_t part) noexcept
     {
         if (!(before == after)) {
-            bump_set_revision();
+            bump_set_revision(part);
         }
     }
     [[nodiscard]] static SetCompressor comp_set(const TrackCompressor& comp) noexcept;
@@ -3220,7 +3246,6 @@ private:
     template <typename Change>
     bool change_track_midi_fx(std::size_t track, Change&& change);
     void restore_channel(std::size_t track, const SetChannel& want);
-    void restore_master(const SetMaster& want);
     // Clips and scenes (issue #138).
     void capture_clips_and_scenes(SetState& state) const;
     bool restore_clips_and_scenes(const SetState& state);
@@ -3263,6 +3288,12 @@ private:
     std::vector<std::bitset<128>> copy_keys_;
     std::atomic<std::uint64_t> copy_plan_{0};
     std::atomic<std::uint64_t> set_revision_{0};
+    // Issue #451: the parts bumped since take_set_changes(), and the stores'
+    // counts it last saw (control thread).
+    std::atomic<std::uint32_t> set_changes_{0};
+    std::uint64_t seen_clip_changes_ = 0;
+    std::uint64_t seen_scene_changes_ = 0;
+    std::uint64_t seen_chain_changes_ = 0;
     std::atomic<double> grid_beat_position_{0.0};
     std::atomic<double> transport_beat_position_{0.0};
     std::atomic<std::uint8_t> transport_mode_{transport_stopped};

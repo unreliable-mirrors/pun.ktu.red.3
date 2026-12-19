@@ -518,9 +518,8 @@ void clamp_set_track(SetTrack& t) noexcept
     t.balance = finite_clamp(t.balance, 0.0f, 1.0f, 0.5f);
 }
 
-void clamp_set_state(SetState& state)
+void clamp_set_transport(SetTransport& t) noexcept
 {
-    SetTransport& t = state.transport;
     t.tempo_bpm = std::isnan(t.tempo_bpm) ? SetTransport{}.tempo_bpm
                                           : std::clamp(t.tempo_bpm, set_tempo_min_bpm, set_tempo_max_bpm);
     t.beats_per_bar = std::clamp(t.beats_per_bar, set_beats_per_bar_min, set_beats_per_bar_max);
@@ -530,6 +529,22 @@ void clamp_set_state(SetState& state)
         pow2 *= 2;
     }
     t.beat_unit = pow2;
+    if (t.launch_quantize != LaunchQuantize::beat && t.launch_quantize != LaunchQuantize::immediate) {
+        t.launch_quantize = LaunchQuantize::bar;
+    }
+    t.add_last_bars = add_last_length_or_default(t.add_last_bars); // issue #372
+}
+
+void clamp_set_master(SetMaster& m) noexcept
+{
+    clamp_comp(m.comp);
+    clamp_params<LimitParam>(m.limit, limit_param_info);
+    m.level_db = clamp_db(m.level_db, master_level_max_db, 0.0f); // ADR 0372
+}
+
+void clamp_set_state(SetState& state)
+{
+    clamp_set_transport(state.transport);
 
     if (state.tracks.size() > set_tracks_max) {
         state.tracks.resize(set_tracks_max); // shrinking: no allocation
@@ -544,14 +559,7 @@ void clamp_set_state(SetState& state)
     for (SetChannel& channel : state.channels) {
         clamp_set_channel(channel);
     }
-    SetMaster& m = state.master;
-    clamp_comp(m.comp);
-    clamp_params<LimitParam>(m.limit, limit_param_info);
-    m.level_db = clamp_db(m.level_db, master_level_max_db, 0.0f); // ADR 0372
-    if (t.launch_quantize != LaunchQuantize::beat && t.launch_quantize != LaunchQuantize::immediate) {
-        t.launch_quantize = LaunchQuantize::bar;
-    }
-    t.add_last_bars = add_last_length_or_default(t.add_last_bars); // issue #372
+    clamp_set_master(state.master);
     clamp_clips_and_scenes(state);
     clamp_chain(state);
     clamp_set_modulators(state.modulators);
@@ -692,14 +700,14 @@ void Engine::note_set_command(const Command& command) noexcept
         // The clock refuses what it cannot follow (and NaN): no change then.
         if (bpm >= InternalClock::min_tempo_bpm && bpm <= InternalClock::max_tempo_bpm && bpm != set_tempo_bpm_) {
             set_tempo_bpm_ = bpm;
-            bump_set_revision();
+            bump_set_revision(set_change_transport);
         }
     } else if (command.type == CommandType::set_beats_per_bar) {
         // The meter (ADR 0323): 3 or 4; the clock refuses others.
         const std::uint32_t meter = command.payload.set_beats_per_bar.beats_per_bar;
         if (valid_beats_per_bar(meter) && meter != set_beats_per_bar_) {
             set_beats_per_bar_ = meter;
-            bump_set_revision();
+            bump_set_revision(set_change_transport);
         }
     }
 }
@@ -729,7 +737,7 @@ SetTrack Engine::track_set_locked(const Instrument& in) const
 void Engine::note_track_change_locked(const Instrument& in, const SetTrack& before)
 {
     if (!(track_set_locked(in) == before)) {
-        bump_set_revision();
+        bump_set_revision(set_change_tracks);
     }
 }
 
@@ -926,10 +934,14 @@ void Engine::restore_channel(std::size_t t, const SetChannel& want)
     }
 }
 
-
-void Engine::restore_master(const SetMaster& want)
+bool Engine::restore_master(const SetMaster& given)
 {
+    SetMaster want = given;
+    clamp_set_master(want);
     const SetMaster have = master_set();
+    if (have == want) {
+        return true;
+    }
     if (have.comp.on != want.comp.on) {
         set_master_comp_on(want.comp.on);
     }
@@ -955,6 +967,60 @@ void Engine::restore_master(const SetMaster& want)
     if (have.level_db != want.level_db) {
         set_master_level_db(want.level_db);
     }
+    return true;
+}
+
+// ---- the transport, for set-wide UNDO (issue #451) ----------------------------
+
+SetTransport Engine::capture_transport() const noexcept
+{
+    SetTransport t;
+    t.tempo_bpm = set_tempo_bpm_;
+    t.beats_per_bar = set_beats_per_bar_; // the meter asked for (ADR 0323)
+    t.beat_unit = 4;
+    t.launch_quantize = launch_quantize();
+    t.add_last_bars = add_last_bars();
+    return t;
+}
+
+bool Engine::restore_transport(const SetTransport& given)
+{
+    SetTransport want = given;
+    clamp_set_transport(want);
+    const bool tempo = want.tempo_bpm >= InternalClock::min_tempo_bpm && want.tempo_bpm <= InternalClock::max_tempo_bpm &&
+                       want.tempo_bpm != set_tempo_bpm_;
+    const std::uint32_t meter = want.beats_per_bar == 3 ? 3u : 4u;
+    const bool meter_changes = meter != set_beats_per_bar_;
+    // All or nothing: room for every command first (one producer, this
+    // thread: the room only grows until it pushes).
+    const std::size_t needed = (tempo ? 1u : 0u) + (meter_changes ? 1u : 0u);
+    if (needed > 0 && commands_.free_slots() < needed) {
+        return false;
+    }
+    if (tempo) {
+        (void)push_command(Command::make_set_tempo(want.tempo_bpm));
+    }
+    if (meter_changes) {
+        (void)push_command(Command::make_set_beats_per_bar(meter));
+    }
+    set_launch_quantize(want.launch_quantize); // bumps only on a change
+    set_add_last_bars(want.add_last_bars);
+    return true;
+}
+
+std::uint32_t Engine::take_set_changes() noexcept
+{
+    std::uint32_t changes = set_changes_.exchange(0, std::memory_order_acq_rel);
+    const auto seen = [&changes](std::uint64_t now, std::uint64_t& last, std::uint32_t part) {
+        if (now != last) {
+            last = now;
+            changes |= part;
+        }
+    };
+    seen(clip_store_.changes(), seen_clip_changes_, set_change_clips);
+    seen(scene_store_.changes(), seen_scene_changes_, set_change_scenes);
+    seen(chain_store_.changes(), seen_chain_changes_, set_change_chain);
+    return changes;
 }
 
 // ---- clips and scenes (issue #138) ------------------------------------------
@@ -1041,16 +1107,32 @@ bool Engine::restore_modulators(const SetModulators& want)
     // then the rest are cut and the set's added in its order. One the
     // engine refuses (a track it doesn't have) is left out.
     const SetModulators have = modulators_set();
+    std::size_t same = 0;
+    while (same < have.assignments.size() && same < want.assignments.size() &&
+           have.assignments[same] == want.assignments[same]) {
+        ++same;
+    }
+    // Issue #451 (ADR 0477): all or nothing. Every push needs a slot in both
+    // queues; with too few free, nothing is sent (false: try again). One
+    // producer, this thread: the room only grows until it pushes. (A change
+    // bigger than a queue can't wait for room: it goes as far as it gets.)
+    {
+        std::size_t needed = want.assignments.size() - same;
+        for (std::size_t m = 0; m < modulator_count; ++m) {
+            needed += have.slots[m] == want.slots[m] ? 0u : 1u;
+        }
+        needed += same < have.assignments.size() ? 1u : 0u;
+        needed += mod_bank_.old_master_range() != want.old_master_range ? 1u : 0u;
+        const bool fits = needed <= mod_requests_.capacity() && needed <= commands_.capacity();
+        if (fits && (mod_requests_.free_slots() < needed || commands_.free_slots() < needed)) {
+            return false;
+        }
+    }
     bool ok = true;
     for (std::size_t m = 0; m < modulator_count; ++m) {
         if (!(have.slots[m] == want.slots[m])) {
             ok = set_modulator(m, want.slots[m]) != ModResult::queue_full && ok;
         }
-    }
-    std::size_t same = 0;
-    while (same < have.assignments.size() && same < want.assignments.size() &&
-           have.assignments[same] == want.assignments[same]) {
-        ++same;
     }
     if (same < have.assignments.size()) {
         ModRequest r;
@@ -1086,7 +1168,7 @@ bool Engine::restore_modulators(const SetModulators& want)
     }
     if (changed) {
         publish_mod_scene_values();
-        bump_set_revision();
+        bump_set_revision(set_change_modulators);
     }
     return ok;
 }
@@ -1199,11 +1281,9 @@ bool Engine::reset_track(std::size_t t)
 SetState Engine::capture_set() const
 {
     SetState state;
-    state.transport.tempo_bpm = set_tempo_bpm_;
-    state.transport.beats_per_bar = set_beats_per_bar_; // the meter asked for (ADR 0323), as the tempo
-    state.transport.beat_unit = 4; // a beat is a quarter note (ADR 0323)
-    state.transport.launch_quantize = launch_quantize();
-    state.transport.add_last_bars = add_last_bars(); // issue #372
+    // The tempo and meter as asked for, a beat a quarter note (ADR 0323),
+    // the launch quantize, + ADD LAST's length (issue #372).
+    state.transport = capture_transport();
     {
         std::lock_guard lock(shape_mutex_);
         state.tracks.reserve(track_count_);

@@ -859,10 +859,11 @@ void TopBarComponent::perform(std::string_view action, bool pressed, double now_
             on_toggle_view();
         }
     } else if (action == a::tempo_down || action == a::tempo_up) {
-        (void)model_.set_tempo(ui::nudge_tempo(tempo, action == a::tempo_down ? -1 : 1, fine));
+        (void)model_.set_tempo(ui::nudge_tempo(tempo, action == a::tempo_down ? -1 : 1, fine),
+                              ui::ViewModel::TempoBy::plus_minus); // a run is one undo step (#451)
     } else if (action == a::tap) {
         if (const auto bpm = tap_.tap(now_ms)) {
-            (void)model_.set_tempo(*bpm);
+            (void)model_.set_tempo(*bpm, ui::ViewModel::TempoBy::tap); // TAP: not an undo step (#451)
         }
     } else if (action == a::meter) {
         // ADR 0323: the other meter, from the grid's next bar line (a second

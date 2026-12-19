@@ -255,6 +255,7 @@ private:
         std::uint64_t ticket = 0;
         ui::SaveRequest request;
         ui::SetMark mark;
+        ui::SetHistory::Mark history; // issue #451: the undo stack at the capture
         std::uint64_t generation = 0;
     };
 

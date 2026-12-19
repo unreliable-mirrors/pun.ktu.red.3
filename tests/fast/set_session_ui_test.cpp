@@ -272,10 +272,16 @@ TEST_CASE("set session: MASTER's spectrum overlay is saved with the set, marks i
     s.command(u::SetCommand::save_as);
     REQUIRE(r.settle());
     REQUIRE_FALSE(s.dirty());
-    // A track put on the overlay: the dot.
-    CHECK(r.overlay.toggle(3) == u::SpectrumOverlay::Toggle::added);
+    // A track put on the overlay (an undo step, as MASTER makes it): the dot.
+    {
+        u::SetHistory::Transaction step(r.model.history(), "SPECTRUM T04 ON", u::UndoScope::of_spectrum());
+        CHECK(r.overlay.toggle(3) == u::SpectrumOverlay::Toggle::added);
+    }
     CHECK(s.dirty());
-    CHECK(r.overlay.toggle(1) == u::SpectrumOverlay::Toggle::added);
+    {
+        u::SetHistory::Transaction step(r.model.history(), "SPECTRUM T02 ON", u::UndoScope::of_spectrum());
+        CHECK(r.overlay.toggle(1) == u::SpectrumOverlay::Toggle::added);
+    }
     s.command(u::SetCommand::save);
     REQUIRE(r.settle());
     CHECK_FALSE(s.dirty());
@@ -303,6 +309,60 @@ TEST_CASE("set session: MASTER's spectrum overlay is saved with the set, marks i
     REQUIRE(r.settle());
     CHECK(r.overlay.tracks() == std::vector<std::size_t>{2});
     CHECK_FALSE(s.dirty());
+}
+
+TEST_CASE("set session: undo back to the saved state clears the dot; OPEN clears the undo stack, SAVE doesn't "
+          "(issue 451)",
+          "[ui][sets][undo]")
+{
+    Rig r;
+    auto& s = *r.session;
+    auto& h = r.model.history();
+    REQUIRE(h.armed()); // the session opened the set the app starts with
+    REQUIRE(r.model.set_master_limit_on(false));
+    REQUIRE(r.frames_until([&s] { return s.dirty(); }));
+    CHECK(h.undo() == u::SetHistory::Outcome::done);
+    REQUIRE(r.frames_until([&s] { return !s.dirty(); })); // back at the state it opened as
+    CHECK(h.redo() == u::SetHistory::Outcome::done);
+    REQUIRE(r.frames_until([&s] { return s.dirty(); }));
+
+    // SAVE: the stack stays; one more step, then undo it: clean again.
+    r.next_choice = r.temp.dir / "undo.punk3";
+    s.command(u::SetCommand::save_as);
+    REQUIRE(r.settle());
+    CHECK_FALSE(s.dirty());
+    CHECK(h.size() == 1);
+    REQUIRE(r.model.set_tempo(150.0));
+    REQUIRE(r.frames_until([&s] { return s.dirty(); }));
+    CHECK(h.undo() == u::SetHistory::Outcome::done);
+    REQUIRE(r.frames_until([&s] { return !s.dirty(); }));
+    // Undone past the save: unsaved again.
+    CHECK(h.undo() == u::SetHistory::Outcome::done);
+    REQUIRE(r.frames_until([&s] { return s.dirty(); }));
+    // A change no step holds (a row rename) keeps the dot through undo and redo.
+    CHECK(h.redo() == u::SetHistory::Outcome::done);
+    REQUIRE(r.frames_until([&s] { return !s.dirty(); }));
+    r.row.rename(0, "LEAD");
+    REQUIRE(r.model.set_master_level(-3.0f));
+    CHECK(h.undo() == u::SetHistory::Outcome::done);
+    for (int i = 0; i < 3; ++i) {
+        r.now += 10.0;
+        (void)r.model.update(r.now);
+        s.tick(r.now);
+    }
+    CHECK(s.dirty());
+
+    // OPEN: the stack empties.
+    CHECK(h.can_redo());
+    s.open_path(r.temp.dir / "undo.punk3");
+    if (s.prompt().asking()) {
+        s.prompt().press(1); // DON'T SAVE
+    }
+    REQUIRE(r.settle());
+    CHECK_FALSE(s.dirty());
+    CHECK(h.size() == 0);
+    CHECK(h.redo_size() == 0);
+    CHECK(h.violations() == 0);
 }
 
 TEST_CASE("set session: an older .punset set opens; SAVE keeps its name, SAVE AS offers .punk3", "[ui][sets]")

@@ -219,7 +219,11 @@ SetSession::SetSession(engine::Engine& engine, ui::ViewModel& model, juce::Compo
       recovery_(std::move(recovery)), timer_(recovery_.interval_ms)
 {
     host_.addChildComponent(*prompt_);
+    // Issue #451: the undo stack sees the parts the mark counts.
+    model_.history().attach(hooks_.row ? &hooks_.row() : nullptr,
+                            hooks_.spectrum_overlay ? &hooks_.spectrum_overlay() : nullptr);
     dirty_.mark_clean(mark()); // the set the app started with
+    model_.history().opened(); // issue #451: the set the app started with, its undo stack empty
     if (!recent_file_.empty()) { // OPEN RECENT (#141): a missing or corrupt file is an empty list
         std::ifstream in(recent_file_, std::ios::binary);
         if (in) {
@@ -445,6 +449,7 @@ void SetSession::write_recent() const
 
 SetSession::~SetSession()
 {
+    model_.history().attach(nullptr, nullptr);
     *self_ = nullptr;
     chooser_.reset();
     host_.removeChildComponent(prompt_.get());
@@ -699,6 +704,7 @@ void SetSession::start_save(const ui::SaveRequest& request)
     Writing w;
     w.request = request;
     w.mark = mark();
+    w.history = model_.history().mark();
     w.generation = generation_;
     w.ticket = io_->write(request.path, capture());
     writing_ = std::move(w);
@@ -717,6 +723,7 @@ void SetSession::save_done(const platform::SetIo::Done& done)
         if (w.generation == generation_) {
             path_ = w.request.path;
             dirty_.mark_clean(w.mark); // changed since the capture: the dot stays
+            model_.history().mark_saved(w.history); // issue #451: undo back to it clears the dot
             recovery_event(ui::RecoveryEvent::saved);
         }
         remember(w.request.path); // OPEN RECENT (#141): SAVE AS included
@@ -838,6 +845,9 @@ void SetSession::replace()
     ++generation_;
     dirty_.mark_clean(mark()); // after the restore: its own changes are the opened set
     const bool recovered = open_.recovered;
+    // Issue #451 (ADR 0477 item 10): the opened set starts its own undo stack;
+    // a recovered one has no saved state to come back to.
+    model_.history().opened(!recovered);
     // Issue #222: a 3.0.1 set's sends moved into slots, said after the name.
     // Issue #342: then a drop's ignored files.
     juce::String note = open_.note.empty() ? juce::String() : str(" \xc2\xb7 " + open_.note);
@@ -891,6 +901,15 @@ void SetSession::tick(double now_ms)
         }
     }
     step_open(now_ms);
+    // Issue #451 (ADR 0477 item 10): undo or redo back to the saved state
+    // clears the dot (the counters only go up; the stack knows).
+    {
+        auto& history = model_.history();
+        history.observe();
+        if (history.armed() && history.at_saved() && dirty_.dirty(mark())) {
+            dirty_.mark_clean(mark());
+        }
+    }
     step_autosave(now_ms);
 }
 

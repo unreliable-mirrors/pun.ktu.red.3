@@ -50,6 +50,7 @@ add_library(ui_model STATIC
     src/recovery.cpp
     src/scene_clip_list.cpp
     src/scenes_view.cpp
+    src/set_history.cpp
     src/set_session.cpp
     src/shape.cpp
     src/shape_controls.cpp

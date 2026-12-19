@@ -95,6 +95,18 @@ public:
         return next != cached_read_index_;
     }
 
+    // Producer only (issue #451): how many try_push calls in a row would
+    // succeed right now. Exact from the producer's point of view, as
+    // can_push: free space only grows until it pushes.
+    [[nodiscard]] std::size_t free_slots() noexcept
+    {
+        cached_read_index_ = read_index_.load(std::memory_order_acquire);
+        const std::size_t write = write_index_.load(std::memory_order_relaxed);
+        const std::size_t used =
+            write >= cached_read_index_ ? write - cached_read_index_ : write + slot_count_ - cached_read_index_;
+        return capacity() - used;
+    }
+
     // Consumer only. Returns false (and leaves `out` unchanged) when empty.
     [[nodiscard]] bool try_pop(T& out) noexcept
     {

@@ -56,6 +56,16 @@ private:
     std::function<void(const juce::Component*)> fn_;
 };
 
+// Issue #451: a pointer came up (the frame and every child).
+class ReleaseListener final : public juce::MouseListener {
+public:
+    explicit ReleaseListener(std::function<void()> fn) : fn_(std::move(fn)) {}
+    void mouseUp(const juce::MouseEvent&) override { fn_(); }
+
+private:
+    std::function<void()> fn_;
+};
+
 juce::Rectangle<int> to_juce(const ui::Rect& r)
 {
     return {r.x, r.y, r.w, r.h};
@@ -488,6 +498,11 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     top_bar_.on_feedback = [this](ui::FeedbackItem item) { feedback(item); };
     help_presses_ = std::make_unique<PressListener>([this](const juce::Component* c) { help_pressed(c); });
     addMouseListener(help_presses_.get(), true);
+    // Set-wide UNDO (issue #451, ADR 0477): a drag is one step, from the press
+    // (a pointer down) to the release.
+    model_.history().set_pointer_probe([] { return juce::Desktop::getInstance().getNumDraggingMouseSources() > 0; });
+    undo_releases_ = std::make_unique<ReleaseListener>([this] { model_.history().pointer_released(); });
+    addMouseListener(undo_releases_.get(), true);
     licence_.on_close = [this] { grabKeyboardFocus(); };
     {
         auto build = build_info();
@@ -1309,6 +1324,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
 FrameComponent::~FrameComponent()
 {
     removeMouseListener(help_presses_.get());
+    removeMouseListener(undo_releases_.get());
+    model_.history().set_pointer_probe({});
     if (capture_ != nullptr) {
         capture_.reset();
         ui_clock::set({}); // the real clock again (issue #205)
@@ -1773,6 +1790,20 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     if (ui::set_shortcut(key.getKeyCode(), shortcut_down(mods), mods.isShiftDown(), mods.isAltDown())) {
         return top_bar_.key_pressed(key);
     }
+    // Set-wide UNDO / REDO (issue #451, ADR 0477): Ctrl+Z / Ctrl+Y (Cmd on a
+    // Mac) undo and redo the set's last step, unless a part that keeps its
+    // own Ctrl+Z (the CLIP BAR's clips, SCENES, the SONG CHAIN) changed since
+    // that step (SetHistory::owns_undo): then its old route below answers,
+    // as before, until its area moves to the set's stack (#459, #460).
+    if (shortcut_down(mods) && !mods.isShiftDown() && !mods.isAltDown()) {
+        const int code = key.getKeyCode();
+        if ((code == 'Z' || code == 'z') && set_undo(false)) {
+            return true;
+        }
+        if ((code == 'Y' || code == 'y') && set_undo(true)) {
+            return true;
+        }
+    }
     // Esc ends assign mode first (issue #125).
     if (key.getKeyCode() == juce::KeyPress::escapeKey && assign_->active()) {
         assign_->end();
@@ -1910,6 +1941,7 @@ void FrameComponent::tick()
     const double tick_t0 = real_ms(); // the tick's own timing: the real clock
     last_tick_ms_ = tick_t0;
     const auto dirty = model_.update(start);
+    show_undo_landed(); // issue #451
     if (on_tick) {
         on_tick(start);
     }
@@ -2889,7 +2921,13 @@ void FrameComponent::set_choice(const std::string& action, int option)
 void FrameComponent::perform_app_action(const engine::AppAction& a)
 {
     {
-        if (const auto row = ui::parse_row_action(a.name)) {
+        if (a.name == ui::bar_action::undo || a.name == ui::bar_action::redo) {
+            // Issue #451: as Ctrl+Z / Ctrl+Y, old routes included (keyPressed).
+            if (a.pressed && !a.continuous) {
+                const int code = a.name == ui::bar_action::undo ? 'z' : 'y';
+                (void)keyPressed(juce::KeyPress(code, juce::ModifierKeys::commandModifier, 0));
+            }
+        } else if (const auto row = ui::parse_row_action(a.name)) {
             tracks_row_.perform(*row, a.pressed);
         } else if (const auto tab = ui::parse_tab_action(a.name)) {
             tab_press(*tab, a.pressed, ui::Source::midi); // F1-F4 learned (#154)
@@ -2948,6 +2986,28 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
         } else {
             top_bar_.perform(a.name, a.pressed, now_ms());
         }
+    }
+}
+
+bool FrameComponent::set_undo(bool redo)
+{
+    auto& history = model_.history();
+    if (redo ? !history.owns_redo() : !history.owns_undo()) {
+        return false; // an old route's (issue #451: the areas not moved yet)
+    }
+    const auto outcome = redo ? history.redo() : history.undo();
+    if (outcome == ui::SetHistory::Outcome::done) {
+        update_blocks(~0u, now_ms());
+    }
+    show_undo_landed();
+    return true;
+}
+
+void FrameComponent::show_undo_landed()
+{
+    if (const auto landed = model_.history().take_landed()) {
+        const std::string text = (landed->redo ? "REDO \xc2\xb7 " : "UNDO \xc2\xb7 ") + landed->label;
+        post_message(juce::String::fromUTF8(text.c_str()), ui::MessageKind::info);
     }
 }
 

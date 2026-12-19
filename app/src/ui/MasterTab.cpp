@@ -442,6 +442,7 @@ void MasterTabComponent::show_demo(const ui::MasterDemo& demo)
     }
     if (demo.spectrum) { // issue #226: tracks 1-4 on, the readout at 1.2 kHz
         set_spectrum_view(true);
+        ui::SetHistory::NotAStep not_a_step(model_.history()); // debug, not a step (issue #451)
         overlay_.set({0, 1, 2, 3});
         spectrum_->set_readout(ui::spectrum_x(1200.0));
     }
@@ -481,6 +482,7 @@ void MasterTabComponent::tick(std::uint32_t dirty, double now_ms)
     // Issue #226: a track taken off the TRACKS row leaves the overlay.
     if (track_list && !overlay_.empty()) {
         const auto& list = track_list();
+        ui::SetHistory::NotAStep follows(model_.history()); // issue #451: part of the TRACKS row's change (#458)
         (void)overlay_.retain([&list](std::size_t t) { return list.position_of(t).has_value(); });
     }
     sync_spectrum();
@@ -548,6 +550,11 @@ void MasterTabComponent::toggle_position(std::size_t position)
         return;
     }
     const auto track = track_list().engine_track(position);
+    // Issue #451 (ADR 0477): an undo step, "SPECTRUM T03 ON" / "OFF".
+    ui::SetHistory::Transaction step(model_.history(),
+                                     "SPECTRUM T" + ui::track_number(position) +
+                                         (overlay_.contains(track) ? " OFF" : " ON"),
+                                     ui::UndoScope::of_spectrum());
     if (overlay_.toggle(track) == ui::SpectrumOverlay::Toggle::full && on_note) {
         on_note(juce::String(std::string(ui::overlay_full_note)));
     }
@@ -556,6 +563,7 @@ void MasterTabComponent::toggle_position(std::size_t position)
 
 void MasterTabComponent::clear_overlay()
 {
+    ui::SetHistory::Transaction step(model_.history(), "SPECTRUM CLEAR", ui::UndoScope::of_spectrum()); // issue #451
     (void)overlay_.clear();
     sync_spectrum();
 }

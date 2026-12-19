@@ -64,7 +64,9 @@ struct Word {
 };
 
 // Whole names that read better as a phrase (the bar's actions, 0070).
-constexpr std::array<Word, 20> whole_names{{
+constexpr std::array<Word, 22> whole_names{{
+    {"undo", "UNDO"}, // issue #451 (ADR 0477): the set's UNDO and REDO
+    {"redo", "REDO"},
     {"play", "PLAY"},
     {"stop", "STOP"},
     {"play_stop", "PLAY / STOP"},

@@ -26,6 +26,7 @@
 #include <pun/engine/take.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/ui/factory_sounds.hpp>
+#include <pun/ui/set_history.hpp>
 #include <pun/ui/spectrum_demo.hpp>
 #include <pun/ui/spectrum_taps.hpp>
 #include <pun/ui/trim_audition.hpp>
@@ -96,7 +97,10 @@ public:
     bool play();
     bool stop();
     bool toggle_play();
-    bool set_tempo(double bpm);
+    // Issue #451 (ADR 0477): typed and - / + are undo steps ("TEMPO 120.00";
+    // a - / + run folds into one), TAP is not (a move played live).
+    enum class TempoBy : std::uint8_t { typed, plus_minus, tap };
+    bool set_tempo(double bpm, TempoBy by = TempoBy::typed);
     // The set's meter (ADR 0323), 3 or 4 beats a bar, from the grid's next
     // bar line; state().transport.set_beats_per_bar shows it at once.
     bool set_beats_per_bar(std::uint32_t beats_per_bar);
@@ -523,7 +527,7 @@ public:
     // + ADD LAST's length for a new clip (issue #372, ADR 0404): the set's,
     // kept by the engine (1, 2, 4 or 8 bars; a change marks the set changed).
     [[nodiscard]] std::uint32_t add_last_bars() const noexcept { return engine_.add_last_bars(); }
-    void set_add_last_bars(std::uint32_t bars) noexcept { engine_.set_add_last_bars(bars); }
+    void set_add_last_bars(std::uint32_t bars); // an undo step (issue #451)
     // ● REC on the selected track (options for the press that arms).
     bool press_rec(const engine::RecordOptions& options);
     // The shown clip launched on the selected track at its quantize (0065),
@@ -712,6 +716,15 @@ public:
     // polled again at the next update().
     void set_opened();
 
+    // Set-wide UNDO / REDO (issue #451, ADR 0477; set_history.hpp): the open
+    // set's one stack. Each set edit here is a transaction on it (the areas
+    // not moved yet: see set_changes_not_yet_steps); update() ticks it (an
+    // idle run closes, a waiting undo is tried again, the guard runs). The
+    // app attaches the TRACKS row and the spectrum overlay, the pointer
+    // probe, and calls history().opened() when a set opens.
+    [[nodiscard]] SetHistory& history() noexcept { return history_; }
+    [[nodiscard]] const SetHistory& history() const noexcept { return history_; }
+
     // Frame statistics: events drained by the last update().
     [[nodiscard]] std::size_t last_drained() const noexcept { return last_drained_; }
 
@@ -828,6 +841,9 @@ private:
     std::unique_ptr<AnalysisTapSource> spectrum_demo_;
     AnalysisTapSwitch spectrum_switch_;
     SpectrumTaps spectrum_;
+    // Issue #451: the set's undo stack, and what an undo or redo refreshes.
+    SetHistory history_;
+    void applied(const UndoScope& scope);
 };
 
 } // namespace pun::ui

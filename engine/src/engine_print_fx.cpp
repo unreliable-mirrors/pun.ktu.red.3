@@ -100,7 +100,7 @@ PrintFxResult Engine::print_midi_fx(std::size_t track, ClipId clip)
     }
     clip_history_.push_print(original, clip_store_.get(printed), track, r.scene, r.slots);
     plan_scene_tempos(); // issue #339: its keys
-    bump_set_revision();
+    bump_set_revision(set_change_channels);
     r.status = PrintFxStatus::done;
     r.printed = printed;
     r.passes = print.passes;

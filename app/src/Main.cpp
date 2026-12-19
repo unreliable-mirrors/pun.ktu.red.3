@@ -1542,6 +1542,11 @@ private:
                 utility_window_->content().handle_event(e);
             }
         });
+        // Issue #451: the utility window calls the engine behind the set's
+        // undo stack: such a change is logged, not asserted.
+        view_model_->history().set_violation_handler([](const ui::SetHistory::Violation& v) {
+            log("a set change outside an undo step (parts " + juce::String(static_cast<int>(v.changes)) + ")");
+        });
     }
 
     // The utility window from the set menu (issue #79): opened once, then shown.

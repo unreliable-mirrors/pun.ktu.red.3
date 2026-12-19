@@ -1,0 +1,472 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+#include <pun/ui/set_history.hpp>
+
+#include <pun/engine/engine.hpp>
+#include <pun/ui/master_tab.hpp>
+#include <pun/ui/tracks_row.hpp>
+
+#include <algorithm>
+#include <cassert>
+#include <chrono>
+#include <utility>
+
+namespace pun::ui {
+
+namespace {
+
+// The parts `from` has that `into` hasn't yet.
+void fill(SetParts& into, const SetParts& from)
+{
+    if (!into.transport && from.transport) {
+        into.transport = from.transport;
+    }
+    if (!into.master && from.master) {
+        into.master = from.master;
+    }
+    if (!into.spectrum && from.spectrum) {
+        into.spectrum = from.spectrum;
+    }
+}
+
+} // namespace
+
+std::uint32_t UndoScope::changes() const noexcept
+{
+    return (transport ? engine::set_change_transport : 0u) | (master ? engine::set_change_master : 0u) |
+           (spectrum ? set_change_spectrum : 0u);
+}
+
+UndoScope& UndoScope::operator|=(const UndoScope& other) noexcept
+{
+    transport = transport || other.transport;
+    master = master || other.master;
+    spectrum = spectrum || other.spectrum;
+    return *this;
+}
+
+// ---------------------------------------------------------------------------
+
+SetHistory::SetHistory(engine::Engine& engine)
+    : engine_(engine), on_violation_([](const Violation& v) {
+          // Debug builds stop here: a set edit that isn't a step (wrap it in
+          // a SetHistory::Transaction), or one that changed more than its
+          // scope says (ADR 0477 item 11).
+          assert(v.changes == 0 && "a set change outside an undo step (ADR 0477)");
+          (void)v;
+      })
+{
+}
+
+void SetHistory::attach(const TrackList* row, SpectrumOverlay* overlay)
+{
+    row_ = row;
+    overlay_ = overlay;
+    row_serial_ = row_ != nullptr ? row_->serial() : 0u;
+    overlay_serial_ = overlay_ != nullptr ? overlay_->serial() : 0u;
+}
+
+void SetHistory::set_clock(Clock clock) { clock_ = std::move(clock); }
+void SetHistory::set_pointer_probe(PointerProbe probe) { pointer_ = std::move(probe); }
+void SetHistory::set_violation_handler(ViolationHandler handler) { on_violation_ = std::move(handler); }
+void SetHistory::set_on_applied(std::function<void(const UndoScope&)> on_applied) { on_applied_ = std::move(on_applied); }
+
+double SetHistory::now() const
+{
+    if (clock_) {
+        return clock_();
+    }
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
+SetParts SetHistory::capture(const UndoScope& scope) const
+{
+    SetParts p;
+    if (scope.transport) {
+        p.transport = engine_.capture_transport();
+    }
+    if (scope.master) {
+        p.master = engine_.capture_master();
+    }
+    if (scope.spectrum && overlay_ != nullptr) {
+        p.spectrum = overlay_->to_set();
+    }
+    return p;
+}
+
+bool SetHistory::apply(const UndoStep& step, bool undo)
+{
+    const SetParts& to = undo ? step.before : step.after;
+    const SetParts& from = undo ? step.after : step.before;
+    // The parts that go through a queue first: a full one stops the whole
+    // step before anything changed (all or nothing).
+    if (to.transport && from.transport) {
+        // Only the fields this step changed: a tempo TAPped since stays.
+        engine::SetTransport want = engine_.capture_transport();
+        const engine::SetTransport& t = *to.transport;
+        const engine::SetTransport& f = *from.transport;
+        if (t.tempo_bpm != f.tempo_bpm) {
+            want.tempo_bpm = t.tempo_bpm;
+        }
+        if (t.beats_per_bar != f.beats_per_bar) {
+            want.beats_per_bar = t.beats_per_bar;
+        }
+        if (t.launch_quantize != f.launch_quantize) {
+            want.launch_quantize = t.launch_quantize;
+        }
+        if (t.add_last_bars != f.add_last_bars) {
+            want.add_last_bars = t.add_last_bars;
+        }
+        if (!engine_.restore_transport(want)) {
+            return false;
+        }
+    }
+    if (to.master) {
+        (void)engine_.restore_master(*to.master);
+    }
+    if (to.spectrum && overlay_ != nullptr && !(overlay_->to_set() == *to.spectrum)) {
+        overlay_->set(to.spectrum->overlay);
+    }
+    return true;
+}
+
+std::uint32_t SetHistory::take_changes()
+{
+    std::uint32_t c = engine_.take_set_changes();
+    if (row_ != nullptr && row_->serial() != row_serial_) {
+        row_serial_ = row_->serial();
+        c |= set_change_row;
+    }
+    if (overlay_ != nullptr && overlay_->serial() != overlay_serial_) {
+        overlay_serial_ = overlay_->serial();
+        c |= set_change_spectrum;
+    }
+    return c;
+}
+
+void SetHistory::observe_outside()
+{
+    const std::uint32_t c = take_changes();
+    if (c == 0) {
+        return;
+    }
+    if (depth_ > 0) {
+        txn_changes_ |= c;
+        return;
+    }
+    ++outside_; // the set is no longer what any step left
+    ++seq_;
+    for (std::size_t i = 0; i < part_seq_.size(); ++i) {
+        if ((c >> i & 1u) != 0) {
+            part_seq_[i] = seq_;
+        }
+    }
+    if (not_a_step_ > 0 || !armed_) {
+        return;
+    }
+    if (const std::uint32_t bad = c & ~set_changes_not_yet_steps; bad != 0) {
+        violation({bad, false, {}});
+    }
+}
+
+void SetHistory::observe()
+{
+    if (depth_ == 0) {
+        observe_outside();
+    }
+}
+
+void SetHistory::drop_changes()
+{
+    (void)take_changes();
+}
+
+void SetHistory::violation(Violation v)
+{
+    ++violations_;
+    last_violation_ = v;
+    if (on_violation_) {
+        on_violation_(v);
+    }
+}
+
+// ---- transactions -------------------------------------------------------------
+
+SetHistory::Transaction::Transaction(SetHistory& history, std::string label, UndoScope scope, std::uint64_t merge)
+    : history_(history)
+{
+    history_.begin(std::move(label), scope, merge);
+    depth_ = history_.depth_;
+}
+
+SetHistory::Transaction::~Transaction() { history_.end(); }
+
+void SetHistory::Transaction::keep_alive(std::size_t bytes) noexcept { history_.txn_.bytes += bytes; }
+
+void SetHistory::Transaction::relabel(std::string label)
+{
+    if (depth_ == 1) {
+        history_.txn_.label = std::move(label);
+    }
+}
+
+SetHistory::NotAStep::NotAStep(SetHistory& history) : history_(history)
+{
+    history_.observe(); // what came before is judged as before
+    ++history_.not_a_step_;
+}
+
+SetHistory::NotAStep::~NotAStep()
+{
+    history_.observe(); // allowed: a move played live
+    --history_.not_a_step_;
+}
+
+void SetHistory::begin(std::string label, UndoScope scope, std::uint64_t merge)
+{
+    if (depth_ > 0) {
+        // Joins the transaction open: the parts new to its scope from now.
+        UndoScope added;
+        added.transport = scope.transport && !txn_.scope.transport;
+        added.master = scope.master && !txn_.scope.master;
+        added.spectrum = scope.spectrum && !txn_.scope.spectrum;
+        fill(txn_.before, capture(added));
+        txn_.scope |= scope;
+        ++depth_;
+        return;
+    }
+    observe_outside();
+    pending_.reset(); // an edit instead of the undo waiting for room
+    depth_ = 1;
+    txn_ = UndoStep{};
+    txn_.label = std::move(label);
+    txn_.scope = scope;
+    txn_.merge = merge;
+    txn_.before = capture(scope);
+    txn_changes_ = 0;
+}
+
+void SetHistory::end()
+{
+    assert(depth_ > 0 && "SetHistory::end without begin");
+    if (depth_ == 0 || --depth_ > 0) {
+        return;
+    }
+    txn_changes_ |= take_changes();
+    UndoStep step = std::move(txn_);
+    txn_ = UndoStep{};
+    step.after = capture(step.scope);
+    const std::uint32_t in_scope = step.scope.changes();
+    if (const std::uint32_t outside = txn_changes_ & ~in_scope; outside != 0) {
+        // Parts the step doesn't hold changed too: the saved marker and the
+        // routing count them as changes outside a step.
+        ++outside_;
+        ++seq_;
+        for (std::size_t i = 0; i < part_seq_.size(); ++i) {
+            if ((outside >> i & 1u) != 0) {
+                part_seq_[i] = seq_;
+            }
+        }
+        if (armed_ && (outside & ~set_changes_not_yet_steps) != 0) {
+            violation({outside & ~set_changes_not_yet_steps, true, step.label});
+        }
+    }
+    const bool changed = !(step.before == step.after);
+    const double t = now();
+    UndoStep* top = done_.empty() ? nullptr : &done_.back();
+    const bool merges = step.merge != 0 && open_ && top != nullptr && top->merge == step.merge &&
+                        top->scope == step.scope && (open_held_ || t - open_ms_ <= merge_idle_ms);
+    if (merges) {
+        if (changed || !(top->after == step.after)) {
+            top->after = std::move(step.after);
+            top->label = std::move(step.label);
+            bytes_ -= top->bytes;
+            top->bytes = std::max(top->bytes, step.bytes);
+            bytes_ += top->bytes;
+            own_seq_ = ++seq_;
+        }
+        if (top->before == top->after) {
+            // Back where it started (a drag returned): no step at all.
+            bytes_ -= top->bytes;
+            done_.pop_back();
+            open_ = false;
+            return;
+        }
+        open_ms_ = t;
+        open_held_ = pointer_ && pointer_();
+        trim();
+        return;
+    }
+    open_ = false; // any other transaction closes the open step
+    if (!changed) {
+        return; // nothing changed: no step
+    }
+    for (const UndoStep& s : undone_) {
+        bytes_ -= s.bytes; // a new step: what was undone can't come back
+    }
+    undone_.clear();
+    step.id = ++next_id_;
+    const bool mergeable = step.merge != 0;
+    bytes_ += step.bytes;
+    done_.push_back(std::move(step));
+    own_seq_ = ++seq_;
+    open_ = mergeable;
+    open_held_ = mergeable && pointer_ && pointer_();
+    open_ms_ = t;
+    trim();
+}
+
+void SetHistory::trim()
+{
+    // The oldest go first; the newest step stays, whatever it holds.
+    while (done_.size() > max_steps || (bytes_ > max_bytes && done_.size() > 1)) {
+        base_id_ = done_.front().id;
+        bytes_ -= done_.front().bytes;
+        done_.pop_front();
+    }
+}
+
+// ---- gestures -----------------------------------------------------------------
+
+void SetHistory::pointer_released() noexcept
+{
+    if (open_ && open_held_) {
+        open_ = false;
+    }
+}
+
+void SetHistory::tick()
+{
+    if (depth_ > 0) {
+        return;
+    }
+    observe_outside();
+    if (open_) {
+        if (open_held_) {
+            if (!pointer_ || !pointer_()) {
+                open_ = false; // the pointer came up unseen
+            }
+        } else if (now() - open_ms_ > merge_idle_ms) {
+            open_ = false; // the run went idle
+        }
+    }
+    if (pending_) {
+        const bool undo = *pending_;
+        if ((undo ? done_.empty() : undone_.empty())) {
+            pending_.reset();
+        } else if (apply(undo ? done_.back() : undone_.back(), undo)) {
+            pending_.reset();
+            drop_changes();
+            landed_ = Landed{undo ? done_.back().label : undone_.back().label, !undo};
+            const UndoScope scope = undo ? done_.back().scope : undone_.back().scope;
+            if (undo) {
+                undone_.push_back(std::move(done_.back()));
+                done_.pop_back();
+            } else {
+                done_.push_back(std::move(undone_.back()));
+                undone_.pop_back();
+            }
+            own_seq_ = ++seq_;
+            if (on_applied_) {
+                on_applied_(scope);
+            }
+        }
+    }
+}
+
+// ---- undo and redo --------------------------------------------------------------
+
+SetHistory::Outcome SetHistory::run(bool undo)
+{
+    if (depth_ > 0) {
+        return Outcome::nothing;
+    }
+    observe_outside();
+    open_ = false;
+    if (pending_) {
+        if (*pending_ == undo) {
+            return Outcome::waiting;
+        }
+        pending_.reset(); // the other way: the waiting one is dropped
+        return Outcome::nothing;
+    }
+    if (undo ? done_.empty() : undone_.empty()) {
+        return Outcome::nothing;
+    }
+    pending_ = undo;
+    tick(); // applies it now, unless a queue is full
+    return pending_ ? Outcome::waiting : Outcome::done;
+}
+
+SetHistory::Outcome SetHistory::undo() { return run(true); }
+SetHistory::Outcome SetHistory::redo() { return run(false); }
+
+std::string_view SetHistory::undo_label() const noexcept
+{
+    return done_.empty() ? std::string_view{} : std::string_view{done_.back().label};
+}
+
+std::string_view SetHistory::redo_label() const noexcept
+{
+    return undone_.empty() ? std::string_view{} : std::string_view{undone_.back().label};
+}
+
+bool SetHistory::owns_undo(std::uint32_t local_parts)
+{
+    observe();
+    if (!can_undo()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < part_seq_.size(); ++i) {
+        if ((local_parts >> i & 1u) != 0 && part_seq_[i] > own_seq_) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool SetHistory::owns_redo(std::uint32_t local_parts)
+{
+    observe();
+    if (!can_redo()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < part_seq_.size(); ++i) {
+        if ((local_parts >> i & 1u) != 0 && part_seq_[i] > own_seq_) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<SetHistory::Landed> SetHistory::take_landed()
+{
+    auto l = std::move(landed_);
+    landed_.reset();
+    return l;
+}
+
+void SetHistory::opened(bool saved)
+{
+    (void)take_changes(); // the opened set's own
+    depth_ = 0;
+    not_a_step_ = 0;
+    txn_ = UndoStep{};
+    done_.clear();
+    undone_.clear();
+    bytes_ = 0;
+    base_id_ = ++next_id_;
+    outside_ = 0;
+    saved_ = saved ? std::optional<Mark>(Mark{base_id_, 0}) : std::nullopt;
+    open_ = false;
+    pending_.reset();
+    landed_.reset();
+    seq_ = 0;
+    own_seq_ = 0;
+    part_seq_.fill(0);
+    armed_ = true;
+}
+
+} // namespace pun::ui

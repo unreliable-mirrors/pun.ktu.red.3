@@ -497,7 +497,7 @@ bool Engine::set_track_level(std::size_t track, float db) noexcept
     if (!channels_[track].set_level_db(db)) {
         return false;
     }
-    note_set_change(before, channels_[track].level_db());
+    note_set_change(before, channels_[track].level_db(), set_change_channels);
     return true;
 }
 
@@ -510,7 +510,7 @@ bool Engine::set_track_pan(std::size_t track, float pan) noexcept
     if (!channels_[track].set_pan(pan)) {
         return false;
     }
-    note_set_change(before, channels_[track].pan());
+    note_set_change(before, channels_[track].pan(), set_change_channels);
     return true;
 }
 
@@ -520,7 +520,7 @@ bool Engine::set_track_vari(std::size_t track, float vari) noexcept
         return false;
     }
     vari = std::clamp(vari, static_cast<float>(VoicePool::min_vari), static_cast<float>(VoicePool::max_vari));
-    note_set_change(varis_[track].set.exchange(vari, std::memory_order_relaxed), vari);
+    note_set_change(varis_[track].set.exchange(vari, std::memory_order_relaxed), vari, set_change_channels);
     return true;
 }
 
@@ -541,7 +541,7 @@ bool Engine::set_track_mute(std::size_t track, bool on) noexcept
     }
     const bool before = channels_[track].muted();
     channels_[track].set_mute(on);
-    note_set_change(before, on);
+    note_set_change(before, on, set_change_channels);
     return true;
 }
 
@@ -558,7 +558,7 @@ bool Engine::set_track_solo(std::size_t track, bool on) noexcept
             solo_count_.fetch_sub(1, std::memory_order_relaxed);
         }
     }
-    note_set_change(before, on);
+    note_set_change(before, on, set_change_channels);
     return true;
 }
 
@@ -614,7 +614,7 @@ bool Engine::change_track_fx(std::size_t track, Change&& change)
     if (!change(*fx_[track])) {
         return false;
     }
-    note_set_change(before, fx_set(track));
+    note_set_change(before, fx_set(track), set_change_channels);
     return true;
 }
 
@@ -628,7 +628,7 @@ bool Engine::change_track_midi_fx(std::size_t track, Change&& change)
     if (!change(*midi_fx_[track])) {
         return false;
     }
-    note_set_change(before, midi_fx_set(track));
+    note_set_change(before, midi_fx_set(track), set_change_channels);
     return true;
 }
 
@@ -744,7 +744,7 @@ bool Engine::set_track_comp_on(std::size_t track, bool on) noexcept
     }
     const SetCompressor before = comp_set(comps_[track]);
     comps_[track].set_on(on);
-    note_set_change(before, comp_set(comps_[track]));
+    note_set_change(before, comp_set(comps_[track]), set_change_channels);
     return true;
 }
 
@@ -755,7 +755,7 @@ bool Engine::set_track_comp_auto_makeup(std::size_t track, bool on) noexcept
     }
     const SetCompressor before = comp_set(comps_[track]);
     comps_[track].set_auto_makeup(on);
-    note_set_change(before, comp_set(comps_[track]));
+    note_set_change(before, comp_set(comps_[track]), set_change_channels);
     return true;
 }
 
@@ -768,7 +768,7 @@ bool Engine::set_track_comp_param(std::size_t track, CompParam p, float value) n
     if (!comps_[track].set_param(p, value)) {
         return false;
     }
-    note_set_change(before, comp_set(comps_[track]));
+    note_set_change(before, comp_set(comps_[track]), set_change_channels);
     return true;
 }
 
@@ -781,14 +781,14 @@ void Engine::set_master_comp_on(bool on) noexcept
 {
     const SetMaster before = master_set();
     master_comp_.set_on(on);
-    note_set_change(before, master_set());
+    note_set_change(before, master_set(), set_change_master);
 }
 
 void Engine::set_master_comp_auto_makeup(bool on) noexcept
 {
     const SetMaster before = master_set();
     master_comp_.set_auto_makeup(on);
-    note_set_change(before, master_set());
+    note_set_change(before, master_set(), set_change_master);
 }
 
 bool Engine::set_master_comp_param(CompParam p, float value) noexcept
@@ -797,7 +797,7 @@ bool Engine::set_master_comp_param(CompParam p, float value) noexcept
     if (!master_comp_.set_param(p, value)) {
         return false;
     }
-    note_set_change(before, master_set());
+    note_set_change(before, master_set(), set_change_master);
     return true;
 }
 
@@ -805,14 +805,14 @@ void Engine::set_master_limit_on(bool on) noexcept
 {
     const SetMaster before = master_set();
     limiter_.set_on(on);
-    note_set_change(before, master_set());
+    note_set_change(before, master_set(), set_change_master);
 }
 
 void Engine::set_master_limit_true_peak(bool on) noexcept
 {
     const SetMaster before = master_set();
     limiter_.set_true_peak(on);
-    note_set_change(before, master_set());
+    note_set_change(before, master_set(), set_change_master);
 }
 
 bool Engine::set_master_limit_param(LimitParam p, float value) noexcept
@@ -821,7 +821,7 @@ bool Engine::set_master_limit_param(LimitParam p, float value) noexcept
     if (!limiter_.set_param(p, value)) {
         return false;
     }
-    note_set_change(before, master_set());
+    note_set_change(before, master_set(), set_change_master);
     return true;
 }
 
@@ -834,7 +834,7 @@ bool Engine::set_master_level_db(float db) noexcept
     if (!master_fader_.set_level_db(std::min(db, master_level_max_db))) { // ADR 0372
         return false;
     }
-    note_set_change(before, master_fader_.level_db());
+    note_set_change(before, master_fader_.level_db(), set_change_master);
     return true;
 }
 
@@ -1305,7 +1305,7 @@ bool Engine::clear_root(std::size_t track, SoundSlot sound)
     }
     s.by_hand = false;
     if (keyed_locked(in, sound)) {
-        bump_set_revision(); // issue #136: a root by hand is set state
+        bump_set_revision(set_change_tracks); // issue #136: a root by hand is set state
     }
     republish_root_locked(in, sound);
     return true;

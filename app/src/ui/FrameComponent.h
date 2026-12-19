@@ -400,6 +400,13 @@ private:
     ui::HelpArea help_area_ = ui::HelpArea::bottom;
     std::unique_ptr<juce::MouseListener> help_presses_;
     void help_pressed(const juce::Component* target);
+    // Set-wide UNDO (issue #451): a pointer coming up anywhere in the frame
+    // closes the undo step it held open (a drag is one step); Ctrl+Z / Ctrl+Y
+    // and the UNDO / REDO actions (false: the stack doesn't answer, an old
+    // route does); "UNDO . LABEL" in the message slot when one lands.
+    std::unique_ptr<juce::MouseListener> undo_releases_;
+    bool set_undo(bool redo);
+    void show_undo_landed();
     // A link in the browser (open_url, else off the message thread), and
     // anything else the shell does, off it (issue #382).
     void launch_url(const std::string& url);

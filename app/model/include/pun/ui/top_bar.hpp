@@ -230,6 +230,8 @@ inline constexpr std::string_view click = "click";
 inline constexpr std::string_view vis = "vis";             // F11
 inline constexpr std::string_view panic = "panic";         // press: PANIC; held 1 s: PANIC HOLD
 inline constexpr std::string_view help = "help";           // ? : the manual (issue #366); no key
+inline constexpr std::string_view undo = "undo";           // the set's UNDO (issue #451, ADR 0477): Ctrl+Z / Cmd+Z
+inline constexpr std::string_view redo = "redo";           // the set's REDO: Ctrl+Y / Cmd+Y
 } // namespace bar_action
 
 // A short tag for a control id: midi:ch1:cc:21 -> "CC21", midi:ch1:note:60
