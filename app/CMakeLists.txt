@@ -184,6 +184,21 @@ endif()
 pun_target_defaults(ui_controls)
 pun_precompile_juce(ui_controls)
 
+# The utility window's content (--utility: device setup and the engine test
+# bench), as a library so tests_app_fast can drive its edits with the set's
+# UNDO guard on (issue #465).
+add_library(ui_utility STATIC
+    src/DeviceSetupComponent.cpp
+    src/DeviceSetupComponent.h
+    src/RecentClipsComponent.cpp
+    src/RecentClipsComponent.h
+    src/StepGridComponent.cpp
+    src/StepGridComponent.h)
+target_include_directories(ui_utility PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(ui_utility PUBLIC ui_controls ui_model platform juce_modules)
+pun_target_defaults(ui_utility)
+pun_precompile_juce(ui_utility)
+
 # The icon (issue #317, ADR 0355): macOS's .icns is made by JUCE from this;
 # Windows' is in src/version.rc.in.
 set(pun_app_icon)
@@ -254,12 +269,6 @@ juce_add_gui_app(app
 
 target_sources(app PRIVATE
     src/Main.cpp
-    src/DeviceSetupComponent.cpp
-    src/DeviceSetupComponent.h
-    src/RecentClipsComponent.cpp
-    src/RecentClipsComponent.h
-    src/StepGridComponent.cpp
-    src/StepGridComponent.h
     src/ui/FrameComponent.cpp
     src/ui/FrameComponent.h)
 
@@ -287,6 +296,7 @@ target_link_libraries(app PRIVATE
     platform
     ui_model
     ui_controls
+    ui_utility
     engine_alloc_hook)
 
 pun_target_defaults(app)

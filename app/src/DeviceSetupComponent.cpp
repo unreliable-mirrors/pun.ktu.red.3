@@ -105,10 +105,12 @@ void InputMeter::paint(juce::Graphics& g)
     }
 }
 
-DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-                                           platform::InputManager& inputs, platform::TakeLibrary* library,
-                                           platform::RecentSounds* recent, platform::ClipLibrary* clips)
+DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, ui::ViewModel& model,
+                                           platform::AudioDeviceAdapter& adapter, platform::InputManager& inputs,
+                                           platform::TakeLibrary* library, platform::RecentSounds* recent,
+                                           platform::ClipLibrary* clips)
     : engine_(engine),
+      model_(model),
       adapter_(adapter),
       inputs_(inputs),
       library_(library),
@@ -119,9 +121,12 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 false,   // MIDI output
                 true,    // channels as stereo pairs (mono when the device has an odd one)
                 false),  // advanced options always shown
-      recent_clips_(engine, clips, [this] { return shown_clip(); }, [this] { return instrument_; }),
+      recent_clips_(engine, model.history(), clips, [this] { return shown_clip(); }, [this] { return instrument_; }),
       recent_(recent)
 {
+    // Issue #465: the test sound and the test clip this test bench makes as
+    // it opens are not steps of the set's UNDO.
+    const ui::SetHistory::NotAStep setup(model_.history());
     addAndMakeVisible(selector_);
 
     const auto mono = juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 14.0f, juce::Font::plain);
@@ -169,15 +174,17 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     // - / +, the fine cents, or SET ROOT (the next key played).
     root_readout_.setFont(mono);
     addAndMakeVisible(root_readout_);
-    root_down_.onClick = [this] { (void)engine_.nudge_root(-1); };
-    root_up_.onClick = [this] { (void)engine_.nudge_root(+1); };
+    root_down_.onClick = [this] { (void)model_.nudge_root(instrument_, engine::SoundSlot::a, -1); };
+    root_up_.onClick = [this] { (void)model_.nudge_root(instrument_, engine::SoundSlot::a, +1); };
     fine_label_.setText("Fine ct", juce::dontSendNotification);
     fine_label_.setFont(mono);
     fine_.setFont(mono);
     fine_.setText("0", false);
-    fine_.onReturnKey = [this] { (void)engine_.set_root_cents(fine_.getText().getDoubleValue()); };
+    fine_.onReturnKey = [this] {
+        (void)model_.set_root_cents(instrument_, engine::SoundSlot::a, fine_.getText().getDoubleValue());
+    };
     fine_.onFocusLost = fine_.onReturnKey;
-    set_root_.onClick = [this] { engine_.arm_set_root(!engine_.key_status().set_root_armed); };
+    set_root_.onClick = [this] { model_.arm_set_root(engine::SoundSlot::a, !engine_.key_status().set_root_armed); };
     for (auto* c : std::initializer_list<juce::Component*>{&root_down_, &root_up_, &fine_label_, &fine_, &set_root_}) {
         addAndMakeVisible(*c);
     }
@@ -194,7 +201,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     };
     source_.onChange = [this] { apply_track_source(); };
     monitor_.onClick = [this] {
-        (void)engine_.set_track_monitor(static_cast<std::size_t>(track_.getSelectedId() - 1),
+        (void)model_.set_track_monitor(static_cast<std::size_t>(track_.getSelectedId() - 1),
                                         monitor_.getToggleState());
     };
     track_readout_.setFont(mono);
@@ -216,7 +223,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     };
     level_.onValueChange = [this] {
         const double v = level_.getValue();
-        (void)engine_.set_track_level(static_cast<std::size_t>(track_.getSelectedId() - 1),
+        (void)model_.set_track_level(static_cast<std::size_t>(track_.getSelectedId() - 1),
                                       v <= -60.0 ? -std::numeric_limits<float>::infinity() : static_cast<float>(v));
     };
     pan_label_.setText("Pan", juce::dontSendNotification);
@@ -236,15 +243,15 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         return t.startsWith("L") ? -amount : t.startsWith("R") ? amount : 0.0;
     };
     pan_.onValueChange = [this] {
-        (void)engine_.set_track_pan(static_cast<std::size_t>(track_.getSelectedId() - 1),
+        (void)model_.set_track_pan(static_cast<std::size_t>(track_.getSelectedId() - 1),
                                     static_cast<float>(pan_.getValue()));
     };
     mute_.onClick = [this] {
-        (void)engine_.set_track_mute(static_cast<std::size_t>(track_.getSelectedId() - 1), mute_.getToggleState());
+        (void)model_.set_track_mute(static_cast<std::size_t>(track_.getSelectedId() - 1), mute_.getToggleState());
     };
     channel_readout_.onClick = [this] {
         readout_.main_clip = false;
-        engine_.clear_master_clip(); // issue #51
+        model_.clear_master_clip(); // issue #51
     };
     for (auto* c : std::initializer_list<juce::Component*>{&level_label_, &level_, &pan_label_, &pan_, &mute_,
                                                           &channel_readout_}) {
@@ -260,7 +267,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             const auto status = engine_.track_fx(track);
             fx_edit_slot_ = s;
             if (juce::ModifierKeys::currentModifiers.isPopupMenu()) {
-                (void)engine_.remove_track_fx(track, s);
+                (void)model_.remove_track_fx(track, s);
             } else if (status.slots[s].type == engine::EffectType::none) {
                 // + ADD: which effect (issue #43).
                 juce::PopupMenu menu;
@@ -272,20 +279,19 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fx_slots_[s]),
                                    [this, track, s](int chosen) {
                                        if (chosen > 0) {
-                                           (void)engine_.set_track_fx(track, s,
-                                                                      static_cast<engine::EffectType>(chosen));
+                                           add_track_fx(track, s, static_cast<engine::EffectType>(chosen));
                                        }
                                        update_fx_controls();
                                    });
             } else {
-                (void)engine_.set_track_fx_on(track, s, !status.slots[s].on);
+                (void)model_.set_track_fx_on(track, s, !status.slots[s].on);
             }
             update_fx_controls();
         };
         addAndMakeVisible(fx_slots_[s]);
     }
     fx_bypass_.onClick = [this] {
-        (void)engine_.set_track_fx_bypass(static_cast<std::size_t>(track_.getSelectedId() - 1),
+        (void)model_.set_track_fx_bypass(static_cast<std::size_t>(track_.getSelectedId() - 1),
                                           fx_bypass_.getToggleState());
     };
     addAndMakeVisible(fx_bypass_);
@@ -299,7 +305,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             const auto status = engine_.track_midi_fx(track);
             midi_fx_edit_slot_ = s;
             if (juce::ModifierKeys::currentModifiers.isPopupMenu()) {
-                (void)engine_.remove_track_midi_fx(track, s);
+                (void)model_.remove_midi_fx(track, s);
             } else if (status.slots[s].type == engine::MidiFxType::none) {
                 // + ADD: which effect (issue #55).
                 juce::PopupMenu menu;
@@ -311,20 +317,19 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&midi_fx_slots_[s]),
                                    [this, track, s](int chosen) {
                                        if (chosen > 0) {
-                                           (void)engine_.set_track_midi_fx(track, s,
-                                                                           static_cast<engine::MidiFxType>(chosen));
+                                           add_midi_fx(track, static_cast<engine::MidiFxType>(chosen));
                                        }
                                        update_midi_fx_controls();
                                    });
             } else {
-                (void)engine_.set_track_midi_fx_on(track, s, !status.slots[s].on);
+                (void)model_.set_midi_fx_on(track, s, !status.slots[s].on);
             }
             update_midi_fx_controls();
         };
         addAndMakeVisible(midi_fx_slots_[s]);
     }
     midi_fx_bypass_.onClick = [this] {
-        (void)engine_.set_track_midi_fx_bypass(static_cast<std::size_t>(track_.getSelectedId() - 1),
+        (void)model_.set_midi_fx_bypass(static_cast<std::size_t>(track_.getSelectedId() - 1),
                                                midi_fx_bypass_.getToggleState());
     };
     addAndMakeVisible(midi_fx_bypass_);
@@ -534,7 +539,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         trem_mix_.setRange(0.0, 100.0, 1.0);
         trem_mix_.setTextValueSuffix("% mix");
         trem_mix_.onValueChange = [this] {
-            (void)engine_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
+            (void)model_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
                                            static_cast<float>(trem_mix_.getValue() / 100.0));
         };
         trem_launch_.onClick = [this] {
@@ -585,7 +590,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         dist_mix_.setRange(0.0, 100.0, 1.0);
         dist_mix_.setTextValueSuffix("% mix");
         dist_mix_.onValueChange = [this] {
-            (void)engine_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
+            (void)model_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
                                            static_cast<float>(dist_mix_.getValue() / 100.0));
         };
         for (auto* s : {&dist_drive_, &dist_tone_, &dist_output_, &dist_mix_}) {
@@ -617,7 +622,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         crush_mix_.setRange(0.0, 100.0, 1.0);
         crush_mix_.setTextValueSuffix("% mix");
         crush_mix_.onValueChange = [this] {
-            (void)engine_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
+            (void)model_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
                                            static_cast<float>(crush_mix_.getValue() / 100.0));
         };
         for (auto* s : {&crush_bits_, &crush_down_, &crush_mix_}) {
@@ -661,7 +666,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         filt_mix_.setRange(0.0, 100.0, 1.0);
         filt_mix_.setTextValueSuffix("% mix");
         filt_mix_.onValueChange = [this] {
-            (void)engine_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
+            (void)model_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
                                            static_cast<float>(filt_mix_.getValue() / 100.0));
         };
         for (auto* s : {&filt_cutoff_, &filt_reso_, &filt_mix_}) {
@@ -675,9 +680,9 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     // COMP (issue #47): the selected track's compressor.
     {
         const auto selected = [this] { return static_cast<std::size_t>(track_.getSelectedId() - 1); };
-        comp_on_.onClick = [this, selected] { (void)engine_.set_track_comp_on(selected(), comp_on_.getToggleState()); };
+        comp_on_.onClick = [this, selected] { (void)model_.set_track_comp_on(selected(), comp_on_.getToggleState()); };
         comp_auto_.onClick = [this, selected] {
-            (void)engine_.set_track_comp_auto_makeup(selected(), comp_auto_.getToggleState());
+            (void)model_.set_track_comp_auto(selected(), comp_auto_.getToggleState());
             update_comp_controls();
         };
         for (std::size_t i = 0; i < engine::comp_param_count; ++i) {
@@ -697,7 +702,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             s.setValue(info.def, juce::dontSendNotification);
             s.setDoubleClickReturnValue(true, info.def);
             s.onValueChange = [this, selected, p, &s] {
-                (void)engine_.set_track_comp_param(selected(), p, static_cast<float>(s.getValue()));
+                (void)model_.set_track_comp_param(selected(), p, static_cast<float>(s.getValue()));
                 if (p == engine::CompParam::threshold || p == engine::CompParam::ratio) {
                     update_comp_controls(); // AUTO's makeup follows
                 }
@@ -713,9 +718,9 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     // MASTER (issue #51): COMP ▸ LIMIT on MAIN, the master fader, CLIP.
     {
         mcomp_on_.setTooltip("Master compressor (before the limiter)");
-        mcomp_on_.onClick = [this] { engine_.set_master_comp_on(mcomp_on_.getToggleState()); };
+        mcomp_on_.onClick = [this] { model_.set_master_comp_on(mcomp_on_.getToggleState()); };
         mcomp_auto_.onClick = [this] {
-            engine_.set_master_comp_auto_makeup(mcomp_auto_.getToggleState());
+            model_.set_master_comp_auto(mcomp_auto_.getToggleState());
             update_master_controls();
         };
         for (std::size_t i = 0; i < engine::comp_param_count; ++i) {
@@ -735,7 +740,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             s.setValue(info.def, juce::dontSendNotification);
             s.setDoubleClickReturnValue(true, info.def);
             s.onValueChange = [this, p, &s] {
-                (void)engine_.set_master_comp_param(p, static_cast<float>(s.getValue()));
+                (void)model_.set_master_comp_param(p, static_cast<float>(s.getValue()));
                 if (p == engine::CompParam::threshold || p == engine::CompParam::ratio) {
                     update_master_controls(); // AUTO's makeup follows
                 }
@@ -746,9 +751,9 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         mcomp_gr_.setColour(juce::Label::textColourId, juce::Colours::lightgrey); // grey, never red (ADR 0066)
 
         limit_on_.setTooltip("Master limiter: always last; ON / OFF changes the output latency");
-        limit_on_.onClick = [this] { engine_.set_master_limit_on(limit_on_.getToggleState()); };
+        limit_on_.onClick = [this] { model_.set_master_limit_on(limit_on_.getToggleState()); };
         limit_tp_.setTooltip("True Peak: inter-sample peaks too (adds 16 frames of latency)");
-        limit_tp_.onClick = [this] { engine_.set_master_limit_true_peak(limit_tp_.getToggleState()); };
+        limit_tp_.onClick = [this] { model_.set_master_limit_true_peak(limit_tp_.getToggleState()); };
         for (std::size_t i = 0; i < engine::limit_param_count; ++i) {
             const auto p = static_cast<engine::LimitParam>(i);
             const auto& info = engine::limit_param_info(p);
@@ -763,7 +768,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             s.setTooltip(juce::String("Limiter ") + info.name);
             s.setValue(info.def, juce::dontSendNotification);
             s.setDoubleClickReturnValue(true, info.def);
-            s.onValueChange = [this, p, &s] { (void)engine_.set_master_limit_param(p, static_cast<float>(s.getValue())); };
+            s.onValueChange = [this, p, &s] { (void)model_.set_master_limit_param(p, static_cast<float>(s.getValue())); };
             addAndMakeVisible(s);
         }
         master_level_.setSliderStyle(juce::Slider::LinearHorizontal);
@@ -776,14 +781,14 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         master_level_.setDoubleClickReturnValue(true, 0.0);
         master_level_.onValueChange = [this] {
             const double v = master_level_.getValue();
-            (void)engine_.set_master_level_db(v <= -60.0 ? -std::numeric_limits<float>::infinity()
+            (void)model_.set_master_level(v <= -60.0 ? -std::numeric_limits<float>::infinity()
                                                          : static_cast<float>(v));
         };
         limit_readout_.setFont(mono);
         limit_readout_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
         clip_.setTooltip("Lit when MAIN went above 0 dBFS; tap to clear");
         clip_.onClick = [this] {
-            engine_.clear_master_clip();
+            model_.clear_master_clip();
             readout_.main_clip = false;
             update_master_text();
         };
@@ -820,7 +825,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         cue_mix_.setTooltip("CUE MIX: MAIN's share in the cue output (30/70 by default)");
         cue_mix_.setValue(static_cast<double>(engine_.cue_mix()) * 100.0, juce::dontSendNotification);
         cue_mix_.setDoubleClickReturnValue(true, 30.0);
-        cue_mix_.onValueChange = [this] { (void)engine_.set_cue_mix(static_cast<float>(cue_mix_.getValue() / 100.0)); };
+        cue_mix_.onValueChange = [this] { (void)model_.set_cue_mix(static_cast<float>(cue_mix_.getValue() / 100.0)); };
         cue_level_.setSliderStyle(juce::Slider::LinearHorizontal);
         cue_level_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
         cue_level_.setRange(-60.0, 6.0, 0.1); // -60 is -inf
@@ -831,13 +836,13 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         cue_level_.setDoubleClickReturnValue(true, 0.0);
         cue_level_.onValueChange = [this] {
             const double v = cue_level_.getValue();
-            (void)engine_.set_cue_level_db(v <= -60.0 ? -std::numeric_limits<float>::infinity() : static_cast<float>(v));
+            (void)model_.set_cue_level(v <= -60.0 ? -std::numeric_limits<float>::infinity() : static_cast<float>(v));
         };
         cue_readout_.setFont(mono);
         cue_readout_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
         cue_.setTooltip("The selected track to CUE instead of MAIN");
         cue_.onClick = [this] {
-            (void)engine_.set_track_cue(static_cast<std::size_t>(track_.getSelectedId() - 1), cue_.getToggleState());
+            (void)model_.set_track_cue(static_cast<std::size_t>(track_.getSelectedId() - 1), cue_.getToggleState());
         };
         for (auto* c : std::initializer_list<juce::Component*>{&cue_pair_, &cue_mix_, &cue_level_, &cue_readout_, &cue_}) {
             addAndMakeVisible(*c);
@@ -848,7 +853,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     {
         click_.setTooltip("CLICK: a click on each beat while the transport plays (accent on the bar)");
         click_.setToggleState(engine_.click_on(), juce::dontSendNotification);
-        click_.onClick = [this] { engine_.set_click_on(click_.getToggleState()); };
+        click_.onClick = [this] { model_.set_click_on(click_.getToggleState()); };
         click_level_.setSliderStyle(juce::Slider::LinearHorizontal);
         click_level_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
         click_level_.setRange(-60.0, 0.0, 0.1); // -60 is -inf
@@ -858,24 +863,21 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         click_level_.setDoubleClickReturnValue(true, -6.0);
         click_level_.onValueChange = [this] {
             const double v = click_level_.getValue();
-            (void)engine_.set_click_level_db(v <= -60.0 ? -std::numeric_limits<float>::infinity() : static_cast<float>(v));
+            (void)model_.set_click_level_db(v <= -60.0 ? -std::numeric_limits<float>::infinity() : static_cast<float>(v));
         };
         click_route_.addItem("CLK>CUE", 1);
         click_route_.addItem("CLK>MAIN", 2);
         click_route_.setSelectedId(engine_.click_route() == engine::Engine::ClickRoute::main ? 2 : 1,
                                    juce::dontSendNotification);
         click_route_.setTooltip("Click route: CUE (MAIN while CUE OUT is NONE or not live) or MAIN");
-        click_route_.onChange = [this] {
-            engine_.set_click_route(click_route_.getSelectedId() == 2 ? engine::Engine::ClickRoute::main
-                                                                       : engine::Engine::ClickRoute::cue);
-        };
+        click_route_.onChange = [this] { model_.set_click_route_main(click_route_.getSelectedId() == 2); };
         count_in_.addItem("NO COUNT", 1);
         count_in_.addItem("COUNT 1", 2);
         count_in_.addItem("COUNT 2", 3);
         count_in_.setSelectedId(static_cast<int>(engine_.count_in_bars()) + 1, juce::dontSendNotification);
         count_in_.setTooltip("Count-in: bars of click before PLAY starts the transport");
         count_in_.onChange = [this] {
-            (void)engine_.set_count_in_bars(static_cast<std::uint32_t>(std::max(1, count_in_.getSelectedId()) - 1));
+            (void)model_.set_count_in_bars(static_cast<std::uint32_t>(std::max(1, count_in_.getSelectedId()) - 1));
         };
         for (auto* c : std::initializer_list<juce::Component*>{&click_, &click_level_, &click_route_, &count_in_}) {
             addAndMakeVisible(*c);
@@ -890,13 +892,13 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         panic_.setTriggeredOnMouseDown(true);
         panic_.setTooltip("PANIC: every note off (Esc Esc). Hold 1 s: also clear the delay and reverb tails");
         panic_.onClick = [this] {
-            (void)engine_.panic(false);
+            (void)model_.panic(false);
             panic_down_ms_ = juce::Time::getMillisecondCounterHiRes();
             panic_held_sent_ = false;
         };
         panic_hold_.setColour(juce::TextButton::buttonColourId, red.darker(0.3f));
         panic_hold_.setTooltip("PANIC HOLD: every note off, the delay and reverb tails and the FX state cleared");
-        panic_hold_.onClick = [this] { (void)engine_.panic(true); };
+        panic_hold_.onClick = [this] { (void)model_.panic(true); };
         addAndMakeVisible(panic_);
         addAndMakeVisible(panic_hold_);
     }
@@ -912,10 +914,10 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     grid_readout_.setFont(mono);
     // Transport (issue #30): PLAY starts on the grid's next bar line, STOP at once.
     transport_play_.onClick = [this] {
-        (void)engine_.push_command(engine::Command::make_transport(engine::TransportAction::start));
+        (void)model_.play();
     };
     transport_stop_.onClick = [this] {
-        (void)engine_.push_command(engine::Command::make_transport(engine::TransportAction::stop));
+        (void)model_.stop();
     };
     // Clips (issue #32): a hard-coded 2-bar test clip (1/16 steps) on the
     // selected track: a C minor arpeggio on the beats and a C3 pulse between
@@ -948,7 +950,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     launch_quantize_.addItem("Q: NOW", static_cast<int>(engine::LaunchQuantize::immediate));
     launch_quantize_.setSelectedId(static_cast<int>(engine_.launch_quantize()), juce::dontSendNotification);
     launch_quantize_.onChange = [this] {
-        engine_.set_launch_quantize(static_cast<engine::LaunchQuantize>(launch_quantize_.getSelectedId()));
+        model_.set_launch_quantize(static_cast<engine::LaunchQuantize>(launch_quantize_.getSelectedId()));
     };
     // + ADD LAST (issue #35): into the selected track's current clip; with none,
     // a new clip of the chosen length, launched on the track.
@@ -958,18 +960,25 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     // The set's length (issue #372): the CLIP BAR's picker sets the same one.
     add_last_bars_.setSelectedId(static_cast<int>(engine_.add_last_bars()), juce::dontSendNotification);
     add_last_bars_.onChange = [this] {
-        engine_.set_add_last_bars(static_cast<std::uint32_t>(std::max(1, add_last_bars_.getSelectedId())));
+        model_.set_add_last_bars(static_cast<std::uint32_t>(std::max(1, add_last_bars_.getSelectedId())));
     };
     add_last_.onClick = [this] {
         engine::AddLastOptions options;
         options.new_bars = engine_.add_last_bars();
-        const engine::AddLastResult r = engine_.add_last(instrument_, options);
+        engine::AddLastResult r;
+        {
+            // Issue #465: one step, the clip it made included, as the CLIP
+            // BAR's (ViewModel::add_last; this one adds on this window's track).
+            const ui::SetHistory::Transaction step(model_.history(), ui::track_undo_label("+ ADD LAST", instrument_),
+                                                   ui::UndoScope::of_clips());
+            r = engine_.add_last(instrument_, options);
+            if (r.created) {
+                (void)engine_.launch_clip(instrument_, r.clip);
+            }
+        }
         if (r.clip == engine::no_clip) {
             add_last_last_ = "nothing played";
             return;
-        }
-        if (r.created) {
-            (void)engine_.launch_clip(instrument_, r.clip);
         }
         const auto clip = engine_.clip_store().get(r.clip);
         add_last_last_ = "+" + juce::String(static_cast<int>(r.added)) + " into " +
@@ -995,6 +1004,9 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         options.mode = rec_mode_.getSelectedId() == 2 ? engine::RecordMode::replace : engine::RecordMode::overdub;
         options.quantize = rec_quantize_.getToggleState();
         options.new_bars = engine_.add_last_bars();
+        // Issue #465: arming is played live; the pass is a step when it lands
+        // (the view model's pass_landed), as ViewModel::press_rec.
+        const ui::SetHistory::NotAStep live(model_.history());
         (void)engine_.press_rec(instrument_, options);
     };
     addAndMakeVisible(step_grid_); // issue #37
@@ -1006,12 +1018,12 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     // STOP (issue #14): arms; at the bar line the selected track keeps its
     // last N bars. A length that does not fit at the tempo is disabled, with
     // its reason.
-    stop_.onClick = [this] { (void)engine_.press_stop(static_cast<std::size_t>(track_.getSelectedId() - 1)); };
+    stop_.onClick = [this] { (void)model_.press_stop(static_cast<std::size_t>(track_.getSelectedId() - 1)); };
     for (const std::uint32_t bars : engine::take_lengths) {
         take_length_.addItem("Keep last " + juce::String(static_cast<int>(bars)), static_cast<int>(bars));
     }
     take_length_.onChange = [this] {
-        const auto c = engine_.set_take_length(static_cast<std::size_t>(track_.getSelectedId() - 1),
+        const auto c = model_.set_take_length(static_cast<std::size_t>(track_.getSelectedId() - 1),
                                                static_cast<std::uint32_t>(take_length_.getSelectedId()));
         take_refused_ = c.fits ? juce::String() : juce::String(c.reason());
         update_take_controls();
@@ -1027,7 +1039,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     // "Load into B" ticked, the next RECENT SOUNDS pick, file or drop goes
     // into B. Balance 0 = A only .. 1 = B only; B offset in semitones.
     stop_b_.onClick = [this] {
-        (void)engine_.press_stop(static_cast<std::size_t>(track_.getSelectedId() - 1), engine::SoundSlot::b);
+        (void)model_.press_stop(static_cast<std::size_t>(track_.getSelectedId() - 1), engine::SoundSlot::b);
     };
     balance_label_.setText("A/B bal", juce::dontSendNotification);
     balance_.setText(juce::String(sound_->zone.balance, 2), false);
@@ -1101,7 +1113,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         }
         direction_refused_.clear();
         update_loop_controls();
-        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+        publish_sound("LOOP");
     };
     crossfade_label_.setText("X-Fade ms", juce::dontSendNotification);
     crossfade_.setText(juce::String(engine::ZoneLoop::default_crossfade_ms, 1), false);
@@ -1189,7 +1201,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     apply_filter();
 
     // The test sound with its source, as is, so its key is detected now.
-    engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+    publish_sound("LOAD");
 
     // Clicking the window's background takes keyboard focus back from the
     // selector's lists, so the arrow keys shift the octave again.
@@ -1198,6 +1210,33 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     window_start_ms_ = juce::Time::getMillisecondCounterHiRes();
     startTimerHz(30);
     update_status();
+    setting_up_ = false;
+}
+
+void DeviceSetupComponent::publish_sound(const std::string& label)
+{
+    if (setting_up_) {
+        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_)); // in the NotAStep
+        return;
+    }
+    // Issue #465: a step of the track's instrument, as the frame's SHAPE.
+    const ui::SetHistory::Transaction step(model_.history(), ui::track_undo_label(label, instrument_),
+                                           ui::UndoScope::of_track(instrument_));
+    (void)model_.publish_sound(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+}
+
+void DeviceSetupComponent::add_track_fx(std::size_t track, std::size_t slot, engine::EffectType type)
+{
+    (void)model_.set_track_fx(track, slot, type); // a step: "ADD TREMOLO T01 FX1"
+}
+
+void DeviceSetupComponent::add_midi_fx(std::size_t track, engine::MidiFxType type)
+{
+    // A step: "ADD ARP ..."; the chain stays packed, so the effect lands
+    // after the ones there (not always in the slot clicked).
+    if (const auto slot = model_.add_midi_fx(track, type)) {
+        midi_fx_edit_slot_ = *slot;
+    }
 }
 
 DeviceSetupComponent::~DeviceSetupComponent()
@@ -1689,7 +1728,7 @@ void DeviceSetupComponent::timerCallback()
     // PANIC held for 1 s: HOLD (issue #53).
     if (panic_.isDown() && !panic_held_sent_ && now - panic_down_ms_ >= 1000.0) {
         panic_held_sent_ = true;
-        (void)engine_.panic(true);
+        (void)model_.panic(true);
     }
     panic_.setToggleState(engine_.panic_holding(), juce::dontSendNotification);
     // The set's launch quantize: the top bar's Q tile, a learned control or
@@ -2028,7 +2067,7 @@ void DeviceSetupComponent::update_chord_controls()
 
 void DeviceSetupComponent::set_edited_midi_fx_param(std::size_t index, float value)
 {
-    (void)engine_.set_track_midi_fx_param(static_cast<std::size_t>(track_.getSelectedId() - 1), midi_fx_edit_slot_,
+    (void)model_.set_midi_fx_param(static_cast<std::size_t>(track_.getSelectedId() - 1), midi_fx_edit_slot_,
                                           index, value); // issue #55
 }
 
@@ -2221,7 +2260,7 @@ void DeviceSetupComponent::update_distortion_controls()
 
 void DeviceSetupComponent::set_edited_fx_param(std::size_t index, float value)
 {
-    (void)engine_.set_track_fx_param(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_, index,
+    (void)model_.set_track_fx_param(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_, index,
                                      value); // issue #43
 }
 
@@ -2302,7 +2341,7 @@ void DeviceSetupComponent::apply_track_source()
     } else if (id >= 100) {
         source = engine::TrackSource::mono(static_cast<std::uint32_t>(id - 100));
     }
-    (void)engine_.set_track_source(track, source);
+    (void)model_.set_track_source(track, source);
 }
 
 void DeviceSetupComponent::update_track_text()
@@ -2341,7 +2380,7 @@ void DeviceSetupComponent::apply_tempo()
         return;
     }
     if (bpm != engine_.tempo_bpm()) {
-        (void)engine_.push_command(engine::Command::make_set_tempo(bpm));
+        (void)model_.set_tempo(bpm);
     }
 }
 
@@ -2362,7 +2401,7 @@ void DeviceSetupComponent::update_rec_text()
                         juce::String(static_cast<int>(r.added)) +
                         (r.cleared > 0 ? " -" + juce::String(static_cast<int>(r.cleared)) : juce::String()) +
                         " into " + name + " v" + juce::String(static_cast<juce::int64>(r.version)) +
-                        " (undo: v" + juce::String(static_cast<juce::int64>(r.previous_version)) + ")" +
+                        " (was v" + juce::String(static_cast<juce::int64>(r.previous_version)) + ")" +
                         (r.created ? " (new)" : "");
         }
     }
@@ -2461,7 +2500,7 @@ void DeviceSetupComponent::apply_shape()
         return;
     }
     sound_->zone.shape = shape;
-    engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+    publish_sound("SHAPE");
 }
 
 void DeviceSetupComponent::update_shape_text()
@@ -2495,7 +2534,7 @@ void DeviceSetupComponent::set_direction(engine::PlayDirection direction)
         direction_refused_ = why;
     }
     update_loop_controls();
-    engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+    publish_sound("DIRECTION");
 }
 
 void DeviceSetupComponent::apply_loop()
@@ -2524,7 +2563,7 @@ void DeviceSetupComponent::apply_loop()
     sound_->zone.loop = loop;
     update_loop_controls();
     if (changed) {
-        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+        publish_sound("LOOP");
     }
 }
 
@@ -2554,7 +2593,7 @@ void DeviceSetupComponent::apply_tape()
     sound_->zone.tape_b = tape;
     update_tape_text();
     if (changed) {
-        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+        publish_sound("TAPE");
     }
 }
 
@@ -2579,7 +2618,7 @@ void DeviceSetupComponent::apply_amp()
     amp_readout_.setText(text, juce::dontSendNotification);
     if (!(amp == sound_->zone.amp)) {
         sound_->zone.amp = amp;
-        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+        publish_sound("AMP");
     }
 }
 
@@ -2608,7 +2647,7 @@ void DeviceSetupComponent::apply_filter()
                             juce::dontSendNotification);
     if (!(f == sound_->zone.filter)) {
         sound_->zone.filter = f;
-        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+        publish_sound("FILTER");
     }
 }
 
@@ -2723,7 +2762,7 @@ void DeviceSetupComponent::select_instrument(std::size_t track)
 {
     // Issue #29: the keys play this track's instrument and the controls edit
     // it; they show what it was last given.
-    if (track >= sounds_.size() || !engine_.select_track(track)) {
+    if (track >= sounds_.size() || !model_.select_track(track)) {
         return;
     }
     instrument_ = track;
@@ -3004,7 +3043,7 @@ void DeviceSetupComponent::sound_loaded(const platform::LoadedSound& loaded)
     const std::uint64_t take_id = platform::expect_reloaded_take(engine_, library_, loaded);
     loaded.apply_to(sound_->zone);
     reset_loop();
-    engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+    publish_sound("LOAD");
     replace_loaded(engine::SoundSlot::a, loaded, take_id);
     snap_ = loaded.snap;
     const bool file = loaded.origin == platform::SoundOrigin::file;
@@ -3087,7 +3126,11 @@ void DeviceSetupComponent::sound_reconverted(engine::SoundSlot slot, const platf
     }
     // The same sound and shape, at the new rate, S/E and loop scaled; the
     // root as it stands (a root by hand kept). A reloaded take stays linked.
-    s.take_id = platform::publish_reconverted(engine_, library_, *sound_, slot, converted, s.take_id);
+    // Issue #465: the device's rate, not the player: not a step.
+    {
+        const ui::SetHistory::NotAStep rate(model_.history());
+        s.take_id = platform::publish_reconverted(engine_, library_, *sound_, slot, converted, s.take_id);
+    }
     s.loaded = converted;
     const std::int64_t end = converted.shape.end >= 0 ? converted.shape.end : converted.sound->frames();
     if (b) {
@@ -3136,7 +3179,7 @@ void DeviceSetupComponent::apply_b()
         }
     }
     if (changed) {
-        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+        publish_sound("A/B");
     }
     update_b_text();
 }
@@ -3196,7 +3239,7 @@ void DeviceSetupComponent::sound_loaded_into_b(const platform::LoadedSound& load
     // linked to its sidecar (the engine matches it in either sound).
     const std::uint64_t take_id = platform::expect_reloaded_take(engine_, library_, loaded);
     loaded.apply_to(sound_->zone, engine::SoundSlot::b);
-    engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
+    publish_sound("LOAD B");
     replace_loaded(engine::SoundSlot::b, loaded, take_id); // converted again at a rate change (issue #27)
     b_snap_ = loaded.snap;
     b_start_.setText("0", false);

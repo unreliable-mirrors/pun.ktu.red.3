@@ -8,26 +8,30 @@
 //
 // It shows one clip: rows are its used pitches and added rows, high to low,
 // plus one empty row above them (to start a new pitch); 16 steps per page,
-// < > to page. A tap toggles a step. The tools: UNDO, REDO, x2, SHIFT < >,
-// TRANS - +, and CLEAR ALL (two presses). The mouse wheel scrolls rows.
-// Message thread only; every edit goes through Engine::edit_clip. Issue
-// #39: a usage line ("USED BY T01 T03 · COPY" or "· LINKED") and a LINK
-// toggle.
+// < > to page. A tap toggles a step. The tools: x2, SHIFT < >, TRANS - +,
+// and CLEAR ALL (two presses). The mouse wheel scrolls rows. Message thread
+// only; every edit goes through Engine::edit_clip. Issue #39: a usage line
+// ("USED BY T01 T03 · COPY" or "· LINKED") and a LINK toggle. Issue #465:
+// each edit and LINK is a step of the set's UNDO ("X2 CLIP_001", undone
+// with Ctrl+Z in the frame); the grid's own UNDO / REDO are gone.
 
 #include <pun/engine/engine.hpp>
+#include <pun/ui/set_history.hpp>
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace pun::app {
 
 class StepGridComponent final : public juce::Component {
 public:
-    explicit StepGridComponent(engine::Engine& engine);
+    StepGridComponent(engine::Engine& engine, ui::SetHistory& history);
 
     // The clip to show (no_clip: none). Cheap: call it from a timer; it
     // repaints only when the clip or its version changed.
@@ -40,8 +44,13 @@ public:
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
+    // Issue #465: the test that drives the utility window's controls.
+    friend struct UtilityWindowProbe;
+
 private:
-    void edit(const engine::ClipEdit& edit);
+    // One step of the set's UNDO, "<what> <CLIP>".
+    void edit(const engine::ClipEdit& edit, std::string_view what);
+    [[nodiscard]] std::string step_label(std::string_view what) const;
     void report(const engine::ClipEditResult& r, const juce::String& what);
     void reload();
     void update_info();
@@ -49,6 +58,7 @@ private:
     [[nodiscard]] int visible_rows() const;
 
     engine::Engine& engine_;
+    ui::SetHistory& history_;
     engine::ClipId clip_ = engine::no_clip;
     std::size_t track_ = engine::no_track;
     // A copy an edit made of follow_from_ (issue #39): shown instead of it
@@ -65,8 +75,6 @@ private:
 
     juce::TextButton prev_{"<"};
     juce::TextButton next_{">"};
-    juce::TextButton undo_{"UNDO"};
-    juce::TextButton redo_{"REDO"};
     juce::TextButton double_{"x2"};
     juce::TextButton shift_left_{"SH <"};
     juce::TextButton shift_right_{"SH >"};

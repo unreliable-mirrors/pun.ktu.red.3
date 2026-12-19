@@ -20,10 +20,17 @@
 // launched and stopped at the project's launch quantize (bar, beat or now;
 // blinking while pending, issue #33), with its step and sounding notes
 // (issue #32), and + ADD LAST (issue #35), and a step grid of the current
-// clip with undo / redo (issue #37), and KEEP and RECENT CLIPS (issue #38).
+// clip (issue #37), and KEEP and RECENT CLIPS (issue #38).
 // Message thread only. It no longer drains the engine's events itself: the
 // app's view model does (the queue's single consumer) and passes each one
 // to handle_event() (issue #76). The app polls the device adapter.
+//
+// Issue #465: its set edits are the set's UNDO's, as the frame's: through
+// the view model's step functions (Level, TRACK FX, MASTER, tempo...), or
+// a step of its own where the window edits by its own rules (SHAPE's
+// fields republish the track's sound: "SHAPE 01"; + ADD LAST; the step
+// grid's edits); the test sound and test clip it makes when it opens, and
+// a sound converted again at a new device rate, are not steps (NotAStep).
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
@@ -33,6 +40,7 @@
 #include <pun/platform/take_library.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/trim_snap.hpp>
+#include <pun/ui/view_model.hpp>
 
 #include "RecentClipsComponent.h"
 #include "StepGridComponent.h"
@@ -112,7 +120,8 @@ class DeviceSetupComponent final : public juce::Component,
                                    private juce::Timer,
                                    private juce::ListBoxModel {
 public:
-    DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
+    // `model`: the app's view model (the set's edits go through it, issue #465).
+    DeviceSetupComponent(engine::Engine& engine, ui::ViewModel& model, platform::AudioDeviceAdapter& adapter,
                          platform::InputManager& inputs, platform::TakeLibrary* library = nullptr,
                          platform::RecentSounds* recent = nullptr, platform::ClipLibrary* clips = nullptr);
     ~DeviceSetupComponent() override;
@@ -141,6 +150,9 @@ public:
 
     // One engine event, in queue order (from the view model's event tap).
     void handle_event(const engine::Event& e);
+
+    // Issue #465: the test that drives the window's controls (utility_window_undo_test).
+    friend struct UtilityWindowProbe;
 
 private:
     void timerCallback() override;
@@ -185,6 +197,14 @@ private:
     void update_b_text();
     void take_kept_into_b(std::size_t track, const engine::TakeInfo& info);
     void sound_loaded_into_b(const platform::LoadedSound& loaded);
+    // Issue #465: the selected track's sound (sound_) republished, a step
+    // of the set's UNDO named `label` ("SHAPE 01"); while the window sets
+    // itself up, not a step (its constructor's NotAStep).
+    void publish_sound(const std::string& label);
+    // + ADD in the TRACK FX and MIDI FX rows (the menu's pick), steps.
+    void add_track_fx(std::size_t track, std::size_t slot, engine::EffectType type);
+    void add_midi_fx(std::size_t track, engine::MidiFxType type);
+    bool setting_up_ = true;
 
     // juce::ListBoxModel: the RECENT SOUNDS rows.
     int getNumRows() override;
@@ -192,6 +212,7 @@ private:
     void listBoxItemClicked(int row, const juce::MouseEvent&) override;
 
     engine::Engine& engine_;
+    ui::ViewModel& model_;
     platform::AudioDeviceAdapter& adapter_;
     platform::InputManager& inputs_;
     platform::TakeLibrary* library_; // may be null
@@ -415,8 +436,8 @@ private:
     std::uint32_t rec_last_pass_ = 0; // its pass number (issue #85: the view model runs update_recording)
 
     // A minimal step grid of the selected track's current clip (else the test
-    // clip), with undo / redo (issue #37).
-    StepGridComponent step_grid_{engine_};
+    // clip) (issue #37); its edits are steps of the set's UNDO (issue #465).
+    StepGridComponent step_grid_{engine_, model_.history()};
     void update_rec_text();
     // The clip the step grid shows: the selected track's current clip, else the test clip.
     [[nodiscard]] engine::ClipId shown_clip() const;

@@ -436,7 +436,8 @@ private:
 // engine test controls, opened with --utility. Not product UI.
 class UtilityWindow final : public juce::DocumentWindow {
 public:
-    UtilityWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
+    UtilityWindow(const juce::String& name, engine::Engine& engine, ui::ViewModel& model,
+                  platform::AudioDeviceAdapter& adapter,
                   platform::InputManager& inputs, platform::TakeLibrary* library, platform::RecentSounds* recent,
                   platform::ClipLibrary* clips, bool quit_on_close, const juce::Component* beside)
         : juce::DocumentWindow(name + " UTILITY",
@@ -446,7 +447,7 @@ public:
           quit_on_close_(quit_on_close)
     {
         setUsingNativeTitleBar(true);
-        content_ = new DeviceSetupComponent(engine, adapter, inputs, library, recent, clips);
+        content_ = new DeviceSetupComponent(engine, model, adapter, inputs, library, recent, clips);
         setContentOwned(content_, false);
         setResizable(true, true);
         window_placement::place_fitted(*this, 1180, 1498, beside); // fitted to the work area (issue #99)
@@ -1124,7 +1125,7 @@ public:
         // The utility window (--utility): the old device setup and engine test
         // window, fed with the events the view model drains.
         if (args.containsOption("--utility")) {
-            utility_window_ = std::make_unique<UtilityWindow>(visible_name, *engine_, *adapter_, *inputs_,
+            utility_window_ = std::make_unique<UtilityWindow>(visible_name, *engine_, *view_model_, *adapter_, *inputs_,
                                                               library_.get(), recent_.get(), clips_.get(), true,
                                                               main_window_.get());
             install_utility_tap();
@@ -1542,18 +1543,15 @@ private:
                 utility_window_->content().handle_event(e);
             }
         });
-        // Issue #451: the utility window calls the engine behind the set's
-        // undo stack: such a change is logged, not asserted.
-        view_model_->history().set_violation_handler([](const ui::SetHistory::Violation& v) {
-            log("a set change outside an undo step (parts " + juce::String(static_cast<int>(v.changes)) + ")");
-        });
+        // Issue #465: the utility window's set edits are steps (or NotAStep), as
+        // the frame's: a change outside one asserts in debug, as anywhere.
     }
 
     // The utility window from the set menu (issue #79): opened once, then shown.
     void open_utility()
     {
         if (utility_window_ == nullptr) {
-            utility_window_ = std::make_unique<UtilityWindow>(visible_name, *engine_, *adapter_, *inputs_,
+            utility_window_ = std::make_unique<UtilityWindow>(visible_name, *engine_, *view_model_, *adapter_, *inputs_,
                                                               library_.get(), recent_.get(), clips_.get(), false,
                                                               main_window_.get());
             install_utility_tap();

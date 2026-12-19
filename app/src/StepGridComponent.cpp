@@ -7,7 +7,8 @@
 
 namespace pun::app {
 
-StepGridComponent::StepGridComponent(engine::Engine& engine) : engine_(engine)
+StepGridComponent::StepGridComponent(engine::Engine& engine, ui::SetHistory& history)
+    : engine_(engine), history_(history)
 {
     prev_.onClick = [this] {
         clear_armed_ = false;
@@ -21,36 +22,32 @@ StepGridComponent::StepGridComponent(engine::Engine& engine) : engine_(engine)
         update_info();
         repaint();
     };
-    undo_.onClick = [this] {
-        clear_armed_ = false;
-        report(engine_.undo_clip(clip_), "undo");
-    };
-    redo_.onClick = [this] {
-        clear_armed_ = false;
-        report(engine_.redo_clip(clip_), "redo");
-    };
-    double_.onClick = [this] { edit(engine::ClipEdit::times_two()); };
-    shift_left_.onClick = [this] { edit(engine::ClipEdit::shift_by(-1)); };
-    shift_right_.onClick = [this] { edit(engine::ClipEdit::shift_by(1)); };
-    trans_down_.onClick = [this] { edit(engine::ClipEdit::transpose_by(-1)); };
-    trans_up_.onClick = [this] { edit(engine::ClipEdit::transpose_by(1)); };
+    double_.onClick = [this] { edit(engine::ClipEdit::times_two(), "X2"); };
+    shift_left_.onClick = [this] { edit(engine::ClipEdit::shift_by(-1), "SHIFT"); };
+    shift_right_.onClick = [this] { edit(engine::ClipEdit::shift_by(1), "SHIFT"); };
+    trans_down_.onClick = [this] { edit(engine::ClipEdit::transpose_by(-1), "TRANSPOSE"); };
+    trans_up_.onClick = [this] { edit(engine::ClipEdit::transpose_by(1), "TRANSPOSE"); };
     clear_.onClick = [this] {
         if (!clear_armed_) {
             clear_armed_ = true; // CLEAR ALL takes two presses (ADR 0056)
             update_info();
             return;
         }
-        edit(engine::ClipEdit::clear());
+        edit(engine::ClipEdit::clear(), "CLEAR");
     };
     link_.setClickingTogglesState(false);
     link_.onClick = [this] {
         if (shown_ != nullptr) {
-            (void)engine_.set_clip_linked(clip_, !engine_.clip_linked(clip_)); // issue #39
+            const bool linked = !engine_.clip_linked(clip_);
+            // Issue #465: a step, as the CLIP BAR's SHARE (issue #459).
+            ui::SetHistory::Transaction step(history_, step_label(linked ? "SHARE LINKED" : "SHARE COPY"),
+                                             ui::UndoScope::of_clips());
+            (void)engine_.set_clip_linked(clip_, linked); // issue #39
             update_info();
         }
     };
-    for (auto* b : {&prev_, &next_, &undo_, &redo_, &double_, &shift_left_, &shift_right_, &trans_down_, &trans_up_,
-                    &clear_, &link_}) {
+    for (auto* b : {&prev_, &next_, &double_, &shift_left_, &shift_right_, &trans_down_, &trans_up_, &clear_,
+                    &link_}) {
         addAndMakeVisible(*b);
     }
     info_.setFont(juce::FontOptions(13.0f));
@@ -117,9 +114,21 @@ int StepGridComponent::visible_rows() const
     return std::max(1, grid_.getHeight() / row_height);
 }
 
-void StepGridComponent::edit(const engine::ClipEdit& e)
+std::string StepGridComponent::step_label(std::string_view what) const
+{
+    std::string s(what);
+    if (shown_ != nullptr) {
+        s += ' ';
+        s += shown_->name();
+    }
+    return s;
+}
+
+void StepGridComponent::edit(const engine::ClipEdit& e, std::string_view what)
 {
     clear_armed_ = false;
+    // Issue #465: a step of the set's UNDO, as the CLIP BAR's edits (#459).
+    ui::SetHistory::Transaction step(history_, step_label(what), ui::UndoScope::of_clips());
     report(engine_.edit_clip(clip_, e, false, track_), "edit");
 }
 
@@ -153,9 +162,6 @@ void StepGridComponent::report(const engine::ClipEditResult& r, const juce::Stri
         follow_from_ = r.original;
         follow_ = r.clip;
         last_ = "copy; " + name + (r.kept_by.empty() ? juce::String(" kept") : " kept by " + track_list(r.kept_by));
-    } else if (r.relinked) {
-        follow_from_ = follow_ = engine::no_clip;
-        last_ = "undo: back to " + name;
     }
     if (r.clip != engine::no_clip && r.clip != clip_ && engine_.clip_store().get(r.clip) != nullptr) {
         clip_ = r.clip;
@@ -182,13 +188,11 @@ void StepGridComponent::update_info()
         link_.setToggleState(u.linked, juce::dontSendNotification);
         link_.setButtonText(u.linked ? "LINKED" : "LINK");
     }
-    const engine::ClipHistory& h = engine_.clip_history();
     juce::String text;
     text << juce::String(shown_->name()) << " v" << static_cast<juce::int64>(shown_->version()) << "  "
          << static_cast<int>(engine::bars_holding(shown_->beats(), engine_.set_meter())) // bars of the set's meter (ADR 0323)
          << (shown_->beats() <= engine_.set_meter() ? " bar" : " bars") << "  page "
-         << static_cast<int>(page_ + 1) << "/" << static_cast<int>(pages()) << "  undo "
-         << static_cast<int>(h.undo_count(clip_)) << " redo " << static_cast<int>(h.redo_count(clip_));
+         << static_cast<int>(page_ + 1) << "/" << static_cast<int>(pages());
     if (engine_.clip_recording(clip_)) {
         text << "  REC";
     }
@@ -203,9 +207,8 @@ void StepGridComponent::resized()
     auto area = getLocalBounds();
     {
         auto row = area.removeFromTop(26);
-        const int w = row.getWidth() / 10;
-        for (auto* b : {&prev_, &next_, &undo_, &redo_, &double_, &shift_left_, &shift_right_, &trans_down_,
-                        &trans_up_, &clear_}) {
+        const int w = row.getWidth() / 8; // issue #465: UNDO / REDO gone, the rest wider
+        for (auto* b : {&prev_, &next_, &double_, &shift_left_, &shift_right_, &trans_down_, &trans_up_, &clear_}) {
             b->setBounds(row.removeFromLeft(w).reduced(1, 0));
         }
     }
@@ -284,8 +287,11 @@ void StepGridComponent::mouseDown(const juce::MouseEvent& e)
     if (s < 0 || s >= steps_per_page) {
         return;
     }
-    edit(engine::ClipEdit::toggle(rows_[static_cast<std::size_t>(r)],
-                                  page_ * steps_per_page + static_cast<std::uint32_t>(s)));
+    const std::uint8_t pitch = rows_[static_cast<std::size_t>(r)];
+    const std::uint32_t step = page_ * steps_per_page + static_cast<std::uint32_t>(s);
+    const juce::String what = "TAP " + juce::MidiMessage::getMidiNoteName(pitch, true, true, 4).toUpperCase() + " " +
+                              juce::String(static_cast<int>(step + 1));
+    edit(engine::ClipEdit::toggle(pitch, step), what.toStdString());
 }
 
 void StepGridComponent::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)

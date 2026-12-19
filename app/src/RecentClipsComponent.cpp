@@ -14,9 +14,10 @@ juce::FontOptions mono_font(float size)
 
 } // namespace
 
-RecentClipsComponent::RecentClipsComponent(engine::Engine& engine, platform::ClipLibrary* library,
-                                           std::function<engine::ClipId()> clip, std::function<std::size_t()> track)
-    : engine_(engine), library_(library), clip_(std::move(clip)), track_(std::move(track))
+RecentClipsComponent::RecentClipsComponent(engine::Engine& engine, ui::SetHistory& history,
+                                           platform::ClipLibrary* library, std::function<engine::ClipId()> clip,
+                                           std::function<std::size_t()> track)
+    : engine_(engine), history_(history), library_(library), clip_(std::move(clip)), track_(std::move(track))
 {
     keep_.setEnabled(library_ != nullptr);
     keep_.onClick = [this] { keep(); };
@@ -140,6 +141,10 @@ void RecentClipsComponent::loaded(const platform::LoadedClip& loaded, const juce
         set_status("LOAD FAILED: " + juce::String(loaded.error), true);
         return;
     }
+    // Issue #465: one step (the clip and its launch), as the CLIP BAR's
+    // RECENT CLIPS (issue #459).
+    ui::SetHistory::Transaction step(history_, ("RECENT " + name.toUpperCase()).toStdString(),
+                                     ui::UndoScope::of_clips());
     const engine::ClipId id = platform::add_kept_clip(engine_, loaded);
     const std::size_t track = track_ ? track_() : 0;
     // The selected track's current clip from its launch: at the quantize.

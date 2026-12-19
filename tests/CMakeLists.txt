@@ -602,6 +602,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/set_history_scenes_test.cpp
         fast/set_history_tracks_test.cpp
         fast/set_undo_every_action_ui_test.cpp
+        fast/utility_window_undo_test.cpp
         fast/view_model_test.cpp
         fast/visuals_test.cpp
         fast/visuals_ui_test.cpp
@@ -615,7 +616,9 @@ if(TARGET ui_model AND TARGET ui_controls)
         support/headless_window.cpp
         support/pump_messages.cpp
         support/ui_clock.cpp)
-    target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls platform engine_alloc_hook Catch2::Catch2WithMain)
+    # Issue #465: ui_utility, the utility window's content.
+    target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls ui_utility platform engine_alloc_hook
+                                                 Catch2::Catch2WithMain)
     pun_crt_reports(tests_app_fast)
     # Issue #265: on Linux a failed X request (a window manager's atom that a
     # bare Xvfb lacks) is ignored, as the app's JUCE handler does, instead of
