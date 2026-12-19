@@ -255,13 +255,13 @@ public:
     bool apply_track_sound(std::size_t track, const TrackSound& sound);
     // Issue #448 (FROM SET, ADR 0471): the whole channel strip set
     // (Engine::restore_track_channel: Level, Pan, MUTE, SOLO, VARI, COMP,
-    // TRACK FX, MIDI FX; only what differs), shown at once. False for a
-    // track out of range or a full queue.
+    // TRACK FX, MIDI FX; only what differs), shown at once. A step of the
+    // channel (#461). False for a track out of range or a full queue.
     bool apply_track_channel(std::size_t track, const engine::SetChannel& channel);
     // Issue #448: a clip taken out of the store when nothing uses it (no
-    // track plays or waits for it, no scene slot holds it, no REC pass):
-    // what UNDO of a copy does with the clips it made. False when it is
-    // used (it stays) or isn't there.
+    // track plays or waits for it, no scene slot holds it, no REC pass); a
+    // step of the clips (#461). False when it is used (it stays) or isn't
+    // there.
     bool remove_unused_clip(engine::ClipId clip);
     // Issue #83: the zone last published for any track (a copy; nullopt for
     // none), e.g. to put a loaded sound into its B.

@@ -421,14 +421,21 @@ TEST_CASE("set history: the channels part is off the exemption list (issue 453)"
     r.history().observe();
     REQUIRE(r.violations.size() == 1);
     CHECK(r.violations[0].changes == e::set_change_channels);
-    // MUTE / SOLO are played live; FROM SET's whole channel isn't a step
-    // until its issue (#461): neither is caught.
+    // MUTE / SOLO are played live: not caught. FROM SET's whole channel is
+    // a step since its issue (#461): one step, undone whole.
     REQUIRE(r.model.set_track_mute(0, true));
     REQUIRE(r.model.set_track_solo(1, true));
-    e::SetChannel ch = r.channel(2);
+    const e::SetChannel was = r.channel(2);
+    e::SetChannel ch = was;
     ch.level_db = -6.0f;
     ch.midi_fx.slots[0].type = MidiFxType::chord;
+    const auto steps = r.history().size();
     REQUIRE(r.model.apply_track_channel(2, ch));
     r.history().observe();
     CHECK(r.violations.size() == 1);
+    CHECK(r.history().size() == steps + 1);
+    CHECK(r.history().undo_label() == "CHANNEL 03");
+    REQUIRE(r.history().undo() == u::SetHistory::Outcome::done);
+    CHECK(r.channel(2).level_db == was.level_db);
+    CHECK(r.channel(2).midi_fx == was.midi_fx);
 }

@@ -392,8 +392,8 @@ engine::ClipEditResult ViewModel::set_cell_quantize(engine::SceneId scene, std::
 
 engine::ClipId ViewModel::create_clip(engine::ClipContents contents)
 {
-    // SCENES' clip list and FROM SET make clips with their own UNDO until
-    // #460 and #461 make them steps.
+    // SCENES' clip list makes clips with its own UNDO until #460 makes them
+    // steps; FROM SET calls it inside its copy's step (#461), which holds it.
     SetHistory::NotAStep not_yet(history_);
     const auto id = engine_.clip_store().create(std::move(contents));
     pending_dirty_ |= dirty_scenes;

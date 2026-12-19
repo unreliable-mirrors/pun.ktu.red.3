@@ -491,7 +491,9 @@ bool Engine::restore_clips(const ClipsPart& from_given, const ClipsPart& to_give
     for (const Move& m : moves) {
         (void)repoint(m.track, m.was, m.now);
     }
-    // The scene slots: a slot that held one and holds the other now.
+    // The scene slots: a slot that holds `from`'s clip still takes `to`'s
+    // (a copy or a print pointed across; a clip put in or taken out, as FROM
+    // SET's copies do, issue #461), when `to`'s clip is there by now.
     std::vector<std::pair<SceneId, std::uint32_t>> slot_list;
     for (const ClipsPart* p : {&from, &to}) {
         for (const ClipsPartSlot& s : p->slots) {
@@ -505,7 +507,7 @@ bool Engine::restore_clips(const ClipsPart& from_given, const ClipsPart& to_give
         const ClipsPartSlot* t = find_slot(to, scene, track);
         const ClipId a = f != nullptr ? f->clip : no_clip;
         const ClipId b = t != nullptr ? t->clip : no_clip;
-        if (related(a, b) && there_after(b)) {
+        if (a != b && (b == no_clip || there_after(b))) {
             (void)repoint_slot(scene, track, a, b);
         }
     }

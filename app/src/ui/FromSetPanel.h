@@ -22,8 +22,8 @@
 //   track when it's empty, else the first free one, named on the key),
 //   TRACK OVER nn (✕ / ✓ first), SOUND, TRACK FX, MIDI FX, CLIP, ALL CLIPS
 //   into the selected track; the line over them says what happened
-//   (ui::from_set_note); UNDO takes the last copy back (ui::undo_from_set),
-//   step by step.
+//   (ui::from_set_note). Each copy is one step of the set's UNDO (Ctrl+Z,
+//   issue #461): no UNDO key of its own (ADR 0481); its steps outlive the panel.
 // - MIDI learn: every key, ▲ ▼ and the item picks are "fromset_..." actions
 //   (perform); a learn tap picks one.
 //
@@ -89,7 +89,7 @@ public:
     void attach_preview(engine::Engine& engine);
     [[nodiscard]] FromSetPreview* live_preview() noexcept { return live_preview_.get(); }
 
-    // The TRACKS row (this set's): read, and edited by a copy and its UNDO.
+    // The TRACKS row (this set's): read, and edited by a copy.
     std::function<const ui::TrackList&()> this_row;
     std::function<void(const std::function<void(ui::TrackList&)>& edit)> edit_row;
     // The recent sets, newest first, and this set's file (left out).
@@ -119,11 +119,10 @@ public:
 
     // One tap on an item: picks it (and hears a sound or a clip).
     void tap(const ui::FromSetPick& item);
-    // A copy key (TRACK OVER asks first; UNDO undoes).
+    // A copy key (TRACK OVER asks first).
     void press(ui::FromSetKey key);
     // TRACK OVER's ✓ (true) or ✕.
     void answer(bool replace);
-    void undo();
     void stop_preview();
     // ▲ ▼: the picked row up or down (the view follows).
     void step_row(int delta);
@@ -138,7 +137,6 @@ public:
     [[nodiscard]] const ui::FromSetPick& pick() const noexcept { return pick_; }
     [[nodiscard]] const juce::String& note() const noexcept { return note_; }
     [[nodiscard]] bool asking() const noexcept { return asking_; }
-    [[nodiscard]] std::size_t undo_steps() const noexcept { return undo_.size(); }
     [[nodiscard]] std::size_t first_row() const noexcept { return first_row_; }
     [[nodiscard]] const ui::FromSetInto& into() const noexcept { return into_; }
     [[nodiscard]] const std::optional<FromSetPlaying>& playing() const noexcept { return playing_; }
@@ -204,11 +202,6 @@ private:
     bool asking_ = false;
     juce::String note_;
     bool note_warn_ = false;
-    struct Step {
-        ui::FromSetUndo undo;
-        std::string what; // the copy's note
-    };
-    std::vector<Step> undo_;
     std::optional<FromSetPlaying> playing_;
     std::vector<Listed> listed_;
     ui::LearnSession* learn_ = nullptr;

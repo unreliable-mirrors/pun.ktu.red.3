@@ -1056,9 +1056,9 @@ bool ViewModel::apply_track_channel(std::size_t track, const engine::SetChannel&
     if (track >= max_tracks || track >= engine_.track_count()) {
         return false;
     }
-    // Until FROM SET (#461) makes its copies steps (the channels part is off
-    // the exemption list since #453).
-    SetHistory::NotAStep not_yet(history_);
+    // Issue #461: a step of the channel (FROM SET names it in its copy's
+    // outer transaction).
+    SetHistory::Transaction step(history_, track_undo_label("CHANNEL", track), UndoScope::of_channel(track));
     const bool ok = engine_.restore_track_channel(track, channel);
     pending_dirty_ |= dirty_tracks;
     track_fx_changed(track);
@@ -1068,11 +1068,13 @@ bool ViewModel::apply_track_channel(std::size_t track, const engine::SetChannel&
 
 bool ViewModel::remove_unused_clip(engine::ClipId clip)
 {
-    SetHistory::NotAStep not_yet(history_); // FROM SET's own UNDO until #461 makes it a step
     if (engine_.clip_store().get(clip) == nullptr || engine_.clip_recording(clip) ||
         engine_.clip_usage(clip).uses() != 0) {
         return false;
     }
+    // Issue #461: a step of the clips (its undo brings the clip back under
+    // its id).
+    SetHistory::Transaction step(history_, clip_step_label("REMOVE", clip), UndoScope::of_clips());
     if (!engine_.clip_store().remove(clip)) {
         return false;
     }

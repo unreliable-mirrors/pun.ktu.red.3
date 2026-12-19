@@ -12,7 +12,7 @@
 //   01 KICK   SAMPLE ...  NO B        DIST · EQ    NO MIDI FX  VERSE  FILL  DROP
 //   ...                                                        (a "+N" for what doesn't fit)
 //   Tap a track up top   PICKED T04 BASS · CHORUS. THE LIT KEY COPIES IT      1-4 OF 7
-//   INTO 02 BASS   COPY TRACK  TRACK OVER  SOUND  TRACK FX  MIDI FX  CLIP  ALL CLIPS  UNDO  ▲ ▼
+//   INTO 02 BASS   COPY TRACK  TRACK OVER  SOUND  TRACK FX  MIDI FX  CLIP  ALL CLIPS  ▲ ▼
 //
 // - Picking a set: the recent sets (newest first, this set left out, a
 //   missing one dim), FILE... for a chooser.
@@ -22,7 +22,9 @@
 // - The copy keys (item 5): TRACK into the selected track when it's empty,
 //   else the first free one (named on the key); TRACK OVER nn over the
 //   selected track after the two-step confirm; SOUND, TRACK FX, MIDI FX,
-//   CLIP and ALL CLIPS into the selected track. UNDO takes the last copy back.
+//   CLIP and ALL CLIPS into the selected track. Each copy is one step of the
+//   set's UNDO (Ctrl+Z / Ctrl+Y and the mappable UNDO / REDO, issue #461):
+//   the panel has no UNDO key of its own (ADR 0481).
 // - ▲ ▼ move the picked row (the view follows); every key, the rows and the
 //   items are app actions ("fromset_...").
 
@@ -52,7 +54,7 @@ struct FromSetPick {
 };
 
 // The copy keys, in their order on the panel.
-enum class FromSetKey : std::uint8_t { track, track_over, sound, track_fx, midi_fx, clip, all_clips, undo, count };
+enum class FromSetKey : std::uint8_t { track, track_over, sound, track_fx, midi_fx, clip, all_clips, count };
 inline constexpr std::size_t from_set_key_count = static_cast<std::size_t>(FromSetKey::count);
 
 // The key a pick lights (none: nothing picked).
@@ -82,7 +84,7 @@ struct FromSetKeyLook {
     bool lit = false;
 };
 [[nodiscard]] FromSetKeyLook from_set_key_look(FromSetKey key, const FromSetOutline& outline, const FromSetPick& pick,
-                                               const FromSetInto& into, bool can_undo);
+                                               const FromSetInto& into);
 
 // The copy a key makes for the pick (none: the key can't act). TRACK OVER is
 // the confirmed copy over the selected track.
@@ -93,7 +95,7 @@ struct FromSetKeyLook {
 [[nodiscard]] std::string from_set_pick_text(const FromSetOutline& outline, const FromSetPick& pick);
 // The line over the keys after a pick: "PICKED T04 BASS · CHORUS 8 BARS. THE LIT KEY COPIES IT".
 [[nodiscard]] std::string from_set_picked_note(const FromSetOutline& outline, const FromSetPick& pick);
-// TRACK OVER's question: "REPLACE T02 BASS_LOOP WITH T01 KICK? ✓ TO REPLACE, UNDO BRINGS IT BACK".
+// TRACK OVER's question: "REPLACE T02 BASS_LOOP WITH T01 KICK? ✓ TO REPLACE, CTRL+Z BRINGS IT BACK".
 [[nodiscard]] std::string from_set_confirm_note(const FromSetOutline& outline, const FromSetPick& pick,
                                                 const FromSetInto& into);
 // "7 TRACKS · 18 CLIPS · 124 BPM 4/4".
@@ -189,6 +191,8 @@ struct FromSetClipTiles {
 // ---------------------------------------------------------------------------
 // MIDI learn: every part is a press ("fromset_..."). fromset_open opens the
 // panel (and closes it when open); the rest act while it is open.
+// fromset_undo is gone with the UNDO key (issue #461): a mapping file that
+// still names it no longer resolves.
 
 enum class FromSetCtl : std::uint8_t {
     open,
@@ -205,7 +209,6 @@ enum class FromSetCtl : std::uint8_t {
     copy_midi_fx,
     copy_clip,
     copy_all_clips,
-    undo,
     row_up,
     row_down,
     pick_track,

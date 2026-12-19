@@ -127,14 +127,13 @@ std::optional<FromSetRequest> from_set_request(FromSetKey key, const FromSetOutl
         }
         r.part = FromSetPart::clips;
         return r;
-    case FromSetKey::undo:
     case FromSetKey::count: break;
     }
     return std::nullopt;
 }
 
 FromSetKeyLook from_set_key_look(FromSetKey key, const FromSetOutline& outline, const FromSetPick& pick,
-                                 const FromSetInto& into, bool can_undo)
+                                 const FromSetInto& into)
 {
     FromSetKeyLook l;
     const std::string to = "> " + into.selected_number;
@@ -158,15 +157,10 @@ FromSetKeyLook from_set_key_look(FromSetKey key, const FromSetOutline& outline, 
     case FromSetKey::midi_fx: l.text = "MIDI FX"; l.detail = to; break;
     case FromSetKey::clip: l.text = "CLIP"; l.detail = to; break;
     case FromSetKey::all_clips: l.text = "ALL CLIPS"; l.detail = to; break;
-    case FromSetKey::undo: l.text = "UNDO"; break;
     case FromSetKey::count: break;
     }
-    if (key == FromSetKey::undo) {
-        l.enabled = can_undo;
-    } else {
-        l.enabled = from_set_request(key, outline, pick, into).has_value();
-        l.lit = l.enabled && from_set_lit_key(pick) == key;
-    }
+    l.enabled = from_set_request(key, outline, pick, into).has_value();
+    l.lit = l.enabled && from_set_lit_key(pick) == key;
     return l;
 }
 
@@ -212,7 +206,7 @@ std::string from_set_confirm_note(const FromSetOutline& outline, const FromSetPi
         return {};
     }
     return "REPLACE T" + into.selected_number + " " + into.selected_name + " WITH " + tnum(*t) + " " + t->name +
-           "? ✓ TO REPLACE, UNDO BRINGS IT BACK";
+           "? ✓ TO REPLACE, CTRL+Z BRINGS IT BACK";
 }
 
 std::string from_set_summary(const FromSetOutline& outline)
@@ -287,11 +281,12 @@ FromSetPanelLayout layout_from_set_panel(int width, int height) noexcept
     l.into = {pad, keys_y, into_w, key_h};
     l.into_label = {pad, note_y, into_w, head_h};
     l.range = {l.up.x - 40, note_y, l.down.right() - (l.up.x - 40), head_h};
-    // The copy keys between INTO and ▲: as wide as they'd like, narrower
-    // when that doesn't fit (TRACK OVER keeps room for ✕ and ✓).
+    // The copy keys between INTO and ▲: as wide as they'd like (wider, the
+    // room shared out, when there is more: UNDO's went to them, issue #461),
+    // narrower when that doesn't fit (TRACK OVER keeps room for ✕ and ✓).
     {
-        constexpr std::array<int, from_set_key_count> wide{156, 112, 112, 124, 112, 104, 120, 92};
-        constexpr std::array<int, from_set_key_count> compact{104, 96, 72, 80, 80, 64, 80, 64};
+        constexpr std::array<int, from_set_key_count> wide{156, 112, 112, 124, 112, 104, 120};
+        constexpr std::array<int, from_set_key_count> compact{104, 96, 72, 80, 80, 64, 80};
         const int x0 = l.into.right() + gap;
         const int avail = std::max(0, l.up.x - gap - x0 - static_cast<int>(from_set_key_count - 1) * gap);
         int sum_wide = 0;
@@ -303,7 +298,7 @@ FromSetPanelLayout layout_from_set_panel(int width, int height) noexcept
         std::array<int, from_set_key_count> w{};
         for (std::size_t i = 0; i < from_set_key_count; ++i) {
             if (avail >= sum_wide) {
-                w[i] = wide[i];
+                w[i] = wide[i] * avail / sum_wide;
             } else if (avail >= sum_compact) {
                 // Between the two: the extra room shared as the wide widths are.
                 w[i] = compact[i] + (wide[i] - compact[i]) * (avail - sum_compact) / std::max(1, sum_wide - sum_compact);
@@ -448,14 +443,14 @@ constexpr std::array<std::string_view, from_set_ctl_count> action_names{
     "fromset_open",         "fromset_stop",          "fromset_other_set",    "fromset_close",
     "fromset_file",         "fromset_copy_track",    "fromset_track_over",   "fromset_confirm",
     "fromset_cancel",       "fromset_copy_sound",    "fromset_copy_track_fx", "fromset_copy_midi_fx",
-    "fromset_copy_clip",    "fromset_copy_all_clips", "fromset_undo",        "fromset_row_up",
-    "fromset_row_down",     "fromset_pick_track",    "fromset_pick_sound_a", "fromset_pick_sound_b",
-    "fromset_pick_track_fx", "fromset_pick_midi_fx", "fromset_pick_clip",
+    "fromset_copy_clip",    "fromset_copy_all_clips", "fromset_row_up",      "fromset_row_down",
+    "fromset_pick_track",   "fromset_pick_sound_a",  "fromset_pick_sound_b", "fromset_pick_track_fx",
+    "fromset_pick_midi_fx", "fromset_pick_clip",
 };
 
 constexpr std::array<FromSetCtl, from_set_key_count> key_ctls{
-    FromSetCtl::copy_track, FromSetCtl::track_over, FromSetCtl::copy_sound,     FromSetCtl::copy_track_fx,
-    FromSetCtl::copy_midi_fx, FromSetCtl::copy_clip, FromSetCtl::copy_all_clips, FromSetCtl::undo,
+    FromSetCtl::copy_track,   FromSetCtl::track_over, FromSetCtl::copy_sound,     FromSetCtl::copy_track_fx,
+    FromSetCtl::copy_midi_fx, FromSetCtl::copy_clip,  FromSetCtl::copy_all_clips,
 };
 
 bool inside(const Rect& r, int x, int y) noexcept

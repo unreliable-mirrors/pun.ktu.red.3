@@ -180,13 +180,12 @@ TEST_CASE("from set panel: a pick lights the key that copies it, each key's copy
     into.free_number = "08";
 
     // Nothing picked: nothing lit, no copy.
-    for (std::size_t k = 0; k + 1 < u::from_set_key_count; ++k) {
+    for (std::size_t k = 0; k < u::from_set_key_count; ++k) {
         const auto key = static_cast<u::FromSetKey>(k);
         CHECK_FALSE(u::from_set_request(key, o, {}, into));
-        CHECK_FALSE(u::from_set_key_look(key, o, {}, into, false).lit);
+        CHECK_FALSE(u::from_set_key_look(key, o, {}, into).lit);
     }
-    CHECK_FALSE(u::from_set_key_look(u::FromSetKey::undo, o, {}, into, false).enabled);
-    CHECK(u::from_set_key_look(u::FromSetKey::undo, o, {}, into, true).enabled);
+    CHECK_FALSE(u::parse_from_set_action("fromset_undo")); // gone: Ctrl+Z (issue #461)
 
     using I = u::FromSetItem;
     using K = u::FromSetKey;
@@ -199,9 +198,9 @@ TEST_CASE("from set panel: a pick lights the key that copies it, each key's copy
 
     // A clip of KICK picked: CLIP lit, its copy names the other set's clip.
     const u::FromSetPick clip{I::clip, 0, 2};
-    CHECK(u::from_set_key_look(K::clip, o, clip, into, false).lit);
-    CHECK(u::from_set_key_look(K::clip, o, clip, into, false).detail == "> 02");
-    CHECK_FALSE(u::from_set_key_look(K::sound, o, clip, into, false).lit);
+    CHECK(u::from_set_key_look(K::clip, o, clip, into).lit);
+    CHECK(u::from_set_key_look(K::clip, o, clip, into).detail == "> 02");
+    CHECK_FALSE(u::from_set_key_look(K::sound, o, clip, into).lit);
     const auto rc = u::from_set_request(K::clip, o, clip, into);
     REQUIRE(rc);
     CHECK(rc->part == u::FromSetPart::clip);
@@ -213,14 +212,14 @@ TEST_CASE("from set panel: a pick lights the key that copies it, each key's copy
     CHECK(all->part == u::FromSetPart::clips);
     // KICK has no MIDI FX: that key can't act; its TRACK FX can.
     CHECK_FALSE(u::from_set_request(K::midi_fx, o, clip, into));
-    CHECK_FALSE(u::from_set_key_look(K::midi_fx, o, clip, into, false).enabled);
+    CHECK_FALSE(u::from_set_key_look(K::midi_fx, o, clip, into).enabled);
     CHECK(u::from_set_request(K::track_fx, o, clip, into)->part == u::FromSetPart::track_fx);
     CHECK(u::from_set_request(K::sound, o, clip, into)->part == u::FromSetPart::sound);
 
     // TRACK: the selected track used, so the first free one, named on the
     // key; TRACK OVER is the confirmed copy over the selected one.
     const u::FromSetPick bass{I::track, 1, 0};
-    const auto look = u::from_set_key_look(K::track, o, bass, into, false);
+    const auto look = u::from_set_key_look(K::track, o, bass, into);
     CHECK(look.text == "COPY TRACK");
     CHECK(look.detail == "> NEW 08");
     CHECK(look.lit);
@@ -230,23 +229,23 @@ TEST_CASE("from set panel: a pick lights the key that copies it, each key's copy
     CHECK(rt->source_track == 3);
     CHECK_FALSE(rt->into);
     CHECK_FALSE(rt->confirm);
-    CHECK(u::from_set_key_look(K::track_over, o, bass, into, false).detail == "OVER 02");
+    CHECK(u::from_set_key_look(K::track_over, o, bass, into).detail == "OVER 02");
     const auto over = u::from_set_request(K::track_over, o, bass, into);
     REQUIRE(over);
     CHECK(over->into == std::optional<std::size_t>(1));
     CHECK(over->confirm);
     CHECK(u::from_set_confirm_note(o, bass, into) ==
-          "REPLACE T02 BASS_LOOP WITH T02 BASS? \xe2\x9c\x93 TO REPLACE, UNDO BRINGS IT BACK");
+          "REPLACE T02 BASS_LOOP WITH T02 BASS? \xe2\x9c\x93 TO REPLACE, CTRL+Z BRINGS IT BACK");
     // The selected track empty: TRACK goes there, TRACK OVER has nothing to do.
     auto empty = into;
     empty.empty = true;
-    CHECK(u::from_set_key_look(K::track, o, bass, empty, false).detail == "> 02");
+    CHECK(u::from_set_key_look(K::track, o, bass, empty).detail == "> 02");
     CHECK_FALSE(u::from_set_request(K::track_over, o, bass, empty));
     // Every track in use and the selected one used: TRACK can't act.
     auto full = into;
     full.free.reset();
     CHECK_FALSE(u::from_set_request(K::track, o, bass, full));
-    CHECK(u::from_set_key_look(K::track, o, bass, full, false).detail == "ALL IN USE");
+    CHECK(u::from_set_key_look(K::track, o, bass, full).detail == "ALL IN USE");
 
     // What can be heard, the notes.
     CHECK(u::from_set_pick_plays(o, {I::sound_a, 0, 0}));

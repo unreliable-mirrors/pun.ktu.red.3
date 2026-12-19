@@ -7,7 +7,8 @@
 // one); a tap picks an item, lights the key that copies it and hears a sound
 // or a clip through the preview's seam (again: stops; FX tiles only pick);
 // the keys copy into this set (the line says what happened), TRACK OVER asks
-// first (✕ leaves it, ✓ replaces), UNDO takes each copy back; ▲ ▼ and the
+// first (✕ leaves it, ✓ replaces), each copy a step of the set's UNDO (no
+// UNDO key: Ctrl+Z, issue #461; the steps outlive the panel); ▲ ▼ and the
 // learned actions; CLOSE lets the set go. Keys at every size: shown, square
 // or wide. Nothing takes the keyboard focus.
 
@@ -114,7 +115,7 @@ TEST_CASE("from set panel ui: the menu and the key ask for it", "[ui][from_set]"
     CHECK(got == std::vector<u::SetCommand>{u::SetCommand::from_set, u::SetCommand::from_set});
 }
 
-TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, UNDO, CLOSE", "[ui][from_set][desktop]")
+TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, the set's UNDO, CLOSE", "[ui][from_set][desktop]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     TempDir temp;
@@ -133,6 +134,9 @@ TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, UNDO, CLOSE", "[ui][
     }
     (void)model.update(now += 16.0);
     u::TrackList row{u::max_tracks, 1};
+    model.history().opened(); // the guard on (issue #461): every copy is a step
+    const auto steps = [&] { return model.history().size(); };
+    const auto steps0 = steps();
 
     FromSetPanel panel(model);
     panel.this_row = [&]() -> const u::TrackList& { return row; };
@@ -313,7 +317,8 @@ TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, UNDO, CLOSE", "[ui][
     tap_at(panel.item_bounds(chorus));
     click(panel.key_button(K::clip));
     CHECK(panel.note() == "CHORUS COPIED");
-    CHECK(panel.undo_steps() == 1);
+    CHECK(steps() == steps0 + 1);
+    CHECK(model.history().undo_label() == "FROM SET CLIP 01");
     CHECK(engine.clip_store().size() == 1);
     // TRACK: the selected track holds a clip now, so the first free one (T02).
     tap_at(panel.item_bounds({I::track, 0, 0}));
@@ -323,7 +328,8 @@ TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, UNDO, CLOSE", "[ui][
     CHECK(row.count() == 2);
     CHECK(row.name(1) == "KICK");
     CHECK(panel.note() == "KICK COPIED TO T02 KICK");
-    CHECK(panel.undo_steps() == 2);
+    CHECK(steps() == steps0 + 2);
+    CHECK(model.history().undo_label() == "FROM SET TRACK 02");
     // TRACK OVER 01: asks; ✕ leaves it; ✓ replaces it.
     CHECK(panel.key_button(K::track_over).detail() == "OVER 01");
     click(panel.key_button(K::track_over));
@@ -338,7 +344,8 @@ TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, UNDO, CLOSE", "[ui][
     click(panel.answer_button(true));
     CHECK_FALSE(panel.asking());
     CHECK(row.name(0) == "KICK");
-    CHECK(panel.undo_steps() == 3);
+    CHECK(steps() == steps0 + 3);
+    CHECK(model.history().undo_label() == "FROM SET TRACK OVER 01");
     // ALL CLIPS of BASS into the selected track; a learned SOUND copy.
     tap_at(panel.item_bounds({I::midi_fx, 3, 0}));
     CHECK(panel.key_button(K::midi_fx).selected());
@@ -348,22 +355,26 @@ TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, UNDO, CLOSE", "[ui][
     press.pressed = true;
     panel.perform(u::FromSetCtl::copy_sound, press);
     CHECK(panel.note() == "SOUND OF BASS COPIED");
-    CHECK(panel.undo_steps() == 5);
+    CHECK(steps() == steps0 + 5);
+    CHECK(model.history().undo_label() == "FROM SET SOUND 01");
     frame();
 
-    // UNDO, step by step, back to how it was.
-    for (int i = 0; i < 5; ++i) {
-        click(panel.key_button(K::undo));
-        CHECK(panel.note().startsWith(juce::String(juce::CharPointer_UTF8("UNDONE \xc2\xb7 "))));
+    // The set's UNDO (Ctrl+Z), step by step, back to the first copy (the
+    // CLIP). The TRACKS row's part (T02 put on it, T01's name) waits for the
+    // row's scope (#458).
+    for (int i = 0; i < 4; ++i) {
+        CHECK(model.history().undo() == u::SetHistory::Outcome::done);
         frame();
     }
-    CHECK(panel.undo_steps() == 0);
-    CHECK(row.count() == 1);
-    CHECK(row.name(0) == "TRACK 01");
-    CHECK(u::from_set_track_empty(model, 0));
-    CHECK(panel.key_button(K::undo).dim());
-    click(panel.key_button(K::undo));
-    CHECK(panel.note() == "NOTHING TO UNDO");
+    CHECK(steps() == steps0 + 1);
+    CHECK(model.history().violations() == 0);
+    CHECK(row.count() == 2);
+    CHECK(model.track_sound(0).track.empty());
+    CHECK(model.track_sound(1).track.empty());
+    CHECK(model.track_sound(0).channel.fx == e::SetChannel{}.fx);
+    CHECK(model.track_sound(1).channel.fx == e::SetChannel{}.fx);
+    CHECK(engine.clip_store().get(model.scenes().scenes.at(1).contents.slots.at(0)) != nullptr); // CHORUS
+    CHECK(model.scenes().scenes.at(0).contents.slots.at(1) == e::no_clip); // KICK's clips out of T02
 
     // The learned actions: ▼ moves the picked row, the picks act in it.
     panel.perform(u::FromSetCtl::pick_track, press);
@@ -382,7 +393,7 @@ TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, UNDO, CLOSE", "[ui][
     frame();
     tap_at(panel.key_button(K::clip).getBounds());
     CHECK(learn.marked() == "fromset_copy_clip");
-    CHECK(panel.undo_steps() == 0);
+    CHECK(steps() == steps0 + 1);
     learn.stop();
     frame();
 
@@ -394,6 +405,17 @@ TEST_CASE("from set panel ui: pick, hear, copy, TRACK OVER, UNDO, CLOSE", "[ui][
     CHECK_FALSE(panel.is_open());
     CHECK_FALSE(panel.source().is_open());
     CHECK_FALSE(playing.has_value());
+    // The copies outlive the panel: Ctrl+Z takes the CLIP back now, Ctrl+Y
+    // brings it back.
+    CHECK(steps() == steps0 + 1);
+    const auto chorus_copy = model.scenes().scenes.at(1).contents.slots.at(0);
+    CHECK(model.history().undo() == u::SetHistory::Outcome::done);
+    frame();
+    CHECK(model.scenes().scenes.at(1).contents.slots.at(0) == e::no_clip);
+    CHECK(model.history().redo() == u::SetHistory::Outcome::done);
+    frame();
+    CHECK(model.scenes().scenes.at(1).contents.slots.at(0) == chorus_copy);
+    CHECK(model.history().violations() == 0);
     // fromset_open opens it again, on the list.
     panel.perform(u::FromSetCtl::open, press);
     CHECK(panel.is_open());

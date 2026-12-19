@@ -3436,7 +3436,7 @@ void FrameComponent::set_opened(ui::TrackList row)
     chain_.set_opened(); // issue #147: no selection
     export_panel_.set_opened(); // issue #160
     hum_panel_.close();         // issue #356: nothing is written into the new set
-    from_set_.close();          // issue #450: its UNDO steps were the old set's
+    from_set_.close();          // issue #450: a new set, the panel closes
     sound_in_.shape().speech().set_opened(); // issue #353: nor are words typed into the old one
     speech_work_.forget();
     undo_focus_.reset();

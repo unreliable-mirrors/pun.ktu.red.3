@@ -743,7 +743,10 @@ public:
     //     under its id (that version). A use `from` holds of one clip and
     //     `to` of its copy, or of its original (copy-on-edit, a print) is
     //     pointed across, if it still holds it: a track by a seamless repoint,
-    //     a scene slot by a new scene version. A print taken back switches
+    //     a scene slot by a new scene version. A scene slot that still holds
+    //     `from`'s clip takes `to`'s whatever they are (a clip put in or
+    //     taken out, as FROM SET's copies; issue #461), when `to`'s clip is
+    //     there by now (or it is empty). A print taken back switches
     //     the MIDI FX it printed ON again (OFF for one put back). A clip
     //     `from` has and `to` hasn't goes into `let_go`: the caller removes
     //     it once nothing uses it (let_go_clip). All or nothing: false, and

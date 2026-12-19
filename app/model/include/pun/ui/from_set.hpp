@@ -41,10 +41,12 @@
 //   TRACK). Nothing launches. Samples travel as the engine's samples: once
 //   in this set they are saved in its file like any sound's (ADR 0471 item
 //   4); the other file is never needed again.
-// - undo_from_set(): one step back: the track as it was (a track put on the
-//   row by the copy is deleted and taken off again), its scene slots as
-//   they were, the clips made removed (unless something uses them by then),
-//   the modulation removed made again.
+//   Each copy is one step of the set's UNDO (issue #461, ADR 0477): Ctrl+Z
+//   puts back the track's instrument and channel, the modulators (the
+//   modulation a replaced chain took with it), the scene slots, and takes
+//   the clips made out once nothing uses them ("FROM SET TRACK 05", "FROM
+//   SET SOUND 03", ...). The TRACKS row's part (a track put on the row, its
+//   name and colour) is not in the step until the row has a scope (#458).
 //
 // Modulators, scenes and the SONG CHAIN are not copied (ADR 0471).
 //
@@ -163,52 +165,36 @@ enum class FromSetRefusal : std::uint8_t {
     engine,        // the engine refused (a full queue: the copy may be partial)
 };
 
-// What UNDO puts back.
-struct FromSetUndo {
-    FromSetPart part = FromSetPart::track;
-    std::size_t track = 0;
-    bool added = false; // the track was put on the row by the copy
-    TrackSound before;  // its sound and channel (the modulators are not touched)
-    std::string before_name;    // the row's custom name ("" default)
-    std::uint8_t before_colour = 0;
-    struct Slot {
-        engine::SceneId scene = engine::no_scene;
-        engine::ClipId before = engine::no_clip;
-        engine::ClipId put = engine::no_clip;
-        friend bool operator==(const Slot&, const Slot&) = default;
-    };
-    std::vector<Slot> slots;                       // the scene slots the copy changed
-    std::vector<engine::ClipId> made;              // the clips it made
-    std::vector<engine::ModAssignment> unpinned;   // modulation removed with a replaced chain
-};
-
 struct FromSetResult {
     bool ok = false;
     FromSetRefusal refusal = FromSetRefusal::none;
     std::size_t track = 0;          // where it went (this set's engine track)
+    bool added = false;             // a whole track put on the row (a free track)
     std::size_t clips_copied = 0;   // clips made
     std::size_t clips_placed = 0;   // of them, put in a scene slot
-    FromSetUndo undo;               // when ok (or refusal engine: what was done)
 };
+
+// The set UNDO step's label of a copy into `track` (`over`: a whole track
+// over a used one): "FROM SET TRACK 05", "FROM SET TRACK OVER 05", "FROM SET
+// SOUND 05", "FROM SET TRACK FX 05", "FROM SET MIDI FX 05", "FROM SET CLIP
+// 05", "FROM SET ALL CLIPS 05".
+[[nodiscard]] std::string from_set_step_label(FromSetPart part, std::size_t track, bool over);
 
 // Whether this set's track `track` holds nothing: no sound in A or B, empty
 // TRACK FX and MIDI FX chains, no clip on it or in its scene column.
 [[nodiscard]] bool from_set_track_empty(const ViewModel& model, std::size_t track);
 
 // One copy from `source` (the other set as read: for track and sound, with
-// that track's audio, read_tracks) into this set. Refused: nothing changed.
+// that track's audio, read_tracks) into this set: one step of the set's
+// UNDO. Refused: nothing changed, no step.
 [[nodiscard]] FromSetResult copy_from_set(ViewModel& model, TrackList& row, const engine::SetState& source,
                                           const FromSetRequest& request);
-// UNDO of a copy (`undo`: its result's). False when the engine refused part
-// of it.
-bool undo_from_set(ViewModel& model, TrackList& row, const FromSetUndo& undo);
 
 // The message slot's lines: "BASS COPIED FROM LIVE_A TO TRACK 05",
 // "SOUND OF BASS COPIED", "TRACK FX OF BASS COPIED", "MIDI FX OF BASS
 // COPIED", "CLIP_003 COPIED", "4 CLIPS COPIED" (plus " · 1 NOT IN A SCENE"
 // when some found no slot); the refusals ("TRACK 05 IS IN USE: COPY AGAIN TO
-// REPLACE IT", "16 TRACKS IN USE", "NOTHING TO COPY", ...); after UNDO
-// "UNDONE · <what> REMOVED".
+// REPLACE IT", "16 TRACKS IN USE", "NOTHING TO COPY", ...).
 [[nodiscard]] std::string from_set_note(const FromSetRequest& request, const FromSetResult& result,
                                         const std::string& source_name, const std::string& track_name);
 [[nodiscard]] std::string from_set_refusal_note(FromSetRefusal refusal, const std::string& track_name);

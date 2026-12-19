@@ -263,8 +263,7 @@ void FromSetPanel::close()
     source_.close(); // its samples go (ADR 0471 item 7); what was copied stays
     open_ = false;
     pick_ = {};
-    asking_ = false;
-    undo_.clear();
+    asking_ = false; // its copies stay steps of the set's UNDO (issue #461)
     listed_.clear();
     note_.clear();
     refresh();
@@ -424,10 +423,6 @@ void FromSetPanel::press(ui::FromSetKey key)
     if (!browsing()) {
         return;
     }
-    if (key == ui::FromSetKey::undo) {
-        undo();
-        return;
-    }
     const auto& o = source_.outline();
     if (pick_.item == ui::FromSetItem::none) {
         set_note("PICK A TRACK, A SOUND, A CHAIN OR A CLIP FIRST", true);
@@ -505,27 +500,7 @@ void FromSetPanel::copy(const ui::FromSetRequest& request)
     const auto& r = done->result;
     const auto note =
         ui::from_set_note(request, r, source_name, this_track_label(r.track).toStdString());
-    if (r.ok || r.refusal == ui::FromSetRefusal::engine) {
-        undo_.push_back({r.undo, note});
-    }
     set_note(str(note), !r.ok);
-    update_into();
-    refresh();
-}
-
-void FromSetPanel::undo()
-{
-    if (undo_.empty()) {
-        set_note("NOTHING TO UNDO", true);
-        return;
-    }
-    auto step = std::move(undo_.back());
-    undo_.pop_back();
-    if (edit_row) {
-        edit_row([&](ui::TrackList& list) { (void)ui::undo_from_set(model_, list, step.undo); });
-    }
-    asking_ = false;
-    set_note(str("UNDONE · ") + str(step.what));
     update_into();
     refresh();
 }
@@ -678,7 +653,7 @@ void FromSetPanel::refresh()
     const auto& o = source_.outline();
     for (std::size_t i = 0; i < keys_.size(); ++i) {
         const auto key = static_cast<ui::FromSetKey>(i);
-        const auto look = ui::from_set_key_look(key, o, pick_, into_, !undo_.empty());
+        const auto look = ui::from_set_key_look(key, o, pick_, into_);
         auto& b = *keys_[i];
         b.set_text(str(look.text));
         b.set_detail(str(look.detail));

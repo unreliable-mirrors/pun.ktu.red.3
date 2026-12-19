@@ -95,9 +95,9 @@ engine::ClipId slot_clip(const ViewModel::SceneRow& scene, std::size_t track) no
 }
 
 // Removes the modulation pinned to the slots of `track`'s chain in `domain`
-// that hold an effect (PASTE's rule, ADR 0270); what it removed.
-std::vector<engine::ModAssignment> unpin(ViewModel& model, engine::ModDomain domain, std::size_t track,
-                                         std::size_t slots)
+// that hold an effect (PASTE's rule, ADR 0270); the copy's step holds the
+// modulators, so its undo makes them again.
+void unpin(ViewModel& model, engine::ModDomain domain, std::size_t track, std::size_t slots)
 {
     const auto bank = model.track_sound(track).modulators.assignments;
     std::vector<engine::ModAssignment> removed;
@@ -106,7 +106,6 @@ std::vector<engine::ModAssignment> unpin(ViewModel& model, engine::ModDomain dom
         removed.insert(removed.end(), pinned.begin(), pinned.end());
     }
     remove_assignments(model, removed);
-    return removed;
 }
 
 // The clips copied into `track`'s scene column: new clips, placed (ADR 0471;
@@ -129,7 +128,6 @@ void copy_clips(ViewModel& model, const engine::SetState& source, std::size_t so
         }
         made[id] = fresh;
         order.push_back(id);
-        r.undo.made.push_back(fresh);
     }
     r.clips_copied = order.size();
 
@@ -172,9 +170,7 @@ void copy_clips(ViewModel& model, const engine::SetState& source, std::size_t so
         if (target[i] == before) {
             continue;
         }
-        if (model.set_scene_slot(scenes[i].id, track, target[i])) {
-            r.undo.slots.push_back({scenes[i].id, before, target[i]});
-        } else if (taken[i]) {
+        if (!model.set_scene_slot(scenes[i].id, track, target[i]) && taken[i]) {
             r.clips_placed = r.clips_placed > 0 ? r.clips_placed - 1 : 0;
         }
     }
@@ -406,13 +402,31 @@ FromSetResult copy_from_set(ViewModel& model, TrackList& row, const engine::SetS
     }
 
     r.track = dst;
-    FromSetUndo& u = r.undo;
-    u.part = request.part;
-    u.track = dst;
-    u.added = added;
-    u.before = model.track_sound(dst);
-    u.before_name = row.custom_name(dst);
-    u.before_colour = row.colour(dst);
+    r.added = added;
+
+    // Issue #461: the copy is one step of the set's UNDO, holding what it
+    // touches: the track's instrument, its channel and the modulators (a
+    // replaced chain's modulation), the clips and the scene slots holding
+    // them (the clips scope). The TRACKS row (a track put on it, its name and
+    // colour) joins when the row has a scope (#458).
+    UndoScope scope;
+    switch (request.part) {
+    case FromSetPart::track:
+        scope = UndoScope::of_track(dst);
+        scope |= UndoScope::of_channel_fx(dst);
+        scope |= UndoScope::of_clips();
+        break;
+    case FromSetPart::sound:
+        scope = UndoScope::of_track(dst);
+        scope |= UndoScope::of_channel_fx(dst);
+        break;
+    case FromSetPart::track_fx:
+    case FromSetPart::midi_fx: scope = UndoScope::of_channel_fx(dst); break;
+    case FromSetPart::clip:
+    case FromSetPart::clips: scope = UndoScope::of_clips(); break;
+    }
+    const bool over = request.part == FromSetPart::track && !added && !from_set_track_empty(model, dst);
+    SetHistory::Transaction step(model.history(), from_set_step_label(request.part, dst, over), scope);
 
     bool ok = true;
     if (added) {
@@ -421,12 +435,10 @@ FromSetResult copy_from_set(ViewModel& model, TrackList& row, const engine::SetS
     }
     const auto replace_chains = [&](bool fx, bool midi) {
         if (fx) {
-            auto un = unpin(model, engine::ModDomain::track_fx, dst, engine::fx_slot_count);
-            u.unpinned.insert(u.unpinned.end(), un.begin(), un.end());
+            unpin(model, engine::ModDomain::track_fx, dst, engine::fx_slot_count);
         }
         if (midi) {
-            auto un = unpin(model, engine::ModDomain::midi_fx, dst, engine::midi_fx_slot_count);
-            u.unpinned.insert(u.unpinned.end(), un.begin(), un.end());
+            unpin(model, engine::ModDomain::midi_fx, dst, engine::midi_fx_slot_count);
         }
     };
     switch (request.part) {
@@ -481,58 +493,17 @@ FromSetResult copy_from_set(ViewModel& model, TrackList& row, const engine::SetS
     return r;
 }
 
-bool undo_from_set(ViewModel& model, TrackList& row, const FromSetUndo& u)
+std::string from_set_step_label(FromSetPart part, std::size_t track, bool over)
 {
-    bool ok = true;
-    for (auto it = u.slots.rbegin(); it != u.slots.rend(); ++it) {
-        const auto* scene = model.scenes().find(it->scene);
-        if (scene != nullptr && slot_clip(*scene, u.track) == it->put) {
-            (void)model.set_scene_slot(it->scene, u.track, it->before);
-        }
+    switch (part) {
+    case FromSetPart::track: return track_undo_label(over ? "FROM SET TRACK OVER" : "FROM SET TRACK", track);
+    case FromSetPart::sound: return track_undo_label("FROM SET SOUND", track);
+    case FromSetPart::track_fx: return track_undo_label("FROM SET TRACK FX", track);
+    case FromSetPart::midi_fx: return track_undo_label("FROM SET MIDI FX", track);
+    case FromSetPart::clip: return track_undo_label("FROM SET CLIP", track);
+    case FromSetPart::clips: return track_undo_label("FROM SET ALL CLIPS", track);
     }
-    if (u.added) {
-        ok = model.delete_track(u.track) && ok;
-        if (const auto pos = row.position_of(u.track)) {
-            (void)row.remove(*pos);
-        }
-    } else {
-        auto now = model.track_sound(u.track);
-        switch (u.part) {
-        case FromSetPart::track: {
-            engine::SetChannel channel = u.before.channel;
-            channel.mute = now.channel.mute;
-            channel.solo = now.channel.solo;
-            now.track = u.before.track;
-            now.channel = channel;
-            ok = model.apply_track_sound(u.track, now) && ok;
-            ok = model.apply_track_channel(u.track, channel) && ok;
-            row.rename(u.track, u.before_name);
-            row.set_colour(u.track, u.before_colour);
-            break;
-        }
-        case FromSetPart::sound:
-            now.track = u.before.track;
-            ok = model.apply_track_sound(u.track, now) && ok;
-            break;
-        case FromSetPart::track_fx:
-            now.channel.fx = u.before.channel.fx;
-            ok = model.apply_track_channel(u.track, now.channel) && ok;
-            break;
-        case FromSetPart::midi_fx:
-            now.channel.midi_fx = u.before.channel.midi_fx;
-            ok = model.apply_track_channel(u.track, now.channel) && ok;
-            break;
-        case FromSetPart::clip:
-        case FromSetPart::clips: break;
-        }
-    }
-    for (const auto id : u.made) {
-        (void)model.remove_unused_clip(id);
-    }
-    if (!u.unpinned.empty()) {
-        (void)make_assignments(model, u.unpinned);
-    }
-    return ok;
+    return track_undo_label("FROM SET", track);
 }
 
 // ---------------------------------------------------------------------------

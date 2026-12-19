@@ -166,8 +166,33 @@ struct ThisSet {
             REQUIRE(model->create_scene() != e::no_scene);
         }
         tick();
+        model->history().opened(); // the guard on: every copy is a step (issue #461)
     }
     void tick() { (void)model->update(now += 16.0); }
+    // A few blocks and frames: the commands sent are taken, and a clip an
+    // undo took back goes once nothing uses it (SetHistory::tick).
+    void settle()
+    {
+        std::vector<float> l(512), r(512);
+        float* out[] = {l.data(), r.data()};
+        for (int b = 0; b < 4; ++b) {
+            engine.render(out, 2, 512);
+            tick();
+        }
+    }
+    // Ctrl+Z: the set's UNDO.
+    bool undo()
+    {
+        const bool done = model->history().undo() == u::SetHistory::Outcome::done;
+        settle();
+        return done;
+    }
+    bool redo()
+    {
+        const bool done = model->history().redo() == u::SetHistory::Outcome::done;
+        settle();
+        return done;
+    }
     [[nodiscard]] e::ClipId slot(std::size_t scene, std::size_t track) const
     {
         const auto& s = model->scenes().scenes.at(scene).contents.slots;
@@ -307,7 +332,7 @@ TEST_CASE("from set: a whole track goes into the empty selected track, then the 
     REQUIRE(bass.reason.empty());
     REQUIRE(bass.result.ok);
     CHECK(bass.result.track == 0);
-    CHECK_FALSE(bass.result.undo.added);
+    CHECK_FALSE(bass.result.added);
     CHECK(src.loaded(0));
     here.tick();
     const auto now = here.model->track_sound(0);
@@ -339,7 +364,7 @@ TEST_CASE("from set: a whole track goes into the empty selected track, then the 
     const auto vox = src.copy(*here.model, here.row, request(u::FromSetPart::track, 1));
     REQUIRE(vox.result.ok);
     CHECK(vox.result.track == 1);
-    CHECK(vox.result.undo.added);
+    CHECK(vox.result.added);
     REQUIRE(here.row.count() == 2);
     CHECK(here.row.engine_track(1) == 1);
     CHECK(here.row.name(1) == "VOX");
@@ -376,13 +401,25 @@ TEST_CASE("from set: a whole track over a used track needs the confirm", "[ui][f
     REQUIRE(here.model->track_sound(0).track.a.audio != nullptr);
     CHECK(here.model->track_sound(0).channel.level_db == -6.0f);
 
-    // UNDO: the track exactly as it was, its clips gone.
-    REQUIRE(u::undo_from_set(*here.model, here.row, done.result.undo));
-    here.tick();
+    // The set's UNDO (issue #461): one step; the track exactly as it was, its
+    // clips gone. The row's name waits for the row's scope (#458).
+    const auto steps = here.model->history().size();
+    CHECK(here.model->history().undo_label() == "FROM SET TRACK OVER 01");
+    const auto bassline = here.slot(0, 0);
+    REQUIRE(here.undo());
+    CHECK(here.model->history().size() == steps - 1);
     CHECK(here.model->track_sound(0) == before);
-    CHECK(here.row.name(0) == "TRACK 01");
+    CHECK(here.row.name(0) == "BASS");
     CHECK(here.slot(0, 0) == e::no_clip);
     CHECK(here.model->set_clips().empty());
+    // REDO: all of it again, the clips under their ids.
+    REQUIRE(here.redo());
+    CHECK(here.model->track_sound(0).channel.level_db == -6.0f);
+    CHECK(here.model->track_sound(0).track.a.audio != nullptr);
+    CHECK(here.slot(0, 0) == bassline);
+    CHECK(here.slot(2, 0) == bassline);
+    CHECK(here.model->set_clips().size() == 2);
+    CHECK(here.model->history().violations() == 0);
 }
 
 TEST_CASE("from set: the sound only, as LOAD: the channel stays", "[ui][from_set]")
@@ -408,16 +445,21 @@ TEST_CASE("from set: the sound only, as LOAD: the channel stays", "[ui][from_set
     CHECK(here.row.name(0) == "TRACK 01"); // the name too
     CHECK(here.model->set_clips().empty());
 
-    REQUIRE(u::undo_from_set(*here.model, here.row, c.result.undo));
-    here.tick();
+    CHECK(here.model->history().undo_label() == "FROM SET SOUND 01");
+    REQUIRE(here.undo());
     CHECK(here.model->track_sound(0) == before);
+    REQUIRE(here.redo());
+    CHECK(here.model->track_sound(0).track == now.track);
+    CHECK(here.model->history().violations() == 0);
 
-    // A track without a sound has nothing to give.
+    // A track without a sound has nothing to give: no step.
     ThisSet other;
+    const auto steps = other.model->history().size();
     e::SetState empty = f.source;
     empty.tracks[0] = {};
     const auto none = u::copy_from_set(*other.model, other.row, empty, request(u::FromSetPart::sound, 0));
     CHECK(none.refusal == u::FromSetRefusal::nothing);
+    CHECK(other.model->history().size() == steps);
 }
 
 TEST_CASE("from set: TRACK FX and MIDI FX chains, as PASTE; UNDO puts each back", "[ui][from_set]")
@@ -449,11 +491,11 @@ TEST_CASE("from set: TRACK FX and MIDI FX chains, as PASTE; UNDO puts each back"
     CHECK(now.channel.midi_fx == f.source.channels[0].midi_fx);
     CHECK(now.channel.fx == f.source.channels[0].fx);
 
-    REQUIRE(u::undo_from_set(*here.model, here.row, midi.result.undo));
+    REQUIRE(here.undo());
     here.tick();
     CHECK(here.model->track_sound(0).channel.midi_fx == before.channel.midi_fx);
     CHECK(here.model->track_sound(0).channel.fx == f.source.channels[0].fx);
-    REQUIRE(u::undo_from_set(*here.model, here.row, fx.result.undo));
+    REQUIRE(here.undo());
     here.tick();
     CHECK(here.model->track_sound(0) == before);
 
@@ -484,7 +526,7 @@ TEST_CASE("from set: one clip, or all of a track's, into the selected track's em
     CHECK(here.clip_at(0, 0)->name() == "FILL");
     CHECK(here.slot(1, 0) == mine);
     CHECK(u::from_set_note(one, fill.result, "FILL", "TRACK 01") == "FILL COPIED");
-    REQUIRE(u::undo_from_set(*here.model, here.row, fill.result.undo));
+    REQUIRE(here.undo());
     here.tick();
     CHECK(here.slot(0, 0) == e::no_clip);
     CHECK(here.model->set_clips().size() == 1); // MINE alone
@@ -505,7 +547,7 @@ TEST_CASE("from set: one clip, or all of a track's, into the selected track's em
     CHECK(here.model->track_sound(0).track.empty());
 
     // UNDO: one step, every clip it made gone.
-    REQUIRE(u::undo_from_set(*here.model, here.row, all.result.undo));
+    REQUIRE(here.undo());
     here.tick();
     CHECK(here.slot(0, 0) == e::no_clip);
     CHECK(here.slot(2, 0) == e::no_clip);
@@ -591,7 +633,7 @@ TEST_CASE("from set: the other set's file is never changed", "[ui][from_set]")
     CHECK((fs::last_write_time(f.path) == time)); // not decomposed: Catch can't print a file time on Apple Clang
 }
 
-TEST_CASE("from set: UNDO takes a track copied into a free track off again, as one step", "[ui][from_set]")
+TEST_CASE("from set: the set's UNDO takes a track copied into a free track back, as one step", "[ui][from_set]")
 {
     Fixture f;
     ThisSet here;
@@ -603,16 +645,17 @@ TEST_CASE("from set: UNDO takes a track copied into a free track off again, as o
     REQUIRE(src.open(f.path).empty());
     const auto c = src.copy(*here.model, here.row, request(u::FromSetPart::track, 0));
     REQUIRE(c.result.ok);
-    REQUIRE(c.result.undo.added);
+    REQUIRE(c.result.added);
     CHECK(c.result.track == 1);
     here.tick();
     CHECK(here.row.count() == 2);
     CHECK(here.model->set_clips().size() == 2);
+    CHECK(here.model->history().undo_label() == "FROM SET TRACK 02");
 
-    REQUIRE(u::undo_from_set(*here.model, here.row, c.result.undo));
-    here.tick();
-    CHECK(here.row.count() == 1);
-    CHECK_FALSE(here.row.position_of(1).has_value());
+    // One step: the track's sound, channel and clips back; the row keeps the
+    // track until the row has a scope (#458).
+    REQUIRE(here.undo());
+    CHECK(here.row.count() == 2);
     CHECK(here.model->track_sound(0) == before_1);
     CHECK(here.model->track_sound(1).track == before_2.track);
     CHECK(here.model->track_sound(1).channel.fx == before_2.channel.fx);
@@ -620,6 +663,43 @@ TEST_CASE("from set: UNDO takes a track copied into a free track off again, as o
         CHECK(here.slot(s, 1) == e::no_clip);
     }
     CHECK(here.model->set_clips().empty());
+    CHECK(here.model->history().violations() == 0);
+}
+
+TEST_CASE("from set: a copy undone while its clip plays plays on; nothing stops", "[ui][from_set]")
+{
+    Fixture f;
+    ThisSet here;
+    FromSetSource src;
+    REQUIRE(src.open(f.path).empty());
+    auto one = request(u::FromSetPart::clip, 0);
+    one.clip = 1; // BASSLINE
+    REQUIRE(src.copy(*here.model, here.row, one).result.ok);
+    here.settle();
+    const auto copied = here.slot(0, 0);
+    REQUIRE(copied != e::no_clip);
+    REQUIRE(here.model->play());
+    REQUIRE(here.model->launch_scene(here.model->scenes().scenes[0].id));
+    for (int i = 0; i < 60 && here.engine.track_clip(0).playing != copied; ++i) {
+        here.settle();
+    }
+    REQUIRE(here.engine.track_clip(0).playing == copied);
+
+    // Undone: the slot empties, the clip plays on and is kept while it does.
+    REQUIRE(here.undo());
+    CHECK(here.slot(0, 0) == e::no_clip);
+    for (int i = 0; i < 10; ++i) {
+        here.settle();
+        REQUIRE(here.engine.track_clip(0).playing == copied); // nothing stops
+    }
+    CHECK(here.model->clip(copied) != nullptr);
+    CHECK(here.model->history().letting_go() == 1);
+    // Redone before it goes: the slot holds it again, kept.
+    REQUIRE(here.redo());
+    CHECK(here.slot(0, 0) == copied);
+    CHECK(here.model->history().letting_go() == 0);
+    CHECK(here.engine.track_clip(0).playing == copied);
+    CHECK(here.model->history().violations() == 0);
 }
 
 TEST_CASE("from set: an older set (format 1, 3.0.1's sends) is read and copied from as opening it would",
