@@ -489,10 +489,14 @@ ExportResult ExportWriter::begin()
         }
 
         // The name: the mix's file, its .tmp and the stems folder all free.
-        const std::string base = export_base_name(settings_.set_name, settings_.stamp);
+        const std::string base = settings_.base_name.empty() ? export_base_name(settings_.set_name, settings_.stamp)
+                                                             : settings_.base_name;
         const std::string ext(export_extension(settings_.format.type));
         std::string name;
-        for (int n = 1; n < 10000; ++n) {
+        if (settings_.overwrite) {
+            name = base; // issue #469: replaced, not numbered
+        }
+        for (int n = 1; name.empty() && n < 10000; ++n) {
             const std::string candidate = n == 1 ? base : base + " " + std::to_string(n);
             const fs::path mix = folder / from_utf8(candidate + ext);
             if (!path_exists(mix) && !path_exists(with_suffix(mix, ".tmp")) && !path_exists(folder / from_utf8(candidate))) {
@@ -508,10 +512,13 @@ ExportResult ExportWriter::begin()
         std::vector<fs::path> finals{result_.mix};
         if (!settings_.stems.empty()) {
             const fs::path stems = folder / from_utf8(name);
-            if (!fs::create_directory(stems, ec) || ec) {
+            if (settings_.overwrite && fs::is_directory(stems, ec)) {
+                // issue #469: an existing stems folder is kept (not ours to remove)
+            } else if (!fs::create_directory(stems, ec) || ec) {
                 return fail(export_reason::cant_make_folder);
+            } else {
+                made_stems_ = stems;
             }
-            made_stems_ = stems;
             result_.stems_folder = stems;
             std::vector<std::string> taken;
             for (const auto& stem : settings_.stems) {
@@ -729,13 +736,18 @@ ExportResult ExportWriter::finish()
             return fail(export_reason::cancelled);
         }
         // The renames: the stems first, the mix last. An existing file is
-        // never replaced.
+        // never replaced, but with `overwrite` (issue #469).
         for (std::size_t k = 0; k < outputs_.size(); ++k) {
             Output& o = *outputs_[(k + 1) % outputs_.size()];
-            if (path_exists(o.final_path)) {
-                return fail(export_reason::file_exists);
-            }
             std::error_code ec;
+            if (path_exists(o.final_path)) {
+                if (!settings_.overwrite || !fs::is_regular_file(o.final_path, ec)) {
+                    return fail(export_reason::file_exists);
+                }
+                if (!fs::remove(o.final_path, ec) || ec) { // issue #469: --overwrite
+                    return fail(export_reason::cant_rename);
+                }
+            }
             fs::rename(o.tmp_path, o.final_path, ec);
             if (ec) {
                 return fail(export_reason::cant_rename);

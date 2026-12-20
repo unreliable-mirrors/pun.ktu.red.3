@@ -52,7 +52,8 @@
 // (the track's number) and `MASTER` (no returns since ADR 0245). Names are
 // sanitised for Windows. If the mix's file or the stems folder exists,
 // ` 2`, ` 3`... is added to both. Everything is written to `<file>.tmp` and
-// renamed when all of it is complete; an existing file is never replaced.
+// renamed when all of it is complete; an existing file is never replaced
+// (unless `overwrite`, punk-render's; issue #469).
 // Cancel, a failure, or a writer destroyed before finish() removes every
 // file it wrote, the stems folder and an `exports` folder it made (if
 // empty).
@@ -108,6 +109,12 @@ struct ExportSettings {
     bool normalize = false;
     std::vector<ExportStem> stems; // empty: the mix alone
     bool two_pass = false;         // tests: the two passes even without normalize
+    // punk-render (issue #469, ADR 0492): the mix's name without its
+    // extension (UTF-8, used as given: `-o`); empty: `<set> <yyyy-mm-dd hhmm>`.
+    std::string base_name;
+    // punk-render's --overwrite: the name is not numbered ` 2`, ` 3`; an
+    // existing mix and stem files are replaced (the stems folder kept).
+    bool overwrite = false;
     // Called on the worker thread after each block of finish()'s second
     // pass with the progress (0..1); may call cancel(). May be empty.
     std::function<void(float)> on_progress;

@@ -3,6 +3,8 @@
 
 #include "ExportJob.h"
 
+#include <pun/ui/view_state.hpp>
+
 #include <juce_core/juce_core.h>
 
 #include <algorithm>
@@ -22,6 +24,42 @@ std::string upper(std::string s)
 }
 
 } // namespace
+
+platform::ExportFormat export_format(const ui::ExportChoices& c)
+{
+    platform::ExportFormat f;
+    f.type = ui::export_is_opus(c.format)   ? platform::ExportType::opus
+             : ui::export_is_mp3(c.format)  ? platform::ExportType::mp3
+             : ui::export_is_flac(c.format) ? platform::ExportType::flac
+                                            : platform::ExportType::wav;
+    f.kbps = ui::export_opus_kbps(c.format); // Opus only; 0 for the others
+    switch (ui::export_format_bits(c.format)) {
+    case 16: f.depth = platform::ExportDepth::int16; break;
+    case 32: f.depth = platform::ExportDepth::float32; break;
+    default: f.depth = platform::ExportDepth::int24; break;
+    }
+    f.rate = ui::export_rate_hz(ui::export_effective_rate(c.format, c.rate));
+    return f;
+}
+
+ExportJobSpec export_job_spec(engine::SetState set, const ui::ExportChoices& choices, ui::ExportRangeChoice effective,
+                              std::optional<std::size_t> selected, engine::SceneId scene, std::uint32_t scene_bars,
+                              double set_rate, std::filesystem::path folder, std::string set_name,
+                              const platform::ExportStamp& stamp)
+{
+    ExportJobSpec spec;
+    spec.set = std::move(set);
+    spec.render = ui::export_render_settings(choices, effective, selected, scene, scene_bars, set_rate);
+    spec.write.folder = std::move(folder);
+    spec.write.set_name = std::move(set_name);
+    spec.write.stamp = stamp;
+    spec.write.source_rate = spec.render.sample_rate;
+    spec.write.format = export_format(choices);
+    spec.write.normalize = choices.normalize;
+    spec.track_names =
+        ui::export_track_names(spec.set.row, std::max<std::size_t>(ui::max_tracks, spec.set.tracks.size()));
+    return spec;
+}
 
 // The render's blocks into the writer: output 0 the mix, then each track,
 // then MASTER (the writer's stems, listed in begin(); no returns since

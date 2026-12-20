@@ -20,6 +20,13 @@
 //   the writer's second pass; cancel() stops both, from any thread.
 //
 // The outcome is read on the message thread once finished() says so.
+//
+// Issue #469 (ADR 0492): a library of its own (export_job), with no GUI
+// code, linked by the app's EXPORT panel and by punk-render, the command
+// line renderer. Both make their job's spec with export_job_spec(), so the
+// same set and choices give the same files.
+
+#include <pun/engine/scene.hpp>
 
 #include <pun/engine/export_render.hpp>
 #include <pun/engine/set_state.hpp>
@@ -29,6 +36,7 @@
 #include <atomic>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,6 +48,20 @@ struct ExportJobSpec {
     platform::ExportSettings write; // the folder, names, format, normalize (the stems are listed at begin)
     std::vector<ui::ExportTrackName> track_names; // per engine track (the stems' numbers and names)
 };
+
+// The writer's format for EXPORT's choices (the format, and the rate it
+// goes out at: export_effective_rate).
+[[nodiscard]] platform::ExportFormat export_format(const ui::ExportChoices& choices);
+
+// What EXPORT's RENDER hands its job: the set (captured), the render's
+// settings for the range (export_render_settings; `selected` the chain
+// step, `scene` and `scene_bars` SCENE's), the writer's (`folder`,
+// `set_name`, `stamp`, the format, normalize) and every track's stem name.
+[[nodiscard]] ExportJobSpec export_job_spec(engine::SetState set, const ui::ExportChoices& choices,
+                                            ui::ExportRangeChoice effective, std::optional<std::size_t> selected,
+                                            engine::SceneId scene, std::uint32_t scene_bars, double set_rate,
+                                            std::filesystem::path folder, std::string set_name,
+                                            const platform::ExportStamp& stamp);
 
 struct ExportOutcome {
     enum class Status : std::uint8_t { done, cancelled, failed };

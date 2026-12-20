@@ -57,19 +57,7 @@ std::string path_utf8(const std::filesystem::path& p)
 
 platform::ExportFormat platform_format(const ui::ExportChoices& c)
 {
-    platform::ExportFormat f;
-    f.type = ui::export_is_opus(c.format)   ? platform::ExportType::opus
-             : ui::export_is_mp3(c.format)  ? platform::ExportType::mp3
-             : ui::export_is_flac(c.format) ? platform::ExportType::flac
-                                            : platform::ExportType::wav;
-    f.kbps = ui::export_opus_kbps(c.format); // Opus only; 0 for the others
-    switch (ui::export_format_bits(c.format)) {
-    case 16: f.depth = platform::ExportDepth::int16; break;
-    case 32: f.depth = platform::ExportDepth::float32; break;
-    default: f.depth = platform::ExportDepth::int24; break;
-    }
-    f.rate = ui::export_rate_hz(ui::export_effective_rate(c.format, c.rate));
-    return f;
+    return export_format(c); // issue #469: export_job's, shared with punk-render
 }
 
 } // namespace
@@ -400,18 +388,12 @@ bool ExportPanel::render()
         return false;
     }
     // The set as a save captures it, now: later edits aren't in it.
-    ExportJobSpec spec;
-    spec.set = hooks_.capture ? hooks_.capture() : engine::SetState{};
-    const double set_rate = model_.master_tab().sample_rate;
-    spec.render = ui::export_render_settings(choices_, options_.effective, selected(), scene(), scene_bars(), set_rate);
-    spec.write.folder = folder();
-    spec.write.set_name = hooks_.set_name ? hooks_.set_name() : std::string();
-    spec.write.stamp = platform::ExportStamp::now();
-    spec.write.source_rate = spec.render.sample_rate;
-    spec.write.format = platform_format(choices_);
-    spec.write.normalize = choices_.normalize;
-    spec.track_names =
-        ui::export_track_names(spec.set.row, std::max<std::size_t>(ui::max_tracks, spec.set.tracks.size()));
+    // Issue #469: the spec as punk-render makes it (export_job_spec).
+    ExportJobSpec spec = export_job_spec(hooks_.capture ? hooks_.capture() : engine::SetState{}, choices_,
+                                         options_.effective, selected(), scene(), scene_bars(),
+                                         model_.master_tab().sample_rate, folder(),
+                                         hooks_.set_name ? hooks_.set_name() : std::string(),
+                                         platform::ExportStamp::now());
     job_ = std::make_unique<ExportJob>(std::move(spec));
     job_->start();
     refresh(true);

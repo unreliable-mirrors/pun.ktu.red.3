@@ -65,6 +65,22 @@ add_custom_target(pun_build_info
     COMMENT "Build info for ABOUT"
     VERBATIM)
 
+# export_job (issue #469, ADR 0492): EXPORT's job (the render feeding the
+# writer, the stems, progress, cancel), no GUI code: the EXPORT panel and
+# punk-render (cli/) both run it.
+add_library(export_job STATIC
+    export/ExportJob.cpp
+    export/ExportJob.h)
+target_include_directories(export_job PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/export")
+target_link_libraries(export_job PUBLIC ui_model platform)
+pun_target_defaults(export_job)
+pun_precompile_juce(export_job)
+
+# punk-render (issue #469, ADR 0492): the command-line renderer.
+if(NOT PUN_ANDROID)
+    add_subdirectory(cli)
+endif()
+
 # ui_controls (issue #77): the theme, the control primitives and their
 # gallery, as a library so tests_app_fast can click them in a real window.
 add_library(ui_controls STATIC
@@ -84,8 +100,6 @@ add_library(ui_controls STATIC
     src/ui/CueOutputs.h
     src/ui/SettingsWindow.cpp
     src/ui/SettingsWindow.h
-    src/ui/ExportJob.cpp
-    src/ui/ExportJob.h
     src/ui/ExportPanel.cpp
     src/ui/ExportPanel.h
     src/ui/FactorySounds.cpp
@@ -170,7 +184,7 @@ add_library(ui_controls STATIC
     src/ui/WindowPlacement.cpp
     src/ui/WindowPlacement.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts ui_visuals ui_sounds ui_licence)
+target_link_libraries(ui_controls PUBLIC ui_model platform export_job juce_modules PRIVATE ui_fonts ui_visuals ui_sounds ui_licence)
 target_include_directories(ui_controls PRIVATE "${pun_build_info_dir}")
 add_dependencies(ui_controls pun_build_info)
 # Issue #353: SPEECH's words are made by speech_render (not on Android, ADR

@@ -531,6 +531,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/panel_knobs_master_mod_ui_test.cpp
         fast/panel_knobs_test.cpp
         fast/panel_knobs_ui_test.cpp
+        fast/punk_render_args_test.cpp # issue #469: punk-render's command line
+        fast/punk_render_test.cpp      # issue #469: the program, end to end
         fast/rate_mod_ui_test.cpp
         fast/arp_rate_mod_ui_test.cpp
         fast/recent_sets_test.cpp
@@ -619,6 +621,12 @@ if(TARGET ui_model AND TARGET ui_controls)
     # Issue #465: ui_utility, the utility window's content.
     target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls ui_utility platform engine_alloc_hook
                                                  Catch2::Catch2WithMain)
+    # Issue #469: punk-render's plain part, and the program the smoke test runs.
+    if(TARGET punk_render)
+        target_link_libraries(tests_app_fast PRIVATE punk_render_args export_job)
+        add_dependencies(tests_app_fast punk_render)
+        target_compile_definitions(tests_app_fast PRIVATE PUN_PUNK_RENDER_EXE="$<TARGET_FILE:punk_render>")
+    endif()
     pun_crt_reports(tests_app_fast)
     # Issue #265: on Linux a failed X request (a window manager's atom that a
     # bare Xvfb lacks) is ignored, as the app's JUCE handler does, instead of

@@ -1,0 +1,504 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+#include <pun/cli/render_args.hpp>
+
+#include <pun/engine/speech_sound.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <charconv>
+#include <cstdio>
+#include <system_error>
+#include <utility>
+
+namespace pun::cli {
+
+namespace {
+
+using ui::ExportFormatChoice;
+using ui::ExportRangeChoice;
+using ui::ExportRateChoice;
+using ui::ExportTailChoice;
+
+std::string lower(std::string_view s)
+{
+    std::string out(s);
+    for (auto& c : out) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
+// A whole number from 1, digits only.
+std::optional<std::size_t> positive(std::string_view s)
+{
+    if (s.empty() || s.size() > 9) {
+        return std::nullopt;
+    }
+    std::size_t v = 0;
+    const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || end != s.data() + s.size() || v == 0) {
+        return std::nullopt;
+    }
+    return v;
+}
+
+constexpr std::array<std::pair<std::string_view, ExportFormatChoice>, ui::export_format_count> formats{{
+    {"wav16", ExportFormatChoice::wav16},
+    {"wav24", ExportFormatChoice::wav24},
+    {"wav32f", ExportFormatChoice::wav32f},
+    {"flac16", ExportFormatChoice::flac16},
+    {"flac24", ExportFormatChoice::flac24},
+    {"mp3", ExportFormatChoice::mp3_320},
+    {"opus128", ExportFormatChoice::opus128},
+    {"opus192", ExportFormatChoice::opus192},
+    {"opus256", ExportFormatChoice::opus256},
+}};
+
+constexpr std::array<std::pair<std::string_view, ExportRateChoice>, ui::export_rate_count> rates{{
+    {"set", ExportRateChoice::set},
+    {"44100", ExportRateChoice::r44100},
+    {"48000", ExportRateChoice::r48000},
+    {"96000", ExportRateChoice::r96000},
+}};
+
+constexpr std::array<std::pair<std::string_view, ExportTailChoice>, ui::export_tail_count> tails{{
+    {"off", ExportTailChoice::off},
+    {"2", ExportTailChoice::s2},
+    {"4", ExportTailChoice::s4},
+    {"silence", ExportTailChoice::until_silence},
+}};
+
+template <typename T, std::size_t N>
+std::optional<T> pick(const std::array<std::pair<std::string_view, T>, N>& table, std::string_view value)
+{
+    const std::string v = lower(value);
+    for (const auto& [name, choice] : table) {
+        if (v == name) {
+            return choice;
+        }
+    }
+    return std::nullopt;
+}
+
+template <typename T, std::size_t N>
+std::string names_of(const std::array<std::pair<std::string_view, T>, N>& table)
+{
+    std::string out;
+    for (const auto& [name, choice] : table) {
+        (void)choice;
+        out += out.empty() ? "" : ", ";
+        out += name;
+    }
+    return out;
+}
+
+std::optional<RangeArg> parse_range(std::string_view value)
+{
+    const std::string v = lower(value);
+    if (v == "song") {
+        return RangeArg{RangeKind::song, 0};
+    }
+    const auto colon = v.find(':');
+    if (colon == std::string::npos) {
+        return std::nullopt;
+    }
+    const std::string_view kind = std::string_view(v).substr(0, colon);
+    const auto n = positive(std::string_view(v).substr(colon + 1));
+    if (!n) {
+        return std::nullopt;
+    }
+    if (kind == "from") {
+        return RangeArg{RangeKind::from, *n};
+    }
+    if (kind == "step") {
+        return RangeArg{RangeKind::step, *n};
+    }
+    if (kind == "scene") {
+        return RangeArg{RangeKind::scene, *n};
+    }
+    return std::nullopt;
+}
+
+std::string two_digits(std::size_t n)
+{
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%02zu", n);
+    return buf;
+}
+
+} // namespace
+
+ParseResult parse_render_args(const std::vector<std::string>& arguments)
+{
+    ParseResult r;
+    RenderArgs& a = r.args;
+    const auto fail = [&r](std::string why) {
+        r.error = std::move(why);
+        return r;
+    };
+    bool options = true;
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+        const std::string& arg = arguments[i];
+        if (!options || arg.empty() || arg[0] != '-' || arg == "-") {
+            a.sets.push_back(arg);
+            continue;
+        }
+        if (arg == "--") {
+            options = false;
+            continue;
+        }
+        // --name=value, or --name value
+        std::string name = arg;
+        std::optional<std::string> inline_value;
+        if (arg.rfind("--", 0) == 0) {
+            const auto eq = arg.find('=');
+            if (eq != std::string::npos) {
+                name = arg.substr(0, eq);
+                inline_value = arg.substr(eq + 1);
+            }
+        }
+        const auto flag = [&]() -> bool {
+            if (inline_value) {
+                r.error = name + " takes no value";
+                return false;
+            }
+            return true;
+        };
+        const auto value = [&]() -> std::optional<std::string> {
+            if (inline_value) {
+                return inline_value;
+            }
+            if (i + 1 >= arguments.size()) {
+                r.error = name + " needs a value";
+                return std::nullopt;
+            }
+            return arguments[++i];
+        };
+
+        if (name == "-h" || name == "--help") {
+            if (!flag()) {
+                return r;
+            }
+            a.help = true;
+        } else if (name == "--version") {
+            if (!flag()) {
+                return r;
+            }
+            a.version = true;
+        } else if (name == "-q" || name == "--quiet") {
+            if (!flag()) {
+                return r;
+            }
+            a.quiet = true;
+        } else if (name == "--stems") {
+            if (!flag()) {
+                return r;
+            }
+            a.choices.stems = true;
+        } else if (name == "--normalize") {
+            if (!flag()) {
+                return r;
+            }
+            a.choices.normalize = true;
+        } else if (name == "--overwrite") {
+            if (!flag()) {
+                return r;
+            }
+            a.overwrite = true;
+        } else if (name == "-o" || name == "--out") {
+            const auto v = value();
+            if (!v) {
+                return r;
+            }
+            if (v->empty()) {
+                return fail(name + " needs a file name");
+            }
+            a.out = *v;
+        } else if (name == "--out-dir") {
+            const auto v = value();
+            if (!v) {
+                return r;
+            }
+            if (v->empty()) {
+                return fail("--out-dir needs a folder");
+            }
+            a.out_dir = *v;
+        } else if (name == "--range") {
+            const auto v = value();
+            if (!v) {
+                return r;
+            }
+            const auto range = parse_range(*v);
+            if (!range) {
+                return fail("--range " + *v + ": not song, from:<step>, step:<step> or scene:<scene> (from 1)");
+            }
+            a.range = *range;
+        } else if (name == "--bars") {
+            const auto v = value();
+            if (!v) {
+                return r;
+            }
+            const auto n = positive(*v);
+            if (!n || *n > ui::export_max_bars) {
+                return fail("--bars " + *v + ": not a number of bars from 1 to " +
+                            std::to_string(ui::export_max_bars));
+            }
+            a.bars = static_cast<std::uint32_t>(*n);
+        } else if (name == "--format") {
+            const auto v = value();
+            if (!v) {
+                return r;
+            }
+            const auto f = pick(formats, *v);
+            if (!f) {
+                return fail("--format " + *v + ": not one of " + names_of(formats));
+            }
+            a.choices.format = *f;
+        } else if (name == "--rate") {
+            const auto v = value();
+            if (!v) {
+                return r;
+            }
+            const auto f = pick(rates, *v);
+            if (!f) {
+                return fail("--rate " + *v + ": not one of " + names_of(rates));
+            }
+            a.choices.rate = *f;
+        } else if (name == "--tail") {
+            const auto v = value();
+            if (!v) {
+                return r;
+            }
+            const auto f = pick(tails, *v);
+            if (!f) {
+                return fail("--tail " + *v + ": not one of " + names_of(tails));
+            }
+            a.choices.tail = *f;
+        } else {
+            return fail("unknown option " + name);
+        }
+    }
+
+    if (a.help || a.version) {
+        return r;
+    }
+    if (a.sets.empty()) {
+        return fail("no set given");
+    }
+    if (a.sets.size() > 1) {
+        return fail("one set at a time (" + std::to_string(a.sets.size()) + " given)");
+    }
+    if (!a.out.empty() && !a.out_dir.empty()) {
+        return fail("-o and --out-dir together: give the folder in -o's path");
+    }
+    if (a.bars > 0 && (a.range.kind == RangeKind::song || a.range.kind == RangeKind::from ||
+                       a.range.kind == RangeKind::step)) {
+        return fail("--bars is a scene's length: use it with --range scene:<scene>");
+    }
+    return r;
+}
+
+std::string usage_text()
+{
+    return "punk-render: renders a pun.ktu.red/3 set to audio files, as EXPORT does.\n"
+           "\n"
+           "usage: punk-render [options] <set.punk3>\n"
+           "\n"
+           "  -o, --out <file>      the mix's file (default: <set> <yyyy-mm-dd hhmm>.<ext>\n"
+           "                        in exports/ beside the set, as EXPORT)\n"
+           "  --out-dir <folder>    the folder for the files (made if missing)\n"
+           "  --range <range>       song | from:<step> | step:<step> | scene:<scene>,\n"
+           "                        counted from 1 (default: song; scene:1 when the\n"
+           "                        chain is empty)\n"
+           "  --bars <n>            a scene's length in bars, 1-256 (default: the scene's)\n"
+           "  --format <format>     wav16 | wav24 | wav32f | flac16 | flac24 | mp3 |\n"
+           "                        opus128 | opus192 | opus256 (default: wav24)\n"
+           "  --rate <rate>         set | 44100 | 48000 | 96000 (default: set, 48000)\n"
+           "  --tail <tail>         off | 2 | 4 | silence (default: off)\n"
+           "  --stems               the stems too, in a folder named as the mix\n"
+           "  --normalize           the master's peak to -0.3 dBFS (MP3, Opus: -1)\n"
+           "  --overwrite           replace an existing file (default: numbered 2, 3...)\n"
+           "  -q, --quiet           no progress\n"
+           "  -h, --help            this text\n"
+           "  --version             the version\n"
+           "\n"
+           "stdout: each file written, one per line (the mix first, then the stems).\n"
+           "stderr: progress, warnings and errors.\n"
+           "exit: 0 done, 1 the render or a write failed, 2 bad arguments or a set\n"
+           "that can't be read, 130 cancelled (Ctrl+C; nothing is left behind).\n";
+}
+
+std::string version_text(std::string_view version)
+{
+    return "punk-render " + std::string(version);
+}
+
+std::string range_text(const RangeArg& range)
+{
+    switch (range.kind) {
+    case RangeKind::unset: return {};
+    case RangeKind::song: return "song";
+    case RangeKind::from: return "from:" + std::to_string(range.number);
+    case RangeKind::step: return "step:" + std::to_string(range.number);
+    case RangeKind::scene: return "scene:" + std::to_string(range.number);
+    }
+    return {};
+}
+
+std::string_view format_name(ExportFormatChoice format) noexcept
+{
+    for (const auto& [name, choice] : formats) {
+        if (choice == format) {
+            return name;
+        }
+    }
+    return "wav24";
+}
+
+ResolvedRange resolve_range(const RenderArgs& args, const engine::SetState& set)
+{
+    ResolvedRange r;
+    const std::size_t steps = set.chain.steps.size();
+    const std::size_t scenes = set.scenes.size();
+    RangeKind kind = args.range.kind;
+    std::size_t number = args.range.number;
+    if (steps == 0 && (kind == RangeKind::unset || kind == RangeKind::song)) {
+        // As EXPORT: with an empty chain only SCENE is offered.
+        kind = RangeKind::scene;
+        number = 1;
+    } else if (kind == RangeKind::unset) {
+        kind = RangeKind::song;
+    }
+    switch (kind) {
+    case RangeKind::unset:
+    case RangeKind::song: r.effective = ExportRangeChoice::song; break;
+    case RangeKind::from:
+    case RangeKind::step:
+        if (steps == 0) {
+            r.error = "the set's chain is empty: use --range scene:<scene>";
+            return r;
+        }
+        if (number < 1 || number > steps) {
+            r.error = "--range " + range_text(args.range) + ": the chain has " + std::to_string(steps) +
+                      (steps == 1 ? " step" : " steps");
+            return r;
+        }
+        r.effective = kind == RangeKind::from ? ExportRangeChoice::from_sel : ExportRangeChoice::step;
+        r.step = number - 1;
+        break;
+    case RangeKind::scene:
+        if (scenes == 0) {
+            r.error = "nothing to render: the set has no scenes";
+            return r;
+        }
+        if (number < 1 || number > scenes) {
+            r.error = "--range scene:" + std::to_string(number) + ": the set has " + std::to_string(scenes) +
+                      (scenes == 1 ? " scene" : " scenes");
+            return r;
+        }
+        r.effective = ExportRangeChoice::scene;
+        r.scene = set.scenes[number - 1].id;
+        r.bars = args.bars;
+        break;
+    }
+    if (args.bars > 0 && r.effective != ExportRangeChoice::scene) {
+        r.error = "--bars is a scene's length: use it with --range scene:<scene>";
+    }
+    return r;
+}
+
+std::filesystem::path utf8_path(std::string_view s)
+{
+    return std::filesystem::path(std::u8string(s.begin(), s.end()));
+}
+
+std::string path_utf8(const std::filesystem::path& p)
+{
+    const auto u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+
+OutputTarget output_target(const RenderArgs& args, const std::filesystem::path& default_folder,
+                           std::string_view extension)
+{
+    OutputTarget t;
+    if (args.out.empty()) {
+        t.folder = args.out_dir.empty() ? default_folder : utf8_path(args.out_dir);
+        return t;
+    }
+    const std::filesystem::path out = utf8_path(args.out);
+    if (!out.has_filename()) {
+        t.error = "-o " + args.out + ": not a file name";
+        return t;
+    }
+    const std::string ext = path_utf8(out.extension());
+    if (ext.empty()) {
+        t.base_name = path_utf8(out.filename());
+    } else if (lower(ext) == lower(extension)) {
+        t.base_name = path_utf8(out.stem());
+    } else {
+        t.error = "-o " + args.out + ": the format's files end in " + std::string(extension) + ", not " + ext +
+                  " (see --format)";
+        return t;
+    }
+    t.folder = out.has_parent_path() ? out.parent_path() : std::filesystem::path(".");
+    return t;
+}
+
+std::vector<std::string> speech_warnings(const engine::SetState& set)
+{
+    std::vector<std::string> out;
+    const auto unsung = [](const engine::SetSound& sound, const std::string& text) {
+        if (engine::speech_text_id(text) == 0) {
+            return false;
+        }
+        return std::none_of(sound.speech_renders.begin(), sound.speech_renders.end(),
+                            [&](const engine::SpeechRender& r) { return r.text == text; });
+    };
+    for (std::size_t t = 0; t < set.tracks.size(); ++t) {
+        const engine::SetTrack& track = set.tracks[t];
+        const std::array<std::pair<const engine::SetSound*, char>, 2> sounds{{{&track.a, 'A'}, {&track.b, 'B'}}};
+        for (const auto& [sound, letter] : sounds) {
+            if (!sound->speech.on) {
+                continue;
+            }
+            bool missing = unsung(*sound, sound->speech.text);
+            for (const engine::SetScene& scene : set.scenes) {
+                const engine::ClipId id = t < scene.contents.slots.size() ? scene.contents.slots[t] : engine::no_clip;
+                if (missing || id == engine::no_clip) {
+                    continue;
+                }
+                for (const engine::SetClip& c : set.clips) {
+                    if (c.id == id && unsung(*sound, c.contents.text)) {
+                        missing = true;
+                    }
+                }
+            }
+            if (missing) {
+                out.push_back("SPEECH: T" + two_digits(t + 1) + " " + letter + " HAS WORDS NOT SUNG YET: SILENT");
+            }
+        }
+    }
+    return out;
+}
+
+std::string progress_text(const ui::ExportRunProgress& p)
+{
+    switch (p.phase) {
+    case ui::ExportJobPhase::idle: return {};
+    case ui::ExportJobPhase::preparing:
+        if (p.prepare_total == 0) {
+            return "PREPARING";
+        }
+        return "PREPARING " + std::to_string(p.prepare_done) + "/" + std::to_string(p.prepare_total);
+    case ui::ExportJobPhase::rendering:
+    case ui::ExportJobPhase::writing:
+    case ui::ExportJobPhase::finished: break;
+    }
+    return std::to_string(ui::export_percent(p)) + "%";
+}
+
+} // namespace pun::cli

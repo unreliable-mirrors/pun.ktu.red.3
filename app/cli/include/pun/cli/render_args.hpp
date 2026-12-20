@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+#pragma once
+
+// punk-render's plain part (issue #469, ADR 0492): the command line read
+// into options, the range and the output's name worked out for a set, the
+// warnings and the progress text. No JUCE, no files: unit tested in
+// tests_app_fast; the program (app/cli/src/punk_render_main.cpp) reads the
+// set, runs EXPORT's job and writes the files.
+//
+//   punk-render [options] <set.punk3>
+//
+// The options are EXPORT's choices (ui::ExportChoices), so the render is
+// EXPORT's: --range, --bars, --format, --rate, --tail, --stems, --normalize;
+// and the program's own: -o / --out, --out-dir, --overwrite, -q / --quiet,
+// -h / --help, --version. `--name value` and `--name=value` both work; `--`
+// ends the options. Values are case-insensitive. An option given twice
+// keeps the last value.
+//
+// One set for now: several are issue #471, --bpm #470, --mute / --solo
+// #472, --info #473. The parser keeps every set path it is given, so they
+// can be added without changing it; one_set() says when there are more.
+
+#include <pun/engine/scene.hpp>
+#include <pun/engine/set_state.hpp>
+#include <pun/ui/export_panel.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pun::cli {
+
+// Exit codes (ADR 0492).
+inline constexpr int exit_done = 0;
+inline constexpr int exit_failed = 1;    // a render or a write failed
+inline constexpr int exit_usage = 2;     // bad arguments, or a set that can't be read
+inline constexpr int exit_cancelled = 130; // Ctrl+C
+
+// The rate `--rate set` renders at. A set holds no rate: the app's SET is
+// its audio device's. Without a device, punk-render renders at 48 kHz, the
+// engine's own default (and the app's when no device runs).
+inline constexpr double set_rate_hz = 48000.0;
+
+enum class RangeKind : std::uint8_t { unset, song, from, step, scene };
+
+struct RangeArg {
+    RangeKind kind = RangeKind::unset; // unset: SONG, or SCENE 1 when the chain is empty
+    std::size_t number = 0;            // from, step, scene: counted from 1
+    friend bool operator==(const RangeArg&, const RangeArg&) = default;
+};
+
+struct RenderArgs {
+    std::vector<std::string> sets; // the set paths, UTF-8, in order
+    std::string out;               // -o: the mix's file (UTF-8); empty: named as EXPORT names it
+    std::string out_dir;           // --out-dir (UTF-8); empty: `exports` beside the set
+    RangeArg range;
+    std::uint32_t bars = 0;   // --bars: 1..256; 0: the scene's length
+    ui::ExportChoices choices; // format, rate, tail, stems, normalize (its `range` is not used)
+    bool overwrite = false;
+    bool quiet = false;
+    bool help = false;
+    bool version = false;
+};
+
+struct ParseResult {
+    RenderArgs args;
+    std::string error; // empty when the command line is good
+    [[nodiscard]] bool ok() const noexcept { return error.empty(); }
+};
+
+// The arguments after the program's name, UTF-8. --help and --version need
+// no set; otherwise one set is needed (several: an error for now).
+[[nodiscard]] ParseResult parse_render_args(const std::vector<std::string>& arguments);
+
+// --help's text.
+[[nodiscard]] std::string usage_text();
+// --version's line: "punk-render 3.0.3".
+[[nodiscard]] std::string version_text(std::string_view version);
+
+// "song", "from:3", "step:2", "scene:1"; "" when unset.
+[[nodiscard]] std::string range_text(const RangeArg& range);
+// "wav24", ... as --format takes them.
+[[nodiscard]] std::string_view format_name(ui::ExportFormatChoice format) noexcept;
+
+// What the range is for a set: EXPORT's effective range, the chain step
+// (0-based) or the scene and its bars. An error when the set doesn't have
+// the step or scene, when --bars is given without a scene, or when the set
+// has nothing to render.
+struct ResolvedRange {
+    ui::ExportRangeChoice effective = ui::ExportRangeChoice::song;
+    std::optional<std::size_t> step; // from, step: 0-based
+    engine::SceneId scene = engine::no_scene;
+    std::uint32_t bars = 0; // scene: 0, its own length
+    std::string error;
+    [[nodiscard]] bool ok() const noexcept { return error.empty(); }
+};
+[[nodiscard]] ResolvedRange resolve_range(const RenderArgs& args, const engine::SetState& set);
+
+// Where the mix goes: the folder, and its name without the extension (empty:
+// EXPORT's `<set> <yyyy-mm-dd hhmm>`). `default_folder`: EXPORT's (`exports`
+// beside the set); `extension`: the format's (".wav"). With -o, the file's
+// extension must be the format's (it is added when the name has none).
+struct OutputTarget {
+    std::filesystem::path folder;
+    std::string base_name; // UTF-8
+    std::string error;
+    [[nodiscard]] bool ok() const noexcept { return error.empty(); }
+};
+[[nodiscard]] OutputTarget output_target(const RenderArgs& args, const std::filesystem::path& default_folder,
+                                         std::string_view extension);
+
+// A UTF-8 string as a path, and back.
+[[nodiscard]] std::filesystem::path utf8_path(std::string_view s);
+[[nodiscard]] std::string path_utf8(const std::filesystem::path& p);
+
+// The warnings for a set (on stderr; the render goes on): each SPEECH sound
+// with a text it has no saved render of (its own, or a clip's on its track
+// in some scene), silent as in the app until it is sung again:
+//   "SPEECH: T03 A HAS WORDS NOT SUNG YET: SILENT"
+// (the engine track from 1, the sound A or B).
+[[nodiscard]] std::vector<std::string> speech_warnings(const engine::SetState& set);
+
+// The progress line: "PREPARING 3/10" ("PREPARING" before its count is
+// known), then "42%"; "" while idle.
+[[nodiscard]] std::string progress_text(const ui::ExportRunProgress& progress);
+
+} // namespace pun::cli
