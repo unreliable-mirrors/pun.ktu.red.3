@@ -91,6 +91,20 @@ is "UTExportedTypeDeclarations.0.UTTypeTagSpecification.public\\.filename-extens
 is "UTExportedTypeDeclarations.0.UTTypeTagSpecification.public\\.filename-extension.0" punk3
 echo "Info.plist: .punk3 is $type, the app its owner"
 
+# ---- punk-render ------------------------------------------------------------
+
+# The command-line renderer inside the bundle (issue #474, ADR 0492): the zip
+# puts it there (scripts/make-macos-zip.sh); a plain build's bundle has none.
+render="$app/Contents/MacOS/punk-render"
+if [ -e "$render" ]; then
+    said=$("$render" --version) || fail "punk-render --version failed"
+    want="punk-render $(plutil -extract CFBundleShortVersionString raw "$plist")"
+    [ "$said" = "$want" ] || fail "punk-render --version says \"$said\", not \"$want\""
+    echo "punk-render: $said"
+else
+    echo "punk-render: not in this bundle (the macOS zip puts it there)"
+fi
+
 # ---- macOS's own view -------------------------------------------------------
 
 # The smallest set: a zip with a set.json.

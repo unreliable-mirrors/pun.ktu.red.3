@@ -6,15 +6,18 @@
 # (.github/workflows/macos.yml). Runs on a Mac, with what macOS and Xcode's
 # Command Line Tools have.
 #
-#   cmake --preset macos-dist && cmake --build --preset macos-dist --target app
+#   cmake --preset macos-dist
+#   cmake --build --preset macos-dist --target app punk_render
 #   sh scripts/make-macos-zip.sh <version> [<out-dir>]
 #
 # <version>  the app's version (engine/src/version.cpp must say the same)
 # <out-dir>  default build/macos-zip: the folder and the zip go there
 #
 # The zip has one folder, pun.ktu.red.3-<version>: the universal app
-# (stripped, signed ad hoc) and the notices as in the Windows zip (LICENSE,
-# THIRD-PARTY-NOTICES, CONTENT-LICENSE, SOURCE.txt).
+# (stripped, signed ad hoc), with the command-line renderer inside it,
+# Contents/MacOS/punk-render (issue #474, ADR 0492), and the notices as in
+# the Windows zip (LICENSE, THIRD-PARTY-NOTICES, CONTENT-LICENSE,
+# SOURCE.txt).
 
 set -eu
 
@@ -35,6 +38,8 @@ fail() {
 name=pun.ktu.red.3
 built="$root/build/macos-dist/app/app_artefacts/Release/$name.app"
 [ -d "$built" ] || fail "no macos-dist build at $built"
+render="$root/build/macos-dist/app/cli/punk_render_artefacts/Release/punk-render"
+[ -x "$render" ] || fail "no macos-dist punk-render at $render (build the punk_render target too)"
 
 source_version=$(sed -n 's/^ *return "\([^"]*\)";.*/\1/p' "$root/engine/src/version.cpp" | head -n 1)
 [ "$version" = "$source_version" ] || fail "the version is $version, but engine/src/version.cpp says $source_version"
@@ -52,6 +57,11 @@ mkdir -p "$folder"
 # only the Info.plist's text.
 ditto --norsrc --noextattr "$built" "$app"
 strip -S -x "$app/Contents/MacOS/$name"
+# punk-render beside the app's own binary: a helper tool, signed on its own
+# first (with the bundle's identifier prefix), then sealed into the bundle.
+ditto --norsrc --noextattr "$render" "$app/Contents/MacOS/punk-render"
+strip -S -x "$app/Contents/MacOS/punk-render"
+codesign --force -s - -i red.ktu.pun3.punk-render "$app/Contents/MacOS/punk-render"
 codesign --force --deep -s - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 

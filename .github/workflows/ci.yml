@@ -142,11 +142,13 @@ jobs:
 
       # The installer (ADR 0352, issue #308): MSIs of the release exe and of
       # small dummies, really installed, upgraded and uninstalled. About two
-      # minutes; it runs here only, never on a person's PC.
+      # minutes; it runs here only, never on a person's PC. punk-render beside
+      # the real app (issue #474).
       - name: Installer (MSI)
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-msi.ps1 `
-            -Exe build/release/app/app_artefacts/Release/pun.ktu.red.3.exe -Logs build/msi-logs
+            -Exe build/release/app/app_artefacts/Release/pun.ktu.red.3.exe `
+            -PunkRender build/release/app/cli/punk_render_artefacts/Release/punk-render.exe -Logs build/msi-logs
           exit $LASTEXITCODE
 
       - name: Keep the installer's logs

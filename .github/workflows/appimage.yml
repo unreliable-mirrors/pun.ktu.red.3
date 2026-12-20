@@ -37,6 +37,7 @@ on:
     paths:
       - .github/workflows/appimage.yml
       - scripts/make-appimage.sh
+      - scripts/check-appimage.sh
       - packaging/linux/**
       - assets/icon/**
 
@@ -122,25 +123,29 @@ jobs:
             build/linux-dist/_deps/*-subbuild
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
-      - name: Build the app (linux-dist)
-        run: cmake --build --preset linux-dist --target app -- -k 0
+      # The app and punk-render, which goes in beside it (issue #474).
+      - name: Build the app and punk-render (linux-dist)
+        run: cmake --build --preset linux-dist --target app punk_render -- -k 0
 
       # The glibc and libstdc++ symbol versions the app asks for, and the
       # libraries it links: a newer glibc than 22.04's would shut out the
       # users this build is for.
       - name: What the app needs
         run: |
-          bin=build/linux-dist/app/app_artefacts/Release/pun.ktu.red.3
-          glibc=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
-          glibcxx=$(objdump -T "$bin" | grep -o 'GLIBCXX_[0-9.]*' | sed 's/GLIBCXX_//' | sort -uV | tail -n 1)
-          echo "newest glibc symbol: $glibc; newest libstdc++ symbol: GLIBCXX_$glibcxx"
-          echo "linked libraries:"
-          readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/  \1/p'
-          if [ "$(printf '%s\n' "$glibc" "$GLIBC_MAX" | sort -V | tail -n 1)" != "$GLIBC_MAX" ]; then
-            echo "::error::the app asks for glibc $glibc, newer than $GLIBC_MAX"
-            exit 1
-          fi
-          echo "### The app asks for glibc $glibc (at most $GLIBC_MAX), libstdc++ GLIBCXX_$glibcxx" >> "$GITHUB_STEP_SUMMARY"
+          for bin in build/linux-dist/app/app_artefacts/Release/pun.ktu.red.3 \
+                     build/linux-dist/app/cli/punk_render_artefacts/Release/punk-render; do
+            what=${bin##*/}
+            glibc=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
+            glibcxx=$(objdump -T "$bin" | grep -o 'GLIBCXX_[0-9.]*' | sed 's/GLIBCXX_//' | sort -uV | tail -n 1)
+            echo "$what: newest glibc symbol: $glibc; newest libstdc++ symbol: GLIBCXX_$glibcxx"
+            echo "linked libraries:"
+            readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/  \1/p'
+            if [ "$(printf '%s\n' "$glibc" "$GLIBC_MAX" | sort -V | tail -n 1)" != "$GLIBC_MAX" ]; then
+              echo "::error::$what asks for glibc $glibc, newer than $GLIBC_MAX"
+              exit 1
+            fi
+            echo "### $what asks for glibc $glibc (at most $GLIBC_MAX), libstdc++ GLIBCXX_$glibcxx" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Make the AppImage
         run: |
@@ -153,6 +158,8 @@ jobs:
       # It starts and draws: the frame into a PNG 1.5 s after start, then it
       # quits. No audio device; the settings and the log in smoke/.
       - name: Smoke check (Xvfb)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p smoke
           cp build/appimage/AppDir/pun.ktu.red.3.png smoke/icon.png
@@ -164,6 +171,12 @@ jobs:
           cat smoke/pun.ktu.red.3.log
           ls -l smoke
           file smoke/frame.png | grep -q 'PNG image data, 1920 x 1080' || { echo "::error::no 1920x1080 frame.png"; exit 1; }
+          # punk-render from the AppImage (issue #474): CMake's version, x.y.z.
+          said=$("build/appimage/${{ steps.version.outputs.file }}" --appimage-extract-and-run punk-render --version)
+          echo "$said"
+          want="punk-render ${VERSION%%-*}"
+          if [ "$said" != "$want" ]; then echo "::error::punk-render says [$said], not [$want]"; exit 1; fi
+          echo "- $said" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the AppImage
         uses: actions/upload-artifact@v7

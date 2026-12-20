@@ -3,7 +3,8 @@
 
 # Checks that an AppImage, or the AppDir one is made from, opens sets
 # (.punk3; issue #345, ADR 0371): its desktop entry, its MIME type, and
-# --register-files / --unregister-files. scripts/make-appimage.sh runs it on
+# --register-files / --unregister-files; and that it runs punk-render (issue
+# #474): AppImage punk-render --version. scripts/make-appimage.sh runs it on
 # what it made.
 #
 #   sh scripts/check-appimage.sh <file.AppImage | AppDir>
@@ -45,7 +46,7 @@ fi
 # The files.
 entry="$appdir/$name.desktop"
 xml="$appdir/usr/share/mime/packages/$name.xml"
-for f in "$appdir/AppRun" "$appdir/usr/bin/$name" "$appdir/usr/share/$name/register-files.sh"; do
+for f in "$appdir/AppRun" "$appdir/usr/bin/$name" "$appdir/usr/bin/punk-render" "$appdir/usr/share/$name/register-files.sh"; do
     [ -x "$f" ] || fail "missing, or can't be run: ${f#"$appdir/"}"
 done
 for f in "$entry" "$xml" "$appdir/usr/share/icons/hicolor/256x256/apps/$name.png"; do
@@ -61,6 +62,22 @@ grep -q '<glob pattern="\*\.punk3"/>' "$xml" || fail "the MIME file doesn't know
 if has desktop-file-validate; then
     desktop-file-validate "$entry" || fail "desktop-file-validate"
 fi
+
+# punk-render through AppRun (issue #474, ADR 0492): a first argument
+# punk-render runs it with the rest; its output, errors and exit status come
+# back as they are. $1: how it is started (AppRun, or the AppImage).
+check_render() {
+    said=$("$@" punk-render --version) || fail "$* punk-render --version failed"
+    printf '%s\n' "$said" | grep -Eqx 'punk-render [0-9]+\.[0-9]+\.[0-9]+' ||
+        fail "$* punk-render --version says [$said]"
+    status=0
+    "$@" punk-render --no-such-option > "$tmp/render.out" 2> "$tmp/render.err" || status=$?
+    same "punk-render's exit status for a bad option" 2 "$status"
+    [ -s "$tmp/render.err" ] || fail "punk-render said nothing on stderr for a bad option"
+    [ ! -s "$tmp/render.out" ] || fail "punk-render wrote to stdout for a bad option"
+    echo "check-appimage: $said, through ${1##*/}"
+}
+check_render "$appdir/AppRun"
 
 # Registering, in a home of its own: an AppImage in a folder with everything
 # a path may have in it. It's a stand-in that notes what it was started
@@ -127,5 +144,7 @@ fi
 if [ ! -d "$given" ]; then
     "$given" --appimage-extract-and-run --register-files || fail "the AppImage's --register-files"
     grep -qxF "TryExec=$given" "$mine" || fail "the registered entry isn't this AppImage's: $(grep TryExec "$mine")"
+    # And punk-render: AppImage punk-render --version (without FUSE here).
+    check_render "$given" --appimage-extract-and-run
 fi
 echo "check-appimage: $1 opens sets"

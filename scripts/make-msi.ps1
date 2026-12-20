@@ -16,8 +16,10 @@
 #           without it the MSI is made without the manual, and says so); and,
 #           if it's there, onnxruntime.dll, ONNX Runtime for the NEURAL voices
 #           (issue #348, ADR 0412: without it the app's CLASSIC voices still
-#           speak; the site's release script requires it). Anything else in it
-#           is left out
+#           speak; the site's release script requires it); and, if it's there,
+#           punk-render.exe, the command-line renderer (issue #474, ADR 0492:
+#           installed beside the app; PATH isn't changed). Anything else in
+#           it is left out
 # -Out      the MSI to write (replaced if it exists)
 #
 # What the MSI does:
@@ -107,6 +109,9 @@ $payload = @(
     @{ Key = 'manual'; From = @('pun.ktu.red.3-manual.pdf'); Name = 'MANUAL.PDF|pun.ktu.red.3-manual.pdf'; Optional = $true }
     # Optional: a build without the NEURAL voices has none (issue #348).
     @{ Key = 'onnxruntime'; From = @('onnxruntime.dll'); Name = 'ONNXRT.DLL|onnxruntime.dll'; Optional = $true }
+    # Optional: older callers have no punk-render (issue #474); the site's
+    # release script requires it. Beside the app; the MSI doesn't touch PATH.
+    @{ Key = 'render.exe'; From = @('punk-render.exe'); Name = 'PUNKREND.EXE|punk-render.exe'; Optional = $true }
 )
 foreach ($f in $payload) {
     $f.Path = $f.From | ForEach-Object { Join-Path $Files $_ } |
@@ -117,6 +122,7 @@ $manual = [bool]($payload | Where-Object { $_.Key -eq 'manual' -and $_.Path })
 $payload = @($payload | Where-Object { $_.Path })
 if (-not $manual) { Write-Host "No pun.ktu.red.3-manual.pdf in ${Files}: the MSI is made without the manual and its shortcut." }
 if (-not ($payload | Where-Object { $_.Key -eq 'onnxruntime' })) { Write-Host "No onnxruntime.dll in ${Files}: the MSI is made without the NEURAL voices' runtime." }
+if (-not ($payload | Where-Object { $_.Key -eq 'render.exe' })) { Write-Host "No punk-render.exe in ${Files}: the MSI is made without the command-line renderer." }
 
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null

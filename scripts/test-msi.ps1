@@ -11,6 +11,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msi.ps1 -Exe <the built exe> -Logs <folder>
 #
 # -Exe   the real app, installed and started too; without it, dummies only
+# -PunkRender  with -Exe: the built punk-render.exe (issue #474, ADR 0492),
+#        shipped beside it; installed, and asked for its --version
 # -Logs  where msiexec's logs and the screenshots go (CI keeps them on failure)
 # -TablesOnly  make an MSI (of -Exe, or of a dummy) and check what's in it
 # -Msi   with -TablesOnly: check this MSI instead of making one
@@ -22,12 +24,14 @@
 
 param(
     [string]$Exe = '',
+    [string]$PunkRender = '',
     [string]$Logs = (Join-Path ([IO.Path]::GetTempPath()) 'pun-msi-logs'),
     [switch]$TablesOnly,
     [string]$Msi = ''
 )
 
 if ($Msi -and -not $TablesOnly) { throw '-Msi goes with -TablesOnly' }
+if ($PunkRender -and -not $Exe) { throw '-PunkRender goes with -Exe' }
 if (-not $TablesOnly -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted')) {
     Write-Host "test-msi.ps1 installs and uninstalls the app: it runs on GitHub's own runners only. (-TablesOnly installs nothing.)"
     exit 2
@@ -298,6 +302,13 @@ function Test-Installed([string]$from, [string]$version) {
     } else {
         Assert (-not (Test-Path -LiteralPath $pdf) -and -not (Test-Path -LiteralPath $manualLink)) "$version has no manual and no shortcut to it"
     }
+    # punk-render, in the MSIs that carry it (issue #474).
+    $render = Join-Path $appDir 'punk-render.exe'
+    if (Test-Path -LiteralPath (Join-Path $from 'punk-render.exe')) {
+        Assert ((Test-Path -LiteralPath $render) -and (Get-Hash $render) -eq (Get-Hash (Join-Path $from 'punk-render.exe'))) "punk-render.exe is $version's own, beside the app"
+    } else {
+        Assert (-not (Test-Path -LiteralPath $render)) "$version has no punk-render.exe"
+    }
     $shown = [Environment]::ExpandEnvironmentVariables((Use-Com $installer GetProperty ProductInfo @($codes[0], 'ProductIcon')))
     Assert ($shown -and (Get-Hash $shown) -eq (Get-Hash (Join-Path $root 'assets\icon\pun.ktu.red.3.ico'))) "Windows' list of apps has our icon: $shown"
     $stored = (Get-ItemProperty 'HKCU:\Software\unreliable-mirrors\pun.ktu.red.3').InstallFolder
@@ -381,6 +392,8 @@ function New-Version([string]$tag, [string]$version, [string]$exe = '', [switch]
         # ONNX Runtime, which the build puts beside it (issue #348).
         $ort = Join-Path (Split-Path -LiteralPath $exe) 'onnxruntime.dll'
         if (Test-Path -LiteralPath $ort) { Copy-Item -LiteralPath $ort $dir }
+        # The command-line renderer, beside it as in the zip (issue #474).
+        if ($PunkRender) { Copy-Item -LiteralPath $PunkRender (Join-Path $dir 'punk-render.exe') }
     } else {
         Add-Type -OutputType WindowsApplication -OutputAssembly $target -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
 [assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
@@ -413,7 +426,8 @@ function Get-Row($db, [string]$sql, [int]$columns) {
 }
 # What's in an MSI, opened read-only; returns its upgrade code. $manual: it was
 # given the manual ($true) or not ($false); $null: either (an MSI from elsewhere).
-function Test-Tables([string]$path, $manual = $null) {
+# $render: the same for punk-render.exe.
+function Test-Tables([string]$path, $manual = $null, $render = $null) {
     Write-Host "In ${path}: for the user, no elevation"
     $db = Use-Com $installer InvokeMethod OpenDatabase @($path, 0)
     $summary = Use-Com $db GetProperty SummaryInformation @(0)
@@ -455,6 +469,15 @@ function Test-Tables([string]$path, $manual = $null) {
     } else { Assert ($file.Count -eq 0) 'no manual' }
     foreach ($line in $expected) { Assert ($links -ccontains $line) "the shortcut $line" }
     Assert ($links.Count -eq $expected.Count) "and no others ($($links.Count))"
+    # punk-render beside the app (issue #474), when it was given; PATH stays
+    # as it is: no Environment table.
+    $file = @(Get-Row $db 'SELECT `File`, `Component_`, `FileName` FROM `File`' 3 | Where-Object { $_[0] -eq 'render.exe' })
+    if ($null -eq $render) { $render = $file.Count -gt 0 }
+    if ($render) {
+        Assert ($file.Count -eq 1 -and $file[0][1] -eq 'App' -and $file[0][2] -ceq 'PUNKREND.EXE|punk-render.exe') "[#render.exe] is punk-render.exe, beside the app: $($file[0][2])"
+    } else { Assert ($file.Count -eq 0) 'no punk-render.exe' }
+    $tables = @(Get-Row $db 'SELECT `Name` FROM `_Tables`' 1 | ForEach-Object { $_[0] })
+    Assert ($tables -notcontains 'Environment') 'no Environment table: PATH is left alone'
     $at = @{}
     foreach ($r in Get-Row $db 'SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`' 2) { $at[$r[0]] = [int]$r[1] }
     Assert ($at.RemoveExistingProducts -lt $at.RemoveRegistryValues -and $at.RemoveRegistryValues -lt $at.WriteRegistryValues) "an upgrade removes the old version's entries, then writes its own"
@@ -467,8 +490,8 @@ if ($TablesOnly) {
         $installer = New-Object -ComObject WindowsInstaller.Installer
         if ($Msi) { [void](Test-Tables (Resolve-Path -LiteralPath $Msi).Path) }
         else {
-            [void](Test-Tables (New-Version 'tables' '1.0.0' $Exe).Path $true)
-            [void](Test-Tables (New-Version 'bare' '1.0.0' $Exe -NoManual).Path $false)
+            [void](Test-Tables (New-Version 'tables' '1.0.0' $Exe).Path $true ([bool]$PunkRender))
+            [void](Test-Tables (New-Version 'bare' '1.0.0' $Exe -NoManual).Path $false ([bool]$PunkRender))
         }
         Write-Host 'The tables are right. Nothing was installed.'
     } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
@@ -486,8 +509,8 @@ try {
     $realArguments = if ($Exe) { '--no-opengl' } else { '' }
 
     $installer = New-Object -ComObject WindowsInstaller.Installer
-    [void](Test-Tables $a.Path $false)
-    $upgradeCode = Test-Tables $e.Path $true
+    [void](Test-Tables $a.Path $false $false)
+    $upgradeCode = Test-Tables $e.Path $true ([bool]$PunkRender)
     [TypesChanged]::Listen()
 
     New-Item -ItemType Directory -Force (Split-Path $settings), $programs | Out-Null
@@ -545,6 +568,11 @@ try {
     $ort = Join-Path $e.Dir 'onnxruntime.dll'
     if (Test-Path -LiteralPath $ort) {
         Assert ((Get-Hash (Join-Path $appDir 'onnxruntime.dll')) -eq (Get-Hash $ort)) 'onnxruntime.dll is installed beside it'
+    }
+    # punk-render runs from where it's installed (issue #474).
+    if ($PunkRender) {
+        $said = & (Join-Path $appDir 'punk-render.exe') --version
+        Assert ($LASTEXITCODE -eq 0 -and "$said" -match '^punk-render \d+\.\d+\.\d+') "the installed punk-render.exe --version says $said"
     }
     $app = Start-App $realArguments
     $p = Open-Msi 'With windows while the real app runs, cancelled' $f $appDir

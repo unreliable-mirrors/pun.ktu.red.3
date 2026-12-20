@@ -7,7 +7,8 @@
 # Linux with glibc 2.35 or newer. Run elsewhere, the AppImage needs a glibc
 # at least as new as the building machine's.
 #
-#   cmake --preset linux-dist && cmake --build --preset linux-dist --target app
+#   cmake --preset linux-dist
+#   cmake --build --preset linux-dist --target app punk_render
 #   sh scripts/make-appimage.sh <version> <appimagetool> <runtime> [<out-dir>]
 #
 # <version>      the app's version (engine/src/version.cpp must say the same)
@@ -17,8 +18,10 @@
 #                downloads nothing itself
 # <out-dir>      default build/appimage: the AppDir and the AppImage go there
 #
-# The AppDir: the app (stripped), its desktop entry, the MIME type of a
-# set (issue #345), its icon (assets/icon, ADR 0355), and the notices as in
+# The AppDir: the app (stripped) and the command-line renderer beside it,
+# punk-render (stripped; AppRun runs it when the first argument is
+# punk-render: issue #474, ADR 0492), the app's desktop entry, the MIME
+# type of a set (issue #345), its icon (assets/icon, ADR 0355), and the notices as in
 # the Windows zip (LICENSE, THIRD-PARTY-NOTICES, CONTENT-LICENSE,
 # SOURCE.txt) plus the runtime's own (packaging/linux/APPIMAGE-RUNTIME-NOTICE), in
 # usr/share/doc/pun.ktu.red.3. No libraries are bundled: the app needs only
@@ -47,6 +50,8 @@ fail() {
 
 bin="$root/build/linux-dist/app/app_artefacts/Release/pun.ktu.red.3"
 [ -x "$bin" ] || fail "no linux-dist build at $bin"
+render="$root/build/linux-dist/app/cli/punk_render_artefacts/Release/punk-render"
+[ -x "$render" ] || fail "no linux-dist punk-render at $render (build the punk_render target too)"
 [ -f "$tool" ] || fail "no appimagetool at $2"
 [ -f "$runtime" ] || fail "no runtime at $3"
 
@@ -65,6 +70,8 @@ mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$doc"
 # The app. The AppImage's entry point, AppRun, runs it.
 install -m 755 "$bin" "$appdir/usr/bin/$name"
 strip --strip-unneeded "$appdir/usr/bin/$name"
+install -m 755 "$render" "$appdir/usr/bin/punk-render"
+strip --strip-unneeded "$appdir/usr/bin/punk-render"
 install -m 755 "$root/packaging/linux/AppRun.sh" "$appdir/AppRun"
 # ONNX Runtime, where the build put it: beside the app.
 ort="$(dirname "$bin")/libonnxruntime.so.1.32.0"

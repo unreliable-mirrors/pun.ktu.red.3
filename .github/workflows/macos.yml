@@ -29,6 +29,7 @@ on:
     paths:
       - .github/workflows/macos.yml
       - scripts/make-macos-zip.sh
+      - scripts/check-macos-open.sh
       - assets/icon/**
 
 permissions:
@@ -99,8 +100,9 @@ jobs:
             build/macos-dist/_deps/*-subbuild
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
-      - name: Build the app (macos-dist)
-        run: cmake --build --preset macos-dist --target app -- -k 0
+      # The app and punk-render, which goes inside its bundle (issue #474).
+      - name: Build the app and punk-render (macos-dist)
+        run: cmake --build --preset macos-dist --target app punk_render -- -k 0
 
       - name: Make the zip
         run: |
@@ -123,6 +125,7 @@ jobs:
             echo "--- $way"
             test "$(ls -A "unpacked/$way")" = "pun.ktu.red.3-$VERSION"
             test "$(ls -A "unpacked/$way/pun.ktu.red.3-$VERSION" | LC_ALL=C sort)" = "$want"
+            test -x "unpacked/$way/pun.ktu.red.3-$VERSION/pun.ktu.red.3.app/Contents/MacOS/punk-render"
             codesign --verify --deep --strict --verbose=2 "unpacked/$way/pun.ktu.red.3-$VERSION/pun.ktu.red.3.app"
           done
           cat "unpacked/ditto/pun.ktu.red.3-$VERSION/SOURCE.txt"
@@ -138,18 +141,24 @@ jobs:
           plist="$app/Contents/Info.plist"
           codesign -d --verbose=2 "$app" 2>&1 | tee signature.txt
           grep -qx 'Signature=adhoc' signature.txt
-          lipo -info "$bin"
-          lipo "$bin" -verify_arch arm64 x86_64
-          for arch in arm64 x86_64; do
-            min=$(vtool -arch $arch -show-build "$bin" | awk '$1 == "minos" { print $2 }')
-            echo "$arch: macOS $min"
-            test "$min" = "$MACOS_MIN"
-            otool -arch $arch -L "$bin" | sed 1d | tee libraries.txt
-            if grep -vE '^[[:space:]]+(/System/Library/|/usr/lib/)' libraries.txt; then
-              echo "::error::the $arch app links a library macOS doesn't have"
-              exit 1
-            fi
+          # The app's binary and punk-render beside it (issue #474).
+          for b in "$bin" "$app/Contents/MacOS/punk-render"; do
+            echo "--- ${b##*/}"
+            test -x "$b"
+            lipo -info "$b"
+            lipo "$b" -verify_arch arm64 x86_64
+            for arch in arm64 x86_64; do
+              min=$(vtool -arch $arch -show-build "$b" | awk '$1 == "minos" { print $2 }')
+              echo "$arch: macOS $min"
+              test "$min" = "$MACOS_MIN"
+              otool -arch $arch -L "$b" | sed 1d | tee libraries.txt
+              if grep -vE '^[[:space:]]+(/System/Library/|/usr/lib/)' libraries.txt; then
+                echo "::error::the $arch ${b##*/} links a library macOS doesn't have"
+                exit 1
+              fi
+            done
           done
+          codesign --verify --strict --verbose=2 "$app/Contents/MacOS/punk-render"
           plutil -p "$plist"
           test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$VERSION"
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "red.ktu.pun3"
@@ -167,6 +176,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           bin="$PWD/unpacked/ditto/pun.ktu.red.3-$VERSION/pun.ktu.red.3.app/Contents/MacOS/pun.ktu.red.3"
+          render="$PWD/unpacked/ditto/pun.ktu.red.3-$VERSION/pun.ktu.red.3.app/Contents/MacOS/punk-render"
           smoke() {
             dir="$PWD/smoke/$1"
             mkdir -p "$dir"
@@ -186,6 +196,12 @@ jobs:
             echo "$1: $colours colours in the frame"
             if [ "$colours" -lt 16 ]; then echo "::error::the $1 frame is blank"; exit 1; fi
             echo "- $1: started, drew its frame ($colours colours), quit" >> "$GITHUB_STEP_SUMMARY"
+            # punk-render from inside the bundle (issue #474): CMake's
+            # version, x.y.z.
+            said=$(arch "-$1" "$render" --version)
+            echo "$1: $said"
+            if [ "$said" != "punk-render ${VERSION%%-*}" ]; then echo "::error::the $1 punk-render says [$said]"; exit 1; fi
+            echo "- $1: $said" >> "$GITHUB_STEP_SUMMARY"
           }
           smoke arm64
           if arch -x86_64 /usr/bin/true; then
