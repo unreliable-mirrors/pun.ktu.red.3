@@ -327,9 +327,13 @@ ShapeLayout layout_shape(int w, int h, bool has_b, engine::SoundSlot edited)
     const int top = header_h;
     const bool wide = w >= zones_side_by_side_w;
     const int room = h - top - lane_gap - zone_h; // the lanes' (or the strip's), over the zones
-    l.mode = wide && (room - lane_gap) / 2 >= min_two_lane_h ? ShapeMode::lanes
-             : wide && room >= min_one_lane_h               ? ShapeMode::lane
-                                                             : ShapeMode::pages;
+    // Issue #467 (ADR 0491): two lanes squeeze the zones' row gaps (6 down
+    // to 0) before giving way to one lane.
+    const int room_squeezed = h - top - lane_gap - zone_height(grid_rows, 0);
+    const int two_lanes_gap = std::clamp((room_squeezed - lane_gap - 2 * min_two_lane_h) / (grid_rows - 1), 0, grid_gap);
+    l.mode = wide && (room_squeezed - lane_gap) / 2 >= min_two_lane_h ? ShapeMode::lanes
+             : wide && room >= min_one_lane_h                          ? ShapeMode::lane
+                                                                        : ShapeMode::pages;
     const int frame_w = std::max(0, w - lane_x - pad);
     const int ix = lane_x + lane_inset;
     const int inner_w = std::max(0, frame_w - 2 * lane_inset);
@@ -339,10 +343,10 @@ ShapeLayout layout_shape(int w, int h, bool has_b, engine::SoundSlot edited)
         l.strips[i] = strip_in({ix, y + 2, inner_w, lh - band_h - 2});
         ln.band = {ix, y + lh - band_h, inner_w, band_h};
         // The row is right-aligned (at most 552 px with SOUND and B's): the
-        // name and the readout have the rest.
+        // name and the readout have the rest, one line (ADR 0491).
         const int text_w = std::max(0, inner_w - 572);
-        ln.name = {ix, ln.band.y + 8, text_w, label_line_h};
-        ln.info = {ix, ln.band.y + 32, text_w, label_line_h};
+        ln.name = {ix, ln.band.y + (band_h - label_line_h) / 2, text_w, label_line_h};
+        ln.info = ln.name;
     };
     const auto grid = [&](int zone_top, int rows, int gap) {
         l.zone_rows = rows;
@@ -353,8 +357,11 @@ ShapeLayout layout_shape(int w, int h, bool has_b, engine::SoundSlot edited)
     };
     const int lane_max = band_h + 2 * tab + max_wave_h + 2;
     int zone_top = 0;
+    int zone_gap = grid_gap;
     if (l.mode == ShapeMode::lanes) {
-        const int lh = std::min((room - lane_gap) / 2, lane_max);
+        zone_gap = two_lanes_gap;
+        const int lanes_room = h - top - lane_gap - zone_height(grid_rows, zone_gap);
+        const int lh = std::min((lanes_room - lane_gap) / 2, lane_max);
         lane(0, top, lh);
         lane(1, top + lh + lane_gap, lh);
         l.ab = {pad, top, ab_w, 2 * lh + lane_gap};
@@ -366,7 +373,7 @@ ShapeLayout layout_shape(int w, int h, bool has_b, engine::SoundSlot edited)
         zone_top = top + lh + lane_gap;
     }
     if (l.mode != ShapeMode::pages) {
-        const int gh = grid(zone_top, grid_rows, grid_gap);
+        const int gh = grid(zone_top, grid_rows, zone_gap);
         l.source = {pad, l.rows[0], grid_w, gh};
         l.track = {w - pad - grid_w, l.rows[0], grid_w, gh};
         return l;

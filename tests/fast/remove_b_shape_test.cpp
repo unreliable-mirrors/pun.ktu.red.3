@@ -102,7 +102,7 @@ TEST_CASE("REMOVE B: laid out and shown only with a B, beside OSC B, wide; its w
             CHECK(r.right() <= area_b.right());
             // The button is the row under its label line: armed, its cancel
             // and confirm halves are each at least as wide as tall.
-            const int tall = r.h - pun::ui::shape_ctl::label_h;
+            const int tall = pun::ui::shape_ctl_key(l, ShapeCtl::remove_b).h; // issue #467: the band has no label line
             CHECK(tall == 44);
             CHECK(r.w / 2 >= tall);
         }

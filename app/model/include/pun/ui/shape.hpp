@@ -215,15 +215,19 @@ namespace shape {
 inline constexpr int ab_w = 44;          // the A/B column
 inline constexpr int lane_x = pad + ab_w + 6; // a lane's frame, after the column
 inline constexpr int lane_inset = 4;     // the wave and the band inside the lane's frame
-inline constexpr int band_h = 66;        // a lane's band: the label line and a 44 px row, 4 px around
-inline constexpr int label_line_h = 18;  // a label line (0102), and the band's name and readout lines
+// Issue #467 (ADR 0491): the compact band, a 44 px row and 2 px around, no
+// label line (the keys' captions inside them); the name and the readout on
+// one line at its left.
+inline constexpr int band_h = 48;
+inline constexpr int band_key_y = 2;     // the row's keys, from the band's top
+inline constexpr int label_line_h = 18;  // a label line (0102), and the band's name and readout line
 inline constexpr int lane_gap = 6;       // between two lanes, and over the zones
 inline constexpr int grid_col = 58;      // a SOURCE / TRACK column: a 52 px cell and its gap
 inline constexpr int grid_cols = 12;
 inline constexpr int grid_rows = 3;
 inline constexpr int grid_w = grid_cols * grid_col - 6; // 690
 inline constexpr int grid_row = 62;      // label line + 44
-inline constexpr int grid_gap = 6;       // between two rows (squeezed to 0 in a very short block)
+inline constexpr int grid_gap = 6;       // between two rows (squeezed to 0 in a very short block, and for two lanes: ADR 0491)
 inline constexpr int grid_top = 4;
 inline constexpr int grid_bottom = 6;
 inline constexpr int zone_h = grid_top + grid_rows * grid_row + (grid_rows - 1) * grid_gap + grid_bottom; // 208
@@ -231,8 +235,10 @@ inline constexpr int zone_pad = 5;       // a zone's frame around its grid
 inline constexpr int page_tile_w = 80;   // 1280: the A·B / SOURCE / TRACK page tiles
 // Two lanes need at least this each (the band, the tabs and a 34 px wave),
 // one lane the band, the tabs and a 16 px wave; below, the pages' strip.
-inline constexpr int min_two_lane_h = band_h + 2 * tab + min_wave_h_ab;  // 188
-inline constexpr int min_one_lane_h = band_h + 2 * tab + floor_wave_h;   // 170
+// Issue #467 (ADR 0491): two lanes squeeze the zones' row gaps (to 0) before
+// giving way to one lane (1920 maximised: 1440 x 581).
+inline constexpr int min_two_lane_h = band_h + 2 * tab + min_wave_h_ab;  // 170
+inline constexpr int min_one_lane_h = band_h + 2 * tab + floor_wave_h;   // 152
 inline constexpr int min_strip_h = 2 * tab + floor_wave_h;               // 104
 // The zones side by side need this width (1920's 1440 has it).
 inline constexpr int zones_side_by_side_w = 2 * pad + 2 * grid_w + 20;  // 1420
@@ -250,7 +256,7 @@ struct LaneLayout {
     Rect frame; // the lane, framed; empty: not shown
     Rect band;  // under the wave
     Rect name;  // "A · SAMPLE", left in the band (inverted with "· EDITING" while edited, at 220)
-    Rect info;  // the sound's readout, under the name
+    Rect info;  // the sound's readout: the name's line (ADR 0491), drawn after the name
     friend bool operator==(const LaneLayout&, const LaneLayout&) = default;
 };
 
@@ -279,7 +285,8 @@ struct ShapeLayout {
 // The SHAPE block at w x h (1440 x 652 at 1920 with the bottom row at 220,
 // 960 x 372 at 1280; 0105 / 0108), the sound edited `edited` (the lane or
 // strip shown alone). Issue #444 (ADR 0466): the zones side by side from
-// zones_side_by_side_w; both lanes while each keeps min_two_lane_h, else the
+// zones_side_by_side_w; both lanes while each keeps min_two_lane_h (the
+// zones' row gaps squeezed for it, down to 0: issue #467), else the
 // edited one alone while it keeps min_one_lane_h; else pages, the strip
 // over the zone (its rows' gaps squeezed, then fewer rows a page, so the
 // strip keeps min_strip_h). Lanes and the strip take the rest, the waves

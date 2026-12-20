@@ -175,7 +175,7 @@ TEST_CASE("vari shape: in TRACK after FM at 1280 and 1920, the same cell for eve
                 }
                 INFO(shape_ctl_spec(static_cast<ShapeCtl>(i)).name);
                 CHECK(l.rects[i].w >= min_target_px);
-                CHECK(l.rects[i].h - shape_ctl::label_h >= min_target_px);
+                CHECK(shape_ctl_key(l, static_cast<ShapeCtl>(i)).h >= min_target_px);
                 CHECK(l.rects[i].right() <= area.right());
                 if (l.pages > 1) {
                     CHECK_FALSE(overlaps(l.rects[i], l.page_button));

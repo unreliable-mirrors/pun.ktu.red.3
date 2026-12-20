@@ -2408,18 +2408,27 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
     };
 
     // The sound rows (REMOVE B's place kept for its NO B ghost).
+    // Issue #467 (ADR 0491): in a lane's band the row is the 44 px keys
+    // alone (no label line); on the A·B page each has its label line.
     Rect remove_b_place;
-    const auto lay_row = [&](std::size_t slot, int right, int y, bool with_sound) {
+    bool row_in_band = false;
+    const auto lay_row = [&](std::size_t slot, int right, int y, bool with_sound, bool band) {
         int x = right - (slot == 1 ? row_width(row_b) : row_width(row_a));
+        const int h = band ? row_h - label_h : row_h;
+        row_in_band = band;
+        const auto put_row = [&](ShapeCtl c, const Rect& r) {
+            place(c, r);
+            l.in_band[idx(c)] = band;
+        };
         if (slot == 1) {
-            remove_b_place = {right - remove_b_w, y, remove_b_w, row_h};
+            remove_b_place = {right - remove_b_w, y, remove_b_w, h};
         }
         if (with_sound) {
-            place(ShapeCtl::sound, {x - item_gap - sound_w, y, sound_w, row_h});
+            put_row(ShapeCtl::sound, {x - item_gap - sound_w, y, sound_w, h});
         }
         const auto lay = [&](const auto& row) {
             for (const auto& p : row) {
-                place(p.ctl, {x, y, p.width, row_h});
+                put_row(p.ctl, {x, y, p.width, h});
                 x += p.width + item_gap;
             }
         };
@@ -2432,15 +2441,15 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
     if (sl.mode == ShapeMode::lanes) {
         for (std::size_t s = 0; s < 2; ++s) {
             const auto& band = sl.lanes[s].band;
-            lay_row(s, band.right(), band.y + 2, false);
+            lay_row(s, band.right(), band.y + shape::band_key_y, false, true);
         }
     } else if (sl.mode == ShapeMode::lane) {
         const auto& band = sl.lanes[edited].band;
-        lay_row(edited, band.right(), band.y + 2, true);
+        lay_row(edited, band.right(), band.y + shape::band_key_y, true, true);
     } else if (show_ab && !sl.source.empty()) {
         // The A·B page: the edited sound's row at the zone's left, SOUND first.
         const int w = sound_w + item_gap + (edited == 1 ? row_width(row_b) : row_width(row_a));
-        lay_row(edited, sl.source.x + w, sl.rows[0], true);
+        lay_row(edited, sl.source.x + w, sl.rows[0], true, false);
     }
     // The A/B column: the balance, on every page.
     if (!sl.ab.empty()) {
@@ -2554,8 +2563,9 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
     }
     // REMOVE B without a B: its place, NO B (B's row at 220; issue #447:
     // at 400 and on 1280's A·B page too, on B with no B).
-    if (!sound.b) {
+    if (!sound.b && !remove_b_place.empty()) {
         ghost(remove_b_place, "", "NO B");
+        l.ghosts.back().in_band = row_in_band;
     }
 
     // The page tiles.
@@ -2601,6 +2611,34 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
     return l;
 }
 
+Rect shape_ctl_key(const ShapeControlsLayout& layout, ShapeCtl ctl) noexcept
+{
+    const auto i = idx(ctl);
+    const Rect& r = layout.rects[i];
+    if (!layout.shown[i] || r.empty() || layout.in_band[i]) {
+        return layout.shown[i] ? r : Rect{};
+    }
+    return {r.x, r.y + shape_ctl::label_h, r.w, std::max(0, r.h - shape_ctl::label_h)};
+}
+
+std::string_view shape_band_caption(ShapeCtl ctl) noexcept
+{
+    switch (ctl) {
+    case ShapeCtl::keep_into_a_1:
+    case ShapeCtl::keep_into_a_2:
+    case ShapeCtl::keep_into_a_4:
+    case ShapeCtl::keep_into_b_1:
+    case ShapeCtl::keep_into_b_2:
+    case ShapeCtl::keep_into_b_4: return "KEEP";
+    case ShapeCtl::osc_into_a:
+    case ShapeCtl::osc_into_b: return "SPEECH";
+    case ShapeCtl::b_offset: return "B OFFSET";
+    case ShapeCtl::sound: return "SOUND";
+    default: break;
+    }
+    return {};
+}
+
 TempoStripLayout layout_tempo_strip(const ShapeControlsLayout& layout, const Rect& area)
 {
     TempoStripLayout t;
@@ -2638,8 +2676,9 @@ OscStripLayout layout_osc_strip(const ShapeControlsLayout& layout, const Rect& a
     const int w = osc_strip::osc_w + osc_strip::speech_w + osc_strip::cancel_w + 2 * item_gap;
     const int x = std::max(area.x, tile.right() - w);
     s.strip = {x, tile.y, w, tile.h};
-    const int y = tile.y + label_h;
-    const int h = tile.h - label_h;
+    s.label = !layout.in_band[i]; // issue #467: the band's row has no label line
+    const int y = s.label ? tile.y + label_h : tile.y;
+    const int h = s.label ? tile.h - label_h : tile.h;
     s.osc = {x, y, osc_strip::osc_w, h};
     s.speech = {s.osc.right() + item_gap, y, osc_strip::speech_w, h};
     s.cancel = {s.speech.right() + item_gap, y, osc_strip::cancel_w, h};

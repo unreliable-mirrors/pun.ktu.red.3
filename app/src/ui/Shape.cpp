@@ -1437,16 +1437,18 @@ void ShapeComponent::paint_lane(juce::Graphics& g, std::size_t i) const
     if (two && edited) {
         name << juce::String(juce::CharPointer_UTF8("  \xc2\xb7  EDITING"));
     }
+    // Issue #467 (ADR 0491): the name, then the readout, on one line.
     const auto name_r = to_juce(lane.name);
+    const int name_w = std::min(name_r.getWidth(), text_width(name, 15.0f) + (two && edited ? 32 : 12));
     if (two && edited) {
-        const int w = std::min(name_r.getWidth(), text_width(name, 15.0f) + 32);
         g.setColour(theme::green);
-        g.fillRect(name_r.withWidth(w));
-        text(g, name, name_r.withWidth(w).reduced(6, 0), theme::background, 15.0f);
+        g.fillRect(name_r.withWidth(name_w));
+        text(g, name, name_r.withWidth(name_w).reduced(6, 0), theme::background, 15.0f);
     } else {
-        text(g, name, name_r.withTrimmedLeft(6), sounds_[i].present ? theme::green : theme::dim(theme::green), 15.0f);
+        text(g, name, name_r.withWidth(name_w).withTrimmedLeft(6), sounds_[i].present ? theme::green : theme::dim(theme::green),
+             15.0f);
     }
-    text(g, lane_info_[i], to_juce(lane.info).withTrimmedLeft(6), theme::lavender, 14.0f);
+    text(g, lane_info_[i], to_juce(lane.info).withTrimmedLeft(name_w + 18), theme::lavender, 14.0f);
 }
 
 void ShapeComponent::paint_header(juce::Graphics& g) const

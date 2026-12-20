@@ -55,6 +55,11 @@ public:
     void set_dim(bool dim);                                // 40%: exists, not selected / off
     void set_unavailable(const juce::String& reason);      // empty: available
     void set_label(const juce::String& label);             // Title Case, its own line above
+    // Issue #467 (ADR 0491): a small caption inside the target, on its top
+    // line, the value under it (SHAPE's lane band: "KEEP" over 1). Set, it
+    // replaces the label line (none drawn). Empty: none.
+    void set_caption(const juce::String& caption);
+    [[nodiscard]] const juce::String& caption() const noexcept { return caption_; }
 
     [[nodiscard]] juce::Colour colour() const noexcept { return colour_; }
     [[nodiscard]] bool dim() const noexcept { return dim_; }
@@ -80,6 +85,11 @@ protected:
     juce::Rectangle<int> draw_label(juce::Graphics& g, juce::Rectangle<int> area) const;
     // The frame: 1 px solid, 3 px while dragged, dotted when unavailable.
     void draw_border(juce::Graphics& g, juce::Rectangle<int> r, bool thick) const;
+    // Issue #467: with a caption, its line at the top of `target` and the
+    // value's row under it (the caption drawn in `colour`); returns the row.
+    static constexpr int caption_h = 14;
+    static constexpr int caption_value_h = 20;
+    juce::Rectangle<int> draw_caption(juce::Graphics& g, juce::Rectangle<int> target, juce::Colour colour) const;
 
     // Gestures, after the base has sorted tap / drag / long press.
     virtual void pointer_down(const juce::MouseEvent&) {}
@@ -95,6 +105,7 @@ private:
     bool dim_ = false;
     juce::String reason_;
     juce::String label_;
+    juce::String caption_;
 };
 
 // A control that can be a modulation target: its lavender brackets (issue

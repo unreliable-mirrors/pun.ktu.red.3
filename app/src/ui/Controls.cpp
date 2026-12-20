@@ -171,9 +171,28 @@ juce::Colour Control::ink() const noexcept
     return dim_ || unavailable() ? theme::dim(colour_) : colour_;
 }
 
+void Control::set_caption(const juce::String& caption)
+{
+    if (caption != caption_) {
+        caption_ = caption;
+        repaint();
+    }
+}
+
+juce::Rectangle<int> Control::draw_caption(juce::Graphics& g, juce::Rectangle<int> target, juce::Colour colour) const
+{
+    // The approved mockup's (ADR 0491): 3 px in, the caption's 14 px line
+    // at the top, the value's 20 px row 4 px over the bottom.
+    const auto inner = target.reduced(3, 0);
+    g.setFont(theme::font(14.0f));
+    text_cache::draw_fitted(g, caption_, inner.withY(target.getY() + 3).withHeight(caption_h),
+                            juce::Justification::centred, 1, 0.6f, colour);
+    return inner.withY(target.getBottom() - 4 - caption_value_h).withHeight(caption_value_h);
+}
+
 juce::Rectangle<int> Control::draw_label(juce::Graphics& g, juce::Rectangle<int> area) const
 {
-    if (label_.isEmpty()) {
+    if (label_.isEmpty() || caption_.isNotEmpty()) {
         return area;
     }
     const auto row = area.removeFromTop(label_height);
@@ -486,6 +505,30 @@ void TileKnob::set_note(const juce::String& note)
 void TileKnob::paint(juce::Graphics& g)
 {
     g.fillAll(theme::background);
+    if (caption().isNotEmpty()) {
+        // Issue #467 (ADR 0491): a key of a lane's band: the caption over
+        // the value, the value a 3 px bar along the bottom edge.
+        const auto tile = getLocalBounds();
+        const juce::Colour c = ink();
+        const bool dragged = dragging();
+        if (!unavailable()) {
+            const int bar_w = std::max(3, juce::roundToInt(normal() * static_cast<float>(tile.getWidth() - 2)));
+            g.setColour(c);
+            g.fillRect(tile.getX() + 1, tile.getBottom() - 4, std::min(bar_w, tile.getWidth() - 2), 3);
+        }
+        auto value_row = draw_caption(g, tile, c);
+        if (dragged && !unavailable()) {
+            g.setColour(c);
+            g.fillRect(value_row);
+        }
+        g.setFont(theme::font(unavailable() ? 11.0f : 15.0f));
+        text_cache::draw_fitted(g, unavailable() ? reason() : value_text(), value_row, juce::Justification::centred, 1,
+                                0.7f, dragged && !unavailable() ? theme::background : (unavailable() ? c : value_ink()));
+        draw_brackets(g, tile, true);
+        draw_border(g, tile, dragged);
+        draw_learn_tag(g, getWidth());
+        return;
+    }
     auto tile = draw_label(g, getLocalBounds());
     const juce::Colour c = ink();
     const float n = normal();
@@ -788,6 +831,9 @@ void ChoiceTile::paint(juce::Graphics& g)
         g.fillRect(tile);
         text_ink = theme::background;
     }
+    if (caption().isNotEmpty()) {
+        text_area = draw_caption(g, tile, text_ink); // issue #467: "SOUND" over A
+    }
     // Unavailable, or struck (still tappable, issue #83): crossed out, with
     // the reason under it.
     const bool crossed = unavailable() || struck_.isNotEmpty();
@@ -938,6 +984,13 @@ void TapButton::paint(juce::Graphics& g)
         g.setColour(c);
     }
     const auto ink = (selected_ || down_) && !unavailable() ? theme::background : c;
+    if (caption().isNotEmpty()) {
+        // Issue #467: the caption over the word ("KEEP" over 1).
+        const auto value_row = draw_caption(g, r, ink);
+        g.setFont(theme::font(text_height_));
+        text_cache::draw_fitted(g, text_, value_row, juce::Justification::centred, 1, 0.7f, ink);
+        return;
+    }
     if (detail_.isNotEmpty() && r.getHeight() >= 44) {
         auto a = r.reduced(4, 2).withSizeKeepingCentre(r.getWidth() - 8, 34);
         g.setFont(theme::font(15.0f));

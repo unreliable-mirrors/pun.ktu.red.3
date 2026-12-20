@@ -200,6 +200,62 @@ TEST_CASE("shape: the layout at 1280 and 1920, lanes, one lane and pages", "[ui]
         CHECK(l.rows[0] > l.lanes[1].frame.bottom());
         CHECK(l.zone_rows == 3);
         CHECK(l.readout.empty()); // the bands read
+        // Issue #467 (ADR 0491): the compact band (48), the name and the
+        // readout on one line in it; full screen keeps the zones' 6 px gaps
+        // and the waves get 64 px each (the tabs' 88 and the band aside).
+        CHECK(band_h == 48);
+        CHECK(l.lanes[0].frame.h == 200);
+        CHECK(l.lanes[0].frame.h - band_h - 2 * tab == 64);
+        CHECK(l.rows[1] - l.rows[0] == grid_row + grid_gap);
+        CHECK(l.lanes[0].name.y == l.lanes[0].band.y + (band_h - label_line_h) / 2);
+        CHECK(l.lanes[0].info.y == l.lanes[0].name.y);
+        CHECK(l.lanes[0].name.x >= l.lanes[0].band.x);
+        CHECK(l.lanes[0].name.bottom() <= l.lanes[0].band.bottom());
+    }
+    // Issue #467 (ADR 0491): maximised at 1920 x 1080 (the window's inside
+    // 1920 x 1009, bottom row 220): SHAPE 1440 x 581, both lanes, 170 each
+    // (a 34 px wave), the zones' row gaps squeezed to 0.
+    {
+        pun::ui::FrameOptions o;
+        o.width = 1920;
+        o.height = 1009;
+        const auto f = pun::ui::layout_frame(o);
+        CHECK(f.sound.w == 1440);
+        CHECK(f.sound.h == 581);
+        for (const bool b : {false, true}) {
+            const auto l = pun::ui::layout_shape(f.sound.w, f.sound.h, b);
+            INFO("has_b " << b);
+            CHECK(l.mode == ShapeMode::lanes);
+            CHECK(l.shown(0));
+            CHECK(l.shown(1));
+            CHECK(l.lanes[0].frame.h == min_two_lane_h);
+            CHECK(l.lanes[1].frame.h == min_two_lane_h);
+            CHECK(l.lanes[0].frame.h - band_h - 2 * tab == min_wave_h_ab);
+            CHECK(l.strips[0].wave.h > 0);
+            CHECK(l.strips[1].bottom_tabs.bottom() <= l.lanes[1].band.y);
+            CHECK(l.rows[1] - l.rows[0] == grid_row);
+            CHECK(l.rows[2] - l.rows[1] == grid_row);
+            CHECK(l.source.h == 3 * grid_row);
+            CHECK(l.rows[0] > l.lanes[1].frame.bottom());
+            CHECK(l.source.bottom() + grid_bottom <= f.sound.h);
+            CHECK(l.zone_rows == 3);
+        }
+        // Between 581 and 652 the gaps grow back to 6 before the lanes do.
+        for (int h = 581; h <= 652; ++h) {
+            const auto l = pun::ui::layout_shape(1440, h, true);
+            INFO("h " << h);
+            CHECK(l.mode == ShapeMode::lanes);
+            CHECK(l.lanes[0].frame.h >= min_two_lane_h);
+            CHECK(l.rows[1] - l.rows[0] >= grid_row);
+            CHECK(l.rows[1] - l.rows[0] <= grid_row + grid_gap);
+            CHECK(l.source.bottom() + grid_bottom <= h);
+            if (l.lanes[0].frame.h > min_two_lane_h) {
+                CHECK(l.rows[1] - l.rows[0] == grid_row + grid_gap);
+            }
+        }
+        // Too short for two lanes even squeezed: one lane.
+        CHECK(pun::ui::layout_shape(1440, 32 + 6 + 2 * min_two_lane_h + 6 + zone_h - 2 * grid_gap - 1, true).mode ==
+              ShapeMode::lane);
     }
     // 1920 with the bottom row at 64: the lanes taller, the zones the same.
     const auto tall = pun::ui::layout_shape(1440, 808, true);
@@ -251,6 +307,76 @@ TEST_CASE("shape: the layout at 1280 and 1920, lanes, one lane and pages", "[ui]
     CHECK(pun::ui::layout_shape(960, 312, true).zone_rows < 3);
     // 1920 with a MIDI FX detail and the bottom row at 400: 312 px, pages.
     CHECK(pun::ui::layout_shape(1440, 312, true).mode == ShapeMode::pages);
+}
+
+TEST_CASE("shape: the compact band, its keys 44 px with captions inside, none at 1280", "[ui][shape]")
+{
+    // Issue #467 (ADR 0491).
+    using pun::ui::ShapeCtl;
+    using pun::ui::ShapeMode;
+    pun::ui::ShapeSoundView sv;
+    sv.b = true;
+    for (const int h : {581, 652}) {
+        INFO("1440 x " << h);
+        const auto l = pun::ui::layout_shape_controls({0, 0, 1440, h}, 0, pun::ui::EnvView::amp, sv);
+        REQUIRE(l.shape.mode == ShapeMode::lanes);
+        const auto check_key = [&](ShapeCtl c, std::size_t lane) {
+            const auto i = static_cast<std::size_t>(c);
+            const auto& band = l.shape.lanes[lane].band;
+            INFO(pun::ui::shape_ctl_spec(c).name);
+            REQUIRE(l.shown[i]);
+            CHECK(l.in_band[i]);
+            CHECK(l.rects[i].h == 44);
+            CHECK(l.rects[i].w >= 44);
+            CHECK(l.rects[i].y == band.y + pun::ui::shape::band_key_y);
+            CHECK(l.rects[i].bottom() <= band.bottom());
+            CHECK(pun::ui::shape_ctl_key(l, c) == l.rects[i]);
+            CHECK(l.rects[i].y >= l.shape.strips[lane].bottom_tabs.bottom()); // clear of the L tabs
+        };
+        for (const auto c : {ShapeCtl::rec_into_a, ShapeCtl::keep_into_a_1, ShapeCtl::keep_into_a_4, ShapeCtl::load_into_a,
+                             ShapeCtl::osc_into_a}) {
+            check_key(c, 0);
+        }
+        for (const auto c : {ShapeCtl::rec_into_b, ShapeCtl::keep_into_b_2, ShapeCtl::osc_into_b, ShapeCtl::b_offset,
+                             ShapeCtl::remove_b}) {
+            check_key(c, 1);
+        }
+        CHECK(pun::ui::shape_band_caption(ShapeCtl::keep_into_a_2) == "KEEP");
+        CHECK(pun::ui::shape_band_caption(ShapeCtl::osc_into_b) == "SPEECH");
+        CHECK(pun::ui::shape_band_caption(ShapeCtl::b_offset) == "B OFFSET");
+        CHECK(pun::ui::shape_band_caption(ShapeCtl::rec_into_a).empty());
+        CHECK(pun::ui::shape_band_caption(ShapeCtl::remove_b).empty());
+        // The zones' controls keep their label lines.
+        CHECK_FALSE(l.in_band[static_cast<std::size_t>(ShapeCtl::attack)]);
+        CHECK(pun::ui::shape_ctl_key(l, ShapeCtl::attack).h == 44);
+    }
+    // The osc strip in the band is the 44 px row (no label line).
+    {
+        const auto l = pun::ui::layout_shape_controls({0, 0, 1440, 581}, 0, pun::ui::EnvView::amp, sv);
+        const auto s = pun::ui::layout_osc_strip(l, {0, 0, 1440, 581}, SoundSlot::b);
+        REQUIRE_FALSE(s.empty());
+        CHECK_FALSE(s.label);
+        CHECK(s.osc.h == 44);
+        CHECK(s.osc.y == l.rects[static_cast<std::size_t>(ShapeCtl::osc_into_b)].y);
+    }
+    // No B: REMOVE B's NO B ghost is the key alone.
+    {
+        const auto l = pun::ui::layout_shape_controls({0, 0, 1440, 581}, 0, pun::ui::EnvView::amp, {});
+        const auto it = std::find_if(l.ghosts.begin(), l.ghosts.end(),
+                                     [](const pun::ui::ShapeGhost& g) { return g.reason == "NO B"; });
+        REQUIRE(it != l.ghosts.end());
+        CHECK(it->in_band);
+        CHECK(it->rect.h == 44);
+    }
+    // 1280: the A·B page keeps its label line.
+    {
+        const auto l = pun::ui::layout_shape_controls({0, 0, 960, 372}, 0, pun::ui::EnvView::amp, sv);
+        REQUIRE(l.shape.mode == ShapeMode::pages);
+        const auto i = static_cast<std::size_t>(ShapeCtl::keep_into_a_1);
+        REQUIRE(l.shown[i]);
+        CHECK_FALSE(l.in_band[i]);
+        CHECK(l.rects[i].h == pun::ui::shape_ctl::row_h);
+    }
 }
 
 TEST_CASE("shape: a sound as the waveform shows it: S, E, the loop, the snap; frames and x", "[ui][shape]")

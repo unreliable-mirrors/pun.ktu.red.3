@@ -608,6 +608,7 @@ struct ShapeGhost {
     Rect rect;          // the whole cell, its label line included
     std::string label;  // "Loop"; empty: none
     std::string reason; // "NOT FOR SLICES", "NO B"; empty: none
+    bool in_band = false; // issue #467: in a lane's band, `rect` is the 44 px key alone (no label line)
     friend bool operator==(const ShapeGhost&, const ShapeGhost&) = default;
 };
 // A note over free cells: dotted, dim, centred ("NO RECORDING: ...").
@@ -629,6 +630,10 @@ struct ShapeControlsLayout {
     ShapeLayout shape; // the block's layout (lanes, strip, zones)
     std::array<Rect, shape_ctl_count> rects{}; // on this page; empty when not shown
     std::array<bool, shape_ctl_count> shown{};
+    // Issue #467 (ADR 0491): the controls in a lane's band (lanes, lane):
+    // their rects are the 44 px keys alone, no label line; KEEP, SPEECH, B
+    // OFFSET and SOUND carry their caption inside (shape_band_caption).
+    std::array<bool, shape_ctl_count> in_band{};
     int rows = 0;      // the zones' rows shown (3; a page of a short block fewer)
     int pages = 1;
     int page = 0;      // clamped
@@ -663,6 +668,13 @@ struct ShapeControlsLayout {
 // (issue #444, ADR 0466).
 [[nodiscard]] ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env = EnvView::amp,
                                                         ShapeSoundView sound = {});
+// Issue #467 (ADR 0491): a control's 44 px target: its rect under the label
+// line, or the whole rect in a lane's band. Empty when not shown.
+[[nodiscard]] Rect shape_ctl_key(const ShapeControlsLayout& layout, ShapeCtl ctl) noexcept;
+// The caption a control carries inside its key in a lane's band: "KEEP"
+// (1, 2, 4), "SPEECH" (OSC / SPEECH), "B OFFSET", "SOUND"; empty for REC,
+// LOAD and REMOVE B (and every control outside the band).
+[[nodiscard]] std::string_view shape_band_caption(ShapeCtl ctl) noexcept;
 
 // Issue #174: the tempo strip, over TEMPO's row from TEMPO to the row's end
 // (before the page button): its label line ("Tempo From Loop"), then the
@@ -697,6 +709,7 @@ struct OscStripLayout {
     Rect osc;
     Rect speech;
     Rect cancel;
+    bool label = true; // its label line; issue #467: none in a lane's band (the strip is the 44 px row)
     [[nodiscard]] bool empty() const noexcept { return strip.empty(); }
 };
 [[nodiscard]] OscStripLayout layout_osc_strip(const ShapeControlsLayout& layout, const Rect& area, engine::SoundSlot slot);

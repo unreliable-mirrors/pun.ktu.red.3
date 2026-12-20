@@ -151,9 +151,9 @@ TEST_CASE("shape fixed layout: every kind, B none / sample / SPEECH, every size:
                             REQUIRE_FALSE(r.empty());
                             CHECK(inside(r, area));
                             CHECK(r.w >= 44);
-                            CHECK(r.h - pun::ui::shape_ctl::label_h >= 44);
+                            CHECK(pun::ui::shape_ctl_key(l, c).h >= 44);
                             if (c != ShapeCtl::balance) {
-                                CHECK(r.w >= r.h - pun::ui::shape_ctl::label_h); // never narrower than tall
+                                CHECK(r.w >= pun::ui::shape_ctl_key(l, c).h); // never narrower than tall
                             }
                             seen.emplace_back(std::string(pun::ui::shape_ctl_spec(c).name), r);
                         }
@@ -382,7 +382,7 @@ TEST_CASE("shape fixed layout: on B with no B, one lane and pages show B's empty
                              ShapeCtl::keep_into_b_4, ShapeCtl::load_into_b, ShapeCtl::osc_into_b, ShapeCtl::b_offset}) {
             INFO(pun::ui::shape_ctl_spec(c).name);
             CHECK(l.shown[idx(c)]);
-            CHECK(l.rects[idx(c)].w >= l.rects[idx(c)].h - pun::ui::shape_ctl::label_h); // never narrower than tall
+            CHECK(l.rects[idx(c)].w >= pun::ui::shape_ctl_key(l, c).h); // never narrower than tall
         }
         CHECK_FALSE(l.shown[idx(ShapeCtl::rec_into_a)]);
         CHECK_FALSE(l.shown[idx(ShapeCtl::remove_b)]);

@@ -125,10 +125,10 @@ void check_pages(const pun::ui::Rect& area, pun::ui::EnvView env = pun::ui::EnvV
             ++seen[i];
             const auto& r = l.rects[i];
             INFO("control " << i << " page " << p);
-            CHECK(r.h - pun::ui::shape_ctl::label_h >= pun::ui::min_target_px);
+            CHECK(pun::ui::shape_ctl_key(l, static_cast<ShapeCtl>(i)).h >= pun::ui::min_target_px);
             CHECK(r.w >= pun::ui::min_target_px);
             if (static_cast<ShapeCtl>(i) != ShapeCtl::balance) { // A/B: a vertical line beside the rows (ADR 0466)
-                CHECK(r.w >= r.h - pun::ui::shape_ctl::label_h);
+                CHECK(r.w >= pun::ui::shape_ctl_key(l, static_cast<ShapeCtl>(i)).h);
             }
             CHECK(r.x >= area.x);
             CHECK(r.y >= area.y);

@@ -297,9 +297,19 @@ void ShapeControls::resized()
         if (c == nullptr) {
             continue;
         }
+        const auto ctl = static_cast<ShapeCtl>(i);
+        const auto kind = ui::shape_ctl_spec(ctl).kind;
         auto r = to_juce(layout_.rects[i]);
-        if (parent_labels(ui::shape_ctl_spec(static_cast<ShapeCtl>(i)).kind)) {
+        // Issue #467 (ADR 0491): a lane's band has no label line; the
+        // controls there carry their caption inside the key.
+        const bool band = layout_.in_band[i];
+        if (parent_labels(kind) && !band) {
             r = r.withTrimmedTop(ui::shape_ctl::label_h);
+        }
+        c->set_caption(band ? str(ui::shape_band_caption(ctl)) : juce::String());
+        if (kind == CtlKind::tap && ctl != ShapeCtl::remove_b && !ui::shape_band_caption(ctl).empty()) {
+            const bool keep = ui::shape_band_caption(ctl) == "KEEP";
+            static_cast<TapButton*>(c)->set_text_height(band && keep ? 18.0f : 15.0f);
         }
         c->setBounds(r);
     }
@@ -1279,9 +1289,9 @@ void ShapeControls::paint(juce::Graphics& g)
     };
     for (const auto& gh : layout_.ghosts) {
         const auto r = to_juce(gh.rect);
-        const auto body = r.withTrimmedTop(ui::shape_ctl::label_h);
+        const auto body = gh.in_band ? r : r.withTrimmedTop(ui::shape_ctl::label_h);
         g.setFont(theme::font(14.0f));
-        if (!gh.label.empty()) {
+        if (!gh.label.empty() && !gh.in_band) {
             text_cache::draw_fitted(g, str(gh.label), r.withHeight(ui::shape_ctl::label_h),
                                     juce::Justification::centredLeft, 1, 0.7f, theme::dim(theme::green));
         }
@@ -1313,7 +1323,7 @@ void ShapeControls::paint(juce::Graphics& g)
     for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
         const auto c = static_cast<ShapeCtl>(i);
         const auto& spec = ui::shape_ctl_spec(c);
-        if (!layout_.shown[i] || covered(i) || !parent_labels(spec.kind) || spec.label.empty()) {
+        if (!layout_.shown[i] || covered(i) || !parent_labels(spec.kind) || spec.label.empty() || layout_.in_band[i]) {
             continue;
         }
         const auto r = to_juce(layout_.rects[i]);
@@ -1421,9 +1431,12 @@ void ShapeControls::paint(juce::Graphics& g)
         const auto strip = to_juce(osc_strip_layout_.strip);
         g.setColour(theme::background);
         g.fillRect(strip);
-        g.setFont(theme::font(14.0f));
-        text_cache::draw(g, *osc_strip_for_ == engine::SoundSlot::b ? "New Sound B" : "New Sound A",
-                         strip.withHeight(ui::shape_ctl::label_h), juce::Justification::centredLeft, true, theme::green);
+        if (osc_strip_layout_.label) {
+            g.setFont(theme::font(14.0f));
+            text_cache::draw(g, *osc_strip_for_ == engine::SoundSlot::b ? "New Sound B" : "New Sound A",
+                             strip.withHeight(ui::shape_ctl::label_h), juce::Justification::centredLeft, true,
+                             theme::green);
+        }
     }
     // Issue #174: the tempo strip, "Tempo From Loop" (or S-E) over the
     // guess, framed in lavender like the readouts' values.
