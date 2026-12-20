@@ -10,6 +10,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <system_error>
 #include <utility>
@@ -131,10 +132,37 @@ std::optional<double> parse_tempo(std::string_view s)
         !std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || c == '.'; })) {
         return std::nullopt;
     }
-    double v = 0.0;
-    const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v, std::chars_format::fixed);
-    if (ec != std::errc{} || end != s.data() + s.size() || !std::isfinite(v) || v < engine::set_tempo_min_bpm ||
-        v > engine::set_tempo_max_bpm) {
+    // Read by hand: Apple's libc++ has no floating-point std::from_chars.
+    // At most 16 characters, so the digits fit a 64-bit mantissa exactly.
+    std::uint64_t mantissa = 0;
+    int decimals = 0;
+    int digits = 0;
+    bool point = false;
+    for (const char c : s) {
+        if (c == '.') {
+            if (point) {
+                return std::nullopt; // a second point
+            }
+            point = true;
+            continue;
+        }
+        mantissa = mantissa * 10u + static_cast<std::uint64_t>(c - '0');
+        ++digits;
+        if (point) {
+            ++decimals;
+        }
+    }
+    if (digits == 0) {
+        return std::nullopt;
+    }
+    // One division by an exact power of ten (at most 10^15): correctly
+    // rounded, the same double as from_chars would give.
+    double scale = 1.0;
+    for (int i = 0; i < decimals; ++i) {
+        scale *= 10.0;
+    }
+    const double v = static_cast<double>(mantissa) / scale;
+    if (!std::isfinite(v) || v < engine::set_tempo_min_bpm || v > engine::set_tempo_max_bpm) {
         return std::nullopt;
     }
     return v;

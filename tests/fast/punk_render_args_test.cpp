@@ -439,9 +439,13 @@ TEST_CASE("punk-render: --bpm reads a tempo from 20 to 300", "[punk-render]")
     CHECK(*parse({"--bpm", "20", "s.punk3"}).args.bpm == 20.0);
     CHECK(*parse({"--bpm", "300", "s.punk3"}).args.bpm == 300.0);
     CHECK_FALSE(parse({"s.punk3"}).args.bpm);
+    // Read by hand (no floating-point from_chars on macOS): the same doubles.
+    CHECK(*parse({"--bpm", "99.9", "s.punk3"}).args.bpm == 99.9);
+    CHECK(*parse({"--bpm", "128.125", "s.punk3"}).args.bpm == 128.125);
+    CHECK(*parse({"--bpm", "033.30", "s.punk3"}).args.bpm == 33.3);
 
     for (const char* bad : {"19.99", "300.5", "0", "-120", "+120", "abc", "12O", "", "1e2", "inf", "nan", "120.",
-                            "1..2"}) {
+                            "1..2", ".", "1.2.3", "..", "99999999999999.9"}) {
         CAPTURE(bad);
         const auto b = parse({"--bpm", bad, "s.punk3"});
         if (std::string(bad) == "120.") {
