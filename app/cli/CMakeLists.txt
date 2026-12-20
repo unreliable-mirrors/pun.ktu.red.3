@@ -20,10 +20,17 @@ target_link_libraries(punk_render_args PUBLIC ui_model)
 pun_target_defaults(punk_render_args)
 pun_precompile_std(punk_render_args)
 
+# On Linux juce_modules defines JUCE_USE_CURL=1 (GET VOICES..., issue #394):
+# the program's own define (from NEEDS_CURL) must say the same, as the app's.
+set(pun_cli_needs_curl FALSE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(pun_cli_needs_curl TRUE)
+endif()
 juce_add_console_app(punk_render
     PRODUCT_NAME "punk-render"
     COMPANY_NAME "unreliable-mirrors"
-    VERSION "${PROJECT_VERSION}")
+    VERSION "${PROJECT_VERSION}"
+    NEEDS_CURL ${pun_cli_needs_curl})
 set_target_properties(punk_render PROPERTIES OUTPUT_NAME "punk-render")
 target_sources(punk_render PRIVATE src/punk_render_main.cpp)
 target_compile_definitions(punk_render PRIVATE PUN_VERSION="${PROJECT_VERSION}")

@@ -163,7 +163,7 @@ bool parse_tracks(std::string_view value, std::vector<std::size_t>& out)
 
 std::string two_digits(std::size_t n)
 {
-    char buf[16];
+    char buf[24]; // room for any size_t: GCC's -Wformat-truncation counts it
     std::snprintf(buf, sizeof buf, "%02zu", n);
     return buf;
 }

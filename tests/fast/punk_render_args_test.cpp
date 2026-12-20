@@ -531,7 +531,7 @@ TEST_CASE("punk-render: --info takes several sets and no render options", "[punk
     CHECK(parse({"--info", "--bpm", "90", "--mute", "1", "--solo", "2", "-q", "a.punk3"}).ok());
     CHECK(parse({"--info"}).error == "no set given");
     CHECK(parse({"--info=1", "a.punk3"}).error == "--info takes no value");
-    for (const std::vector<std::string> bad :
+    for (const std::vector<std::string>& bad :
          {std::vector<std::string>{"-o", "x.wav"}, {"--out-dir", "d"}, {"--range", "song"}, {"--bars", "4"},
           {"--format", "mp3"}, {"--rate", "44100"}, {"--tail", "2"}, {"--stems"}, {"--normalize"},
           {"--overwrite"}}) {
