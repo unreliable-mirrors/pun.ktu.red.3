@@ -18,8 +18,8 @@
 // ends the options. Values are case-insensitive. An option given twice
 // keeps the last value.
 //
-// One set for now: several are issue #471, --bpm #470, --mute / --solo
-// #472, --info #473. The parser keeps every set path it is given, so they
+// One set for now: several are issue #472, --bpm #470, --mute / --solo
+// #471, --info #473. The parser keeps every set path it is given, so they
 // can be added without changing it; one_set() says when there are more.
 
 #include <pun/engine/scene.hpp>

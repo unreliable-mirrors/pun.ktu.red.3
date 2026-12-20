@@ -121,7 +121,7 @@ TEST_CASE("punk-render: --help and --version need no set", "[punk-render]")
 TEST_CASE("punk-render: bad command lines are refused", "[punk-render]")
 {
     CHECK(parse({}).error == "no set given");
-    CHECK(parse({"a.punk3", "b.punk3"}).error == "one set at a time (2 given)"); // several sets: issue #471
+    CHECK(parse({"a.punk3", "b.punk3"}).error == "one set at a time (2 given)"); // several sets: issue #472
     CHECK(parse({"--bpm", "90", "a.punk3"}).error == "unknown option --bpm");    // issue #470
     CHECK_FALSE(parse({"--format", "ogg", "a.punk3"}).ok());
     CHECK_FALSE(parse({"--rate", "22050", "a.punk3"}).ok());
