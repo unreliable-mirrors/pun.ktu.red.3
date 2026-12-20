@@ -140,6 +140,27 @@ std::optional<double> parse_tempo(std::string_view s)
     return v;
 }
 
+// "3,5": track numbers from 1; false on an empty part or a part that isn't one.
+bool parse_tracks(std::string_view value, std::vector<std::size_t>& out)
+{
+    std::vector<std::size_t> got;
+    std::size_t start = 0;
+    while (true) {
+        const auto comma = value.find(',', start);
+        const auto n = positive(value.substr(start, comma == std::string_view::npos ? value.npos : comma - start));
+        if (!n) {
+            return false;
+        }
+        got.push_back(*n);
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    out.insert(out.end(), got.begin(), got.end());
+    return true;
+}
+
 std::string two_digits(std::size_t n)
 {
     char buf[16];
@@ -306,6 +327,14 @@ ParseResult parse_render_args(const std::vector<std::string>& arguments)
                 return fail("--tail " + *v + ": not one of " + names_of(tails));
             }
             a.choices.tail = *f;
+        } else if (name == "--mute" || name == "--solo") {
+            const auto v = value();
+            if (!v) {
+                return r;
+            }
+            if (!parse_tracks(*v, name == "--mute" ? a.mute : a.solo)) {
+                return fail(name + " " + *v + ": not track numbers from 1, comma-separated (3,5)");
+            }
         } else {
             return fail("unknown option " + name);
         }
@@ -352,6 +381,12 @@ std::string usage_text()
            "                        name gets <tempo> BPM before the date)\n"
            "  --stems               the stems too, in a folder named as the mix\n"
            "  --normalize           the master's peak to -0.3 dBFS (MP3, Opus: -1)\n"
+           "  --mute <n,...>        mutes these tracks for this render (from 1, as\n"
+           "                        the row numbers them; repeatable)\n"
+           "  --solo <n,...>        solos these tracks for this render (repeatable);\n"
+           "                        the solos first, then the mutes. The set's own\n"
+           "                        MUTE and SOLO stay for the others; the set file\n"
+           "                        is not changed\n"
            "  --overwrite           replace an existing file (default: numbered 2, 3...)\n"
            "  -q, --quiet           no progress\n"
            "  -h, --help            this text\n"
@@ -440,6 +475,44 @@ ResolvedRange resolve_range(const RenderArgs& args, const engine::SetState& set)
         r.error = "--bars is a scene's length: use it with --range scene:<scene>";
     }
     return r;
+}
+
+std::string apply_mute_solo(const RenderArgs& args, engine::SetState& set)
+{
+    // The track numbers as the row shows them (the stems' numbers); a set
+    // without a row: the engine's tracks up to the last that holds anything
+    // (as the app shows it: at least one).
+    const std::size_t tracks = set.row.present ? set.row.tracks.size()
+                                               : std::max<std::size_t>({1, set.tracks.size(), set.channels.size()});
+    const auto engine_track = [&](std::size_t n) -> std::size_t {
+        return set.row.present ? set.row.tracks[n - 1].track : n - 1;
+    };
+    const std::array<std::pair<const std::vector<std::size_t>*, const char*>, 2> lists{
+        {{&args.solo, "--solo"}, {&args.mute, "--mute"}}};
+    std::size_t channels = set.channels.size();
+    for (const auto& [list, name] : lists) {
+        for (const std::size_t n : *list) {
+            if (n < 1 || n > tracks || engine_track(n) >= engine::set_tracks_max) {
+                return std::string(name) + " " + std::to_string(n) + ": the set has " + std::to_string(tracks) +
+                       (tracks == 1 ? " track" : " tracks");
+            }
+            channels = std::max(channels, engine_track(n) + 1);
+        }
+    }
+    // A capture leaves out the default channels at the end: one tapped gets its own.
+    set.channels.resize(channels);
+    // As the MUTE/SOLO button: SOLO is solo on, mute off; MUTE the other way.
+    for (const std::size_t n : args.solo) {
+        engine::SetChannel& c = set.channels[engine_track(n)];
+        c.solo = true;
+        c.mute = false;
+    }
+    for (const std::size_t n : args.mute) {
+        engine::SetChannel& c = set.channels[engine_track(n)];
+        c.mute = true;
+        c.solo = false;
+    }
+    return {};
 }
 
 std::filesystem::path utf8_path(std::string_view s)

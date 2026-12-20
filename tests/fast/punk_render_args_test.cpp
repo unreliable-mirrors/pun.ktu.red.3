@@ -278,6 +278,101 @@ TEST_CASE("punk-render: SPEECH texts without a render are warned of", "[punk-ren
     CHECK(cli::speech_warnings(set).empty());
 }
 
+TEST_CASE("punk-render: --mute and --solo take track lists", "[punk-render]")
+{
+    // Issue #471: from 1, comma-separated, repeats accumulate in order.
+    auto r = parse({"--mute", "3,5", "--solo=2", "--mute", "1", "--solo", "7,2", "s.punk3"});
+    REQUIRE(r.ok());
+    CHECK(r.args.mute == std::vector<std::size_t>{3, 5, 1});
+    CHECK(r.args.solo == std::vector<std::size_t>{2, 7, 2});
+    CHECK(parse({"s.punk3"}).args.mute.empty());
+    CHECK(parse({"s.punk3"}).args.solo.empty());
+
+    for (const char* bad : {"0", "-1", "3,", ",3", "3,,5", "a", "3.5", "3 5", "", "1,x"}) {
+        INFO(bad);
+        CHECK_FALSE(parse({"--mute", bad, "s.punk3"}).ok());
+        CHECK_FALSE(parse({std::string("--solo=") + bad, "s.punk3"}).ok());
+    }
+    CHECK_FALSE(parse({"s.punk3", "--mute"}).ok()); // no value
+    CHECK(cli::usage_text().find("--mute <n,...>") != std::string::npos);
+    CHECK(cli::usage_text().find("--solo <n,...>") != std::string::npos);
+}
+
+TEST_CASE("punk-render: --mute and --solo over the set's own, as the button", "[punk-render]")
+{
+    // A row of 4 tracks on engine tracks 0, 5, 2, 9; the set's channels
+    // captured up to engine track 5 (the default ones at the end left out).
+    engine::SetState set;
+    set.row.present = true;
+    set.row.tracks = {{0, "A", 0}, {5, "B", 1}, {2, "C", 2}, {9, "D", 3}};
+    set.channels.resize(6);
+    set.channels[0].solo = true; // the set's own SOLO on row track 1
+    set.channels[2].mute = true; // and MUTE on row track 3
+
+    const auto apply = [](engine::SetState s, std::vector<std::size_t> mute, std::vector<std::size_t> solo) {
+        cli::RenderArgs a;
+        a.mute = std::move(mute);
+        a.solo = std::move(solo);
+        const std::string error = cli::apply_mute_solo(a, s);
+        REQUIRE(error.empty());
+        return s;
+    };
+
+    // Nothing given: the set as it is.
+    CHECK(apply(set, {}, {}) == set);
+
+    // --solo 2: row track 2 (engine 5) soloed; the set's own SOLO and MUTE kept.
+    engine::SetState s = apply(set, {}, {2});
+    CHECK(s.channels[5].solo);
+    CHECK_FALSE(s.channels[5].mute);
+    CHECK(s.channels[0].solo);
+    CHECK(s.channels[2].mute);
+
+    // --solo 3: the muted track to SOLO, as the button (mute off).
+    s = apply(set, {}, {3});
+    CHECK(s.channels[2].solo);
+    CHECK_FALSE(s.channels[2].mute);
+
+    // --mute 1: the soloed track to MUTE (solo off).
+    s = apply(set, {1}, {});
+    CHECK(s.channels[0].mute);
+    CHECK_FALSE(s.channels[0].solo);
+
+    // Both on one track: the solos first, then the mutes: muted.
+    s = apply(set, {2}, {2, 4});
+    CHECK(s.channels[5].mute);
+    CHECK_FALSE(s.channels[5].solo);
+    // Row track 4 is engine track 9, past the captured channels: added.
+    REQUIRE(s.channels.size() == 10);
+    CHECK(s.channels[9].solo);
+    CHECK_FALSE(s.channels[9].mute);
+    CHECK(s.channels[7] == engine::SetChannel{});
+
+    // A track the set doesn't have: an error, the set unchanged.
+    for (const std::vector<std::size_t>& bad : {std::vector<std::size_t>{5}, std::vector<std::size_t>{1, 5}}) {
+        cli::RenderArgs a;
+        a.mute = bad;
+        engine::SetState t = set;
+        CHECK(cli::apply_mute_solo(a, t) == "--mute 5: the set has 4 tracks");
+        CHECK(t == set);
+        a.mute.clear();
+        a.solo = bad;
+        CHECK(cli::apply_mute_solo(a, t) == "--solo 5: the set has 4 tracks");
+        CHECK(t == set);
+    }
+
+    // A set without a row: the engine's tracks, up to the last that holds anything.
+    engine::SetState old;
+    old.tracks.resize(3);
+    old.channels.resize(2);
+    s = apply(old, {3}, {});
+    REQUIRE(s.channels.size() == 3);
+    CHECK(s.channels[2].mute);
+    cli::RenderArgs a;
+    a.solo = {4};
+    CHECK(cli::apply_mute_solo(a, old) == "--solo 4: the set has 3 tracks");
+}
+
 TEST_CASE("punk-render: the progress text", "[punk-render]")
 {
     ui::ExportRunProgress p;

@@ -21,8 +21,11 @@
 // --bpm <tempo> (issue #470): the set at another tempo, its scenes' TEMPOs
 // scaled with it (apply_tempo); the default name gets " <tempo> BPM".
 //
-// One set for now: several are issue #472, --mute / --solo
-// #471, --info #473. The parser keeps every set path it is given, so they
+// --mute / --solo (issue #471): track lists, comma-separated, repeatable
+// (apply_mute_solo).
+//
+// One set for now: several are issue #472, --info #473. The parser keeps
+// every set path it is given, so they
 // can be added without changing it; one_set() says when there are more.
 
 #include <pun/engine/scene.hpp>
@@ -66,6 +69,10 @@ struct RenderArgs {
     std::uint32_t bars = 0;   // --bars: 1..256; 0: the scene's length
     std::optional<double> bpm; // --bpm: the set's tempo for this render (set_tempo_min_bpm..max)
     ui::ExportChoices choices; // format, rate, tail, stems, normalize (its `range` is not used)
+    // --mute / --solo (issue #471): track numbers from 1, as the row shows
+    // them, in the order given (repeats accumulate).
+    std::vector<std::size_t> mute;
+    std::vector<std::size_t> solo;
     bool overwrite = false;
     bool quiet = false;
     bool help = false;
@@ -105,6 +112,15 @@ struct ResolvedRange {
     [[nodiscard]] bool ok() const noexcept { return error.empty(); }
 };
 [[nodiscard]] ResolvedRange resolve_range(const RenderArgs& args, const engine::SetState& set);
+
+// --mute / --solo applied to the set read (issue #471, ADR 0492), as
+// tapping the track's MUTE/SOLO button would (ADR 0332): --solo n puts
+// track n in SOLO (solo on, mute off), --mute n in MUTE (mute on, solo
+// off); the solos first, then the mutes, so a track in both is muted. Other
+// tracks keep the set's own MUTE and SOLO. Track n is the row's n-th track
+// (the stems' numbers); a set without a row: engine track n. An error, the
+// set unchanged, when the set doesn't have a track.
+[[nodiscard]] std::string apply_mute_solo(const RenderArgs& args, engine::SetState& set);
 
 // Where the mix goes: the folder, and its name without the extension (empty:
 // EXPORT's `<set> <yyyy-mm-dd hhmm>`). `default_folder`: EXPORT's (`exports`

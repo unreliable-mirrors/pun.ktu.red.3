@@ -23,8 +23,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -164,6 +167,75 @@ TEST_CASE("punk-render renders a set as EXPORT does", "[punk-render]")
     CHECK(got.sample_rate == 48000);
     CHECK(got.audio.frames() == 96000); // 2 bars at 240 BPM, no tail
     CHECK(got.audio == want.audio);     // the same samples, bit for bit (the render is deterministic)
+}
+
+TEST_CASE("punk-render: --solo and --mute for one render", "[punk-render]")
+{
+    // Issue #471 (ADR 0492).
+    Folder tmp;
+    const fs::path set_path = tmp.path / "set.punk3";
+    REQUIRE(platform::SetFile::write(set_path, small_set()));
+    const auto bytes = [](const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(f), {});
+    };
+    const std::string saved = bytes(set_path);
+
+    // The same set with only track 2 heard, saved so.
+    engine::SetState only_sine = small_set();
+    only_sine.channels.resize(std::max<std::size_t>(only_sine.channels.size(), 2));
+    only_sine.channels[0].mute = true;
+    const fs::path only_path = tmp.path / "only sine.punk3";
+    REQUIRE(platform::SetFile::write(only_path, only_sine));
+    const fs::path want_mix = tmp.path / "want.wav";
+    Run r = run({"-o", utf8(want_mix), "--format", "wav32f", "-q", utf8(only_path)});
+    REQUIRE(r.exit_code == 0);
+    const test::WavInfo want = test::read_wav(want_mix);
+
+    // --solo 2: the mix is the set with only track 2 heard, bit for bit; the
+    // silenced track's stem is left out.
+    const fs::path solo_mix = tmp.path / "solo" / "mix.wav";
+    r = run({"-o", utf8(solo_mix), "--solo", "2", "--stems", "--format", "wav32f", "-q", utf8(set_path)});
+    REQUIRE(r.exit_code == 0);
+    REQUIRE(r.lines.size() == 3);
+    CHECK(path_of(r.lines[1]) == solo_mix.parent_path() / "mix" / "02 SINE.wav");
+    CHECK(path_of(r.lines[2]) == solo_mix.parent_path() / "mix" / "MASTER.wav");
+    const test::WavInfo got = test::read_wav(solo_mix);
+    CHECK(got.audio == want.audio);
+    // The track's stem is the mix (the master adds nothing: one track heard).
+    const test::WavInfo stem = test::read_wav(path_of(r.lines[1]));
+    REQUIRE(stem.audio.frames() == got.audio.frames());
+    float worst = 0.0f;
+    REQUIRE(stem.audio.channel_count() == got.audio.channel_count());
+    for (std::size_t c = 0; c < got.audio.channel_count(); ++c) {
+        for (std::size_t i = 0; i < got.audio.frames(); ++i) {
+            worst = std::max(worst, std::abs(got.audio.channels[c][i] - stem.audio.channels[c][i]));
+        }
+    }
+    CHECK(worst <= 1e-6f);
+
+    // --mute 1 gives the same; so does --solo 1 --mute 1,1 (the solo first,
+    // then the mute: track 1 muted) and --solo 1 --solo 2 --mute 1.
+    const fs::path mute_mix = tmp.path / "mute.wav";
+    for (const std::vector<std::string>& opts : {std::vector<std::string>{"--mute", "1"},
+                                                 std::vector<std::string>{"--solo", "1", "--mute", "1,1"},
+                                                 std::vector<std::string>{"--solo", "1", "--solo=2", "--mute", "1"}}) {
+        std::vector<std::string> a = opts;
+        a.insert(a.end(), {"-o", utf8(mute_mix), "--overwrite", "--format", "wav32f", "-q", utf8(set_path)});
+        r = run(a);
+        REQUIRE(r.exit_code == 0);
+        CHECK(test::read_wav(mute_mix).audio == want.audio);
+    }
+
+    // The set file is not changed.
+    CHECK(bytes(set_path) == saved);
+
+    // A track the set doesn't have, or not a track number: 2, nothing written.
+    const fs::path none = tmp.path / "none";
+    CHECK(run({"--out-dir", utf8(none), "--solo", "3", utf8(set_path)}).exit_code == 2);
+    CHECK(run({"--out-dir", utf8(none), "--mute", "1,9", utf8(set_path)}).exit_code == 2);
+    CHECK(run({"--out-dir", utf8(none), "--mute", "0", utf8(set_path)}).exit_code == 2);
+    CHECK_FALSE(fs::exists(none));
 }
 
 TEST_CASE("punk-render: -o, --stems, --overwrite and the exit codes", "[punk-render]")

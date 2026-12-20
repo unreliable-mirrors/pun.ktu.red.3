@@ -164,6 +164,12 @@ int run(const std::vector<std::string>& arguments)
     }
     engine::SetState set = std::move(*read.state);
 
+    // --mute / --solo over the set's own (the file isn't changed).
+    if (const std::string error = cli::apply_mute_solo(args, set); !error.empty()) {
+        error_line(set_text + ": " + error);
+        return cli::exit_usage;
+    }
+
     // The range and the files.
     const cli::ResolvedRange range = cli::resolve_range(args, set);
     if (!range.ok()) {
