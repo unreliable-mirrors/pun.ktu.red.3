@@ -315,7 +315,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, ui::ViewModel
                 menu.addItem(static_cast<int>(engine::MidiFxType::glide), "GLIDE");
                 menu.addItem(static_cast<int>(engine::MidiFxType::pass_through), "TEST");
                 menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&midi_fx_slots_[s]),
-                                   [this, track, s](int chosen) {
+                                   [this, track](int chosen) {
                                        if (chosen > 0) {
                                            add_midi_fx(track, static_cast<engine::MidiFxType>(chosen));
                                        }

@@ -381,9 +381,14 @@ public:
         // the edge shows them for a moment).
         fullscreen_.set(true);
 #else
-        if (placement.fullscreen || (saved && saved->fullscreen)) {
-            fullscreen_.set(true, saved && saved->maximised);
-        } else if (saved && saved->maximised) {
+        // The flags read once, as plain bools (GCC's dist build read the
+        // optional's flags as maybe uninitialised: -Wmaybe-uninitialized).
+        const ui::window::State saved_or_none = saved.value_or(ui::window::State{});
+        const bool saved_fullscreen = saved_or_none.fullscreen;
+        const bool saved_maximised = saved_or_none.maximised;
+        if (placement.fullscreen || saved_fullscreen) {
+            fullscreen_.set(true, saved_maximised);
+        } else if (saved_maximised) {
             setFullScreen(true); // JUCE's name for maximised
         }
 #endif
