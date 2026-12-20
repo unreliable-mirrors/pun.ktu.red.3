@@ -18,7 +18,10 @@
 // ends the options. Values are case-insensitive. An option given twice
 // keeps the last value.
 //
-// One set for now: several are issue #472, --bpm #470, --mute / --solo
+// --bpm <tempo> (issue #470): the set at another tempo, its scenes' TEMPOs
+// scaled with it (apply_tempo); the default name gets " <tempo> BPM".
+//
+// One set for now: several are issue #472, --mute / --solo
 // #471, --info #473. The parser keeps every set path it is given, so they
 // can be added without changing it; one_set() says when there are more.
 
@@ -61,6 +64,7 @@ struct RenderArgs {
     std::string out_dir;           // --out-dir (UTF-8); empty: `exports` beside the set
     RangeArg range;
     std::uint32_t bars = 0;   // --bars: 1..256; 0: the scene's length
+    std::optional<double> bpm; // --bpm: the set's tempo for this render (set_tempo_min_bpm..max)
     ui::ExportChoices choices; // format, rate, tail, stems, normalize (its `range` is not used)
     bool overwrite = false;
     bool quiet = false;
@@ -118,6 +122,19 @@ struct OutputTarget {
 // A UTF-8 string as a path, and back.
 [[nodiscard]] std::filesystem::path utf8_path(std::string_view s);
 [[nodiscard]] std::string path_utf8(const std::filesystem::path& p);
+
+// A tempo as the file name and messages show it: no trailing zeros, at
+// most 3 decimals ("128", "92.5").
+[[nodiscard]] std::string tempo_text(double bpm);
+
+// --bpm on the set read, before the render (the file is not changed): the
+// set's tempo becomes `bpm`, and each scene's TEMPO is scaled by the same
+// ratio (new / old), so jumps and ramps keep their shape; RAMP's bars stay.
+// The rest follows the tempo as in the app (KEEP PITCH sounds take it on
+// restore, synced LFOs and delays from the clock). A scaled TEMPO outside
+// the set's range (20-300) is clamped to it; the returned warnings name
+// each one: "SCENE 2 TEMPO 450 BPM: PLAYED AT 300".
+[[nodiscard]] std::vector<std::string> apply_tempo(engine::SetState& set, double bpm);
 
 // The warnings for a set (on stderr; the render goes on): each SPEECH sound
 // with a text it has no saved render of (its own, or a clip's on its track

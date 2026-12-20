@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <system_error>
 #include <utility>
@@ -120,6 +121,23 @@ std::optional<RangeArg> parse_range(std::string_view value)
         return RangeArg{RangeKind::scene, *n};
     }
     return std::nullopt;
+}
+
+// A tempo in the set's range, decimals allowed: digits and one point only
+// (no sign, exponent, inf or nan).
+std::optional<double> parse_tempo(std::string_view s)
+{
+    if (s.empty() || s.size() > 16 ||
+        !std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || c == '.'; })) {
+        return std::nullopt;
+    }
+    double v = 0.0;
+    const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v, std::chars_format::fixed);
+    if (ec != std::errc{} || end != s.data() + s.size() || !std::isfinite(v) || v < engine::set_tempo_min_bpm ||
+        v > engine::set_tempo_max_bpm) {
+        return std::nullopt;
+    }
+    return v;
 }
 
 std::string two_digits(std::size_t n)
@@ -247,6 +265,17 @@ ParseResult parse_render_args(const std::vector<std::string>& arguments)
                             std::to_string(ui::export_max_bars));
             }
             a.bars = static_cast<std::uint32_t>(*n);
+        } else if (name == "--bpm") {
+            const auto v = value();
+            if (!v) {
+                return r;
+            }
+            const auto bpm = parse_tempo(*v);
+            if (!bpm) {
+                return fail("--bpm " + *v + ": not a tempo from " + tempo_text(engine::set_tempo_min_bpm) + " to " +
+                            tempo_text(engine::set_tempo_max_bpm));
+            }
+            a.bpm = *bpm;
         } else if (name == "--format") {
             const auto v = value();
             if (!v) {
@@ -318,6 +347,9 @@ std::string usage_text()
            "                        opus128 | opus192 | opus256 (default: wav24)\n"
            "  --rate <rate>         set | 44100 | 48000 | 96000 (default: set, 48000)\n"
            "  --tail <tail>         off | 2 | 4 | silence (default: off)\n"
+           "  --bpm <tempo>         the set at this tempo, 20-300, decimals allowed;\n"
+           "                        the scenes' TEMPOs scaled with it (the default\n"
+           "                        name gets <tempo> BPM before the date)\n"
            "  --stems               the stems too, in a folder named as the mix\n"
            "  --normalize           the master's peak to -0.3 dBFS (MP3, Opus: -1)\n"
            "  --overwrite           replace an existing file (default: numbered 2, 3...)\n"
@@ -446,6 +478,44 @@ OutputTarget output_target(const RenderArgs& args, const std::filesystem::path& 
     }
     t.folder = out.has_parent_path() ? out.parent_path() : std::filesystem::path(".");
     return t;
+}
+
+std::string tempo_text(double bpm)
+{
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%.3f", bpm);
+    std::string s = buf;
+    while (!s.empty() && s.back() == '0') {
+        s.pop_back();
+    }
+    if (!s.empty() && s.back() == '.') {
+        s.pop_back();
+    }
+    return s;
+}
+
+std::vector<std::string> apply_tempo(engine::SetState& set, double bpm)
+{
+    std::vector<std::string> warnings;
+    const engine::SetTransport defaults;
+    const double old = std::isfinite(set.transport.tempo_bpm)
+                           ? std::clamp(set.transport.tempo_bpm, engine::set_tempo_min_bpm, engine::set_tempo_max_bpm)
+                           : defaults.tempo_bpm;
+    const double ratio = bpm / old;
+    set.transport.tempo_bpm = bpm;
+    for (std::size_t i = 0; i < set.scenes.size(); ++i) {
+        engine::SceneContents& c = set.scenes[i].contents;
+        if (!c.has_tempo()) {
+            continue;
+        }
+        const double scaled = c.tempo_bpm * ratio;
+        c.tempo_bpm = std::clamp(scaled, engine::SceneContents::min_tempo_bpm, engine::SceneContents::max_tempo_bpm);
+        if (std::abs(c.tempo_bpm - scaled) > 1e-9) {
+            warnings.push_back("SCENE " + std::to_string(i + 1) + " TEMPO " + tempo_text(scaled) +
+                               " BPM: PLAYED AT " + tempo_text(c.tempo_bpm));
+        }
+    }
+    return warnings;
 }
 
 std::vector<std::string> speech_warnings(const engine::SetState& set)

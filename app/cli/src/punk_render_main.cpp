@@ -178,8 +178,19 @@ int run(const std::vector<std::string>& arguments)
         return cli::exit_usage;
     }
 
+    // --bpm: the set at another tempo (the file is not changed).
+    std::string set_name = ui::set_display_name(set_path);
+    std::vector<std::string> warnings;
+    if (args.bpm) {
+        warnings = cli::apply_tempo(set, *args.bpm);
+        set_name += " " + cli::tempo_text(*args.bpm) + " BPM";
+    }
+
     // Warnings: the render goes on.
     for (const auto& w : cli::speech_warnings(set)) {
+        warnings.push_back(w);
+    }
+    for (const auto& w : warnings) {
         error_line("warning: " + w);
     }
     const std::string rate_note = ui::export_rate_note(args.choices, cli::set_rate_hz,
@@ -190,7 +201,7 @@ int run(const std::vector<std::string>& arguments)
 
     app::ExportJobSpec spec = app::export_job_spec(
         std::move(set), args.choices, range.effective, range.step, range.scene, range.bars, cli::set_rate_hz,
-        fs::absolute(target.folder, ec), ui::set_display_name(set_path), platform::ExportStamp::now());
+        fs::absolute(target.folder, ec), std::move(set_name), platform::ExportStamp::now());
     spec.write.base_name = target.base_name;
     spec.write.overwrite = args.overwrite;
 

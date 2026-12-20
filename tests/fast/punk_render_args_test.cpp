@@ -2,7 +2,8 @@
 // Copyright (C) 2026 unreliable-mirrors
 
 // punk-render's plain part (issue #469, ADR 0492): the command line, the
-// range for a set, the output's name, the SPEECH warnings, the progress text.
+// range for a set, the output's name, the SPEECH warnings, the progress text;
+// --bpm (issue #470): the tempo read, shown and applied to the set.
 
 #include <pun/cli/render_args.hpp>
 
@@ -122,7 +123,6 @@ TEST_CASE("punk-render: bad command lines are refused", "[punk-render]")
 {
     CHECK(parse({}).error == "no set given");
     CHECK(parse({"a.punk3", "b.punk3"}).error == "one set at a time (2 given)"); // several sets: issue #472
-    CHECK(parse({"--bpm", "90", "a.punk3"}).error == "unknown option --bpm");    // issue #470
     CHECK_FALSE(parse({"--format", "ogg", "a.punk3"}).ok());
     CHECK_FALSE(parse({"--rate", "22050", "a.punk3"}).ok());
     CHECK_FALSE(parse({"--tail", "8", "a.punk3"}).ok());
@@ -291,4 +291,81 @@ TEST_CASE("punk-render: the progress text", "[punk-render]")
     p.frames_done = 42;
     p.frames_total = 100;
     CHECK(cli::progress_text(p) == "42%");
+}
+
+TEST_CASE("punk-render: --bpm reads a tempo from 20 to 300", "[punk-render]")
+{
+    auto r = parse({"--bpm", "128", "s.punk3"});
+    REQUIRE(r.ok());
+    REQUIRE(r.args.bpm);
+    CHECK(*r.args.bpm == 128.0);
+    r = parse({"--bpm=92.5", "s.punk3"});
+    REQUIRE(r.ok());
+    CHECK(*r.args.bpm == 92.5);
+    CHECK(*parse({"--bpm", "20", "s.punk3"}).args.bpm == 20.0);
+    CHECK(*parse({"--bpm", "300", "s.punk3"}).args.bpm == 300.0);
+    CHECK_FALSE(parse({"s.punk3"}).args.bpm);
+
+    for (const char* bad : {"19.99", "300.5", "0", "-120", "+120", "abc", "12O", "", "1e2", "inf", "nan", "120.",
+                            "1..2"}) {
+        CAPTURE(bad);
+        const auto b = parse({"--bpm", bad, "s.punk3"});
+        if (std::string(bad) == "120.") {
+            CHECK(b.ok()); // a trailing point is still 120
+            continue;
+        }
+        CHECK_FALSE(b.ok());
+    }
+    CHECK_FALSE(parse({"s.punk3", "--bpm"}).ok()); // no value
+    CHECK(cli::usage_text().find("--bpm") != std::string::npos);
+}
+
+TEST_CASE("punk-render: a tempo is shown without trailing zeros", "[punk-render]")
+{
+    CHECK(cli::tempo_text(128.0) == "128");
+    CHECK(cli::tempo_text(92.5) == "92.5");
+    CHECK(cli::tempo_text(60.0) == "60");
+    CHECK(cli::tempo_text(100.125) == "100.125");
+    CHECK(cli::tempo_text(120.33333) == "120.333");
+}
+
+TEST_CASE("punk-render: --bpm scales the scenes' TEMPOs with the set's", "[punk-render]")
+{
+    engine::SetState s = set_with(4, 0);
+    s.transport.tempo_bpm = 120.0;
+    s.scenes[0].contents.tempo_bpm = engine::SceneContents::no_tempo; // keeps the tempo playing
+    s.scenes[1].contents.tempo_bpm = 90.0;                            // a jump
+    s.scenes[1].contents.ramp_bars = 0;
+    s.scenes[2].contents.tempo_bpm = 150.0; // a ramp over 4 bars
+    s.scenes[2].contents.ramp_bars = 4;
+    s.scenes[3].contents.tempo_bpm = 240.0;
+    s.scenes[3].contents.ramp_bars = 2;
+
+    engine::SetState half = s;
+    CHECK(cli::apply_tempo(half, 60.0).empty());
+    CHECK(half.transport.tempo_bpm == 60.0);
+    CHECK_FALSE(half.scenes[0].contents.has_tempo());
+    CHECK(half.scenes[1].contents.tempo_bpm == 45.0);
+    CHECK(half.scenes[2].contents.tempo_bpm == 75.0);
+    CHECK(half.scenes[3].contents.tempo_bpm == 120.0);
+    for (std::size_t i = 0; i < s.scenes.size(); ++i) {
+        CHECK(half.scenes[i].contents.ramp_bars == s.scenes[i].contents.ramp_bars); // ramps keep their bars
+    }
+    CHECK(half.chain == s.chain);
+
+    // Faster: a scaled TEMPO past the set's range is played at its edge,
+    // and named.
+    engine::SetState fast = s;
+    const auto warnings = cli::apply_tempo(fast, 180.0);
+    CHECK(fast.transport.tempo_bpm == 180.0);
+    CHECK(fast.scenes[1].contents.tempo_bpm == 135.0);
+    CHECK(fast.scenes[2].contents.tempo_bpm == 225.0);
+    CHECK(fast.scenes[3].contents.tempo_bpm == 300.0);
+    CHECK(warnings == std::vector<std::string>{"SCENE 4 TEMPO 360 BPM: PLAYED AT 300"});
+
+    // The same tempo changes nothing.
+    engine::SetState same = s;
+    CHECK(cli::apply_tempo(same, 120.0).empty());
+    CHECK(same.scenes == s.scenes);
+    CHECK(same.transport == s.transport);
 }
