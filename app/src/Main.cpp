@@ -355,6 +355,14 @@ public:
         bool fullscreen = false;                     // --fullscreen
     };
 
+    // GCC 11 (the AppImage's Ubuntu 22.04) and 13 at -O3 read the saved
+    // window state's optional as maybe uninitialised where it is only read
+    // when set: a false positive (-Wmaybe-uninitialized), off for this
+    // constructor alone.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
     FrameWindow(const juce::String& name, ui::ViewModel& model, FrameComponent::Options options, int width,
                 int height, const Placement& placement)
         : juce::DocumentWindow(name, theme::background, juce::DocumentWindow::allButtons), fullscreen_(*this)
@@ -395,6 +403,9 @@ public:
         content_->on_toggle_fullscreen_window = [this] { toggle_fullscreen(); };
         content_->grabKeyboardFocus();
     }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
     void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
 
