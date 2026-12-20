@@ -317,7 +317,7 @@ TEST_CASE("punk-render --bpm renders the set at another tempo", "[punk-render]")
     const fs::path mix = path_of(r.lines[0]);
     CHECK(utf8(mix.filename()).rfind("TEMPO SET 60 BPM ", 0) == 0); // <set> <tempo> BPM <yyyy-mm-dd hhmm>
     CHECK(test::read_wav(mix).audio.frames() == 2 * at_120);
-    CHECK(fs::last_write_time(set_path) == before);
+    CHECK((fs::last_write_time(set_path) == before)); // in brackets: Catch2 can't print macOS' file times
 
     // With -o the name is used as given.
     const fs::path named = tmp.path / "named.wav";
