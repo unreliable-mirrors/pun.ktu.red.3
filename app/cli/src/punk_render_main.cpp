@@ -11,6 +11,10 @@
 // stderr: progress (unless --quiet), warnings and errors.
 // Ctrl+C cancels: the job stops, the writer removes what it wrote (it
 // writes .tmp files and renames them only when complete); exit 130.
+//
+// Several sets (issue #472): each in turn with the same options; a set that
+// fails doesn't stop the others; with more than one, a summary at the end
+// (unless --quiet) and the worst exit code. Ctrl+C skips the sets not started.
 
 #include "ExportJob.h"
 
@@ -131,57 +135,52 @@ private:
     std::string last_;
 };
 
-int run(const std::vector<std::string>& arguments)
-{
-    const cli::ParseResult parsed = cli::parse_render_args(arguments);
-    if (!parsed.ok()) {
-        error_line(parsed.error);
-        std::fprintf(stderr, "(punk-render --help for the options)\n");
-        return cli::exit_usage;
-    }
-    const cli::RenderArgs& args = parsed.args;
-    if (args.help) {
-        std::fputs(cli::usage_text().c_str(), stdout);
-        return cli::exit_done;
-    }
-    if (args.version) {
-        std::printf("%s\n", cli::version_text(PUN_VERSION).c_str());
-        return cli::exit_done;
-    }
+// One set's render: its exit code, and why it failed (for the summary).
+struct SetRun {
+    int code = cli::exit_done;
+    std::string reason;
+};
 
+SetRun set_failed(int code, std::string reason)
+{
+    return SetRun{code, std::move(reason)};
+}
+
+SetRun render_set(const cli::RenderArgs& args, const std::string& set_text)
+{
     // The set.
     std::error_code ec;
-    const fs::path set_path = fs::absolute(cli::utf8_path(args.sets.front()), ec);
-    const std::string set_text = args.sets.front();
+    const fs::path set_path = fs::absolute(cli::utf8_path(set_text), ec);
     if (ec || !fs::is_regular_file(set_path, ec)) {
+        const std::string reason = "can't read: " + std::string(platform::set_reason::not_found);
         error_line("can't read " + set_text + ": " + std::string(platform::set_reason::not_found));
-        return cli::exit_usage;
+        return set_failed(cli::exit_usage, reason);
     }
     platform::SetReadResult read = platform::SetFile::read(set_path);
     if (!read) {
         error_line("can't read " + set_text + ": " + read.reason);
-        return cli::exit_usage;
+        return set_failed(cli::exit_usage, "can't read: " + read.reason);
     }
     engine::SetState set = std::move(*read.state);
 
     // --mute / --solo over the set's own (the file isn't changed).
     if (const std::string error = cli::apply_mute_solo(args, set); !error.empty()) {
         error_line(set_text + ": " + error);
-        return cli::exit_usage;
+        return set_failed(cli::exit_usage, error);
     }
 
     // The range and the files.
     const cli::ResolvedRange range = cli::resolve_range(args, set);
     if (!range.ok()) {
         error_line(set_text + ": " + range.error);
-        return cli::exit_usage;
+        return set_failed(cli::exit_usage, range.error);
     }
     const platform::ExportFormat format = app::export_format(args.choices);
     const cli::OutputTarget target = cli::output_target(
         args, platform::default_export_folder(set_path, fs::path{}), platform::export_extension(format.type));
     if (!target.ok()) {
         error_line(target.error);
-        return cli::exit_usage;
+        return set_failed(cli::exit_usage, target.error);
     }
 
     // --bpm: the set at another tempo (the file is not changed).
@@ -210,9 +209,6 @@ int run(const std::vector<std::string>& arguments)
         fs::absolute(target.folder, ec), std::move(set_name), platform::ExportStamp::now());
     spec.write.base_name = target.base_name;
     spec.write.overwrite = args.overwrite;
-
-    std::signal(SIGINT, on_interrupt);
-    std::signal(SIGTERM, on_interrupt);
 
     app::ExportJob job(std::move(spec));
     Progress progress(args.quiet);
@@ -244,15 +240,86 @@ int run(const std::vector<std::string>& arguments)
             }
             std::fprintf(stderr, "%s\n", done.c_str());
         }
-        return cli::exit_done;
+        return {};
     }
     case app::ExportOutcome::Status::cancelled:
         error_line("cancelled: nothing written");
-        return interrupted.load() ? cli::exit_cancelled : cli::exit_failed;
+        return set_failed(interrupted.load() ? cli::exit_cancelled : cli::exit_failed, "cancelled");
     case app::ExportOutcome::Status::failed: break;
     }
-    error_line(ui::export_failed_text(o.reason));
-    return cli::exit_failed;
+    const std::string failed = ui::export_failed_text(o.reason);
+    error_line(failed);
+    return set_failed(cli::exit_failed, failed);
+}
+
+int run(const std::vector<std::string>& arguments)
+{
+    const cli::ParseResult parsed = cli::parse_render_args(arguments);
+    if (!parsed.ok()) {
+        error_line(parsed.error);
+        std::fprintf(stderr, "(punk-render --help for the options)\n");
+        return cli::exit_usage;
+    }
+    const cli::RenderArgs& args = parsed.args;
+    if (args.help) {
+        std::fputs(cli::usage_text().c_str(), stdout);
+        return cli::exit_done;
+    }
+    if (args.version) {
+        std::printf("%s\n", cli::version_text(PUN_VERSION).c_str());
+        return cli::exit_done;
+    }
+
+    // -o's name doesn't depend on the set: checked before anything renders.
+    if (!args.out.empty()) {
+        const platform::ExportFormat format = app::export_format(args.choices);
+        const cli::OutputTarget target =
+            cli::output_target(args, fs::path{}, platform::export_extension(format.type));
+        if (!target.ok()) {
+            error_line(target.error);
+            return cli::exit_usage;
+        }
+    }
+
+    std::signal(SIGINT, on_interrupt);
+    std::signal(SIGTERM, on_interrupt);
+
+    // Each set in turn (issue #472): a failure doesn't stop the others;
+    // Ctrl+C cancels the current one and skips the rest.
+    const std::size_t count = args.sets.size();
+    const bool several = count > 1;
+    int code = cli::exit_done;
+    std::size_t rendered = 0;
+    std::vector<cli::SetFailure> failures;
+    std::size_t not_rendered = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (interrupted.load(std::memory_order_relaxed)) {
+            not_rendered = count - i;
+            code = cli::worst_exit(code, cli::exit_cancelled);
+            break;
+        }
+        const std::string& set_text = args.sets[i];
+        if (several && !args.quiet) {
+            std::fprintf(stderr, "%s (%zu/%zu)\n", set_text.c_str(), i + 1, count);
+            std::fflush(stderr);
+        }
+        const SetRun r = render_set(args, set_text);
+        code = cli::worst_exit(code, r.code);
+        if (r.code == cli::exit_done) {
+            ++rendered;
+        } else if (r.code == cli::exit_cancelled) {
+            not_rendered = count - i - 1;
+            failures.push_back({set_text, r.reason});
+            break;
+        } else {
+            failures.push_back({set_text, r.reason});
+        }
+    }
+    if (several && !args.quiet) {
+        std::fprintf(stderr, "%s\n", cli::summary_text(rendered, failures, not_rendered).c_str());
+        std::fflush(stderr);
+    }
+    return code;
 }
 
 } // namespace

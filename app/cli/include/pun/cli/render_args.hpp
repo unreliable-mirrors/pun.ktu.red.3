@@ -9,7 +9,7 @@
 // tests_app_fast; the program (app/cli/src/punk_render_main.cpp) reads the
 // set, runs EXPORT's job and writes the files.
 //
-//   punk-render [options] <set.punk3>
+//   punk-render [options] <set.punk3> [<set.punk3> ...]
 //
 // The options are EXPORT's choices (ui::ExportChoices), so the render is
 // EXPORT's: --range, --bars, --format, --rate, --tail, --stems, --normalize;
@@ -24,9 +24,15 @@
 // --mute / --solo (issue #471): track lists, comma-separated, repeatable
 // (apply_mute_solo).
 //
-// One set for now: several are issue #472, --info #473. The parser keeps
-// every set path it is given, so they
-// can be added without changing it; one_set() says when there are more.
+// Several sets (issue #472): `punk-render a.punk3 b.punk3 ...` renders them
+// one after another with the same options; a set that fails doesn't stop
+// the others. -o names one file: with several sets it is an argument error.
+// The same path given twice is rendered twice (the second file numbered
+// " 2", as EXPORT names it; or replaced with --overwrite). At the end, with
+// more than one set and unless --quiet, summary_text() on stderr; the exit
+// code is the worst one (worst_exit).
+//
+// --info is issue #473.
 
 #include <pun/engine/scene.hpp>
 #include <pun/engine/set_state.hpp>
@@ -86,8 +92,24 @@ struct ParseResult {
 };
 
 // The arguments after the program's name, UTF-8. --help and --version need
-// no set; otherwise one set is needed (several: an error for now).
+// no set; otherwise at least one set is needed (-o: exactly one).
 [[nodiscard]] ParseResult parse_render_args(const std::vector<std::string>& arguments);
+
+// The exit code of a run of several sets: the worst one, 130 > 2 > 1 > 0.
+[[nodiscard]] int worst_exit(int a, int b) noexcept;
+
+// A set that failed, for the summary: its path as given, and why.
+struct SetFailure {
+    std::string set;    // UTF-8, as given
+    std::string reason; // "not found", "EXPORT FAILED: ...", ...
+};
+
+// The summary of several sets, on stderr: "3 RENDERED" when all were;
+// "2 RENDERED, 1 FAILED: <set>: <reason>", the failures in order, joined
+// with "; "; after Ctrl+C, the sets not started: ", 2 NOT RENDERED
+// (CANCELLED)".
+[[nodiscard]] std::string summary_text(std::size_t rendered, const std::vector<SetFailure>& failures,
+                                       std::size_t not_rendered = 0);
 
 // --help's text.
 [[nodiscard]] std::string usage_text();

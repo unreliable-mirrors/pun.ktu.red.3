@@ -5,7 +5,7 @@
 // small set saved to a temp folder. Its file is EXPORT's: the same samples
 // as the EXPORT panel's job (export_job_spec + ExportJob) gives for the same
 // set and choices. Plus -o, --stems, --overwrite and the exit codes, and
-// --bpm (issue #470).
+// --bpm (issue #470), several sets (issue #472).
 
 #include "ExportJob.h"
 
@@ -88,7 +88,8 @@ struct Run {
     std::vector<std::string> lines; // stdout
 };
 
-Run run(const std::vector<std::string>& arguments)
+// With `with_stderr`, stderr's lines are among stdout's (one pipe).
+Run run(const std::vector<std::string>& arguments, bool with_stderr = false)
 {
     juce::StringArray command;
     command.add(juce::String(PUN_PUNK_RENDER_EXE));
@@ -96,7 +97,8 @@ Run run(const std::vector<std::string>& arguments)
         command.add(juce::String::fromUTF8(a.c_str()));
     }
     juce::ChildProcess p;
-    REQUIRE(p.start(command, juce::ChildProcess::wantStdOut));
+    const int streams = juce::ChildProcess::wantStdOut | (with_stderr ? juce::ChildProcess::wantStdErr : 0);
+    REQUIRE(p.start(command, streams));
     const juce::String out = p.readAllProcessOutput();
     REQUIRE(p.waitForProcessToFinish(120000));
     Run r;
@@ -277,7 +279,7 @@ TEST_CASE("punk-render: -o, --stems, --overwrite and the exit codes", "[punk-ren
     CHECK(run({"--format", "aiff", utf8(set_path)}).exit_code == 2);
     CHECK(run({"--out-dir", utf8(none), utf8(tmp.path / "missing.punk3")}).exit_code == 2);
     CHECK(run({"--out-dir", utf8(none), "--range", "step:3", utf8(set_path)}).exit_code == 2);
-    CHECK(run({"--out-dir", utf8(none), utf8(set_path), utf8(set_path)}).exit_code == 2);
+    CHECK(run({"-o", utf8(none / "x.wav"), utf8(set_path), utf8(set_path)}).exit_code == 2); // -o: one set
     CHECK_FALSE(fs::exists(none));
     const fs::path not_a_set = tmp.path / "not a set.punk3";
     {
@@ -328,5 +330,70 @@ TEST_CASE("punk-render --bpm renders the set at another tempo", "[punk-render]")
     const fs::path none = tmp.path / "none";
     CHECK(run({"--bpm", "1000", "--out-dir", utf8(none), utf8(set_path)}).exit_code == 2);
     CHECK(run({"--bpm", "fast", "--out-dir", utf8(none), utf8(set_path)}).exit_code == 2);
+    CHECK_FALSE(fs::exists(none));
+}
+
+TEST_CASE("punk-render renders several sets, with a summary", "[punk-render]")
+{
+    // Issue #472: two good sets and a missing one between them. The missing
+    // one doesn't stop the other; the exit code is the worst (2).
+    Folder tmp;
+    const fs::path a = tmp.path / "first.punk3";
+    const fs::path b = tmp.path / "second.punk3";
+    const fs::path missing = tmp.path / "missing.punk3";
+    REQUIRE(platform::SetFile::write(a, small_set()));
+    REQUIRE(platform::SetFile::write(b, small_set()));
+    const auto is_file = [](const std::string& l) {
+        std::error_code ec;
+        return fs::is_regular_file(path_of(l), ec);
+    };
+
+    // stdout only: one line per file, in the sets' order.
+    const fs::path out = tmp.path / "out";
+    Run r = run({"--format", "wav16", "--out-dir", utf8(out), "-q", utf8(a), utf8(missing), utf8(b)});
+    CHECK(r.exit_code == 2);
+    REQUIRE(r.lines.size() == 2);
+    CHECK(utf8(path_of(r.lines[0]).filename()).rfind("FIRST ", 0) == 0);
+    CHECK(utf8(path_of(r.lines[1]).filename()).rfind("SECOND ", 0) == 0);
+    for (const auto& l : r.lines) {
+        CHECK(path_of(l).parent_path() == out);
+        CHECK(is_file(l));
+    }
+
+    // Without -q: the summary ends stderr, the failure named.
+    const fs::path loud = tmp.path / "loud";
+    r = run({"--format", "wav16", "--out-dir", utf8(loud), utf8(a), utf8(missing), utf8(b)}, true);
+    CHECK(r.exit_code == 2);
+    CHECK(std::count_if(r.lines.begin(), r.lines.end(), is_file) == 2);
+    REQUIRE_FALSE(r.lines.empty());
+    CHECK(r.lines.back().rfind("2 RENDERED, 1 FAILED: " + utf8(missing) + ": can't read: ", 0) == 0);
+
+    // All good: "N RENDERED", exit 0. The same set twice is rendered twice.
+    r = run({"--format", "wav16", "--out-dir", utf8(tmp.path / "twice"), utf8(a), utf8(a)}, true);
+    CHECK(r.exit_code == 0);
+    CHECK(std::count_if(r.lines.begin(), r.lines.end(), is_file) == 2);
+    REQUIRE_FALSE(r.lines.empty());
+    CHECK(r.lines.back() == "2 RENDERED");
+
+    // One set: as before, no summary.
+    r = run({"--format", "wav16", "--out-dir", utf8(tmp.path / "one"), utf8(a)}, true);
+    CHECK(r.exit_code == 0);
+    CHECK(std::count_if(r.lines.begin(), r.lines.end(), is_file) == 1);
+    for (const auto& l : r.lines) {
+        CHECK(l.find("RENDERED") == std::string::npos);
+    }
+
+    // A range one set doesn't have (step 1 of an empty chain) fails that
+    // set only (2); a bad option
+    // value is found before anything renders.
+    engine::SetState empty_chain = small_set();
+    empty_chain.chain.steps.clear();
+    const fs::path c = tmp.path / "no chain.punk3";
+    REQUIRE(platform::SetFile::write(c, empty_chain));
+    r = run({"--range", "step:1", "--format", "wav16", "--out-dir", utf8(tmp.path / "range"), "-q", utf8(c), utf8(a)});
+    CHECK(r.exit_code == 2);
+    CHECK(r.lines.size() == 1);
+    const fs::path none = tmp.path / "none";
+    CHECK(run({"--format", "aiff", "--out-dir", utf8(none), utf8(a), utf8(b)}).exit_code == 2);
     CHECK_FALSE(fs::exists(none));
 }

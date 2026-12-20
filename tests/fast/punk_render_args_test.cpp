@@ -122,7 +122,9 @@ TEST_CASE("punk-render: --help and --version need no set", "[punk-render]")
 TEST_CASE("punk-render: bad command lines are refused", "[punk-render]")
 {
     CHECK(parse({}).error == "no set given");
-    CHECK(parse({"a.punk3", "b.punk3"}).error == "one set at a time (2 given)"); // several sets: issue #472
+    CHECK(parse({"-o", "x.wav", "a.punk3", "b.punk3"}).error ==
+          "-o names one file: with several sets (2 given) use --out-dir"); // issue #472
+    CHECK_FALSE(parse({"a.punk3", "--bpm", "5", "b.punk3"}).ok()); // a bad value: before any set renders
     CHECK_FALSE(parse({"--format", "ogg", "a.punk3"}).ok());
     CHECK_FALSE(parse({"--rate", "22050", "a.punk3"}).ok());
     CHECK_FALSE(parse({"--tail", "8", "a.punk3"}).ok());
@@ -136,6 +138,36 @@ TEST_CASE("punk-render: bad command lines are refused", "[punk-render]")
     CHECK_FALSE(parse({"-o", "x.wav", "--out-dir", "d", "a.punk3"}).ok());
     CHECK_FALSE(parse({"--range", "song", "--bars", "4", "a.punk3"}).ok());
     CHECK(parse({"--range", "scene:1", "--bars", "4", "a.punk3"}).ok());
+}
+
+TEST_CASE("punk-render: several sets, in order, with the same options", "[punk-render]")
+{
+    // Issue #472: every path kept, in order; the same path twice is rendered twice.
+    const auto r = parse({"a.punk3", "--format", "wav16", "b.punk3", "--out-dir", "renders", "a.punk3"});
+    REQUIRE(r.ok());
+    CHECK(r.args.sets == std::vector<std::string>{"a.punk3", "b.punk3", "a.punk3"});
+    CHECK(r.args.choices.format == ExportFormatChoice::wav16);
+    CHECK(r.args.out_dir == "renders");
+    CHECK(parse({"-o", "x.wav", "a.punk3"}).ok()); // -o with one set
+    CHECK(cli::usage_text().find("[<set.punk3> ...]") != std::string::npos);
+}
+
+TEST_CASE("punk-render: the summary of several sets and their exit code", "[punk-render]")
+{
+    CHECK(cli::summary_text(3, {}) == "3 RENDERED");
+    CHECK(cli::summary_text(3, {{"b.punk3", "can't read: not found"}}) ==
+          "3 RENDERED, 1 FAILED: b.punk3: can't read: not found");
+    CHECK(cli::summary_text(0, {{"a.punk3", "x"}, {"b.punk3", "y"}}) == "0 RENDERED, 2 FAILED: a.punk3: x; b.punk3: y");
+    CHECK(cli::summary_text(1, {{"b.punk3", "cancelled"}}, 2) ==
+          "1 RENDERED, 1 FAILED: b.punk3: cancelled, 2 NOT RENDERED (CANCELLED)");
+
+    // The worst one: 130 > 2 > 1 > 0.
+    CHECK(cli::worst_exit(cli::exit_done, cli::exit_failed) == cli::exit_failed);
+    CHECK(cli::worst_exit(cli::exit_usage, cli::exit_failed) == cli::exit_usage);
+    CHECK(cli::worst_exit(cli::exit_failed, cli::exit_usage) == cli::exit_usage);
+    CHECK(cli::worst_exit(cli::exit_usage, cli::exit_cancelled) == cli::exit_cancelled);
+    CHECK(cli::worst_exit(cli::exit_cancelled, cli::exit_done) == cli::exit_cancelled);
+    CHECK(cli::worst_exit(cli::exit_done, cli::exit_done) == cli::exit_done);
 }
 
 TEST_CASE("punk-render: the range for a set, counted from 1", "[punk-render]")

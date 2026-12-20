@@ -346,8 +346,9 @@ ParseResult parse_render_args(const std::vector<std::string>& arguments)
     if (a.sets.empty()) {
         return fail("no set given");
     }
-    if (a.sets.size() > 1) {
-        return fail("one set at a time (" + std::to_string(a.sets.size()) + " given)");
+    if (a.sets.size() > 1 && !a.out.empty()) {
+        return fail("-o names one file: with several sets (" + std::to_string(a.sets.size()) +
+                    " given) use --out-dir");
     }
     if (!a.out.empty() && !a.out_dir.empty()) {
         return fail("-o and --out-dir together: give the folder in -o's path");
@@ -363,11 +364,15 @@ std::string usage_text()
 {
     return "punk-render: renders a pun.ktu.red/3 set to audio files, as EXPORT does.\n"
            "\n"
-           "usage: punk-render [options] <set.punk3>\n"
+           "usage: punk-render [options] <set.punk3> [<set.punk3> ...]\n"
            "\n"
-           "  -o, --out <file>      the mix's file (default: <set> <yyyy-mm-dd hhmm>.<ext>\n"
-           "                        in exports/ beside the set, as EXPORT)\n"
-           "  --out-dir <folder>    the folder for the files (made if missing)\n"
+           "Several sets are rendered one after another with the same options; a set\n"
+           "that fails doesn't stop the others. A summary ends the run (stderr).\n"
+           "\n"
+           "  -o, --out <file>      the mix's file, one set only (default: <set>\n"
+           "                        <yyyy-mm-dd hhmm>.<ext> in exports/ beside the set,\n"
+           "                        as EXPORT)\n"
+           "  --out-dir <folder>    the folder for every set's files (made if missing)\n"
            "  --range <range>       song | from:<step> | step:<step> | scene:<scene>,\n"
            "                        counted from 1 (default: song; scene:1 when the\n"
            "                        chain is empty)\n"
@@ -395,7 +400,37 @@ std::string usage_text()
            "stdout: each file written, one per line (the mix first, then the stems).\n"
            "stderr: progress, warnings and errors.\n"
            "exit: 0 done, 1 the render or a write failed, 2 bad arguments or a set\n"
-           "that can't be read, 130 cancelled (Ctrl+C; nothing is left behind).\n";
+           "that can't be read, 130 cancelled (Ctrl+C; nothing is left behind).\n"
+           "With several sets, the worst one; Ctrl+C skips the sets not started.\n";
+}
+
+int worst_exit(int a, int b) noexcept
+{
+    const auto rank = [](int code) {
+        switch (code) {
+        case exit_done: return 0;
+        case exit_failed: return 1;
+        case exit_usage: return 2;
+        case exit_cancelled: return 4;
+        default: return 3; // anything else: worse than a usage error
+        }
+    };
+    return rank(b) > rank(a) ? b : a;
+}
+
+std::string summary_text(std::size_t rendered, const std::vector<SetFailure>& failures, std::size_t not_rendered)
+{
+    std::string s = std::to_string(rendered) + " RENDERED";
+    if (!failures.empty()) {
+        s += ", " + std::to_string(failures.size()) + " FAILED: ";
+        for (std::size_t i = 0; i < failures.size(); ++i) {
+            s += (i == 0 ? "" : "; ") + failures[i].set + ": " + failures[i].reason;
+        }
+    }
+    if (not_rendered > 0) {
+        s += ", " + std::to_string(not_rendered) + " NOT RENDERED (CANCELLED)";
+    }
+    return s;
 }
 
 std::string version_text(std::string_view version)
