@@ -12,6 +12,8 @@
 
 add_library(punk_render_args STATIC
     src/render_args.cpp
+    src/set_info.cpp
+    include/pun/cli/set_info.hpp
     include/pun/cli/render_args.hpp)
 target_include_directories(punk_render_args PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(punk_render_args PUBLIC ui_model)

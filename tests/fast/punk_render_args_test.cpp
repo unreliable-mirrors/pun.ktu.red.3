@@ -3,12 +3,19 @@
 
 // punk-render's plain part (issue #469, ADR 0492): the command line, the
 // range for a set, the output's name, the SPEECH warnings, the progress text;
-// --bpm (issue #470): the tempo read, shown and applied to the set.
+// --bpm (issue #470): the tempo read, shown and applied to the set; --info
+// (issue #473): its options and the JSON for a set.
+
+#include "support/test_samples.hpp"
 
 #include <pun/cli/render_args.hpp>
+#include <pun/cli/set_info.hpp>
 
 #include <pun/engine/speech_sound.hpp>
 
+#include <juce_core/juce_core.h>
+
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
@@ -495,4 +502,183 @@ TEST_CASE("punk-render: --bpm scales the scenes' TEMPOs with the set's", "[punk-
     CHECK(cli::apply_tempo(same, 120.0).empty());
     CHECK(same.scenes == s.scenes);
     CHECK(same.transport == s.transport);
+}
+
+// ---- --info (issue #473) ------------------------------------------------------
+
+namespace {
+
+juce::var parse_json(const std::string& line)
+{
+    juce::var v;
+    REQUIRE(juce::JSON::parse(juce::String::fromUTF8(line.c_str()), v).wasOk());
+    return v;
+}
+
+std::string text_of(const juce::var& v)
+{
+    return v.toString().toStdString();
+}
+
+} // namespace
+
+TEST_CASE("punk-render: --info takes several sets and no render options", "[punk-render]")
+{
+    auto r = parse({"--info", "a.punk3", "b.punk3", "c.punk3"});
+    REQUIRE(r.ok());
+    CHECK(r.args.info);
+    CHECK(r.args.sets.size() == 3);
+    CHECK(parse({"--info", "--bpm", "90", "--mute", "1", "--solo", "2", "-q", "a.punk3"}).ok());
+    CHECK(parse({"--info"}).error == "no set given");
+    CHECK(parse({"--info=1", "a.punk3"}).error == "--info takes no value");
+    for (const std::vector<std::string> bad :
+         {std::vector<std::string>{"-o", "x.wav"}, {"--out-dir", "d"}, {"--range", "song"}, {"--bars", "4"},
+          {"--format", "mp3"}, {"--rate", "44100"}, {"--tail", "2"}, {"--stems"}, {"--normalize"},
+          {"--overwrite"}}) {
+        std::vector<std::string> args{"--info"};
+        args.insert(args.end(), bad.begin(), bad.end());
+        args.push_back("a.punk3");
+        INFO(bad.front());
+        CHECK(parse(args).error == "--info renders nothing: " + bad.front() + " is a render's option");
+    }
+    // Without --info a render's options are fine.
+    CHECK(parse({"--stems", "a.punk3"}).ok());
+    CHECK(cli::usage_text().find("--info") != std::string::npos);
+}
+
+TEST_CASE("punk-render: JSON strings are escaped, UTF-8 kept", "[punk-render]")
+{
+    const auto quoted = [](std::string_view s) {
+        std::string out;
+        cli::append_json_string(out, s);
+        return out;
+    };
+    CHECK(quoted("KICK") == "\"KICK\"");
+    CHECK(quoted("A \"B\" C\\D") == "\"A \\\"B\\\" C\\\\D\"");
+    CHECK(quoted("1\n2\t3\r") == "\"1\\n2\\t3\\r\"");
+    CHECK(quoted(std::string_view("\x01\x1f\x7f", 3)) == "\"\\u0001\\u001f\\u007f\"");
+    CHECK(quoted("\xC3\x91U\xC3\x9C \xE2\x99\xAA \xF0\x9F\x8E\xB5") == "\"\xC3\x91U\xC3\x9C \xE2\x99\xAA \xF0\x9F\x8E\xB5\"");
+    // Not UTF-8: each bad byte is U+FFFD.
+    CHECK(quoted("a\xFF" "b") == "\"a\xEF\xBF\xBD" "b\"");
+    CHECK(quoted("a\xC3") == "\"a\xEF\xBF\xBD\"");                 // cut short
+    CHECK(quoted("\xC0\xAF") == "\"\xEF\xBF\xBD\xEF\xBF\xBD\"");     // overlong
+    CHECK(quoted("\xED\xA0\x80") == "\"\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD\""); // a surrogate
+    CHECK(cli::json_number(120.0) == "120");
+    CHECK(cli::json_number(92.5) == "92.5");
+    CHECK(cli::json_number(8.4) == "8.4");
+}
+
+TEST_CASE("punk-render: --info's JSON for a set", "[punk-render]")
+{
+    engine::SetState s;
+    s.transport.tempo_bpm = 100.0;
+    s.transport.beats_per_bar = 3;
+    s.transport.beat_unit = 4;
+    s.tracks.resize(4);
+    s.tracks[0].a.audio = test::dc_sample(0.25f, 480);
+    s.tracks[1].a.osc.wave = engine::OscWave::sine;
+    s.tracks[2].a.speech.on = true;
+    s.tracks[2].a.speech.text = "HELLO \"WORLD\"";
+    s.tracks[2].b.keymap.emplace_back();
+    s.channels.resize(4);
+    s.channels[1].mute = true;
+    s.channels[3].solo = true;
+    // The row: engine track 3 first, then 1 (no name), then 2; 4 is not on it.
+    s.row.present = true;
+    const std::string vox = "VOX \"Q\" \\ \xC3\x91\xC3\x9C";
+    s.row.tracks = {{2, vox, 0}, {0, "", 1}, {1, "LEAD", 2}};
+
+    engine::SetClip clip;
+    clip.id = 5;
+    clip.contents.beats = 7;
+    clip.contents.text = "BYE";
+    s.clips.push_back(clip);
+    engine::SpeechRender sung;
+    sung.text = "BYE"; // the clip's text has a render: not listed
+    s.tracks[2].a.speech_renders.push_back(sung);
+
+    engine::SetScene intro;
+    intro.id = 10;
+    intro.contents.name = "INTRO";
+    intro.contents.beats = 6; // 2 bars of 3/4
+    engine::SetScene drop;
+    drop.id = 11;
+    drop.contents.name = "DROP";
+    drop.contents.slots = {engine::no_clip, engine::no_clip, 5}; // AUTO: the clip's 7 beats, 3 bars
+    drop.contents.tempo_bpm = 150.0;
+    s.scenes = {intro, drop};
+    s.chain.steps = {{10, 0, 2}, {11, 1, 1}};
+
+    const std::string line = cli::set_info_json(s, "C:/sets/my \"set\".punk3", 48000.0);
+    CHECK(line.find('\n') == std::string::npos);
+    const juce::var v = parse_json(line);
+    CHECK(text_of(v["file"]) == "C:/sets/my \"set\".punk3");
+    CHECK(v["version"].isVoid());
+    CHECK(static_cast<double>(v["tempo"]) == 100.0);
+    CHECK(text_of(v["time_signature"]) == "3/4");
+    CHECK(static_cast<int>(v["rate"]) == 48000);
+    // The chain once: 2 bars x 2 at 100 BPM (7.2 s), then 1 bar at 150 (1.2 s).
+    CHECK(static_cast<int>(v["song"]["bars"]) == 5);
+    CHECK(text_of(v["song"]["length"]) == "0:08");
+    CHECK(static_cast<double>(v["song"]["seconds"]) == Catch::Approx(8.4).margin(0.001));
+
+    const juce::var tracks = v["tracks"];
+    REQUIRE(tracks.size() == 3);
+    CHECK(static_cast<int>(tracks[0]["number"]) == 1);
+    CHECK(text_of(tracks[0]["name"]) == vox);
+    CHECK(text_of(tracks[0]["a"]) == "speech");
+    CHECK(text_of(tracks[0]["b"]) == "keymap");
+    CHECK(text_of(tracks[1]["name"]) == "TRACK 02");
+    CHECK(text_of(tracks[1]["a"]) == "sample");
+    CHECK(text_of(tracks[1]["b"]) == "none");
+    CHECK_FALSE(static_cast<bool>(tracks[1]["muted"]));
+    CHECK(text_of(tracks[2]["name"]) == "LEAD");
+    CHECK(text_of(tracks[2]["a"]) == "osc");
+    CHECK(static_cast<bool>(tracks[2]["muted"]));
+    CHECK_FALSE(static_cast<bool>(tracks[2]["soloed"]));
+
+    const juce::var scenes = v["scenes"];
+    REQUIRE(scenes.size() == 2);
+    CHECK(static_cast<int>(scenes[0]["number"]) == 1);
+    CHECK(text_of(scenes[0]["name"]) == "INTRO");
+    CHECK(static_cast<int>(scenes[0]["bars"]) == 2);
+    CHECK(scenes[0]["tempo"].isVoid());
+    CHECK(static_cast<int>(scenes[1]["bars"]) == 3);
+    CHECK(static_cast<double>(scenes[1]["tempo"]) == 150.0);
+
+    const juce::var chain = v["chain"];
+    REQUIRE(chain.size() == 2);
+    CHECK(static_cast<int>(chain[0]["scene"]) == 1);
+    CHECK(static_cast<int>(chain[0]["bars"]) == 2);
+    CHECK(static_cast<int>(chain[0]["repeat"]) == 2);
+    CHECK(static_cast<int>(chain[1]["scene"]) == 2);
+    CHECK(static_cast<int>(chain[1]["bars"]) == 1);
+
+    const juce::var unsung = v["speech_unsung"];
+    REQUIRE(unsung.size() == 1);
+    CHECK(static_cast<int>(unsung[0]["track"]) == 1); // engine track 3 is the row's first
+    CHECK(text_of(unsung[0]["sound"]) == "A");
+    CHECK(text_of(unsung[0]["text"]) == "HELLO \"WORLD\"");
+
+    // --mute / --solo applied first are shown, by the row's numbers.
+    cli::RenderArgs a;
+    a.solo = {2};
+    REQUIRE(cli::apply_mute_solo(a, s).empty());
+    const juce::var after = parse_json(cli::set_info_json(s, "x", 48000.0));
+    CHECK(static_cast<bool>(after["tracks"][1]["soloed"]));
+}
+
+TEST_CASE("punk-render: --info on a set without a row or a chain", "[punk-render]")
+{
+    engine::SetState s = set_with(1, 0);
+    s.tracks.resize(2);
+    s.channels.resize(3);
+    const juce::var v = parse_json(cli::set_info_json(s, "x", 48000.0));
+    CHECK(static_cast<int>(v["song"]["bars"]) == 0);
+    CHECK(text_of(v["song"]["length"]) == "0:00");
+    CHECK(v["chain"].size() == 0);
+    REQUIRE(v["tracks"].size() == 3); // the engine's tracks: as many as the channels
+    CHECK(text_of(v["tracks"][2]["name"]) == "TRACK 03");
+    CHECK(v["speech_unsung"].size() == 0);
+    CHECK(parse_json(cli::set_info_json(engine::SetState{}, "x", 48000.0))["tracks"].size() == 1);
 }

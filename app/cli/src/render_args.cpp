@@ -217,11 +217,23 @@ ParseResult parse_render_args(const std::vector<std::string>& arguments)
             return arguments[++i];
         };
 
+        static constexpr std::array<std::string_view, 11> render_only{
+            "-o",     "--out",  "--out-dir", "--range",     "--bars",     "--format",
+            "--rate", "--tail", "--stems",   "--normalize", "--overwrite"};
+        if (std::find(render_only.begin(), render_only.end(), name) != render_only.end()) {
+            a.render_only.push_back(name);
+        }
+
         if (name == "-h" || name == "--help") {
             if (!flag()) {
                 return r;
             }
             a.help = true;
+        } else if (name == "--info") {
+            if (!flag()) {
+                return r;
+            }
+            a.info = true;
         } else if (name == "--version") {
             if (!flag()) {
                 return r;
@@ -346,6 +358,12 @@ ParseResult parse_render_args(const std::vector<std::string>& arguments)
     if (a.sets.empty()) {
         return fail("no set given");
     }
+    if (a.info) {
+        if (!a.render_only.empty()) {
+            return fail("--info renders nothing: " + a.render_only.front() + " is a render's option");
+        }
+        return r; // one JSON line per set
+    }
     if (a.sets.size() > 1 && !a.out.empty()) {
         return fail("-o names one file: with several sets (" + std::to_string(a.sets.size()) +
                     " given) use --out-dir");
@@ -365,6 +383,7 @@ std::string usage_text()
     return "punk-render: renders a pun.ktu.red/3 set to audio files, as EXPORT does.\n"
            "\n"
            "usage: punk-render [options] <set.punk3> [<set.punk3> ...]\n"
+           "       punk-render --info [--bpm, --mute, --solo] <set.punk3> [...]\n"
            "\n"
            "Several sets are rendered one after another with the same options; a set\n"
            "that fails doesn't stop the others. A summary ends the run (stderr).\n"
@@ -393,11 +412,22 @@ std::string usage_text()
            "                        MUTE and SOLO stay for the others; the set file\n"
            "                        is not changed\n"
            "  --overwrite           replace an existing file (default: numbered 2, 3...)\n"
+           "  --info                renders nothing: prints each set as one line of\n"
+           "                        JSON on stdout (file, version, tempo, time\n"
+           "                        signature, rate, song length, tracks, scenes,\n"
+           "                        chain, SPEECH texts not sung yet). Several sets\n"
+           "                        allowed. --bpm, --mute and --solo are applied\n"
+           "                        and shown; the render's options (-o, --out-dir,\n"
+           "                        --range, --bars, --format, --rate, --tail,\n"
+           "                        --stems, --normalize, --overwrite) are an error.\n"
+           "                        Exit 0, or 2 if a set can't be read (the others\n"
+           "                        are still printed)\n"
            "  -q, --quiet           no progress\n"
            "  -h, --help            this text\n"
            "  --version             the version\n"
            "\n"
-           "stdout: each file written, one per line (the mix first, then the stems).\n"
+           "stdout: each file written, one per line (the mix first, then the stems);\n"
+           "with --info, one JSON object per set.\n"
            "stderr: progress, warnings and errors.\n"
            "exit: 0 done, 1 the render or a write failed, 2 bad arguments or a set\n"
            "that can't be read, 130 cancelled (Ctrl+C; nothing is left behind).\n"

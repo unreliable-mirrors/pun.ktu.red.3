@@ -32,7 +32,10 @@
 // more than one set and unless --quiet, summary_text() on stderr; the exit
 // code is the worst one (worst_exit).
 //
-// --info is issue #473.
+// --info (issue #473, set_info.hpp): each set as a line of JSON, nothing
+// rendered. With it the render-only options (-o, --out-dir, --range,
+// --bars, --format, --rate, --tail, --stems, --normalize, --overwrite) are
+// an argument error; --bpm, --mute and --solo are applied and shown.
 
 #include <pun/engine/scene.hpp>
 #include <pun/engine/set_state.hpp>
@@ -81,6 +84,11 @@ struct RenderArgs {
     std::vector<std::size_t> solo;
     bool overwrite = false;
     bool quiet = false;
+    // --info (issue #473): print each set as JSON, render nothing.
+    bool info = false;
+    // The render-only options given (-o, --format, ...), as typed: refused
+    // with --info.
+    std::vector<std::string> render_only;
     bool help = false;
     bool version = false;
 };
@@ -92,7 +100,8 @@ struct ParseResult {
 };
 
 // The arguments after the program's name, UTF-8. --help and --version need
-// no set; otherwise at least one set is needed (-o: exactly one).
+// no set; otherwise at least one set is needed (-o: exactly one; --info:
+// none of the render's options).
 [[nodiscard]] ParseResult parse_render_args(const std::vector<std::string>& arguments);
 
 // The exit code of a run of several sets: the worst one, 130 > 2 > 1 > 0.

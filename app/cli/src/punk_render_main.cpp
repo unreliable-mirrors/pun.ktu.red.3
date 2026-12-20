@@ -19,6 +19,7 @@
 #include "ExportJob.h"
 
 #include <pun/cli/render_args.hpp>
+#include <pun/cli/set_info.hpp>
 #include <pun/platform/export_writer.hpp>
 #include <pun/platform/set_file.hpp>
 #include <pun/ui/set_session.hpp>
@@ -134,6 +135,47 @@ private:
     bool open_ = false;
     std::string last_;
 };
+
+// --info (issue #473): each set as a line of JSON on stdout, nothing
+// rendered. A set that can't be read gets an error line on stderr and no
+// JSON line; the others are still printed. 0, or 2 if one couldn't be read.
+int run_info(const cli::RenderArgs& args)
+{
+    int worst = cli::exit_done;
+    for (const std::string& set_text : args.sets) {
+        std::error_code ec;
+        const fs::path set_path = fs::absolute(cli::utf8_path(set_text), ec);
+        if (ec || !fs::is_regular_file(set_path, ec)) {
+            error_line("can't read " + set_text + ": " + std::string(platform::set_reason::not_found));
+            worst = cli::exit_usage;
+            continue;
+        }
+        platform::SetReadResult read = platform::SetFile::read(set_path);
+        if (!read) {
+            error_line("can't read " + set_text + ": " + read.reason);
+            worst = cli::exit_usage;
+            continue;
+        }
+        engine::SetState set = std::move(*read.state);
+        if (const std::string error = cli::apply_mute_solo(args, set); !error.empty()) {
+            error_line(set_text + ": " + error);
+            worst = cli::exit_usage;
+            continue;
+        }
+        if (args.bpm) {
+            for (const auto& w : cli::apply_tempo(set, *args.bpm)) {
+                if (!args.quiet) {
+                    error_line("warning: " + set_text + ": " + w);
+                }
+            }
+        }
+        const std::string line = cli::set_info_json(set, cli::path_utf8(set_path), cli::set_rate_hz);
+        std::fwrite(line.data(), 1, line.size(), stdout);
+        std::fputc('\n', stdout);
+        std::fflush(stdout);
+    }
+    return worst;
+}
 
 // One set's render: its exit code, and why it failed (for the summary).
 struct SetRun {
@@ -268,6 +310,9 @@ int run(const std::vector<std::string>& arguments)
     if (args.version) {
         std::printf("%s\n", cli::version_text(PUN_VERSION).c_str());
         return cli::exit_done;
+    }
+    if (args.info) {
+        return run_info(args);
     }
 
     // -o's name doesn't depend on the set: checked before anything renders.

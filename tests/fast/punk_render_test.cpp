@@ -5,7 +5,7 @@
 // small set saved to a temp folder. Its file is EXPORT's: the same samples
 // as the EXPORT panel's job (export_job_spec + ExportJob) gives for the same
 // set and choices. Plus -o, --stems, --overwrite and the exit codes, and
-// --bpm (issue #470), several sets (issue #472).
+// --bpm (issue #470), several sets (issue #472), --info (issue #473).
 
 #include "ExportJob.h"
 
@@ -396,4 +396,50 @@ TEST_CASE("punk-render renders several sets, with a summary", "[punk-render]")
     const fs::path none = tmp.path / "none";
     CHECK(run({"--format", "aiff", "--out-dir", utf8(none), utf8(a), utf8(b)}).exit_code == 2);
     CHECK_FALSE(fs::exists(none));
+}
+
+TEST_CASE("punk-render --info prints each set as a line of JSON", "[punk-render]")
+{
+    // Issue #473 (ADR 0492).
+    Folder tmp;
+    const fs::path set_path = tmp.path / "info \xC3\x91 set.punk3";
+    REQUIRE(platform::SetFile::write(set_path, small_set()));
+    const fs::path missing = tmp.path / "missing.punk3";
+
+    // A set that can't be read: an error on stderr, no line; the others printed; exit 2.
+    Run r = run({"--info", "--mute", "2", utf8(set_path), utf8(missing), utf8(set_path)});
+    CHECK(r.exit_code == 2);
+    REQUIRE(r.lines.size() == 2);
+    CHECK(r.lines[0] == r.lines[1]);
+    juce::var v;
+    REQUIRE(juce::JSON::parse(juce::String::fromUTF8(r.lines[0].c_str()), v).wasOk());
+    CHECK(path_of(v["file"].toString().toStdString()) == fs::absolute(set_path));
+    CHECK(v["version"].isVoid());
+    CHECK(static_cast<double>(v["tempo"]) == 240.0);
+    CHECK(v["time_signature"].toString() == "4/4");
+    CHECK(static_cast<int>(v["rate"]) == 48000);
+    CHECK(static_cast<int>(v["song"]["bars"]) == 2); // a 1-bar scene played twice, 2 s at 240 BPM
+    CHECK(v["song"]["length"].toString() == "0:02");
+    REQUIRE(v["tracks"].size() == 2);
+    CHECK(v["tracks"][0]["name"].toString() == "KICK");
+    CHECK(v["tracks"][0]["a"].toString() == "sample");
+    CHECK_FALSE(static_cast<bool>(v["tracks"][0]["muted"]));
+    CHECK(v["tracks"][1]["name"].toString() == "SINE");
+    CHECK(static_cast<bool>(v["tracks"][1]["muted"])); // --mute 2, shown
+    REQUIRE(v["scenes"].size() == 1);
+    CHECK(static_cast<int>(v["scenes"][0]["bars"]) == 1);
+    REQUIRE(v["chain"].size() == 1);
+    CHECK(static_cast<int>(v["chain"][0]["scene"]) == 1);
+    CHECK(static_cast<int>(v["chain"][0]["repeat"]) == 2);
+
+    // Every set read: 0. Nothing rendered: no exports folder.
+    r = run({"--info", utf8(set_path)});
+    CHECK(r.exit_code == 0);
+    CHECK(r.lines.size() == 1);
+    CHECK_FALSE(fs::exists(tmp.path / "exports"));
+
+    // A render's option with --info: an argument error, nothing printed.
+    r = run({"--info", "--stems", utf8(set_path)});
+    CHECK(r.exit_code == 2);
+    CHECK(r.lines.empty());
 }
