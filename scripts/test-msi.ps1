@@ -750,9 +750,13 @@ try {
         $log = Join-Path $work "standard-user-$action.log"
         $p = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "/$action $($a.Msi) /qn /l*v `"$log`"" -Credential $credential -LoadUserProfile -WorkingDirectory $work -PassThru
         [void]$p.Handle
-        $done = $p.WaitForExit(120000)
+        # 5 minutes (issue #475): the first install as a new user also makes
+        # that user's profile, slow on a busy runner; 2 minutes ran out once.
+        $limit = 300
+        $done = $p.WaitForExit($limit * 1000)
         Copy-Item $log $Logs -ErrorAction SilentlyContinue
-        Assert ($done -and $p.ExitCode -eq 0) "msiexec /$action returned $($p.ExitCode)"
+        Assert $done "msiexec /$action ended within $limit s"
+        Assert ($p.ExitCode -eq 0) "msiexec /$action returned $($p.ExitCode)"
         $there = Test-Path "$env:SystemDrive\Users\puntest\AppData\Local\Programs\pun.ktu.red.3\pun.ktu.red.3.exe"
         Assert ($there -eq ($action -eq 'i')) "in that user's own folder: $there"
     }
