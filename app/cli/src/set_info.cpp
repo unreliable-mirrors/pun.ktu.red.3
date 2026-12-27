@@ -3,6 +3,7 @@
 
 #include <pun/cli/set_info.hpp>
 
+#include <pun/cli/render_args.hpp>
 #include <pun/engine/clip.hpp>
 #include <pun/engine/speech_sound.hpp>
 #include <pun/engine/tempo_map.hpp>
@@ -138,20 +139,14 @@ struct InfoTrack {
     std::string name;
 };
 
-// The tracks as the row numbers them (apply_mute_solo's numbering).
+// The tracks as the row numbers them (row_tracks), with the row's names.
 std::vector<InfoTrack> info_tracks(const engine::SetState& set)
 {
     std::vector<InfoTrack> out;
-    if (set.row.present) {
-        for (std::size_t p = 0; p < set.row.tracks.size(); ++p) {
-            const auto& r = set.row.tracks[p];
-            out.push_back({r.track, r.name.empty() ? "TRACK " + two_digits(p + 1) : r.name});
-        }
-        return out;
-    }
-    const std::size_t n = std::max<std::size_t>({1, set.tracks.size(), set.channels.size()});
-    for (std::size_t t = 0; t < n; ++t) {
-        out.push_back({t, "TRACK " + two_digits(t + 1)});
+    const std::vector<std::size_t> row = row_tracks(set);
+    for (std::size_t p = 0; p < row.size(); ++p) {
+        const bool named = set.row.present && !set.row.tracks[p].name.empty();
+        out.push_back({row[p], named ? set.row.tracks[p].name : "TRACK " + two_digits(p + 1)});
     }
     return out;
 }
@@ -325,16 +320,11 @@ std::string set_info_json(const engine::SetState& set, std::string_view file, do
     key(out, "speech_unsung");
     out += "[";
     bool first = true;
+    const std::vector<std::size_t> row = row_tracks(set);
     for (std::size_t t = 0; t < set.tracks.size(); ++t) {
         const engine::SetTrack& track = set.tracks[t];
         const std::array<std::pair<const engine::SetSound*, const char*>, 2> sounds{{{&track.a, "A"}, {&track.b, "B"}}};
-        std::optional<std::size_t> number;
-        for (std::size_t i = 0; i < tracks.size(); ++i) {
-            if (tracks[i].engine_track == t) {
-                number = i + 1;
-                break;
-            }
-        }
+        const std::optional<std::size_t> number = row_number(row, t);
         for (const auto& [sound, letter] : sounds) {
             if (!sound->speech.on) {
                 continue;

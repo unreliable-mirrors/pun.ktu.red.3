@@ -317,6 +317,47 @@ TEST_CASE("punk-render: SPEECH texts without a render are warned of", "[punk-ren
     CHECK(cli::speech_warnings(set).empty());
 }
 
+TEST_CASE("punk-render: the SPEECH warning numbers tracks as the row does", "[punk-render]")
+{
+    // Issue #476: a row of 3 tracks on engine tracks 2, 0, 1 (moved), and
+    // engine track 3 not on the row; --solo, --info and the stems number
+    // them as the row does.
+    engine::SetState set = set_with(1, 1);
+    set.tracks.resize(4);
+    set.row.present = true;
+    set.row.tracks = {{2, "VOX", 0}, {0, "", 1}, {1, "LEAD", 2}};
+    CHECK(cli::row_tracks(set) == std::vector<std::size_t>{2, 0, 1});
+    CHECK(cli::row_number(cli::row_tracks(set), 2) == 1);
+    CHECK(cli::row_number(cli::row_tracks(set), 3) == std::nullopt);
+
+    set.tracks[2].a.speech.on = true; // row track 1
+    set.tracks[2].a.speech.text = "HELLO THERE";
+    set.tracks[1].b.speech.on = true; // row track 3
+    set.tracks[1].b.speech.text = "GOODBYE";
+    auto warnings = cli::speech_warnings(set);
+    std::sort(warnings.begin(), warnings.end());
+    CHECK(warnings == std::vector<std::string>{"SPEECH: T01 A HAS WORDS NOT SUNG YET: SILENT",
+                                               "SPEECH: T03 B HAS WORDS NOT SUNG YET: SILENT"});
+
+    // --solo 1 taps the same track the warning names.
+    cli::RenderArgs a;
+    a.solo = {1};
+    engine::SetState soloed = set;
+    REQUIRE(cli::apply_mute_solo(a, soloed).empty());
+    CHECK(soloed.channels[2].solo);
+
+    // A track the row doesn't show: no number.
+    set.tracks[2].a.speech.on = false;
+    set.tracks[1].b.speech.on = false;
+    set.tracks[3].a.speech.on = true;
+    set.tracks[3].a.speech.text = "AWAY";
+    CHECK(cli::speech_warnings(set) == std::vector<std::string>{"SPEECH: T-- A HAS WORDS NOT SUNG YET: SILENT"});
+
+    // Without a row: the engine's tracks.
+    set.row = {};
+    CHECK(cli::speech_warnings(set) == std::vector<std::string>{"SPEECH: T04 A HAS WORDS NOT SUNG YET: SILENT"});
+}
+
 TEST_CASE("punk-render: --mute and --solo take track lists", "[punk-render]")
 {
     // Issue #471: from 1, comma-separated, repeats accumulate in order.

@@ -570,16 +570,36 @@ ResolvedRange resolve_range(const RenderArgs& args, const engine::SetState& set)
     return r;
 }
 
+std::vector<std::size_t> row_tracks(const engine::SetState& set)
+{
+    std::vector<std::size_t> out;
+    if (set.row.present) {
+        for (const auto& r : set.row.tracks) {
+            out.push_back(r.track);
+        }
+        return out;
+    }
+    const std::size_t n = std::max<std::size_t>({1, set.tracks.size(), set.channels.size()});
+    for (std::size_t t = 0; t < n; ++t) {
+        out.push_back(t);
+    }
+    return out;
+}
+
+std::optional<std::size_t> row_number(const std::vector<std::size_t>& row, std::size_t engine_track)
+{
+    const auto it = std::find(row.begin(), row.end(), engine_track);
+    if (it == row.end()) {
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(it - row.begin()) + 1;
+}
+
 std::string apply_mute_solo(const RenderArgs& args, engine::SetState& set)
 {
-    // The track numbers as the row shows them (the stems' numbers); a set
-    // without a row: the engine's tracks up to the last that holds anything
-    // (as the app shows it: at least one).
-    const std::size_t tracks = set.row.present ? set.row.tracks.size()
-                                               : std::max<std::size_t>({1, set.tracks.size(), set.channels.size()});
-    const auto engine_track = [&](std::size_t n) -> std::size_t {
-        return set.row.present ? set.row.tracks[n - 1].track : n - 1;
-    };
+    const std::vector<std::size_t> row = row_tracks(set);
+    const std::size_t tracks = row.size();
+    const auto engine_track = [&](std::size_t n) -> std::size_t { return row[n - 1]; };
     const std::array<std::pair<const std::vector<std::size_t>*, const char*>, 2> lists{
         {{&args.solo, "--solo"}, {&args.mute, "--mute"}}};
     std::size_t channels = set.channels.size();
@@ -694,8 +714,10 @@ std::vector<std::string> speech_warnings(const engine::SetState& set)
         return std::none_of(sound.speech_renders.begin(), sound.speech_renders.end(),
                             [&](const engine::SpeechRender& r) { return r.text == text; });
     };
+    const std::vector<std::size_t> row = row_tracks(set);
     for (std::size_t t = 0; t < set.tracks.size(); ++t) {
         const engine::SetTrack& track = set.tracks[t];
+        const std::optional<std::size_t> number = row_number(row, t);
         const std::array<std::pair<const engine::SetSound*, char>, 2> sounds{{{&track.a, 'A'}, {&track.b, 'B'}}};
         for (const auto& [sound, letter] : sounds) {
             if (!sound->speech.on) {
@@ -714,7 +736,8 @@ std::vector<std::string> speech_warnings(const engine::SetState& set)
                 }
             }
             if (missing) {
-                out.push_back("SPEECH: T" + two_digits(t + 1) + " " + letter + " HAS WORDS NOT SUNG YET: SILENT");
+                out.push_back("SPEECH: T" + (number ? two_digits(*number) : std::string("--")) + " " + letter +
+                              " HAS WORDS NOT SUNG YET: SILENT");
             }
         }
     }

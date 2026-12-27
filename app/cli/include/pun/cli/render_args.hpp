@@ -153,6 +153,16 @@ struct ResolvedRange {
 // set unchanged, when the set doesn't have a track.
 [[nodiscard]] std::string apply_mute_solo(const RenderArgs& args, engine::SetState& set);
 
+// The tracks as the row numbers them (the stems' numbers, --mute/--solo's,
+// --info's, the SPEECH warning's): track n (from 1) is engine track
+// row_tracks(set)[n - 1]. A set without a row: the engine's tracks up to
+// the last that holds anything (as the app shows it: at least one).
+[[nodiscard]] std::vector<std::size_t> row_tracks(const engine::SetState& set);
+
+// Engine track `engine_track`'s number on the row (from 1); none when the
+// row doesn't show it.
+[[nodiscard]] std::optional<std::size_t> row_number(const std::vector<std::size_t>& row, std::size_t engine_track);
+
 // Where the mix goes: the folder, and its name without the extension (empty:
 // EXPORT's `<set> <yyyy-mm-dd hhmm>`). `default_folder`: EXPORT's (`exports`
 // beside the set); `extension`: the format's (".wav"). With -o, the file's
@@ -187,7 +197,8 @@ struct OutputTarget {
 // with a text it has no saved render of (its own, or a clip's on its track
 // in some scene), silent as in the app until it is sung again:
 //   "SPEECH: T03 A HAS WORDS NOT SUNG YET: SILENT"
-// (the engine track from 1, the sound A or B).
+// (the track as the row numbers it, row_tracks; "T--" for a track the row
+// doesn't show; the sound A or B).
 [[nodiscard]] std::vector<std::string> speech_warnings(const engine::SetState& set);
 
 // The progress line: "PREPARING 3/10" ("PREPARING" before its count is
