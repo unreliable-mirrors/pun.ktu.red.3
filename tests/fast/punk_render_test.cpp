@@ -296,6 +296,51 @@ TEST_CASE("punk-render: -o, --stems, --overwrite and the exit codes", "[punk-ren
     CHECK(run({"--help"}).exit_code == 0);
 }
 
+TEST_CASE("punk-render --stems counts only the set's own silent tracks", "[punk-render]")
+{
+    // Issue #477: a set of 3 tracks on the row, the third with nothing in
+    // it. The engine's 13 empty slots after them are left out too, but
+    // unspoken: "1 silent stem left out", as the row shows 3 tracks.
+    Folder tmp;
+    engine::SetState set = small_set();
+    set.row.tracks.push_back({2, "QUIET", 2});
+    const fs::path set_path = tmp.path / "three.punk3";
+    REQUIRE(platform::SetFile::write(set_path, set));
+    const fs::path mix = tmp.path / "renders" / "mix.wav";
+
+    Run r = run({"-o", utf8(mix), "--stems", "--format", "wav16", utf8(set_path)}, true);
+    REQUIRE(r.exit_code == 0);
+    std::vector<std::string> files;
+    std::string done;
+    for (const auto& l : r.lines) {
+        if (l.rfind("done:", 0) == 0) {
+            done = l;
+        } else if (fs::is_regular_file(path_of(l))) {
+            files.push_back(l);
+        }
+    }
+    INFO(done);
+    CHECK(done.find(", 1 silent stem left out") != std::string::npos);
+    REQUIRE(files.size() == 4); // the mix, KICK, SINE, MASTER
+    CHECK(path_of(files[1]) == mix.parent_path() / "mix" / "01 KICK.wav");
+    CHECK(path_of(files[2]) == mix.parent_path() / "mix" / "02 SINE.wav");
+    CHECK(path_of(files[3]) == mix.parent_path() / "mix" / "MASTER.wav");
+    CHECK_FALSE(fs::exists(mix.parent_path() / "mix" / "03 QUIET.wav"));
+    std::size_t in_folder = 0;
+    for ([[maybe_unused]] const auto& e : fs::directory_iterator(mix.parent_path() / "mix")) {
+        ++in_folder;
+    }
+    CHECK(in_folder == 3); // no empty slot's file left behind
+
+    // Every track playing: no count on the line.
+    REQUIRE(platform::SetFile::write(tmp.path / "two.punk3", small_set()));
+    r = run({"-o", utf8(tmp.path / "two" / "mix.wav"), "--stems", utf8(tmp.path / "two.punk3")}, true);
+    REQUIRE(r.exit_code == 0);
+    for (const auto& l : r.lines) {
+        CHECK(l.find("silent") == std::string::npos);
+    }
+}
+
 TEST_CASE("punk-render --bpm renders the set at another tempo", "[punk-render]")
 {
     // The set at 120 BPM: 2 bars, 4 s; at --bpm 60 twice as long (the song

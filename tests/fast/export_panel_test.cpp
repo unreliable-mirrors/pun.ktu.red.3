@@ -524,6 +524,17 @@ TEST_CASE("export panel: the progress text and fill; the messages; the render se
     CHECK(names[0] == ui::ExportTrackName{2, "TRACK 02"});
     CHECK(names[1] == ui::ExportTrackName{2, "TRACK 02"}); // not on the row: its own number
     CHECK(names[4] == ui::ExportTrackName{5, "TRACK 05"});
+
+    // Issue #477: the set's own tracks (those its silent count is of): the
+    // row's; without a row, the engine's up to the last that holds anything.
+    engine::SetState set;
+    set.row = row;
+    CHECK(app::export_own_tracks(set) == std::vector<bool>{true, false, false, true});
+    set.row = {};
+    set.channels.resize(3);
+    CHECK(app::export_own_tracks(set) == std::vector<bool>{true, true, true});
+    set.channels.clear();
+    CHECK(app::export_own_tracks(set) == std::vector<bool>{true});
 }
 
 TEST_CASE("export job: a small set end to end, the stems without the silent tracks; cancel leaves nothing",
@@ -551,7 +562,7 @@ TEST_CASE("export job: a small set end to end, the stems without the silent trac
         CHECK(ui::export_percent(job.progress()) == 100);
     }
 
-    // Stems: KICK and SINE and MASTER (no returns since issue #221); the 14 silent tracks left out.
+    // Stems: KICK and SINE and MASTER (no returns since issue #221); the 14 empty slots left out.
     {
         const auto folder = root / "stems" / "exports";
         app::ExportJob job(spec_for(set, folder, true));
@@ -559,7 +570,7 @@ TEST_CASE("export job: a small set end to end, the stems without the silent trac
         REQUIRE(wait_for([&] { return job.finished(); }, 60.0));
         const auto& o = job.outcome();
         REQUIRE(o.status == app::ExportOutcome::Status::done);
-        CHECK(o.silent == 14);
+        CHECK(o.silent == 0); // issue #477: the 14 empty slots are not the set's
         CHECK(o.files.size() == 4); // the mix, 2 tracks, MASTER
         CHECK(names_in(folder) == std::vector<std::string>{"TEST SET 2026-11-26 1430", "TEST SET 2026-11-26 1430.wav"});
         CHECK(names_in(o.stems_folder) ==
@@ -580,7 +591,7 @@ TEST_CASE("export job: a small set end to end, the stems without the silent trac
         REQUIRE(wait_for([&] { return job.finished(); }, 60.0));
         const auto& o = job.outcome();
         REQUIRE(o.status == app::ExportOutcome::Status::done);
-        CHECK(o.silent == 14);
+        CHECK(o.silent == 0); // issue #477: the 14 empty slots are not the set's
         CHECK(o.seconds == 2.0);
         CHECK(names_in(folder) == std::vector<std::string>{"TEST SET 2026-11-26 1430", "TEST SET 2026-11-26 1430.mp3"});
         CHECK(names_in(o.stems_folder) == std::vector<std::string>{"01 KICK.mp3", "02 SINE.mp3", "MASTER.mp3"});
@@ -602,7 +613,7 @@ TEST_CASE("export job: a small set end to end, the stems without the silent trac
         REQUIRE(wait_for([&] { return job.finished(); }, 60.0));
         const auto& o = job.outcome();
         REQUIRE(o.status == app::ExportOutcome::Status::done);
-        CHECK(o.silent == 14);
+        CHECK(o.silent == 0); // issue #477: the 14 empty slots are not the set's
         CHECK(o.seconds == 2.0);
         CHECK(names_in(folder) == std::vector<std::string>{"TEST SET 2026-11-26 1430", "TEST SET 2026-11-26 1430.opus"});
         CHECK(names_in(o.stems_folder) == std::vector<std::string>{"01 KICK.opus", "02 SINE.opus", "MASTER.opus"});

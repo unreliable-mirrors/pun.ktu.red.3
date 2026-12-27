@@ -157,8 +157,30 @@ private:
     ExportJob& job_;
 };
 
+std::vector<bool> export_own_tracks(const engine::SetState& set)
+{
+    std::vector<bool> own;
+    const auto mark = [&](std::size_t t) {
+        if (t >= own.size()) {
+            own.resize(t + 1, false);
+        }
+        own[t] = true;
+    };
+    if (set.row.present) {
+        for (const auto& r : set.row.tracks) {
+            mark(r.track);
+        }
+        return own;
+    }
+    const std::size_t n = std::max<std::size_t>({1, set.tracks.size(), set.channels.size()});
+    for (std::size_t t = 0; t < n; ++t) {
+        mark(t);
+    }
+    return own;
+}
+
 ExportJob::ExportJob(ExportJobSpec spec)
-    : spec_(std::move(spec)), render_(spec_.set, spec_.render)
+    : spec_(std::move(spec)), render_(spec_.set, spec_.render), own_tracks_(export_own_tracks(spec_.set))
 {
     spec_.set = {}; // the render keeps its own copy
 }
@@ -246,13 +268,17 @@ ExportOutcome ExportJob::run_here()
     sink.close(); // finished: nothing to remove
     // The silent tracks' stems go (ADR 0182: silent tracks are left out).
     // The files are the mix, then the stems in order: track t is file 1 + t.
+    // Issue #477: the engine's empty slots are written and removed too, but
+    // only the set's own tracks (the row's) count as left out.
     o.files.push_back(written.files.empty() ? written.mix : written.files.front());
     for (std::size_t i = 1; i < written.files.size(); ++i) {
         const std::size_t t = i - 1;
         if (t < sink.tracks() && t < rendered.track_peaks.size() && !(rendered.track_peaks[t] > 0.0f)) {
             std::error_code ec;
             std::filesystem::remove(written.files[i], ec);
-            ++o.silent;
+            if (t < own_tracks_.size() && own_tracks_[t]) {
+                ++o.silent;
+            }
             continue;
         }
         o.files.push_back(written.files[i]);

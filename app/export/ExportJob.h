@@ -63,6 +63,12 @@ struct ExportJobSpec {
                                             std::filesystem::path folder, std::string set_name,
                                             const platform::ExportStamp& stamp);
 
+// The set's own tracks, by engine track (issue #477): the TRACKS row's; a
+// set without a row, the engine's tracks up to the last that holds anything
+// (at least one), as punk-render's --mute numbers them. Only these count in
+// ExportOutcome::silent: the engine's empty slots are left out unspoken.
+[[nodiscard]] std::vector<bool> export_own_tracks(const engine::SetState& set);
+
 struct ExportOutcome {
     enum class Status : std::uint8_t { done, cancelled, failed };
     Status status = Status::failed;
@@ -70,7 +76,7 @@ struct ExportOutcome {
     std::filesystem::path mix;
     std::filesystem::path stems_folder;
     std::vector<std::filesystem::path> files; // the mix, then the stems written (the silent ones gone)
-    std::size_t silent = 0;                   // silent tracks left out
+    std::size_t silent = 0;                   // the set's own silent tracks left out (export_own_tracks)
     double seconds = 0.0;                     // the mix's length
 };
 
@@ -102,6 +108,7 @@ private:
 
     ExportJobSpec spec_;
     engine::ExportRender render_;
+    std::vector<bool> own_tracks_; // export_own_tracks(spec's set)
     std::unique_ptr<Worker> worker_;
     bool started_ = false;
     std::atomic<bool> cancel_{false};
